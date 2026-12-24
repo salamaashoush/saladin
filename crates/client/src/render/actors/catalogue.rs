@@ -111,8 +111,15 @@ impl Catalogue {
         &self.structures[&look]
     }
 
-    pub fn prop(&self, name: &str) -> &PropSpec {
-        &self.props[name]
+    pub fn prop(&self, name: &str) -> PropSpec {
+        self.props.get(name).copied().unwrap_or_default()
+    }
+
+    /// Where the model of a prop lies. What makes a town look lived in is not in
+    /// the table, for it neither sways nor can be picked.
+    pub fn prop_file(&self, name: &str) -> String {
+        let folder = if self.props.contains_key(name) { "models" } else { "models_v2" };
+        format!("{folder}/props/{name}")
     }
 }
 

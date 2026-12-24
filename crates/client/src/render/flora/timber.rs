@@ -21,6 +21,8 @@ pub struct Stand {
     revision: u64,
     trees: HashMap<ActorId, (PropDraw, Entity)>,
     bowed: HashSet<(i32, i32)>,
+    /// Told of, but no tree of their kind has come from the disk yet.
+    waiting: HashSet<ActorId>,
 }
 
 pub fn grow(
@@ -38,12 +40,16 @@ pub fn grow(
     }
     let fields = field.fields();
     let stand = &mut *stand;
-    stand.revision = scene.revision;
     let bowed = around(&planned.0);
     let tile = |at: Vec3| (at.x.floor() as i32, at.z.floor() as i32);
-    let mut present = HashSet::new();
-    for tree in scene.props.iter().filter(|draw| is_tree(draw.look)) {
-        present.insert(tree.id);
+    let whole = planned.is_changed() || !stand.waiting.is_empty();
+    let told: Vec<&PropDraw> = match scene.restood(stand.revision).filter(|_| !whole) {
+        Some(changed) => changed.iter().filter_map(|id| scene.standing.get(*id)).collect(),
+        None => scene.standing.iter().collect(),
+    };
+    stand.revision = scene.revision;
+    stand.waiting.clear();
+    for tree in told.into_iter().filter(|draw| is_tree(draw.look)) {
         let (x, z) = tile(tree.at);
         let bows = bowed.contains(&(x, z));
         let scale = if bows { tree.scale * BOWED } else { tree.scale };
@@ -58,7 +64,10 @@ pub fn grow(
         let at = |v: i32| (v + APRON as i32).clamp(0, TILES as i32 - 1) as usize;
         let kind = fields.kind[at(z) * TILES + at(x)];
         let roll = |salt: u32| draw(x, z, fields.identity as u32 ^ salt);
-        let Some(model) = foliage.model(timber_of(kind, roll(0x7b1)), roll(0x7b2)) else { continue };
+        let Some(model) = foliage.model(timber_of(kind, roll(0x7b1)), roll(0x7b2)) else {
+            stand.waiting.insert(tree.id);
+            continue;
+        };
         let entity = commands
             .spawn(model.body(&foliage.leaves, place))
             .with_child(model.shadow(&foliage.leaves, Transform::IDENTITY))
@@ -67,7 +76,7 @@ pub fn grow(
     }
     stand.bowed = bowed;
     stand.trees.retain(|id, (_, entity)| {
-        let stays = present.contains(id);
+        let stays = scene.standing.get(*id).is_some();
         if !stays {
             commands.entity(*entity).despawn();
         }

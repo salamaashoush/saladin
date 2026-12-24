@@ -527,7 +527,7 @@ fn system(c: Common, war: Res<WarFacts>, playback: Option<Res<Playback>>) -> Opt
         }));
         let now = war.seconds * saladin_protocol::TICKS_PER_SECOND;
         kit::panel(l)
-            .w(356.)
+            .w(326.)
             .kid(
                 row(space::SMALL)
                     .kid(icon(Icon::Eye, 20.))
