@@ -78,7 +78,7 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
                 let (length, radius, bend) = (dice.between(fx!("26"), fx!("38")) + few * 36, dice.between(fx!("25"), fx!("30")), dice.about(fx!("9")));
                 isle(&mut isles, at, turn + fx!("0.25"), length, radius, bend, usize::from(k < players));
             }
-            round(&mut isles, dice.up_to(Fx::ONE), v(fx!("130"), fx!("140")), fx!("22"));
+            round(&mut isles, dice.up_to(Fx::ONE), v(fx!("130"), fx!("140")), fx!("28"));
         }
         Form::Ring | Form::Caldera => {
             let start = dice.up_to(Fx::ONE);
@@ -91,7 +91,7 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
                 let bend = if form == Form::Caldera { fx!("-16") } else { fx!("-8") };
                 isle(&mut isles, around(turn, fx!("128")), turn + fx!("0.25"), length, dice.between(fx!("26"), fx!("30")), bend, usize::from(k < players));
             }
-            round(&mut isles, dice.up_to(Fx::ONE), MIDDLE, if form == Form::Caldera { fx!("30") } else { fx!("20") });
+            round(&mut isles, dice.up_to(Fx::ONE), MIDDLE, if form == Form::Caldera { fx!("32") } else { fx!("28") });
             if form == Form::Ring && players <= 5 {
                 let side = heading(start + dice.up_to(Fx::ONE)).scale(fx!("52"));
                 round(&mut isles, dice.up_to(Fx::ONE), MIDDLE.add(side), fx!("13"));
@@ -122,7 +122,7 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
             }
             for y in [fx!("90"), fx!("292")] {
                 let at = v(MIDDLE.x + dice.about(fx!("6")), y + dice.about(fx!("20")));
-                round(&mut isles, dice.up_to(Fx::ONE), at, fx!("12"));
+                round(&mut isles, dice.up_to(Fx::ONE), at, if y < MIDDLE.y { fx!("26") } else { fx!("14") });
             }
         }
         Form::Straits => {
@@ -132,7 +132,7 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
             }
             for k in 0..3 {
                 let at = v(MIDDLE.x + dice.about(fx!("16")), fx!("80") + fx!("112") * k);
-                let radius = dice.between(fx!("13"), fx!("19"));
+                let radius = if k == 1 { fx!("28") } else { dice.between(fx!("13"), fx!("19")) };
                 round(&mut isles, dice.up_to(Fx::ONE), at, radius);
             }
         }
@@ -144,7 +144,7 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
                 let bend = dice.about(fx!("14"));
                 isle(&mut isles, around(turn, fx!("116")), turn + fx!("0.25"), dice.between(fx!("88"), fx!("104")), fx!("34"), bend, 2);
             }
-            round(&mut isles, dice.up_to(Fx::ONE), MIDDLE, fx!("20"));
+            round(&mut isles, dice.up_to(Fx::ONE), MIDDLE, fx!("28"));
         }
         Form::Spine => {
             let turn = dice.between(fx!("0.08"), fx!("0.17"));
@@ -163,7 +163,7 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
             let open = dice.up_to(Fx::ONE);
             let points: Vec<V2> = (0..9).map(|k| around(open + fx!("0.11") + fx!("0.78") * k / 8, fx!("112"))).collect();
             isles.push(Isle { line: Line::smooth(&points), radius: fx!("44"), seats: players });
-            round(&mut isles, dice.up_to(Fx::ONE), MIDDLE, fx!("22"));
+            round(&mut isles, dice.up_to(Fx::ONE), MIDDLE, fx!("28"));
             round(&mut isles, dice.up_to(Fx::ONE), around(open, fx!("120")), fx!("17"));
         }
         Form::Mainland => {

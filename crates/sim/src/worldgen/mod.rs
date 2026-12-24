@@ -45,7 +45,7 @@ use crew::Crew;
 use grid::*;
 use layout::{Layout, lay};
 use passes::Terrain;
-use places::{Places, Survey, Ways, spread};
+use places::{Built, Places, Survey, Ways, spread};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use theatre::{Dice, On, Opening};
@@ -148,8 +148,9 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
         }
     }
     let bare = vec![false; CELLS];
+    let mut built = vec![Built::Open; CELLS];
     go_on()?;
-    let ways = Ways::chart(&l, &t, &c, &m.cover, &bare);
+    let ways = Ways::chart(&l, &t, &c, &m.cover, &bare, &built);
     let mut trips = from(&seats, ways.between_seats());
     if !in_reach(&seats, &trips) {
         return Err(Flaw::CutOff);
@@ -164,9 +165,9 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
     if to_enemies(&seats, &trips) > 40 {
         return Err(Flaw::UnfairEnemy);
     }
-    let city = places::found_city(&l, &ground, &trips).ok_or(Flaw::NoCity)?;
+    let city = places::found_city(&l, &t, &c, &mut m.cover, &trips, &mut built).ok_or(Flaw::NoCity)?;
 
-    let mut roads = roads::Roads::new(crew, seed, &t, &c, &m.cover);
+    let mut roads = roads::Roads::new(crew, seed, &t, &c, &m.cover, &built);
     let gates = t.passages.iter().filter_map(|p| p.closing.iter().copied().filter(|&i| t.walkable[i] && in_play(i, 1)).min_by_key(|&i| (gap2(i, p.gate.cell), i)));
     let mut stops: Vec<usize> = seats.iter().copied().chain([city]).chain(gates).collect();
     let mut seen = std::collections::BTreeSet::new();
@@ -174,17 +175,21 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
     roads.link(&stops);
 
     go_on()?;
-    let ways = Ways::chart(&l, &t, &c, &m.cover, &roads.on);
+    let ways = Ways::chart(&l, &t, &c, &m.cover, &roads.on, &built);
     let walks = from_seats(&ways.step);
     let trips = if ways.sail.is_empty() { walks.clone() } else { from_seats(&ways.sail) };
-    let mut survey = Survey { crew, l: &l, t: &t, c: &c, seats: &seats, city, walks, trips, road: &roads.on };
+    let mut survey = Survey { crew, l: &l, t: &t, c: &c, seats: &seats, city, walks, trips, road: &roads.on, built: &mut built };
     let places = places::settle(&mut survey, &mut m, &mut dice)?;
     let mut ends: Vec<usize> = places.sites.iter().map(|s| s.1).collect();
     ends.extend(places.landmarks.iter().filter(|(k, _)| matches!(k, Landmark::Harbour | Landmark::Shrine)).map(|k| k.1));
     let full: std::collections::BTreeSet<usize> = places.nodes.iter().map(|n| n.cell).collect();
-    roads.reach(&ends, &seats, &full);
+    roads.reach(&ends, &seats, &full, &built);
+    roads.stop_at_gates(&built);
+    for b in built.iter_mut().filter(|b| **b == Built::Street) {
+        *b = Built::House;
+    }
 
-    let ways = Ways::chart(&l, &t, &c, &m.cover, &roads.on);
+    let ways = Ways::chart(&l, &t, &c, &m.cover, &roads.on, &built);
     let walks = from_seats(&ways.step);
     let trips = if ways.sail.is_empty() { walks.clone() } else { from_seats(&ways.sail) };
     let free: Vec<bool> = places.buildable.iter().zip(&roads.on).map(|(ground, road)| *ground && !road).collect();
@@ -193,7 +198,7 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
     }
     judge(&seats, &places, &walks, &trips)?;
     go_on()?;
-    Ok(finish(crew, Finished { l, t, c, m, places, roads, seats }))
+    Ok(finish(crew, Finished { l, t, c, m, places, roads, seats, built }))
 }
 
 /// Whoever lives on an isle has as many neighbours there as anyone else.
@@ -283,7 +288,7 @@ fn judge(seats: &[usize], places: &Places, walks: &[Vec<u32>], trips: &[Vec<u32>
     const ENEMY_SPREAD: u32 = 25;
     let nearest = |to: &[usize]| spread(walks.iter().map(|w| to.iter().map(|&i| w[i]).min().unwrap_or(SHUT)));
     for kind in [SiteKind::Village, SiteKind::Well, SiteKind::Khan] {
-        let all: Vec<usize> = places.sites.iter().filter(|s| s.0 == kind).map(|s| s.1).collect();
+        let all: Vec<usize> = places.sites.iter().filter(|s| s.0 == kind).flat_map(|s| places::doors(kind, s.1)).collect();
         if nearest(&all) > SITE_SPREAD {
             return Err(Flaw::Unfair(kind));
         }
@@ -306,10 +311,11 @@ struct Finished {
     places: Places,
     roads: roads::Roads,
     seats: Vec<usize>,
+    built: Vec<Built>,
 }
 
 fn finish(crew: Crew, f: Finished) -> World {
-    let Finished { l, t, c, m, mut places, roads, seats } = f;
+    let Finished { l, t, c, mut m, mut places, roads, seats, built } = f;
     let parcels = std::mem::take(&mut places.parcels);
     let play: Vec<usize> = (0..CELLS).filter(|&i| in_play(i, 0)).collect();
 
@@ -347,12 +353,15 @@ fn finish(crew: Crew, f: Finished) -> World {
         .map(|line| line.iter().filter(|&&i| in_play(i, 0)).map(|&i| tile_of(i)).collect::<Vec<Tile>>())
         .filter(|line| line.len() > 1)
         .collect();
-    let cost_free = |i: usize| t.walkable[i];
+    let open = within_reach(&l, &t, &built, &seats);
+    for i in (0..CELLS).filter(|&i| t.ford[i] && in_play(i, 0) && !open[i]) {
+        m.cover[i] = Cover::River;
+    }
     let world_seats = seats.iter().map(|&s| Seat { keep: tile_of(s), region: 0 }).collect();
     World {
-        walkable: play.iter().map(|&i| cost_free(i)).collect(),
+        walkable: play.iter().map(|&i| open[i]).collect(),
         // Roads end in the yard of a keep, not in front of it.
-        buildable: play.iter().map(|&i| places.buildable[i] && (!roads.on[i] || seats.iter().any(|&s| in_yard(s, i)))).collect(),
+        buildable: play.iter().map(|&i| open[i] && places.buildable[i] && (!roads.on[i] || seats.iter().any(|&s| in_yard(s, i)))).collect(),
         cliffs: play.iter().map(|&i| !t.walkable[i] && !l.water(i)).collect(),
         lie: play.iter().map(|&i| mosaic::lie(&c, i)).collect(),
         province,
@@ -370,6 +379,26 @@ fn finish(crew: Crew, f: Finished) -> World {
         rivers,
         landscape: landscape::paint(landscape::Parts { crew, l: &l, t: &t, c: &c, cover: m.cover, roads: &roads, parcels, places: &places }),
     }
+}
+
+/// Ground somebody can come to, on foot from a home or by boat. A shelf shut in
+/// among the rocks is closed, or men would be sent to it in vain.
+fn within_reach(l: &Layout, t: &Terrain, built: &[Built], seats: &[usize]) -> Vec<bool> {
+    let open: Vec<bool> = (0..CELLS).map(|i| in_play(i, 0) && t.walkable[i] && built[i] == Built::Open).collect();
+    let (piece, sizes) = pieces(SIDE, &open);
+    let mut known = vec![false; sizes.len()];
+    for &s in seats {
+        known[piece[s] as usize] = true;
+    }
+    let sea: Vec<bool> = (0..CELLS).map(|i| l.sea[i] && in_play(i, 0)).collect();
+    let (basin, sizes) = pieces(SIDE, &sea);
+    // Piece nought is everything that is not sea.
+    let main = (1..sizes.len()).max_by_key(|&k| (sizes[k], std::cmp::Reverse(k))).unwrap_or(usize::MAX);
+    for i in (0..CELLS).filter(|&i| open[i] && beside(SIDE, i).any(|j| basin[j] as usize == main)) {
+        known[piece[i] as usize] = true;
+    }
+    known[0] = false;
+    piece.iter().map(|&k| known[k as usize]).collect()
 }
 
 fn in_yard(keep: usize, i: usize) -> bool {

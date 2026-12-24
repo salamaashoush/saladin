@@ -201,6 +201,8 @@ pub fn lay(crew: Crew, plan: Plan, players: usize, seed: u32, dice: &mut Dice) -
                 let t = Fx::ONE - shape.at(place(i)) * fx!("0.3");
                 t > Fx::ZERO && a * a + b * b < t * t
             })
+            // A bar of land between two lakes: each has its own level.
+            .filter(|&i| disc(i, 3).all(|(j, _)| !lake[j]))
             .collect();
         for &i in &cells {
             lake[i] = true;

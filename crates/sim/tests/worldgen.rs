@@ -91,9 +91,9 @@ fn known_seeds_lay_known_ground() {
 }
 
 const GOLDEN: [&str; 12] = [
-    "2e34ab8ea5ce96c2", "632365b3cb185c25", "7569b4d0614dce31", "42853ed3f860c7d8",
-    "ab4b65480bbaa7a6", "af35b8871bfc5c44", "aeb435bfac92a3ae", "dfba615292af63e8",
-    "58d31d8455e47e7e", "a1d305ad6f082ea8", "e01ff6d87f4246f2", "0948992b5d6d4d97",
+    "a8efaeb30b29f534", "9a8232cad3f5bfb0", "c64c26b8aa3df43a", "6fa2d869ed92d6f1",
+    "9ad5f403607f1527", "5842cf8adfe90863", "c62fa231f17923ce", "1689379053bb313a",
+    "85405bdc4c2e862c", "87497c92f07350de", "28585912b8cf6b5e", "efe4415f9b62af13",
 ];
 
 #[test]
@@ -106,7 +106,11 @@ fn nobody_starts_nearer_to_anything() {
                 marches.iter().map(|m| to.iter().map(|&t| m[index(&map, t)]).fold(f64::INFINITY, f64::min)).collect()
             };
             for kind in [SiteKind::Village, SiteKind::Well, SiteKind::Khan] {
-                let all: Vec<Tile> = map.plan().sites.iter().filter(|s| s.kind == kind).map(|s| s.at).collect();
+                let all: Vec<Tile> = map.plan().sites.iter().filter(|s| s.kind == kind).flat_map(|s| {
+                    // The middle of a site is built over; one comes to its sides.
+                    let door = if s.kind.covers(0, 0) { s.kind.reach() + 1 } else { 0 };
+                    [(door, 0), (-door, 0), (0, door), (0, -door)].map(|(dx, dy)| s.at.step(dx, dy))
+                }).collect();
                 let near = nearest(&all);
                 assert!(spread(&near) <= SITE_SPREAD, "{spec:?} {kind:?}: {near:.0?}");
             }

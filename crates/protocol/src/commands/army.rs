@@ -180,6 +180,8 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
             })
         })
         .collect();
+    let middle = muster.iter().fold(V2::ZERO, |sum, m| sum.add(m.pos)).scale(Fx::ONE / muster.len().max(1) as i64);
+    let at = map.halt(middle, at);
     let mut out = Vec::with_capacity(muster.len());
     let mut last = Why::NoWay;
     for mut s in battle_line(&muster, at, intent.facing, intent.width, intent.shape) {

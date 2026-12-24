@@ -404,12 +404,12 @@ fn landforms(crew: Crew, l: &Layout, quiet: &[Fx], relief: &mut Relief, dice: &m
         let hub = k == l.seating.seats.len();
         let around: Vec<usize> = disc(seat, 11).map(|(j, _)| j).filter(|&j| !l.water(j)).collect();
         let level = percentile(around.iter().map(|&j| z[j]).collect(), 50) + if hub { fx!("0.5") } else { Fx::ZERO };
-        let (flat, edge) = if hub { (fx!("6"), fx!("13")) } else { (fx!("12"), fx!("20")) };
+        let (flat, edge) = if hub { (fx!("13"), fx!("20")) } else { (fx!("12"), fx!("20")) };
         for (j, d2) in disc(seat, 20) {
             if !l.water(j) {
                 let shelf = smoothstep(edge, flat, root(d2));
                 let over = z[j] - level;
-                z[j] -= over * fx!("0.7") * shelf;
+                z[j] -= over * if hub { fx!("0.85") } else { fx!("0.7") } * shelf;
             }
         }
     }

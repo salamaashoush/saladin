@@ -44,6 +44,31 @@ pub struct Node {
     pub regen: i32,
 }
 
+/// What a site puts on a cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Built {
+    #[default]
+    Open,
+    /// A street from a gate to the middle, along which ways to the site are
+    /// measured and its roads are found. Built over once they are.
+    Street,
+    House,
+}
+
+fn build_over(built: &mut [Built], kind: SiteKind, at: usize) {
+    let r = kind.reach();
+    for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|&(dx, dy)| kind.covers(dx, dy)) {
+        let i = (at as i32 + dy * SIDE as i32 + dx) as usize;
+        built[i] = if dx == 0 || dy == 0 { Built::Street } else { Built::House };
+    }
+}
+
+/// Where one stands to be at a site: before its four sides, or at a well itself.
+pub fn doors(kind: SiteKind, at: usize) -> [usize; 4] {
+    let r = if kind.covers(0, 0) { kind.reach() as usize + 1 } else { 0 };
+    [at + r, at - r, at + r * SIDE, at - r * SIDE]
+}
+
 pub struct Ways {
     /// Cost of each cell for a walker, `SHUT` where he cannot stand.
     pub step: Vec<u32>,
@@ -52,9 +77,9 @@ pub struct Ways {
 }
 
 impl Ways {
-    pub fn chart(l: &Layout, t: &Terrain, c: &Climate, cover: &[Cover], road: &[bool]) -> Ways {
+    pub fn chart(l: &Layout, t: &Terrain, c: &Climate, cover: &[Cover], road: &[bool], built: &[Built]) -> Ways {
         let step: Vec<u32> = (0..CELLS)
-            .map(|i| if t.walkable[i] && in_play(i, 0) { toll(pace(cover[i], c.slope[i], road[i])) } else { SHUT })
+            .map(|i| if t.walkable[i] && in_play(i, 0) && built[i] != Built::House { toll(pace(cover[i], c.slope[i], road[i])) } else { SHUT })
             .collect();
         let sail = if l.plan.isles.is_empty() {
             Vec::new()
@@ -108,6 +133,7 @@ pub struct Survey<'a> {
     pub walks: Vec<Vec<u32>>,
     pub trips: Vec<Vec<u32>>,
     pub road: &'a [bool],
+    pub built: &'a mut Vec<Built>,
 }
 
 fn tiles(n: i64) -> u32 {
@@ -189,17 +215,42 @@ impl Survey<'_> {
     }
 }
 
-/// Settle the city on the most even ground near where the plan put it.
-pub fn found_city(l: &Layout, buildable: &[bool], trips: &[Vec<u32>]) -> Option<usize> {
-    let ok = |i: usize, r: i32| {
-        in_play(i, 14) && (-r..=r).all(|dy| (-r..=r).all(|dx| buildable[(i as i32 + dy * SIDE as i32 + dx) as usize]))
+/// Open ground from the middle of the City outward, on which it is fought for.
+const FIELD: i32 = 14;
+
+/// Settle the city on the most even ground near where the plan put it, and
+/// turn everything round it to pasture.
+pub fn found_city(l: &Layout, t: &Terrain, c: &Climate, cover: &mut [Cover], trips: &[Vec<u32>], built: &mut [Built]) -> Option<usize> {
+    let level: Vec<bool> = (0..CELLS)
+        .map(|i| t.walkable[i] && c.slope[i] <= BUILD_SLOPE && !t.ford[i] && !c.stream(i) && !c.wadi(i))
+        .collect();
+    let (walls, r) = (SiteKind::City, SiteKind::City.reach() + 1);
+    let fits = |i: usize| {
+        let mut own = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)));
+        in_play(i, FIELD as usize)
+            && t.passages.iter().all(|p| gap2(p.gate.cell, i) > 14 * 14)
+            && own.all(|(dx, dy)| !walls.covers(dx - dx.signum(), dy - dy.signum()) || level[(i as i32 + dy * SIDE as i32 + dx) as usize])
     };
-    [4, 3, 2, 1].iter().find_map(|&room| {
-        disc(l.seating.city, 18)
-            .filter(|&(i, _)| ok(i, room) && trips.iter().all(|t| t[i] != SHUT))
-            .min_by_key(|&(i, d2)| (spread(trips.iter().map(|t| t[i])) + d2 as u32 / 40, i))
-            .map(|(i, _)| i)
-    })
+    // A shore may close the field on one side, broken ground hardly.
+    let rough = |i: usize| {
+        let (mut land, mut water) = (0, 0);
+        for (j, _) in disc(i, FIELD).filter(|&(j, _)| !level[j]) {
+            *if l.water(j) { &mut water } else { &mut land } += 1;
+        }
+        (land < 110 && water < 170).then_some(land + water / 3)
+    };
+    let (at, _) = disc(l.seating.city, 32)
+        .filter(|&(i, _)| trips.iter().all(|t| t[i] != SHUT) && fits(i))
+        .filter_map(|(i, d2)| Some((i, rough(i)?, d2)))
+        .map(|(i, rough, d2)| (i, spread(trips.iter().map(|t| t[i])) + rough / 6 + d2 as u32 / 60))
+        .min_by_key(|&(i, score)| (score, i))?;
+    for (i, _) in disc(at, FIELD) {
+        if level[i] && !biome_def(cover[i].biome()).buildable {
+            cover[i] = Cover::Pasture;
+        }
+    }
+    build_over(built, walls, at);
+    Some(at)
 }
 
 pub fn buildable(t: &Terrain, c: &Climate, cover: &[Cover]) -> Vec<bool> {
@@ -217,9 +268,12 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
     let spots: Vec<usize> = (0..CELLS)
         .filter(|&i| {
             let (x, y) = xy(i);
-            x % 2 == 0 && y % 2 == 0 && in_play(i, 8) && ground[i] && s.level(&ground, i, 2) && s.closest(i) != SHUT && clear_of_gates(i)
+            x % 2 == 0 && y % 2 == 0 && in_play(i, 8) && gap2(i, s.city) > (FIELD + 3) * (FIELD + 3) && ground[i] && s.level(&ground, i, 2) && s.closest(i) != SHUT && clear_of_gates(i)
         })
         .collect();
+
+    // Houses never stand on a road that was there before them.
+    let yards: Vec<usize> = spots.iter().copied().filter(|&i| disc(i, 2).all(|(j, _)| !s.road[j])).collect();
 
     let mut taken: Vec<usize> = s.seats.to_vec();
     taken.push(s.city);
@@ -235,7 +289,7 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
     let near_road = |i: usize| if disc(i, 4).any(|(j, _)| s.road[j]) { Fx::ZERO } else { fx!("0.6") };
 
     let (villages, edge) = s
-        .one_each(&spots, &mut taken, steps(scale, 14), 12, |_, i| s.hash(i, 501) - fertility(l, c, &m.cover, i) * 4)
+        .one_each(&yards, &mut taken, steps(scale, 14), 12, |_, i| s.hash(i, 501) - fertility(l, c, &m.cover, i) * 4)
         .ok_or(Flaw::Unequal(SiteKind::Village))?;
     sites.extend(villages.iter().map(|&i| (SiteKind::Village, i)));
     let shared = |i: usize| {
@@ -244,13 +298,17 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
         d.sort_unstable();
         Fx::from_num((d.get(1).copied().unwrap_or(d[0]) - d[0]) / TILE) / 12
     };
-    let more = s.beyond(&spots, &mut taken, players, edge, 20, |i| shared(i) + s.hash(i, 502) - fertility(l, c, &m.cover, i) * 3);
+    let more = s.beyond(&yards, &mut taken, players, edge, 20, |i| shared(i) + s.hash(i, 502) - fertility(l, c, &m.cover, i) * 3);
     sites.extend(more.into_iter().map(|i| (SiteKind::Village, i)));
 
     let (khans, _) = s
-        .one_each(&spots, &mut taken, steps(scale * 11 / 10, 15), 12, |_, i| near_road(i) + s.hash(i, 503) / 2 + shared(i) / 2)
+        .one_each(&yards, &mut taken, steps(scale * 11 / 10, 15), 12, |_, i| near_road(i) + s.hash(i, 503) / 2 + shared(i) / 2)
         .ok_or(Flaw::Unequal(SiteKind::Khan))?;
     sites.extend(khans.iter().map(|&i| (SiteKind::Khan, i)));
+
+    for &(kind, at) in &sites[1..] {
+        build_over(s.built, kind, at);
+    }
 
     let thirst = |i: usize| (fx!("16") - c.fresh[i]).max(Fx::ZERO) / 8;
     let toward_city = |i: usize| root(gap2(i, s.city)) / 60;
@@ -307,7 +365,10 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
         }
     }
     // The paint also changes how fast the ground is crossed.
-    let step = Ways::chart(l, t, c, &m.cover, s.road).step;
+    for (free, built) in ground.iter_mut().zip(s.built.iter()) {
+        *free &= *built == Built::Open;
+    }
+    let step = Ways::chart(l, t, c, &m.cover, s.road, s.built).step;
     s.walks = s.crew.map(s.seats, |&seat| walk(SIDE, &step, &[seat], None).cost);
     let soil = share_soil(s, &m.cover, &ground);
     let nodes = stock(s, m, &sites, &mut landmarks, &lodes, nearest_enemy, afloat)?;
@@ -427,8 +488,8 @@ fn dress(s: &Survey, m: &mut Mosaic, spots: &[usize], taken: &mut Vec<usize>, si
                 && c.slope[i] < fx!("0.4")
         })
         .collect();
-    for at in s.seats.iter().copied().chain(sites.iter().map(|s| s.1)) {
-        disc(at, 3).for_each(|(i, _)| free[i] = false);
+    for (at, reach) in s.seats.iter().map(|&at| (at, 3)).chain(sites.iter().map(|&(kind, at)| (at, kind.reach() + 3))) {
+        disc(at, reach).for_each(|(i, _)| free[i] = false);
     }
     let mut scenes: Vec<(Scene, usize)> = Vec::new();
     let marks: Vec<(Scene, usize)> = landmarks
@@ -633,8 +694,8 @@ fn stock(
     for &seat in s.seats {
         disc(seat, 7).for_each(|(j, _)| open[j] = false);
     }
-    for &(_, at) in sites.iter() {
-        disc(at, 4).for_each(|(j, _)| open[j] = false);
+    for &(kind, at) in sites.iter() {
+        disc(at, if kind == SiteKind::City { FIELD } else { 4 }).for_each(|(j, _)| open[j] = false);
     }
     for &(mark, at) in landmarks.iter().filter(|(mark, _)| *mark != Landmark::Lode) {
         disc(at, if mark == Landmark::Knoll { 3 } else { 2 }).for_each(|(j, _)| open[j] = false);

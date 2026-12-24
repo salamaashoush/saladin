@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use bevy_app::App;
+use saladin_sim::labour::Calling;
 use saladin_protocol::*;
 use saladin_sim::placement::{Site, berth, check};
 use saladin_sim::*;
@@ -38,7 +39,7 @@ fn places(map: &GameMap, keep: Tile, kind: BuildingKind) -> Vec<Tile> {
     let mut out: Vec<Tile> = (-40..=40)
         .flat_map(|dy| (-40..=40).map(move |dx| keep.step(dx, dy)))
         .filter(|t| (t.tx - keep.tx).abs() > 6 || (t.ty - keep.ty).abs() > 6)
-        .filter(|t| check(map, &site, kind, *t, 0).is_ok())
+        .filter(|t| map.connected(Domain::Land, t.centre(), keep.centre()) && check(map, &site, kind, *t, 0).is_ok())
         .collect();
     out.sort_by_key(|t| (dist2(t.centre(), keep.centre()), *t));
     out
@@ -51,17 +52,18 @@ fn companies_march_to_the_city_and_to_the_enemy_in_every_theatre() {
         let map = map(&app);
         let home = map.seats()[0].keep.centre();
         let city = map.plan().sites.iter().find(|s| s.kind == SiteKind::City).unwrap().at;
-        let goals = [city.step(0, 6), map.seats()[1].keep.step(0, 9)];
-        for goal in goals {
+        let goals = [(city, fx!("14")), (map.seats()[1].keep.step(0, 9), fx!("4"))];
+        for (goal, close) in goals {
             let id = raise(&mut app, 1, CompanyKind::Sergeants, (map.seats()[0].keep.tx, map.seats()[0].keep.ty + 6), 0);
-            let open = map.connected(Domain::Land, home, goal.centre());
+            let there = map.nearest_open(Domain::Land, goal.centre(), 9).unwrap();
+            let open = map.connected(Domain::Land, home, there);
             let intent = Intent::to(Task::March, goal.centre());
             let went = ask(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
             assert_eq!(went.is_ok(), open, "{theatre:?} {seed}: {went:?}");
             if !open {
                 continue;
             }
-            let near = |app: &App| dist(part::<Route>(app, id).anchor, goal.centre()) < fx!("4");
+            let near = |app: &App| dist(part::<Route>(app, id).anchor, goal.centre()) < close;
             let mut left = 9000;
             while !near(&app) && left > 0 {
                 tick(&mut app, 50);
@@ -79,7 +81,7 @@ fn a_barge_from_the_harbour_lands_men_on_the_city_isle() {
         let map = map(&app);
         let keep = map.seats()[0].keep;
         let city = map.plan().sites.iter().find(|s| s.kind == SiteKind::City).unwrap().at;
-        let there = map.region(Domain::Land, city.centre()).unwrap();
+        let there = map.region(Domain::Land, map.nearest_open(Domain::Land, city.centre(), 9).unwrap()).unwrap();
         assert_ne!(Some(there), map.region(Domain::Land, keep.centre()), "seed {seed}: the city needs no barge");
 
         let quay = places(&map, keep, BuildingKind::Harbour)[0];
@@ -133,8 +135,12 @@ fn an_island_town_can_live_by_its_boats() {
             assert!(best >= 2, "seed {seed} seat {slot}: {best} shoals off the best of {} sites", sites.len());
         }
         let at = *places(&map, map.seats()[0].keep, BuildingKind::Fishery).iter().max_by_key(|t| (map.nodes().iter().filter(|n| n.kind == NodeKind::Fish && dist(n.pos, t.centre()) <= labour::FISHING_REACH).count(), std::cmp::Reverse(**t))).unwrap();
-        build(&mut app, 1, BuildingKind::Fishery, (at.tx, at.ty), 0);
-        let fish = |app: &mut App| app.world_mut().query::<&Node>().iter(app.world()).filter(|n| n.kind == NodeKind::Fish).map(|n| n.left).min().unwrap();
+        let work = build(&mut app, 1, BuildingKind::Fishery, (at.tx, at.ty), 0);
+        // Those who already hunt go on with their herd until it is gone.
+        let w = app.world_mut();
+        let hunter = w.query::<(&GameId, &Owner, &Settler)>().iter(w).find(|h| h.1.0 == 1 && h.2.calling == Calling::Farming).unwrap().0.0;
+        assert_eq!(ask(&mut app, 1, PlayerCommand::Assign { settlers: vec![hunter], work }), Ok(()), "seed {seed}");
+        let fish = |app: &mut App| app.world_mut().query::<&Node>().iter(app.world()).filter(|n| n.kind == NodeKind::Fish).map(|n| n.left).sum::<i32>();
         let before = fish(&mut app);
         tick(&mut app, 2400);
         assert!(fish(&mut app) < before, "seed {seed}: nobody took a fish");

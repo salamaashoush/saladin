@@ -99,6 +99,19 @@ fn every_seat_can_reach_every_other_by_land_or_sea() {
     }
 }
 
+/// Men sent to a shelf nobody can climb would stand still.
+#[test]
+fn all_open_ground_can_be_come_to() {
+    for map in generated(4, 1..=6) {
+        let shores = shores(&map);
+        for t in tiles(&map).filter(|t| map.passable(Domain::Land, *t)) {
+            let here = map.region(Domain::Land, t.centre()).unwrap();
+            let known = shores.contains(&here) || map.seats().iter().any(|s| s.region == here);
+            assert!(known, "{:?}: {t:?} is shut in", map.spec());
+        }
+    }
+}
+
 #[test]
 fn no_tile_is_both_ground_and_water_and_fish_live_in_the_water() {
     for map in generated(4, 1..=4) {
@@ -127,7 +140,8 @@ fn every_map_has_its_contested_places_where_every_seat_can_come() {
             assert!(count(SiteKind::Well) >= 1 && count(SiteKind::Khan) >= 1, "{:?}", map.spec());
             let shores = shores(&map);
             for s in &map.plan().sites {
-                let there = map.region(Domain::Land, s.at.centre()).unwrap_or(NO_REGION);
+                let before = map.nearest_open(Domain::Land, s.at.centre(), 9).expect("open ground at its gates");
+                let there = map.region(Domain::Land, before).unwrap_or(NO_REGION);
                 assert_ne!(there, NO_REGION, "{:?}: {s:?} on no ground", map.spec());
                 for a in map.seats() {
                     let sails = shores.contains(&there) && shores.contains(&a.region);
@@ -135,6 +149,53 @@ fn every_map_has_its_contested_places_where_every_seat_can_come() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn sites_are_solid_and_the_city_stands_in_an_open_field() {
+    for players in [2, 5, 8] {
+        for map in generated(players, 1..=4) {
+            for s in &map.plan().sites {
+                let near = |r: i32| (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| (dx, dy)));
+                for (dx, dy) in near(7) {
+                    let t = s.at.step(dx, dy);
+                    if s.kind.covers(dx, dy) {
+                        let taken = map.passable(Domain::Land, t) || map.buildable(t) || map.tile(t).road;
+                        assert!(!taken, "{:?}: {s:?} is open at {t:?}", map.spec());
+                        assert!(map.nodes().iter().all(|n| Tile::under(n.pos) != t), "{:?}: a node under {s:?}", map.spec());
+                    }
+                }
+                let step = s.kind.reach() + 1;
+                let gates = SIDES.map(|(dx, dy)| s.at.step(dx * step, dy * step));
+                let ways = map.plan().roads.iter().flat_map(|r| [r[0], r[r.len() - 1]]).filter(|t| gates.contains(t)).count();
+                if s.kind != SiteKind::City {
+                    continue;
+                }
+                assert!(gates.iter().all(|t| map.passable(Domain::Land, *t)), "{:?}: a gate is shut", map.spec());
+                let there = map.region(Domain::Land, gates[0].centre());
+                assert!(ways > 0 || map.seats().iter().all(|a| Some(a.region) != there), "{:?}: no road to the City", map.spec());
+                let field: Vec<Tile> = near(14)
+                    .filter(|&(dx, dy)| dx * dx + dy * dy <= 14 * 14 && !s.kind.covers(dx, dy))
+                    .map(|(dx, dy)| s.at.step(dx, dy))
+                    .collect();
+                let open = field.iter().filter(|t| map.passable(Domain::Land, **t) && map.tile(**t).slope < fx!("0.3")).count();
+                let dry = field.iter().filter(|t| !map.is_water(**t)).count();
+                assert!(open * 4 >= dry * 3 && open * 5 >= field.len() * 3, "{:?}: {open} of {dry} dry tiles round the City are level", map.spec());
+            }
+        }
+    }
+}
+
+#[test]
+fn men_sent_to_the_city_halt_before_it_on_their_own_side() {
+    let map = generated(2, 1..=1).next().unwrap();
+    let city = map.plan().sites.iter().find(|s| s.kind == SiteKind::City).unwrap().at.centre();
+    for (dx, dy) in SIDES {
+        let from = city.add(V2::new(Fx::from_num(dx * 40), Fx::from_num(dy * 40)));
+        let before = city.add(V2::new(Fx::from_num(dx * 9), Fx::from_num(dy * 9)));
+        assert!(dist(map.halt(from, city), before) < fx!("0.01"));
+        assert_eq!(map.halt(city, from), from);
     }
 }
 

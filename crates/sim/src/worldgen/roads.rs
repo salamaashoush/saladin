@@ -6,6 +6,7 @@ use super::crew::Crew;
 use super::grid::*;
 use super::noise::Noise;
 use super::passes::Terrain;
+use super::places::Built;
 use crate::fx;
 use crate::math::Fx;
 
@@ -24,11 +25,11 @@ pub struct Roads {
 }
 
 impl Roads {
-    pub fn new(crew: Crew, seed: u32, t: &Terrain, c: &Climate, cover: &[Cover]) -> Roads {
+    pub fn new(crew: Crew, seed: u32, t: &Terrain, c: &Climate, cover: &[Cover], built: &[Built]) -> Roads {
         let whim = Noise::new(fx!("0.07"), seed.wrapping_add(97), 3);
         let toil = crew.grid(SIDE, |x, y| {
             let i = y * SIDE + x;
-            if !t.walkable[i] || !in_play(i, 1) {
+            if !t.walkable[i] || !in_play(i, 1) || built[i] == Built::House {
                 return SHUT;
             }
             let mud = if cover[i].family() == Family::Marsh { fx!("4") } else { Fx::ZERO };
@@ -125,9 +126,17 @@ impl Roads {
     }
 
     /// Run a track from each stop to the nearest road or home.
-    pub fn reach(&mut self, stops: &[usize], homes: &[usize], full: &std::collections::BTreeSet<usize>) {
+    pub fn reach(&mut self, stops: &[usize], homes: &[usize], full: &std::collections::BTreeSet<usize>, built: &[Built]) {
         for &i in full {
             self.toil[i] = SHUT;
+        }
+        for (toil, built) in self.toil.iter_mut().zip(built) {
+            match built {
+                Built::Open => {}
+                // Only the way to its own middle may use a street.
+                Built::Street => *toil = 40 * TILE,
+                Built::House => *toil = SHUT,
+            }
         }
         let roads: Vec<usize> = (0..CELLS).filter(|&i| (self.on[i] || homes.contains(&i)) && self.toil[i] != SHUT).collect();
         if roads.is_empty() {
@@ -139,5 +148,20 @@ impl Roads {
                 self.lay(&from.path(s), false);
             }
         }
+    }
+
+    /// Every road to a site ends before its gate.
+    pub fn stop_at_gates(&mut self, built: &[Built]) {
+        let inside = |i: usize| built[i] != Built::Open;
+        for i in (0..CELLS).filter(|&i| inside(i)) {
+            (self.on[i], self.lanes[i]) = (false, false);
+        }
+        self.tracks = std::mem::take(&mut self.tracks)
+            .into_iter()
+            .flat_map(|t| {
+                let pieces: Vec<Vec<usize>> = t.cells.split(|&i| inside(i)).filter(|p| p.len() > 1).map(<[usize]>::to_vec).collect();
+                pieces.into_iter().map(move |cells| TrackCells { cells, made: t.made })
+            })
+            .collect();
     }
 }

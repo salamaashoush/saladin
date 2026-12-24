@@ -169,6 +169,10 @@ fn paint(map: &GameMap, g: &Landscape, k: usize) -> Canvas {
         c.square(at(t), e * 0.8, colour, white);
     }
     for s in &plan.sites {
+        let r = s.kind.reach();
+        for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|&(dx, dy)| s.kind.covers(dx, dy)) {
+            c.square(at(s.at.step(dx, dy)), kf * 0.5, [236., 222., 190.], [150., 130., 100.]);
+        }
         match s.kind {
             SiteKind::City => {
                 c.square(at(s.at), e * 1.9, [250., 245., 225.], [40., 30., 30.]);
