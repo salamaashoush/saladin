@@ -56,7 +56,8 @@ pub struct WayIn {
     pub decoy: Option<V2>,
 }
 
-/// Fastest way to bring this piece down with these means.
+/// Fastest way past this piece with these means. A host files through a hole of
+/// one tile, and loses more there than the stones took.
 pub fn fastest(m: &Memory, means: &Means) -> Option<(Method, Fx)> {
     let hp = Fx::from_num(m.hp.max(1));
     let blows = |kind: CompanyKind, tool: Tool, n: i32| {
@@ -75,7 +76,9 @@ pub fn fastest(m: &Memory, means: &Means) -> Option<(Method, Fx)> {
         ways.push(sap_secs(m.kind, m.level).map(|s| (Method::Sap, s * CREW / hands)));
         ways.push(ladders_reach(m.kind, m.level).then(|| (Method::Escalade, LADDER_SECS)));
     }
-    ways.into_iter().flatten().min_by_key(|&(how, secs)| (secs, how))
+    let narrow = structure_def(m.kind).size == (1, 1);
+    let through = |(how, secs): (Method, Fx)| (how, if narrow && how != Method::Escalade { secs * FILE } else { secs });
+    ways.into_iter().flatten().map(through).min_by_key(|&(how, secs)| (secs, how))
 }
 
 fn solid(m: &Memory) -> bool {
@@ -107,9 +110,6 @@ pub fn way_in(map: &GameMap, pieces: &[Memory], goal: Tile, from: V2, means: &Me
         .iter()
         .map(|m| {
             let (how, secs) = fastest(m, means)?;
-            // A host files through a hole of one tile, and loses more there than
-            // the stones took.
-            let secs = if structure_def(m.kind).size == (1, 1) && how != Method::Escalade { secs * FILE } else { secs };
             Some((how, secs * (100 + SWEPT * swept(centre(m.kind, m.at, m.facing)).min(4)) / 100))
         })
         .collect();

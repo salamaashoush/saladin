@@ -380,7 +380,10 @@ fn a_gallery_brings_a_wall_down_unless_the_garrison_comes_out() {
         let id = company(&mut app, 2, CompanyKind::SpearGuard, t(28, 30));
         order(&mut app, 2, id, Task::Attack, mine, t(30, 30));
         if let Some(at) = guard {
-            company(&mut app, 1, CompanyKind::Sergeants, at);
+            let guard = company(&mut app, 1, CompanyKind::Sergeants, at);
+            if at.tx < 30 {
+                order(&mut app, 1, guard, Task::Attack, id, t(28, 30));
+            }
         }
         (0..240 * 20).find(|_| {
             run(&mut app, 1);

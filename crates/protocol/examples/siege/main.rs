@@ -5,6 +5,8 @@
 //! ```
 //! Prints how often each way won against a castellan who stays in and one who comes
 //! out, how long it took to get in and to decide, and what it cost.
+//! The besieger eats from a larder of 1000 and drinks what the country gives, as far
+//! from home as the map puts him. `camp` lets him plant a Camp first, at its price.
 //! `-v` tells the siege of that number, twenty seconds at a time. `cost` instead times the castle, the
 //! besieger's work and sight with eight players of two hundred men at close walls.
 
@@ -16,6 +18,8 @@ use saladin_protocol::*;
 use saladin_sim::*;
 use std::sync::Arc;
 
+/// Food the besieger sets out with.
+const LARDER: i32 = 1000;
 const LIMIT: u64 = 12 * 60 * TICKS_PER_SECOND;
 /// A hungry garrison gives in after this long, until supply decides it.
 const HUNGER: u64 = 4 * 60 * TICKS_PER_SECOND;
@@ -64,6 +68,8 @@ struct Siegeworks {
     keep: Tile,
     /// What each side has spent, the Keep and the town left out.
     worth: [i32; 2],
+    /// Looks at the besieger's companies, and those that found one in want.
+    looks: [u32; 2],
     astar: AStar,
     target: u64,
     breached: Option<u64>,
@@ -79,6 +85,9 @@ struct Outcome {
     ended: u64,
     lost: [u32; 2],
     worth: [i32; 2],
+    eaten: i32,
+    /// Hundredths of the siege that some company of his went hungry or dry.
+    short: u32,
 }
 
 /// A seat of a planned world with room for a castle and for the camp before it.
@@ -269,6 +278,11 @@ impl Siegeworks {
         }
         get_mut::<Treasury>(app.world_mut(), 1).expect("a realm").0 =
             Goods::of(&[(Good::Wood, 200), (Good::Stone, 200), (Good::Food, 400), (Good::Gold, 100)]);
+        get_mut::<Treasury>(app.world_mut(), 2).expect("a realm").0 = Goods::of(&[(Good::Food, LARDER)]);
+        if std::env::args().any(|a| a == "camp") {
+            let at = Tile::under(open(&map, keep.step(0, 40)));
+            raise_piece(app.world_mut(), 2, BuildingKind::Camp, at, 0, 1);
+        }
 
         let mut raise =
             |player: u64, kind: CompanyKind, n: i32, at: Tile, gap: i32, facing: u8| -> Vec<u64> {
@@ -318,10 +332,10 @@ impl Siegeworks {
             worth[o.0 as usize - 1] += value(&company_def(c.kind).price) + 12 * i32::from(company_def(c.kind).men);
         }
         for b in app.world_mut().query::<&Building>().iter(app.world()) {
-            if structures::structure_def(b.kind).pen != structures::Pen::Line && !matches!(b.kind, BuildingKind::Tower | BuildingKind::Gatehouse | BuildingKind::Stair) {
+            if structures::structure_def(b.kind).pen != structures::Pen::Line && !matches!(b.kind, BuildingKind::Tower | BuildingKind::Gatehouse | BuildingKind::Stair | BuildingKind::Camp) {
                 continue;
             }
-            worth[0] += value(&structures::price_at(b.kind, b.level));
+            worth[usize::from(b.kind == BuildingKind::Camp)] += value(&structures::price_at(b.kind, b.level));
         }
         let gates: Vec<u64> =
             app.world_mut().query::<(&GameId, &Gate)>().iter(app.world()).map(|(id, _)| id.0).collect();
@@ -344,6 +358,7 @@ impl Siegeworks {
             walls,
             keep,
             worth,
+            looks: [0; 2],
             astar: AStar::new(),
             target: 0,
             breached: None,
@@ -762,6 +777,10 @@ impl Siegeworks {
         for n in 0..LIMIT {
             if n % 40 == 0 {
                 self.besiege(n);
+                let w = self.app.world();
+                let want = |s: &Supply| s.fed < supply::HUNGRY || water::parched(s.thirst);
+                let some = self.foot.iter().chain(&self.bows).any(|&id| get::<Supply>(w, id).is_some_and(want));
+                self.looks = [self.looks[0] + 1, self.looks[1] + u32::from(some)];
                 self.defend(n);
                 if self.approach == Approach::Starve {
                     self.terms(n);
@@ -813,7 +832,9 @@ impl Siegeworks {
 
     fn end(&mut self, won: bool, ended: u64) -> Outcome {
         let lost = [1, 2].map(|p| get::<Tally>(self.app.world(), p).map_or(0, |t| t.lost));
-        Outcome { won, breached: self.breached, ended, lost, worth: self.worth }
+        let left = get::<Treasury>(self.app.world(), 2).map_or(0, |t| t.0.get(Good::Food));
+        let short = self.looks[1] * 100 / self.looks[0].max(1);
+        Outcome { won, breached: self.breached, ended, lost, worth: self.worth, eaten: LARDER - left, short }
     }
 
     fn tell(&self, tick: u64) {
@@ -1011,7 +1032,7 @@ fn main() {
     // Told in full, the number names the one siege to tell.
     let seeds = if tell { number.unwrap_or(0)..number.unwrap_or(0) + 1 } else { 0..number.unwrap_or(6) };
     let named = |name: String| {
-        let words: Vec<&String> = args.iter().filter(|a| a.parse::<u64>().is_err() && *a != "-v").collect();
+        let words: Vec<&String> = args.iter().filter(|a| a.parse::<u64>().is_err() && *a != "-v" && *a != "camp").collect();
         move |all: &[String]| {
             let any = words.iter().any(|w| all.iter().any(|n| n.eq_ignore_ascii_case(w)));
             !any || words.iter().any(|w| name.eq_ignore_ascii_case(w))
@@ -1020,8 +1041,8 @@ fn main() {
     let castles = CASTLES.map(|c| format!("{c:?}"));
     let approaches = APPROACHES.map(|a| format!("{a:?}"));
     println!(
-        "{:<11}{:<10}{:>6}{:>9}{:>10}{:>10}{:>16}{:>16}",
-        "castle", "approach", "won", "sallied", "way in", "decided", "lost def/att", "worth def/att"
+        "{:<11}{:<10}{:>6}{:>9}{:>10}{:>10}{:>16}{:>16}{:>8}{:>8}",
+        "castle", "approach", "won", "sallied", "way in", "decided", "lost def/att", "worth def/att", "eaten", "in want"
     );
     let grounds = grounds(seeds.end as usize);
     for castle in CASTLES {
@@ -1053,7 +1074,7 @@ fn main() {
                 format!("{}/{}", some.iter().filter(|w| **w).count(), some.len())
             };
             println!(
-                "{:<11}{:<10}{:>6}{:>9}{:>10}{:>10}{:>16}{:>16}",
+                "{:<11}{:<10}{:>6}{:>9}{:>10}{:>10}{:>16}{:>16}{:>8}{:>8}",
                 format!("{castle:?}"),
                 format!("{approach:?}"),
                 bold(false),
@@ -1062,6 +1083,8 @@ fn main() {
                 secs(median(runs.iter().map(|r| r.ended).collect())),
                 format!("{} / {}", mean(0), mean(1)),
                 format!("{} / {}", runs[0].worth[0], runs[0].worth[1]),
+                runs.iter().map(|r| r.eaten).sum::<i32>() / runs.len() as i32,
+                format!("{}%", runs.iter().map(|r| r.short).sum::<u32>() / runs.len() as u32),
             );
         }
     }

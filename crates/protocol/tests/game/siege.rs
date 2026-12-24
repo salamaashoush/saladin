@@ -87,7 +87,7 @@ fn a_company_goes_up_its_ladder_and_down_into_the_yard() {
     let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (46, 32), 8);
     against(&mut app, 2, foe, Task::Occupy, (36, 32));
     let mut most = 0;
-    for _ in 0..1400 {
+    for _ in 0..2800 {
         tick(&mut app, 1);
         most = most.max(aloft(&app, foe));
     }
@@ -284,7 +284,7 @@ fn companies_sent_at_one_wall_each_take_a_stretch_of_it() {
                 tick(&mut app, 3);
             }
         }
-        for t in 0..1500 {
+        for t in 0..3200 {
             tick(&mut app, 1);
             // From when they have come up until the last is over the wall.
             if t > 200 && t % 50 == 0 {

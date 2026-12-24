@@ -529,6 +529,10 @@ fn strike(world: &mut World, map: &Map, s: &mut Scratch, wounds: &mut Vec<Wound>
         }
         if within && m.soldier.cooldown == 0 && (!looses || steady || arms.mounted) {
             m.soldier.cooldown = if close { 5 } else { arms.beat };
+            if !looses {
+                // No two men swing in time for long.
+                m.soldier.cooldown = (m.soldier.cooldown + (luck(m.id, tick, 9) % 3) as u8).saturating_sub(1).max(1);
+            }
             if looses {
                 loose(world, map, s, &m, &arms, steady, wounds);
             } else {
