@@ -17,7 +17,7 @@ use saladin_bridge::{FrameSet, LocalPlayer, Screen};
 use saladin_protocol::{GameIndex, Member, Owner, PlayerCommand, Realm};
 
 use crate::game::LocalInput;
-use crate::render::actors::ActorSystems;
+use crate::render::actors::{ActorSystems, showcase};
 
 pub struct ControlPlugin;
 
@@ -50,7 +50,7 @@ impl Plugin for ControlPlugin {
             )
             .add_systems(
                 Update,
-                (feedback::answer, feedback::fade, ghost::draw, select::draw_box)
+                (feedback::answer, feedback::fade, ghost::draw.run_if(showcase::off), select::draw_box)
                     .chain()
                     .after(ActorSystems::Describe)
                     .before(ActorSystems::Draw)

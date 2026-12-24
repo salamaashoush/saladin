@@ -2,6 +2,8 @@
 //! churned mud, and the worked yard around every building. The map is only a
 //! picture. Nothing in the simulation reads it.
 
+pub mod crowd;
+
 use std::collections::{HashMap, HashSet};
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
@@ -106,6 +108,7 @@ pub struct StampPlugin;
 
 impl Plugin for StampPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(crowd::CrowdPlugin);
         bevy::asset::embedded_asset!(app, "stamps.wesl");
         app.world_mut()
             .resource_mut::<Assets<Image>>()

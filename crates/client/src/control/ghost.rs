@@ -21,8 +21,8 @@ use crate::render::core::sim_source::flat;
 use crate::render::sync::{drawn_centre, links, livery_of, structure_look, structure_yaw};
 use crate::terrain::{HeightField, height_at};
 
-const ALLOWED: u32 = 0x4FBF6A;
-const REFUSED: u32 = 0xD8432E;
+pub const ALLOWED: u32 = 0x4FBF6A;
+pub const REFUSED: u32 = 0xD8432E;
 const DRAFTED: u32 = 0xE9DFC2;
 const FRONT: u32 = 0xF2E6B8;
 /// Above every id the simulation or the map hands out for a building.
@@ -57,17 +57,49 @@ fn arrow(front: &[(Muster, Station)]) -> Vec<[Vec2; 2]> {
     ]
 }
 
-#[derive(Default)]
-struct Sketch {
-    plans: Vec<StructureDraw>,
-    rings: Vec<RingDraw>,
-    lines: Vec<LineDraw>,
+/// The ground a company will cover.
+fn plate(muster: &Muster, station: &Station, shape: Shape, colour: u32) -> LineDraw {
+    let ahead = flat(heading_dir(station.facing));
+    let across = Vec2::new(-ahead.y, ahead.x);
+    let gap = pitch(muster.kind);
+    let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
+    for slot in 0..muster.men {
+        let at = flat(slot_at(station.at, station.facing, shape, slot, muster.men, station.files, gap));
+        let own = Vec2::new(at.dot(across), at.dot(ahead));
+        (low, high) = (low.min(own), high.max(own));
+    }
+    let margin = gap.to_num::<f32>() * 0.62;
+    let middle = ahead * (low.y + high.y) * 0.5;
+    LineDraw {
+        from: across * (low.x - margin) + middle,
+        to: across * (high.x + margin) + middle,
+        wide: high.y - low.y + margin * 2.0,
+        colour,
+        plate: true,
+    }
 }
+
+#[derive(Default)]
+pub struct Sketch {
+    plans: Vec<StructureDraw>,
+    pub rings: Vec<RingDraw>,
+    pub lines: Vec<LineDraw>,
+}
+
+/// Companies about to be drawn up: every man's place, and the way they face.
+pub fn front(field: &HeightField, line: &[(Muster, Station)], shape: Shape, colour: u32) -> Sketch {
+    let mut sketch = Sketch::default();
+    sketch.line(field, line, shape, colour, 1.0);
+    sketch.stroke(FRONT, arrow(line));
+    sketch
+}
+
+pub const MARCHING: u32 = MARCH;
 
 impl Sketch {
     fn stroke(&mut self, colour: u32, strokes: impl IntoIterator<Item = [Vec2; 2]>) {
-        let wide = if colour == FRONT { 0.14 } else { 0.07 };
-        self.lines.extend(strokes.into_iter().map(|[from, to]| LineDraw { from, to, wide, colour }));
+        let wide = if colour == FRONT { 0.26 } else { 0.07 };
+        self.lines.extend(strokes.into_iter().map(|[from, to]| LineDraw { from, to, wide, colour, plate: false }));
     }
 
     /// One piece as a plan, coloured by whether it may stand.
@@ -82,6 +114,7 @@ impl Sketch {
 
     fn line(&mut self, field: &HeightField, line: &[(Muster, Station)], shape: Shape, colour: u32, fade: f32) {
         for (muster, station) in line {
+            self.lines.push(plate(muster, station, shape, colour));
             let radius = company_def(muster.kind).radius.to_num::<f32>().max(0.25) * 0.85 * fade;
             for slot in 0..muster.men {
                 let at = slot_at(station.at, station.facing, shape, slot, muster.men, station.files, pitch(muster.kind));

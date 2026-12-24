@@ -29,6 +29,8 @@ pub const FLAG_CRUSADER: u32 = 1;
 pub const FLAG_MOUNTED: u32 = 2;
 pub const FLAG_SCENERY: u32 = 4;
 pub const FLAG_PARTS: u32 = 8;
+pub const FLAG_CHOSEN: u32 = 1 << 29;
+pub const FLAG_OWNED: u32 = 1 << 30;
 pub const FLAG_BANNER: u32 = 1 << 31;
 
 #[repr(C)]
@@ -59,7 +61,8 @@ pub struct ActorRow {
     pub seed: f32,
     /// For scenery, how far a gust moves its tip.
     pub health: f32,
-    pub pad: f32,
+    /// For a banner, how much larger its cloth is than its pole asks for.
+    pub cloth: f32,
 }
 
 pub fn pack_colour(linear: Vec3) -> u32 {
@@ -205,7 +208,7 @@ mod tests {
     fn the_row_matches_what_the_shader_indexes() {
         assert_eq!(size_of::<ActorRow>(), 64);
         let source = include_str!("actor.wesl");
-        for (name, value) in [("CRUSADER", 1), ("MOUNTED", 2), ("SCENERY", 4), ("PARTS", 8)] {
+        for (name, value) in [("CRUSADER", 1), ("MOUNTED", 2), ("SCENERY", 4), ("PARTS", 8), ("CHOSEN", FLAG_CHOSEN), ("OWNED", FLAG_OWNED), ("BANNER", FLAG_BANNER)] {
             assert!(source.contains(&format!("const FLAG_{name}: u32 = {value}u;")));
         }
     }

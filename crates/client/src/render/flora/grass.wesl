@@ -4,7 +4,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     view_transformations::position_world_to_clip,
 };
-import package::render::ground::tone::{country, land_at};
+import package::render::ground::tone::{country, crowd_at, land_at};
 import package::render::shaders::lib::{
     material::{drawn_height_at, frame, map_sampler, relief_at, stamps_at, water_at},
     noise::{hash22, value_noise},
@@ -74,6 +74,8 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let facing = vec2<f32>(cos(turn), sin(turn));
     var tall = sward.y * TALL * mix(0.55 + draw.y * 0.7, 0.86 + draw.y * 0.24, grain) * mix(0.75 + clump * 0.5, 1.0, grain) * stand;
     tall *= 1.0 - trodden * 0.6;
+    let pressed = smoothstep(0.05, 0.55, crowd_at(foot));
+    tall *= 1.0 - pressed * 0.82;
     if rank >= thick || tall < 0.015 { tall = 0.0; }
 
     // Gusts cross the field as waves; each blade shivers in its own time.

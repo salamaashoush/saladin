@@ -310,6 +310,8 @@ pub struct LineDraw {
     pub to: Vec2,
     pub wide: f32,
     pub colour: u32,
+    /// An area washed with colour and hemmed, rather than a stroke.
+    pub plate: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

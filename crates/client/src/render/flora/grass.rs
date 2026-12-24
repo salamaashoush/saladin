@@ -19,6 +19,7 @@ use crate::render::core::world_maps::{
     COVER_A, HEIGHT_MAP, LAND_MAP, RELIEF_MAP, SITE_MAP, SWARD_MAP, TONE_MAP, WATER_FIELD,
 };
 use crate::render::stamps::STAMP_MAP;
+use crate::render::stamps::crowd::CROWD_MAP;
 
 /// Tiles along the edge of a patch, the unit that is culled and drawn.
 const PATCH: usize = 8;
@@ -56,6 +57,8 @@ pub struct GrassExtension {
     land: Handle<Image>,
     #[texture(117)]
     sward: Handle<Image>,
+    #[texture(118)]
+    crowd: Handle<Image>,
 }
 
 impl MaterialExtension for GrassExtension {
@@ -190,6 +193,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
             tone: TONE_MAP,
             land: LAND_MAP,
             sward: SWARD_MAP,
+            crowd: CROWD_MAP,
         },
     });
     for pz in 0..TILES / PATCH {

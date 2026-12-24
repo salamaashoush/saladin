@@ -10,6 +10,7 @@ use crate::render::core::world_maps::{
     COVER_A, COVER_B, HEIGHT_MAP, LAND_MAP, RELIEF_MAP, SITE_MAP, TONE_MAP, WATER_FIELD,
 };
 use crate::render::stamps::STAMP_MAP;
+use crate::render::stamps::crowd::CROWD_MAP;
 
 pub type GroundMaterial = ExtendedMaterial<StandardMaterial, GroundExtension>;
 
@@ -42,6 +43,8 @@ pub struct GroundExtension {
     pub albedo_height: Handle<Image>,
     #[texture(113, dimension = "2d_array")]
     pub normal_rough_ao: Handle<Image>,
+    #[texture(118)]
+    pub crowd: Handle<Image>,
     #[uniform(115)]
     pub means: [Vec4; LAYERS],
 }
@@ -61,6 +64,7 @@ impl Default for GroundExtension {
             land: LAND_MAP,
             albedo_height: ALBEDO_HEIGHT,
             normal_rough_ao: NORMAL_ROUGH_AO,
+            crowd: CROWD_MAP,
             means: layer_means(),
         }
     }

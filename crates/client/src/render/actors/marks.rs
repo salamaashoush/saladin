@@ -31,6 +31,10 @@ const SEGMENTS: u32 = 56;
 const DASHED: u32 = 1;
 const BAR: u32 = 2;
 const LINE: u32 = 4;
+const PLATE: u32 = 8;
+const UNDERFOOT: u32 = 16;
+/// What is in hand. No realm wears it, and it stands out on every ground.
+const CHOSEN: u32 = 0xFFF0B4;
 
 const HEALTHY: Vec3 = Vec3::new(0.18, 0.62, 0.20);
 const HURT: Vec3 = Vec3::new(0.78, 0.45, 0.06);
@@ -148,7 +152,7 @@ fn ring(at: Vec3, radius: f32, tint: Vec3, dashed: bool) -> (Transform, MarkRow)
 fn line(draw: &LineDraw) -> (Transform, MarkRow) {
     let along = draw.to - draw.from;
     let middle = (draw.from + draw.to) * 0.5;
-    let row = MarkRow { colour: pack_colour(colour(draw.colour)), flags: LINE, value: 0.0, wide: draw.wide };
+    let row = MarkRow { colour: pack_colour(colour(draw.colour)), flags: LINE | if draw.plate { PLATE } else { 0 }, value: 0.0, wide: draw.wide };
     let turn = Quat::from_rotation_y(-along.y.atan2(along.x));
     let at = Transform::from_xyz(middle.x, 0.0, middle.y).with_rotation(turn).with_scale(Vec3::splat(along.length()));
     (at, row)
@@ -180,8 +184,8 @@ fn lay_marks(
         if !figure.draw.selected || figure.dead() {
             continue;
         }
-        let own = colour(figure.draw.livery.colour);
-        wanted.push(ring(transform.translation, figure.radius(), own.lerp(Vec3::ONE, 0.45), false));
+        let (at, row) = ring(transform.translation, figure.radius(), colour(CHOSEN), false);
+        wanted.push((at, MarkRow { flags: row.flags | UNDERFOOT, ..row }));
         if figure.draw.health < 0.995 {
             let at = transform.translation + Vec3::Y * (figure.height() + 0.14);
             wanted.push(bar(at, figure.radius() * 1.5, health_colour(figure.draw.health), figure.draw.health));
@@ -191,8 +195,7 @@ fn lay_marks(
         let draw = &structure.draw;
         let spec = CATALOGUE.structure(draw.look);
         if draw.selected {
-            let own = colour(draw.livery.colour);
-            wanted.push(ring(transform.translation, spec.size * 0.74, own.lerp(Vec3::ONE, 0.45), false));
+            wanted.push(ring(transform.translation, spec.size * 0.74, colour(CHOSEN), false));
         }
         let over = transform.translation + Vec3::Y * (spec.height + 0.3);
         let width = 0.5 + spec.size * 0.35;
@@ -241,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_stroke_runs_from_end_to_end() {
-        let draw = LineDraw { from: Vec2::new(3.0, 8.0), to: Vec2::new(5.0, 2.0), wide: 0.1, colour: 0 };
+        let draw = LineDraw { from: Vec2::new(3.0, 8.0), to: Vec2::new(5.0, 2.0), wide: 0.1, colour: 0, plate: false };
         let (at, _) = line(&draw);
         for (x, end) in [(-0.5, draw.from), (0.5, draw.to)] {
             assert!(at.transform_point(Vec3::X * x).xz().distance(end) < 1e-4);

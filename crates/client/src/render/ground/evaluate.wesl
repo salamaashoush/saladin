@@ -4,7 +4,7 @@ import package::render::shaders::lib::{
     noise::{hash21, value_noise},
     palette::{luminance, lush, rock, snow, wetten},
 };
-import super::tone::{country, land_at};
+import super::tone::{country, crowd_at, land_at};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(112) var albedo_height: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(113) var normal_rough_ao: texture_2d_array<f32>;
@@ -321,6 +321,8 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
         albedo *= 1.0 + lines * 0.9 * under_water;
     }
 
+    // The ground under a man is trodden, and he keeps the sky off it.
+    albedo *= 1.0 - 0.45 * smoothstep(0.1, 0.9, crowd_at(p));
     albedo *= mix(0.72, 1.10, smoothstep(0.55, 1.2, relief.open));
     // A layer's own hollows lose the low sun.
     let toward = frame.sun_direction.xz / max(frame.sun_direction.w, 0.25);

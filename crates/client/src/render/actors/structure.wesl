@@ -10,7 +10,7 @@ import bevy_pbr::render::{
 };
 import package::render::shaders::lib::{
     frame::FrameParams,
-    noise::{hash31, interleaved_gradient_noise},
+    noise::hash31,
 };
 
 @if(PREPASS_PIPELINE)
@@ -98,13 +98,18 @@ fn swung(row: Structure, pivot: vec4<f32>, p: vec3<f32>, seconds: f32) -> vec3<f
     return about_y(p, angle);
 }
 
+// Where a stretch of wall is left standing in the ruin, 0..1.
+fn stump(row: Structure, p: vec3<f32>) -> f32 {
+    return smoothstep(0.58, 0.74, noise3(p * vec3<f32>(1.9, 0.0, 1.9) + row.seed * 29.0));
+}
+
 fn placed(row: Structure, pivot: vec4<f32>, p: vec3<f32>, seconds: f32) -> vec3<f32> {
     var out = p;
     if pivot.w > 0.5 { out = swung(row, pivot, p - pivot.xyz, seconds) + pivot.xyz; }
     if (row.flags & FLAG_RUBBLE) != 0u {
         // What stood tallest falls furthest and rolls outward.
         let lump = noise3(out * vec3<f32>(3.1, 0.0, 3.1) + row.seed * 17.0);
-        let fall = 0.03 + 0.11 * lump;
+        let fall = 0.04 + 0.08 * lump + 0.36 * stump(row, out);
         out = vec3<f32>(out.x, 0.0, out.z) * (1.0 + 0.10 * smoothstep(0.0, row.head, out.y)) + vec3<f32>(0.0, out.y * fall, 0.0);
     }
     return out;
@@ -121,8 +126,8 @@ fn vertex(packed: Vertex) -> VertexOutput {
     out.world_position = mesh_functions::mesh_position_local_to_world(model, vec4<f32>(local, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
     out.uv = input.uv;
-    // Height above the foot, before anything moved.
-    out.uv_b = vec2<f32>(input.position.y, 0.0);
+    // Height above the foot before anything moved, and what stays of a ruin.
+    out.uv_b = vec2<f32>(input.position.y, stump(row, input.position));
     out.color = vec4<f32>(1.0);
 
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -148,13 +153,16 @@ fn vertex(packed: Vertex) -> VertexOutput {
 }
 
 // True where this instance has no wall: not built yet, or knocked out.
-fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
+fn missing(row: Structure, world: vec3<f32>, height: f32, stump: f32, pixel: vec2<f32>) -> bool {
     if (row.flags & FLAG_PLAN) != 0u {
-        return interleaved_gradient_noise(pixel + frame.time.xx * 517.0) > 0.62;
+        // Drawn through a fine even screen, which lets the ground show without
+        // breaking a single edge.
+        let cell = vec2<u32>(pixel) % 3u;
+        return cell.x == 0u && cell.y == 0u;
     }
     if (row.flags & FLAG_RUBBLE) != 0u {
         // Most of it is broken small and buried; a few slabs stay whole.
-        return noise3(vec3<f32>(world.xz * 2.3, height * 1.5 + row.seed * 13.0)) < 0.62;
+        return noise3(vec3<f32>(world.xz * 2.3, height * 1.5 + row.seed * 13.0)) < mix(0.62, 0.25, stump);
     }
     if row.built < 1.0 {
         // Courses go up a few stones at a time, never as a level cut.
@@ -174,7 +182,7 @@ fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> b
 @if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) {
-    if missing(structures[mesh[in.instance_index].tag], in.world_position.xyz, in.uv_b.x, in.position.xy) { discard; }
+    if missing(structures[mesh[in.instance_index].tag], in.world_position.xyz, in.uv_b.x, in.uv_b.y, in.position.xy) { discard; }
 }
 
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
@@ -184,7 +192,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let world = in.world_position.xyz;
     let height = in.uv_b.x;
 @if(MAY_DISCARD) {
-    if missing(row, world, height, in.position.xy) { discard; }
+    if missing(row, world, height, in.uv_b.y, in.position.xy) { discard; }
 }
     var pbr = pbr_input_from_standard_material(in, is_front);
     let mask = pbr.material.base_color.a;
@@ -227,6 +235,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     var glow = vec3<f32>(0.0);
+    var plan = vec3<f32>(0.0);
     if row.fire > 0.0 {
         // Coals creep along the char and breathe.
         let breath = 0.75 + 0.25 * sin(frame.time.x * 3.1 + broad * 20.0);
@@ -236,8 +245,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         glow = mix(vec3<f32>(1.0, 0.12, 0.01), vec3<f32>(1.0, 0.30, 0.04), vein) * vein * smoothstep(0.35, 0.9, char_) * breath * 3200.0;
     }
     if (row.flags & FLAG_PLAN) != 0u {
-        color = mix(vec3<f32>(dot(color, vec3<f32>(0.33))) * 1.2, team, 0.62);
-        glow = color * 1500.0;
+        // An architect's drawing: walls, roofs and openings keep their light
+        // and shade, lit from one side whatever the hour, in a single ink.
+        let paint = dot(pbr.material.base_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let lit = 0.30 + 0.70 * clamp(dot(pbr.N, normalize(vec3<f32>(0.25, 0.75, 0.60))), 0.0, 1.0);
+        let tone = clamp(lit * mix(0.45, 1.35, smoothstep(0.02, 0.55, paint)), 0.0, 1.25);
+        let edge = pow(1.0 - clamp(dot(pbr.N, pbr.V), 0.0, 1.0), 3.0);
+        let ink = mix(team * 0.10, mix(team, vec3<f32>(1.0, 0.97, 0.86), 0.22), smoothstep(0.10, 1.05, tone));
+        color = vec3<f32>(0.0);
+        plan = ink * 1.1 + team * edge * 0.35;
         roughness = 1.0;
     }
 
@@ -254,7 +270,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = clamp(roughness, 0.12, 1.0);
     pbr.material.metallic *= 1.0 - max(snow, soot * hurt);
     // The G-buffer stores this as already exposed.
-    pbr.material.emissive = vec4<f32>(glow * view.exposure, 0.0);
+    pbr.material.emissive = vec4<f32>(glow * view.exposure + plan, 0.0);
 
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {

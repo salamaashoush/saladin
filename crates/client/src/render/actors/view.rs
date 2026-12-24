@@ -16,6 +16,8 @@ pub struct Eye {
     pub toward: Vec3,
     /// Pixels a one-tile object covers at a distance of one tile.
     pub focal: f32,
+    /// Lines in the picture.
+    pub lines: f32,
 }
 
 impl Lens<'_, '_> {
@@ -27,6 +29,7 @@ impl Lens<'_, '_> {
             at: transform.translation(),
             toward: transform.forward().into(),
             focal: height * 0.5 / (lens.fov * 0.5).tan(),
+            lines: height,
         })
     }
 }

@@ -12,6 +12,7 @@ pub mod pick;
 pub mod pose;
 pub mod props;
 pub mod rig;
+pub mod scaffold;
 pub mod scene;
 pub mod shape;
 pub mod showcase;
@@ -40,6 +41,7 @@ impl Plugin for ActorsPlugin {
                 models::ModelsPlugin,
                 figures::FiguresPlugin,
                 structures::StructuresPlugin,
+                scaffold::ScaffoldPlugin,
                 props::PropsPlugin,
                 banners::BannersPlugin,
                 marks::MarksPlugin,

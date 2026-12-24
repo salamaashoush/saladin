@@ -8,6 +8,10 @@ use super::ActorSystems;
 use super::catalogue::CATALOGUE;
 use super::figures::seed;
 use super::scene::*;
+use crate::control::ghost;
+use saladin_sim::CompanyKind;
+use saladin_sim::battle_line::{Muster, Station};
+use saladin_sim::rules::PLAYER_COLORS;
 use crate::terrain::{HeightField, height_at, normal_at};
 
 const RED: u32 = 0xA82A22;
@@ -25,6 +29,53 @@ enum Show {
     Battle,
     Fire,
     Crowd(usize),
+    /// The same companies on every kind of ground.
+    Grounds,
+    /// Plans, sites, ruins and gates.
+    Works,
+}
+
+/// Ground a company has to stand out from.
+const GROUNDS: [&str; 5] = ["turf", "straw", "rock", "sand", "forest"];
+
+fn is_ground(name: &str, cover: saladin_sim::Biome) -> bool {
+    use saladin_sim::Biome::*;
+    match name {
+        "turf" | "forest" => matches!(cover, Grassland | OliveGrove),
+        "straw" => matches!(cover, Steppe | Savanna | Scrub),
+        "rock" => matches!(cover, Hammada | Hills | Mountain),
+        _ => matches!(cover, Sand | Desert | Dunes),
+    }
+}
+
+/// The flattest place whose ground is all of one kind, or, for the forest
+/// edge, a clearing with trees at its back.
+fn find_ground(name: &str, map: &saladin_sim::map::GameMap, field: &HeightField) -> Option<Vec2> {
+    let cover = |x: i32, z: i32| map.tile(saladin_sim::Tile::new(x, z)).cover;
+    let firm = |x: i32, z: i32| map.passable(saladin_sim::Domain::Land, saladin_sim::Tile::new(x, z));
+    let wood = |x: i32, z: i32| matches!(cover(x, z), saladin_sim::Biome::Forest | saladin_sim::Biome::Pine);
+    let reach = if name == "forest" { 5 } else { 7 };
+    let score = |x: i32, z: i32| {
+        let (mut low, mut high, mut other) = (f32::MAX, f32::MIN, 0);
+        for (dx, dz) in (-reach..=reach).flat_map(|dz| (-reach..=reach).map(move |dx| (dx, dz))) {
+            if !firm(x + dx, z + dz) {
+                return f32::MAX;
+            }
+            let y = height_at(field, (x + dx) as f32, (z + dz) as f32);
+            (low, high) = (low.min(y), high.max(y));
+            other += i32::from(!is_ground(name, cover(x + dx, z + dz)));
+        }
+        if name == "forest" {
+            let behind = (-6..=6).flat_map(|dz| (-11..-5).map(move |dx| (dx, dz)));
+            other += 78 - behind.filter(|(dx, dz)| wood(x + dx, z + dz)).count() as i32;
+        }
+        // The higher the hill, the barer.
+        let bare = if name == "rock" { low * 1.5 } else { 0.0 };
+        high - low + other as f32 * 0.15 - bare
+    };
+    let spots = (30..354).step_by(4).flat_map(|z| (30..354).step_by(4).map(move |x| (x, z)));
+    let (best, x, z) = spots.map(|(x, z)| (score(x, z), x, z)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best < 20.0).then_some(Vec2::new(x as f32, z as f32))
 }
 
 impl Show {
@@ -42,6 +93,8 @@ impl Show {
             "battle" => Self::Battle,
             "fire" => Self::Fire,
             "crowd" => Self::Crowd(detail.parse().unwrap_or(2000)),
+            "grounds" => Self::Grounds,
+            "works" => Self::Works,
             _ => return None,
         })
     }
@@ -50,7 +103,7 @@ impl Show {
     fn reach(self) -> i32 {
         match self {
             Self::Crowd(_) => 16,
-            Self::Battle | Self::Town => 12,
+            Self::Battle | Self::Town | Self::Works => 12,
             _ => 9,
         }
     }
@@ -61,6 +114,7 @@ pub struct Showcase {
     show: Show,
     origin: Option<Vec2>,
     seconds: f32,
+    grounds: Vec<Vec2>,
 }
 
 /// The game's own actors stand aside while a scene is up.
@@ -77,7 +131,7 @@ impl Plugin for ShowcasePlugin {
             error!("SALADIN_SHOW={name} is not a scene");
             return;
         };
-        app.insert_resource(Showcase { show, origin: None, seconds: 0.0 })
+        app.insert_resource(Showcase { show, origin: None, seconds: 0.0, grounds: Vec::new() })
             .add_systems(
                 Update,
                 (settle, describe)
@@ -106,6 +160,19 @@ fn settle(
 ) {
     let Some(field) = field else { return };
     if showcase.origin.is_some() && showcase.seconds > 2.0 {
+        return;
+    }
+    if showcase.show == Show::Grounds {
+        if showcase.origin.is_none() {
+            showcase.origin = Some(Vec2::ZERO);
+            for name in GROUNDS {
+                let Some(at) = find_ground(name, &map, &field) else { continue };
+                let cover = map.tile(saladin_sim::Tile::new(at.x as i32, at.y as i32)).cover;
+                info!("ground {name} at {},{} on {cover:?}", at.x, at.y);
+                built.0.extend((-5..=6).flat_map(|dz| (-3..=6).map(move |dx| (at.x as i32 + dx, at.y as i32 + dz))));
+                showcase.grounds.push(at);
+            }
+        }
         return;
     }
     let reach = showcase.show.reach();
@@ -164,6 +231,9 @@ fn describe(
     let before = showcase.seconds;
     showcase.seconds += time.delta_secs();
     scene.begin(0.0);
+    scene.plan_rings.clear();
+    scene.plan_lines.clear();
+    let grounds = showcase.grounds.clone();
     let mut set = Set { field: &field, origin, t: showcase.seconds, before, next: 1, scene: &mut scene };
     match showcase.show {
         Show::Lineup => lineup(&mut set),
@@ -174,7 +244,61 @@ fn describe(
         Show::Battle => battle(&mut set),
         Show::Fire => fire(&mut set),
         Show::Crowd(count) => crowd(&mut set, count),
+        Show::Works => works(&mut set),
+        Show::Grounds => grounds.into_iter().for_each(|at| company(&mut set, at)),
     }
+}
+
+/// Every state a building passes through, a row for each.
+fn works(set: &mut Set) {
+    let own = livery(Side::Ayyubid, PLAYER_COLORS[0]);
+    let tint = |colour| Livery { colour, ..own };
+    let looks = [StructureLook::House, StructureLook::Barracks, StructureLook::Smithy, StructureLook::Keep, StructureLook::Tower];
+    let across = |i: usize| i as f32 * 4.4 - 8.8;
+    for (i, look) in looks.into_iter().enumerate() {
+        let whose = [own, tint(ghost::ALLOWED), own, tint(ghost::REFUSED), own][i];
+        set.structure(look, whose, Vec2::new(across(i), -8.0), 0.0).stage = Stage::Plan;
+        set.structure(look, own, Vec2::new(across(i), -2.6), 0.0).stage = Stage::Rising([0.55, 0.3, 0.08, 0.45, 0.85][i]);
+        set.structure(look, own, Vec2::new(across(i), 2.6), 0.0).stage = Stage::Rubble;
+    }
+    for (i, x) in [-6.0, 0.0, 6.0].into_iter().enumerate() {
+        let open = [true, (set.t / 3.0) as u32 % 2 == 0, false][i];
+        set.structure(StructureLook::Gatehouse, own, Vec2::new(x, 7.5), 0.0).open = open;
+    }
+    let goods = [Good::Wood, Good::Stone, Good::Iron, Good::Gold, Good::Grain, Good::Flour, Good::Food, Good::Arms, Good::Pitch];
+    for (n, good) in goods.into_iter().enumerate() {
+        set.figure(FigureLook::Settler, own, Vec2::new(n as f32 * 1.1 - 4.4, 10.5), 0.4).load = Some(good);
+    }
+}
+
+/// One company in hand, another at ease, a third of the enemy, and a front
+/// being drawn.
+fn company(set: &mut Set, at: Vec2) {
+    let own = livery(Side::Ayyubid, PLAYER_COLORS[0]);
+    let foe = livery(Side::Crusader, PLAYER_COLORS[1]);
+    for (look, whose, corner, facing, selected) in [
+        (FigureLook::SpearGuard, own, Vec2::new(-1.8, 1.4), 0.0, true),
+        (FigureLook::Archer, own, Vec2::new(-1.8, -2.2), 0.0, false),
+        (FigureLook::Sergeant, foe, Vec2::new(4.2, 1.4), -std::f32::consts::FRAC_PI_2, false),
+    ] {
+        for n in 0..24u64 {
+            let jitter = Vec2::new(seed(n, 3) - 0.5, seed(n, 4) - 0.5) * 0.12;
+            let place = Vec2::new((n % 8) as f32 * 0.55, (n / 8) as f32 * -0.62);
+            let place = if facing == 0.0 { place } else { place.perp() + Vec2::new(0.0, -2.0) };
+            let man = set.figure(look, whose, at + corner + place + jitter, facing + (seed(n, 9) - 0.5) * 0.12);
+            man.standard = n == 3;
+            man.selected = selected;
+        }
+    }
+    let muster = Muster { id: 1, kind: CompanyKind::SpearGuard, men: 24, pos: point(at) };
+    let station = Station { id: 1, at: point(at + Vec2::new(0.2, 5.2)), facing: 4, files: 8 };
+    let front = ghost::front(set.field, &[(muster, station)], saladin_sim::Shape::Line, ghost::MARCHING);
+    set.scene.plan_rings.extend(front.rings);
+    set.scene.plan_lines.extend(front.lines);
+}
+
+fn point(at: Vec2) -> saladin_sim::V2 {
+    saladin_sim::V2::new(saladin_sim::Fx::from_num(at.x), saladin_sim::Fx::from_num(at.y))
 }
 
 struct Set<'a> {
@@ -666,7 +790,7 @@ mod tests {
 
     #[test]
     fn every_scene_name_the_harness_uses_is_understood() {
-        for name in ["lineup", "poses", "poses:knight", "buildings", "town", "wall", "battle", "fire", "crowd:500"] {
+        for name in ["lineup", "poses", "poses:knight", "buildings", "town", "wall", "battle", "fire", "crowd:500", "grounds", "works"] {
             assert!(Show::parse(name).is_some(), "{name}");
         }
         assert_eq!(Show::parse("crowd:500"), Some(Show::Crowd(500)));

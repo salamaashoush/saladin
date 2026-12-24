@@ -4,16 +4,18 @@ use std::collections::HashMap;
 
 use bevy::asset::uuid_handle;
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::light::NotShadowCaster;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
 use super::figures::{Cast, Figure, seed};
 use super::material::{
-    ActorRow, FIGURE_MATERIAL, FLAG_BANNER, FLAG_CRUSADER, pack_colour,
+    ActorRow, FIGURE_MATERIAL, FLAG_BANNER, FLAG_CHOSEN, FLAG_CRUSADER, pack_colour,
 };
 use super::models::BLAZON;
 use super::rig::Skeleton;
 use super::scene::{ActorId, ActorScene, BannerDraw, Livery, Side, colour};
+use super::view::Lens;
 use super::shape::{Shape, Vertex, class, solid};
 
 const CLOTH: Handle<Mesh> = uuid_handle!("0a7b9d11-6d53-4a5e-9a08-51c2f8c90a14");
@@ -24,8 +26,6 @@ const HOIST: f32 = 0.34;
 #[derive(Component)]
 struct Banner {
     row: u32,
-    livery: Livery,
-    height: f32,
 }
 
 #[derive(Resource, Default)]
@@ -78,13 +78,23 @@ fn pole_and_cloth() -> Shape {
     out
 }
 
-fn row(livery: Livery, id: ActorId, height: f32) -> ActorRow {
+/// A banner is never smaller on the screen than this, in lines of the picture.
+const LEAST: f32 = 58.0;
+
+/// How tall to draw a pole of a given height, and how much larger the cloth.
+fn grown(height: f32, pixels: f32) -> (f32, f32) {
+    let more = (LEAST / pixels.max(1.0)).max(1.0);
+    (height * more, 1.0 + 0.5 * (1.0 - 1.0 / more))
+}
+
+fn row(livery: Livery, id: ActorId, height: f32, cloth: f32, chosen: bool) -> ActorRow {
     ActorRow {
         colour: pack_colour(colour(livery.colour)),
-        flags: FLAG_BANNER | if livery.side == Side::Crusader { FLAG_CRUSADER } else { 0 },
+        flags: FLAG_BANNER | if chosen { FLAG_CHOSEN } else { 0 } | if livery.side == Side::Crusader { FLAG_CRUSADER } else { 0 },
         unit: height,
         seed: seed(id, 21),
         health: 1.0,
+        cloth,
         ..default()
     }
 }
@@ -92,14 +102,15 @@ fn row(livery: Livery, id: ActorId, height: f32) -> ActorRow {
 fn fly(
     mut commands: Commands,
     scene: Res<ActorScene>,
+    lens: Lens,
     mut cast: ResMut<Cast>,
     mut banners: ResMut<Banners>,
     figures: Query<(&Figure, &Transform), Without<Banner>>,
-    mut flying: Query<(&mut Banner, &mut Transform), Without<Figure>>,
+    mut flying: Query<(&Banner, &mut Transform), Without<Figure>>,
 ) {
-    let mut wanted: HashMap<(bool, ActorId), BannerDraw> = HashMap::new();
+    let mut wanted: HashMap<(bool, ActorId), (BannerDraw, bool)> = HashMap::new();
     for banner in &scene.banners {
-        wanted.insert((false, banner.id), *banner);
+        wanted.insert((false, banner.id), (*banner, false));
     }
     for (figure, place) in &figures {
         let draw = figure.draw;
@@ -110,7 +121,7 @@ fn fly(
         let behind = Vec3::new(0.10, if mounted { 0.55 } else { 0.05 }, if mounted { -0.16 } else { -0.12 }) * figure.unit;
         let height = if mounted { 1.9 } else { 1.75 } * figure.unit;
         let at = place.transform_point(behind);
-        wanted.insert((true, draw.id), BannerDraw { id: draw.id, livery: draw.livery, at, height });
+        wanted.insert((true, draw.id), (BannerDraw { id: draw.id, livery: draw.livery, at, height }, draw.selected));
     }
     banners.0.retain(|key, entity| {
         if wanted.contains_key(key) {
@@ -122,24 +133,27 @@ fn fly(
         commands.entity(*entity).despawn();
         false
     });
-    for (key, draw) in wanted {
+    let eye = lens.eye();
+    for (key, (draw, chosen)) in wanted {
+        let (height, cloth) = grown(draw.height, eye.map_or(LEAST, |eye| eye.pixels(draw.at, draw.height) * 1080.0 / eye.lines));
+        let wanted = row(draw.livery, draw.id, height, cloth, chosen);
         if let Some(entity) = banners.0.get(&key) {
-            let Ok((mut banner, mut transform)) = flying.get_mut(*entity) else { continue };
+            let Ok((banner, mut transform)) = flying.get_mut(*entity) else { continue };
             transform.set_if_neq(Transform::from_translation(draw.at));
-            if banner.livery != draw.livery || banner.height != draw.height {
-                (banner.livery, banner.height) = (draw.livery, draw.height);
-                cast.set(banner.row, row(draw.livery, draw.id, draw.height));
-            }
+            cast.set(banner.row, wanted);
             continue;
         }
-        let Some(index) = cast.take(row(draw.livery, draw.id, draw.height)) else { continue };
+        let Some(index) = cast.take(wanted) else { continue };
         let entity = commands
             .spawn((
-                Banner { row: index, livery: draw.livery, height: draw.height },
+                Banner { row: index },
                 Mesh3d(CLOTH),
                 MeshMaterial3d(FIGURE_MATERIAL),
                 MeshTag::new(index),
                 NoFrustumCulling,
+                // Seen from afar it is a sign, not a thing, and its shadow would
+                // lie across the whole company.
+                NotShadowCaster,
                 Transform::from_translation(draw.at),
             ))
             .id();

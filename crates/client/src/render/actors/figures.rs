@@ -11,7 +11,7 @@ use bevy::render::storage::ShaderBuffer;
 use super::catalogue::CATALOGUE;
 use super::clips::{Clip, ClipTable, Motion};
 use super::material::{
-    ActorRow, FIGURE_MATERIAL, FIGURE_ROWS, FLAG_CRUSADER, FLAG_MOUNTED, FLAG_PARTS, MAX_FIGURES, Rows, Track,
+    ActorRow, FIGURE_MATERIAL, FIGURE_ROWS, FLAG_CRUSADER, FLAG_MOUNTED, FLAG_OWNED, FLAG_PARTS, MAX_FIGURES, Rows, Track,
     pack_colour,
 };
 use super::models::{Model, Models, kit};
@@ -40,6 +40,8 @@ pub struct Figure {
     speed: f32,
     seed: f32,
     size: f32,
+    /// How much larger than life the present view shows it.
+    swell: f32,
     clip: Clip,
     now: Track,
     before: Track,
@@ -78,6 +80,17 @@ pub fn seed(id: ActorId, salt: u64) -> f32 {
     let mut x = (id ^ salt.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     ((x ^ (x >> 29)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// People are drawn larger than life, the more so the farther off they are:
+/// from high up a man of true size is four pixels tall.
+pub fn swell(view: f32) -> f32 {
+    1.12 + 0.48 * ((view - 18.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Somebody's man, engine or hull, and not game.
+fn owned(look: FigureLook) -> bool {
+    !matches!(look, FigureLook::Deer | FigureLook::Boar | FigureLook::Gull)
 }
 
 pub struct FiguresPlugin;
@@ -184,6 +197,7 @@ impl Figure {
             speed: 0.0,
             seed: own,
             size: if man { 0.955 + 0.09 * seed(draw.id, 2) } else { 1.0 },
+            swell: 1.0,
             clip: Clip::Idle,
             now: Track::default(),
             before: Track::default(),
@@ -219,7 +233,7 @@ impl Figure {
     fn transform(&self, at: Vec3) -> Transform {
         let level = matches!(self.motion.skeleton(), Skeleton::Foot | Skeleton::Hull | Skeleton::Bird);
         let lean = if level { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, self.draw.up.normalize_or(Vec3::Y)) };
-        Transform { translation: at, rotation: lean * Quat::from_rotation_y(self.yaw), scale: Vec3::splat(self.size) }
+        Transform { translation: at, rotation: lean * Quat::from_rotation_y(self.yaw), scale: Vec3::splat(self.size * self.swell) }
     }
 
     fn wanted(&self, clock: f32) -> Clip {
@@ -339,6 +353,9 @@ impl Figure {
         if self.motion.skeleton() == Skeleton::Mounted {
             flags |= FLAG_MOUNTED;
         }
+        if owned(self.draw.look) {
+            flags |= FLAG_OWNED;
+        }
         ActorRow {
             now: self.now,
             before: self.before,
@@ -349,13 +366,13 @@ impl Figure {
             unit: self.unit,
             seed: self.seed,
             health: self.draw.health,
-            pad: 0.0,
+            cloth: 0.0,
         }
     }
 
     /// Radius of the space it takes up on the ground.
     pub fn radius(&self) -> f32 {
-        match self.motion.skeleton() {
+        self.swell * match self.motion.skeleton() {
             Skeleton::Mounted => 0.52 * self.unit,
             Skeleton::Cart => 0.72,
             Skeleton::Hull => 1.25,
@@ -365,7 +382,7 @@ impl Figure {
     }
 
     pub fn height(&self) -> f32 {
-        match self.motion.skeleton() {
+        self.swell * match self.motion.skeleton() {
             Skeleton::Mounted => 1.78 * self.unit,
             Skeleton::Cart => 1.25,
             Skeleton::Hull => 1.5,
@@ -380,6 +397,10 @@ impl Figure {
 
     pub fn is_ship(look: FigureLook) -> bool {
         matches!(look, FigureLook::Barge | FigureLook::Skiff)
+    }
+
+    pub fn afloat(look: FigureLook) -> bool {
+        Self::is_ship(look) || look == FigureLook::Gull
     }
 
     /// Tiles per second, as drawn.
@@ -421,6 +442,7 @@ fn animate_figures(
             - std::f32::consts::PI;
         figure.yaw += turn * (1.0 - (-dt * 11.0).exp());
         figure.act(clock);
+        figure.swell = if owned(figure.draw.look) { swell(frame.time.w) } else { 1.0 };
         let mut at = figure.shown(scene.step);
         if let Some(died) = figure.died {
             let lying = since(died, clock);

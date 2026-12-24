@@ -49,7 +49,8 @@ struct Actor {
     unit: f32,
     seed: f32,
     health: f32,
-    pad: f32,
+    // for a banner, how much larger its cloth is than its pole asks for
+    cloth: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> frame: FrameParams;
@@ -62,6 +63,8 @@ const FLAG_MOUNTED: u32 = 2u;
 const FLAG_SCENERY: u32 = 4u;
 // Tools and loads that show, one bit each from here up.
 const FLAG_PARTS: u32 = 8u;
+const FLAG_CHOSEN: u32 = 536870912u;
+const FLAG_OWNED: u32 = 1073741824u;
 const FLAG_BANNER: u32 = 2147483648u;
 
 const CLASS_STONE: f32 = 0.0;
@@ -164,9 +167,10 @@ fn stream(actor: Actor, root: vec2<f32>, rest: vec3<f32>, face: f32, seconds: f3
     let wave = (sin(run) * 0.055 + sin(run * 2.3 + 1.0) * 0.018) * smoothstep(0.0, 0.6, free);
     let slope = (cos(run) * 0.055 * 7.5 + cos(run * 2.3 + 1.0) * 0.018 * 17.0) * smoothstep(0.0, 0.6, free) / 0.46;
     let droop = (1.0 - pull) * 0.55 * free * free;
-    let along = rest.x * (1.0 - 0.3 * (1.0 - pull)) * actor.unit;
+    let along = rest.x * (1.0 - 0.3 * (1.0 - pull)) * actor.unit * actor.cloth;
+    let high = 0.985 - (0.985 - rest.y) * actor.cloth;
     var out: Cloth;
-    out.offset = vec3<f32>(dir.x * along + side.x * wave * actor.unit, (rest.y - droop * 0.46) * actor.unit, dir.y * along + side.y * wave * actor.unit);
+    out.offset = vec3<f32>(dir.x * along + side.x * wave * actor.unit, (high - droop * 0.46) * actor.unit, dir.y * along + side.y * wave * actor.unit);
     let normal = side - dir * slope;
     out.normal = normalize(vec3<f32>(normal.x, 0.05, normal.y)) * face;
     return out;
@@ -187,9 +191,11 @@ fn vertex(packed: Vertex) -> VertexOutput {
     rest.normal = input.normal;
 
     let scenery = (actor.flags & FLAG_SCENERY) != 0u;
-    let now = posed(actor, frame.time.x, input.uv, rest);
+    var now = posed(actor, frame.time.x, input.uv, rest);
     let banner = (actor.flags & FLAG_BANNER) != 0u;
     let cloth = banner && input.uv_b.x > CLASS_MAIL;
+    // A pole seen from far off keeps a pixel or two of width.
+    if banner { now.position = now.position * vec3<f32>(actor.cloth * actor.cloth, 1.0, actor.cloth * actor.cloth); }
     var world = mesh_functions::mesh_position_local_to_world(model, vec4<f32>(now.position * select(1.0, actor.unit, banner), 1.0));
     var cloth_normal = vec3<f32>(0.0);
     if cloth {
@@ -321,6 +327,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let gilt = select(vec3<f32>(0.78, 0.60, 0.22), vec3<f32>(0.86, 0.84, 0.76), crusader);
         if blazon > 0.5 {
             color = mix(color, gilt, device(rest.xy, crusader));
+            // A dark hem holds the cloth off whatever lies behind it; the
+            // company in hand carries a bright one.
+            let hem = max(abs(rest.x) - 1.69, abs(rest.y) - 1.25);
+            let trim = select(team * 0.12, vec3<f32>(1.0, 0.88, 0.45), (actor.flags & FLAG_CHOSEN) != 0u);
+            color = mix(color, trim, smoothstep(-0.26, -0.18, hem));
         } else if livery > 0.5 && cloth > 0.5 {
             let lift = select(0.0, 0.64, (actor.flags & FLAG_MOUNTED) != 0u);
             let chest = vec2<f32>(rest.x, rest.y - 0.715 - lift) / 0.085;
@@ -375,6 +386,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr.material.perceptual_roughness = clamp(roughness, 0.18, 1.0);
     pbr.material.metallic = max(metal * 0.85, mail * 0.7) * (1.0 - settled);
     pbr.diffuse_occlusion *= 0.55 + 0.45 * smoothstep(0.0, 0.35, select(rest.y, 1.0, scenery || blazon > 0.5));
+
+    if (actor.flags & (FLAG_OWNED | FLAG_BANNER)) != 0u {
+        // Whose man it is must read at night and in blown dust as at noon, so a
+        // little of his colour, most of it along his outline, owes the sun nothing.
+        let grazing = 1.0 - clamp(dot(pbr.N, pbr.V), 0.0, 1.0);
+        let rim = grazing * grazing * smoothstep(-0.2, 0.6, pbr.N.y + 0.35);
+        let far = smoothstep(16.0, 60.0, frame.time.w);
+        let worn = max(livery, blazon);
+        pbr.material.emissive = vec4<f32>(color * worn * mix(0.16, 0.30, far)
+            + mix(team, vec3<f32>(1.0, 0.95, 0.85), 0.35) * rim * mix(0.20, 0.34, far) * (1.0 - blazon), 0.0);
+    }
 
     var out: FragmentOutput;
 @if(PREPASS_PIPELINE) {

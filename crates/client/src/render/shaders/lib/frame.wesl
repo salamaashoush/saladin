@@ -22,6 +22,8 @@ struct FrameParams {
     haze: vec4<f32>,
     // camera focus, world edge length
     focus: vec4<f32>,
+    // corner of the window onto who stands where, one over its span
+    crowd: vec4<f32>,
     // soil survey strength, fog of war strength, world edge fade, map inspection index
     overlay: vec4<f32>,
     // contrast, saturation, split-tone strength, vignette strength

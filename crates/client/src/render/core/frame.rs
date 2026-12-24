@@ -40,6 +40,8 @@ pub struct FrameParams {
     pub haze: Vec4,
     /// Camera focus, world edge length.
     pub focus: Vec4,
+    /// Corner of the window onto who stands where, one over its span.
+    pub crowd: Vec4,
     /// Soil survey strength, fog of war strength, world edge fade, map inspection index.
     pub overlay: Vec4,
     /// Contrast, saturation, split-tone strength, vignette strength.
@@ -67,6 +69,7 @@ impl Default for FrameParams {
             cloud_v: Vec4::ZERO,
             haze: Vec4::ZERO,
             focus: Vec4::new(192.0, 0.0, 192.0, saladin_sim::WORLD_SIZE as f32),
+            crowd: Vec4::ZERO,
             overlay: Vec4::ZERO,
             grade: Vec4::new(1.0, 1.0, 0.0, 0.0),
             balance: Vec4::ONE,
@@ -169,7 +172,7 @@ mod tests {
             names,
             [
                 "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "weather", "air",
-                "cloud_u", "cloud_v", "haze", "focus", "overlay", "grade", "balance", "palette", "flags",
+                "cloud_u", "cloud_v", "haze", "focus", "crowd", "overlay", "grade", "balance", "palette", "flags",
             ]
         );
         let vectors: usize = fields

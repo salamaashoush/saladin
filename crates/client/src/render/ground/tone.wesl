@@ -11,6 +11,14 @@ import package::render::shaders::lib::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var tone_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var land_map: texture_2d<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(118) var crowd_map: texture_2d<f32>;
+
+// How firmly somebody stands on this spot at this moment, 0..1.
+fn crowd_at(world: vec2<f32>) -> f32 {
+    let at = clamp((world - frame.crowd.xy) * frame.crowd.z, vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(crowd_map, map_sampler, at, 0.0).x;
+}
+
 // Turf of the reference climate, which the tones were picked for.
 const HOME_LUSH: vec3<f32> = vec3<f32>(0.2016, 0.2747, 0.0685);
 const HOME_DRY: vec3<f32> = vec3<f32>(0.4851, 0.3712, 0.1221);
