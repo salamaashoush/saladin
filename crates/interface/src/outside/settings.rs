@@ -109,7 +109,7 @@ fn keys(l: &Livery, nav: &Nav, p: &Preferences) -> El {
             .kid(text(b.label(), Type::Body))
             .kid(spacer())
             .kid(if waiting {
-                row(0.).centred().h(24.).pad(10., 0.).round(3.).fill(l.accent).kid(text("press a key", Type::Strong).px(15.))
+                row(0.).key(1).mark(crate::interact::mark::KEY).centred().h(24.).pad(10., 0.).round(3.).fill(l.accent).kid(text("press a key", Type::Strong).px(15.))
             } else {
                 kit::cap(&p.keys.name(b)).h(24.).min_w(28.)
             })
