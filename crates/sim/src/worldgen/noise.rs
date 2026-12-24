@@ -47,6 +47,46 @@ impl Noise {
     }
 }
 
+/// Smooth gradient noise in about -1..1, worked out in 1/65536.
+fn swell(x: Fx, y: Fx, seed: u32) -> i64 {
+    const ONE: i64 = 1 << 16;
+    const WAYS: [(i64, i64); 12] = [
+        (4, 0), (3, 2), (2, 3), (0, 4), (-2, 3), (-3, 2), (-4, 0), (-3, -2), (-2, -3), (0, -4), (2, -3), (3, -2),
+    ];
+    let fade = |t: i64| {
+        let cube = (((t * t) >> 16) * t) >> 16;
+        (cube * (((t * (t * 6 - 15 * ONE)) >> 16) + 10 * ONE)) >> 16
+    };
+    let split = |v: Fx| ((v.to_bits() >> 32) as i32, (v.to_bits() >> 16) & (ONE - 1));
+    let ((ix, u), (iy, v)) = (split(x), split(y));
+    let at = |dx: i32, dy: i32| {
+        let (gx, gy) = WAYS[(hash2_u32(ix + dx, iy + dy, seed) >> 8) as usize % WAYS.len()];
+        (gx * (u - i64::from(dx) * ONE) + gy * (v - i64::from(dy) * ONE)) * 3 / 8
+    };
+    let (s, t) = (fade(u), fade(v));
+    let top = at(0, 0) + (((at(1, 0) - at(0, 0)) * s) >> 16);
+    let low = at(0, 1) + (((at(1, 1) - at(0, 1)) * s) >> 16);
+    top + (((low - top) * t) >> 16)
+}
+
+/// Fractal noise for outlines. [`Noise`] flattens out at its lattice points,
+/// so a level of it runs straight along the axes; this has no such ledges, and
+/// each octave is turned from the last so that none of them line up.
+#[derive(Clone, Copy)]
+pub struct Outline(pub Noise);
+
+impl Outline {
+    pub fn at(&self, p: V2) -> Fx {
+        let (mut sum, mut q) = (0, V2::new(p.x * self.0.freq, p.y * self.0.freq));
+        for k in 0..self.0.octaves {
+            q = V2::new(q.x * fx!("0.8") - q.y * fx!("0.6"), q.x * fx!("0.6") + q.y * fx!("0.8"));
+            sum += swell(q.x + Fx::from_num(37 * k), q.y + Fx::from_num(91 * k), self.0.seed.wrapping_add(k)) << (16 - k);
+            q = V2::new(q.x * fx!("2.03"), q.y * fx!("2.03"));
+        }
+        Fx::from_bits(sum)
+    }
+}
+
 /// Which cell of a jittered lattice a point falls in, as a hash of that cell.
 pub fn stand(p: V2, cell: Fx, seed: u32) -> u32 {
     let on = |v: Fx| v.to_bits().div_euclid(cell.to_bits()) as i32;

@@ -4,7 +4,7 @@
 use super::crew::Crew;
 use super::grid::*;
 use super::line::{Near, heading};
-use super::noise::{Noise, smoothstep};
+use super::noise::{Noise, Outline, smoothstep};
 use super::seating::{self, Seating};
 use super::theatre::{Barrier, Country, Dice, On, Opening, Plan, Wall};
 use crate::fx;
@@ -178,7 +178,7 @@ pub fn lay(crew: Crew, plan: Plan, players: usize, seed: u32, dice: &mut Dice) -
     let mut lake = vec![false; CELLS];
     let mut salt = vec![false; CELLS];
     let mut lake_level = vec![Fx::ZERO; CELLS];
-    let shape = noise(fx!("0.05"), 8, 4);
+    let shape = Outline(noise(fx!("0.034"), 8, 4));
     // Where each course stands still: from, to, and the point whose level holds.
     let mut pools: Vec<Vec<(Fx, Fx, Fx)>> = vec![Vec::new(); courses.len()];
     for basin in &plan.basins {
@@ -191,19 +191,31 @@ pub fn lay(crew: Crew, plan: Plan, players: usize, seed: u32, dice: &mut Dice) -
         let level = basin.level.or_else(|| {
             feeder.map(|(k, n)| level_at(&plan.trunks[k].fall, n.along / plan.trunks[k].line.length()))
         })?;
-        let cells: Vec<usize> = (0..CELLS)
-            .filter(|&i| {
-                let q = warp[i].sub(basin.at);
-                let (a, b) = (q.x / basin.radius.x, q.y / basin.radius.y);
-                if a.abs() > 2 || b.abs() > 2 || sea[i] {
-                    return false;
-                }
-                let t = Fx::ONE - shape.at(place(i)) * fx!("0.3");
-                t > Fx::ZERO && a * a + b * b < t * t
-            })
-            // A bar of land between two lakes: each has its own level.
-            .filter(|&i| disc(i, 3).all(|(j, _)| !lake[j]))
-            .collect();
+        let still = |i: usize| {
+            let q = warp[i].sub(basin.at);
+            let (a, b) = (q.x / basin.radius.x, q.y / basin.radius.y);
+            if a.abs() > 2 || b.abs() > 2 || sea[i] {
+                return false;
+            }
+            let t = Fx::ONE - shape.at(place(i)) * fx!("0.62");
+            // The valley is drowned above and below the open water, narrower
+            // the farther it goes.
+            let arm = feeder.is_some_and(|(k, n)| {
+                let reach = basin.radius.y * fx!("1.5");
+                let far = (courses[k].along[i] - n.along).abs();
+                far < reach && courses[k].off(i) < basin.radius.x * fx!("0.6") * (Fx::ONE - far / reach) * t
+            });
+            arm || (t > Fx::ZERO && a * a + b * b < t * t)
+        };
+        // A bar of land between two lakes: each has its own level.
+        let mut cells: Vec<bool> = (0..CELLS).map(|i| still(i) && disc(i, 3).all(|(j, _)| !lake[j])).collect();
+        // One water, without the ponds and skerries its outline throws off.
+        let (id, sizes) = pieces(SIDE, &cells);
+        let main = (1..sizes.len()).max_by_key(|&k| (sizes[k], k)).unwrap_or(0) as u32;
+        cells = id.iter().map(|&k| k != 0 && k == main).collect();
+        let land: Vec<bool> = cells.iter().map(|c| !c).collect();
+        let dry = sweep(&land, 24);
+        let cells: Vec<usize> = (0..CELLS).filter(|&i| cells[i] || (land[i] && !dry[i])).collect();
         for &i in &cells {
             lake[i] = true;
             lake_level[i] = level;
