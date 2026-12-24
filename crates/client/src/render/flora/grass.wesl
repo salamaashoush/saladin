@@ -62,7 +62,11 @@ fn vertex(packed: Vertex) -> VertexOutput {
     thick *= smoothstep(0.80, 0.90, relief.normal.y);
     thick *= smoothstep(mix(0.12, -0.55, reeds), mix(0.45, -0.25, reeds), water.shore);
     let view = frame.time.w;
-    thick *= mix(1.0, 0.36, smoothstep(20.0, 40.0, view));
+    // From high up single tufts are too small to see and too many to rest the
+    // eye on; what is left stands in drifts several tiles across.
+    let high = smoothstep(18.0, 40.0, view);
+    let drifts = smoothstep(0.38, 0.72, value_noise(foot * 0.16 + 5.0) * 0.6 + value_noise(foot * 0.43 + 27.0) * 0.4);
+    thick *= mix(1.0, mix(0.10 + drifts * 0.62, 0.40, grain), high);
     let stand = 1.0 - smoothstep(58.0, 74.0, view);
 
     let base = vec3<f32>(foot.x, drawn_height_at(foot), foot.y);

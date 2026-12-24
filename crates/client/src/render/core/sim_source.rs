@@ -8,6 +8,7 @@ use saladin_sim::terrain::{compose_seed, sample_terrain, seed_base, seed_bias, s
 use saladin_sim::{Biome, Fx, GameMap, V2, WORLD_SIZE, hash2};
 
 pub use super::ground_kind::GroundKind;
+use super::streams::Stream;
 
 /// Edge of the playable square.
 pub const PLAY: usize = WORLD_SIZE as usize;
@@ -48,6 +49,10 @@ pub struct WorldFields {
     /// `LATTICE`^2, negative in water. Its zero contour is the shoreline;
     /// magnitudes away from it are not distances.
     pub shore: Vec<f32>,
+    /// `LATTICE`^2, the same without the streams, whose lines are finer than
+    /// the lattice.
+    pub banks: Vec<f32>,
+    pub streams: Vec<Stream>,
     /// `LATTICE`^2 current in tiles per second. Still where the water is sea.
     pub flow: Vec<Vec2>,
     /// `(LATTICE - 1)`^2: whether a cell splits from its low corner to its high
@@ -250,6 +255,8 @@ pub fn read_world(map: &GameMap) -> WorldFields {
         split: natural_split(&ground),
         ground,
         water,
+        banks: shore.clone(),
+        streams: Vec::new(),
         shore,
         flow,
         kind: tiles

@@ -3,12 +3,15 @@ use bevy::prelude::*;
 
 use saladin_bridge::GraphicsQuality;
 use crate::render::sky::light_rig::LightKey;
+use crate::render::sky::weather::Sky;
 
 /// Environment switches for screenshots and shader inspection.
 #[derive(Resource, Clone, Default)]
 pub struct RenderOverrides {
     pub quality: Option<GraphicsQuality>,
+    /// Holds the light and the sky still.
     pub light: Option<LightKey>,
+    pub sky: Option<Sky>,
     pub tonemapping: Option<Tonemapping>,
     /// Paints one baked world map over the frame; see `composite.wesl`.
     pub map_view: u32,
@@ -29,6 +32,7 @@ impl RenderOverrides {
         Self {
             quality: read("SALADIN_QUALITY").and_then(|v| GraphicsQuality::parse(&v)),
             light: read("SALADIN_LIGHT").and_then(|v| LightKey::parse(&v)),
+            sky: read("SALADIN_SKY").and_then(|v| Sky::parse(&v)),
             tonemapping: read("SALADIN_TONEMAP").and_then(|v| match v.as_str() {
                 "agx" => Some(Tonemapping::AgX),
                 "tony" => Some(Tonemapping::TonyMcMapface),

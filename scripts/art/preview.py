@@ -76,7 +76,8 @@ def main():
             continue
         place(name, origin, source=args.source)
         front = origin - up * args.spacing * 0.42 + right * args.spacing * 0.2
-        unit(f"spearman_{faction}", front)
+        if faction != "neutral":
+            unit(f"spearman_{faction}", front)
     studio.camera(Vector((0, 0, 0.7)), args.view, yaw)
     studio.render(args.out.resolve())
 

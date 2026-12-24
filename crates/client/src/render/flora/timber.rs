@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use bevy::camera::visibility::NoCpuCulling;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
@@ -48,10 +49,10 @@ pub fn grow(
         let levels = stand
             .levels
             .entry(draw.look)
-            .or_insert_with(|| baked(draw.look).map(|full| PlantLevels::of(trimmed(full), TREE_BUDGET, &mut meshes)));
+            .or_insert_with(|| baked(draw.look).map(|full| PlantLevels::of(trimmed(full), TREE_BUDGET, true, &mut meshes)));
         let Some(levels) = levels else { continue };
         let tree = commands
-            .spawn((levels.clone(), Mesh3d::default(), MeshMaterial3d(leaves.clone()), place, NotShadowCaster))
+            .spawn((levels.clone(), Mesh3d::default(), MeshMaterial3d(leaves.clone()), place, NotShadowCaster, NoCpuCulling))
             .with_child(shadow_of(levels, leaves, Transform::IDENTITY))
             .id();
         stand.trees.insert(draw.id, (*draw, tree));

@@ -2,7 +2,7 @@ import package::render::shaders::lib::{
     blend::apply_planar_normal,
     material::{cover_a_at, cover_b_at, frame, relief_at, site_at, stamps_at, water_at},
     noise::{hash21, value_noise},
-    palette::{luminance, rock, snow, wetten},
+    palette::{luminance, lush, rock, snow, wetten},
 };
 import super::tone::{country, land_at};
 
@@ -133,6 +133,11 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     var white = b.w * 1.25 - smoothstep(0.35, 0.75, steep) * 0.75 - sunward * 0.35 + (1.0 - relief.open) * 0.5 + grit * 0.35;
     white *= frame.weather.z;
 
+    // Turf stops short of running water at a strip of mud and stones.
+    let margin = smoothstep(0.35, 0.65, land.fresh) * (1.0 - smoothstep(0.02, 0.50, water.shore + grit * 0.6))
+        // In places the turf hangs right over the water.
+        * smoothstep(0.30, 0.52, value_noise(p * 0.33 + 12.0));
+
     var weight: array<f32, 12>;
     let turf_wear = 1.0 - slipping * 0.65;
     weight[LUSH] = a.x * turf_wear;
@@ -152,6 +157,11 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     weight[CRACKED] = b.z;
     weight[STRATA] = 0.0;
     weight[SNOW] = 0.0;
+
+    for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - margin; }
+    let stony = smoothstep(0.40, 0.60, value_noise(p * 0.37 + 60.0));
+    weight[GRAVEL] += margin * mix(0.35, 1.0, stony);
+    weight[SOIL] += margin * mix(0.65, 0.0, stony);
 
     // Feet strip the turf to earth. Roads are the same earth, paved in patches
     // where the traffic runs.
@@ -211,21 +221,29 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
 
     // Close by the art keeps its own hues; from afar the country's colours lead.
     let distance = smoothstep(16.0, 70.0, frame.time.w);
-    let goal = mix(tone.color, vec3<f32>(0.40, 0.29, 0.175) * (1.0 + grit * 0.25), tread * 0.8);
+    var goal = mix(tone.color, vec3<f32>(0.40, 0.29, 0.175) * (1.0 + grit * 0.25), tread * 0.8);
+    goal = mix(goal, mix(vec3<f32>(0.23, 0.17, 0.105), vec3<f32>(0.36, 0.32, 0.25), stony), margin * 0.85);
     let pull = mix(0.62, 0.86, distance);
+    // From high up the tufts and clods of the art are only an even stipple.
+    let high = smoothstep(16.0, 40.0, frame.time.w);
+    let tufts = clamp(weight[LUSH] + weight[DRY] + weight[LITTER], 0.0, 1.0);
+    let quiet = high * mix(0.35, 0.85, tufts);
+    albedo = mix(albedo, mean, quiet);
     albedo = mix(albedo, albedo / max(mean, vec3<f32>(0.03)) * goal, pull);
 
     // Detail finer than a couple of pixels only shimmers.
     let relief_keep = 1.0 - smoothstep(0.10, 0.45, footprint);
     var normal = normalize(uphill - (vec3<f32>(slope.x, 0.0, slope.y)
-        - uphill * dot(vec3<f32>(slope.x, 0.0, slope.y), uphill)) * mix(0.35, 1.0, relief_keep));
+        - uphill * dot(vec3<f32>(slope.x, 0.0, slope.y), uphill)) * mix(0.35, 1.0, relief_keep) * (1.0 - quiet * 0.8));
 
     if crag > 0.0 {
         // Beds of stone run level through the hill, whichever way it faces.
         let sway = (value_noise(p * 0.09) - 0.5) * 1.6 + (value_noise(p * 0.45) - 0.5) * 0.35;
         let axis = abs(uphill.xz);
         let across = smoothstep(-0.12, 0.12, axis.x - axis.y + grit * 0.1);
-        let level = (world.y + sway) / STRATUM;
+        // Beds differ in thickness and lie at a slight tilt.
+        let thick = value_noise(vec2<f32>(world.y * 0.55, 4.7)) * 1.5 + value_noise(vec2<f32>(world.y * 1.7, 9.1)) * 0.5;
+        let level = (world.y + sway + thick + dot(p, vec2<f32>(0.035, 0.022))) / STRATUM;
         let span = 1.0 / 8.0;
         let along_x = Footing(vec2<f32>(p.x * span, -level), vec2<f32>(ddx.x * span, -ddx.y / STRATUM),
             vec2<f32>(ddy.x * span, -ddy.y / STRATUM));
@@ -236,11 +254,25 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
         let face = read_layer(STRATA, side);
         let rubble = read_turned(BROKEN, footing(plane, BROKEN), vec2<f32>(0.92, 0.39), 1.3);
         let shelf = smoothstep(0.62, 0.86, uphill.y + (face.height - 0.5) * 0.25);
+        // Joints split the beds from top to bottom, and whole panels of the
+        // face are plain where a slab came away.
+        let run = select(p.x, p.y, across > 0.5);
+        let joint = value_noise(vec2<f32>(run * 1.15 + sway, world.y * 0.16));
+        let crack = (1.0 - smoothstep(0.02, 0.09, abs(joint - 0.5))) * relief_keep;
+        let bare = smoothstep(0.45, 0.70, value_noise(vec2<f32>(run * 0.27 + 7.0, world.y * 0.22 + sway)));
         var stone = mix(face.albedo, rubble.albedo, shelf);
         let stone_mean = mix(layer_means[STRATA].rgb, layer_means[BROKEN].rgb, shelf);
         let bed = hash21(vec2<f32>(floor(level * 7.5), 3.0));
         let hue = mix(rock(frame), tone.color, 0.35) * (0.80 + bed * 0.34);
         stone = mix(stone, stone / stone_mean * hue, 0.7);
+        stone = mix(stone, hue * (0.86 + rubble.height * 0.35), bare * 0.75 * (1.0 - shelf));
+        stone *= 1.0 - crack * 0.42 * (1.0 - shelf);
+        // Earth gathers on the ledges and something always roots in it.
+        let rooted = smoothstep(0.50, 0.62, value_noise(p * 0.42 + 23.0) + (uphill.y - 0.72) * 0.9) * smoothstep(0.55, 0.72, uphill.y);
+        let scrub = mix(tone.color, lush(frame) * vec3<f32>(0.75, 0.85, 0.7), 0.6) * (0.7 + rubble.height * 0.6);
+        stone = mix(stone, scrub, rooted * (1.0 - b.w) * 0.8);
+        // Rain draws dark streaks down from the lip.
+        stone *= 1.0 - smoothstep(0.55, 0.8, value_noise(vec2<f32>(run * 1.9, world.y * 0.10 + 3.0))) * 0.22 * (1.0 - shelf);
         // The underside of a ledge sees cold sky and little of it.
         let under = clamp(-face.slope.y * 0.8, 0.0, 1.0) * (1.0 - shelf);
         stone *= mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.68, 0.78), under);
@@ -276,7 +308,8 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     // The swash leaves sand and banks dark a little way above the water, and
     // hollows hold the wet longest.
     let lap = 0.16 * sin(frame.time.x * 0.8 + ragged.x * 9.0) + frayed.x * 0.3;
-    let shore_wet = 1.0 - smoothstep(0.12, 0.75, water.shore + lap);
+    let bank = smoothstep(0.35, 0.65, land.fresh);
+    let shore_wet = 1.0 - smoothstep(mix(0.12, 0.02, bank), mix(0.75, 0.55, bank), water.shore + lap * mix(1.0, 0.6, bank));
     let rain = frame.weather.x * mix(1.0, smoothstep(0.65, 0.25, height), 0.5);
     let wet = clamp(max(shore_wet, max(rain, churned * 0.6)), 0.0, 1.0);
     albedo = wetten(albedo, wet * 0.85);
@@ -293,7 +326,7 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     let toward = frame.sun_direction.xz / max(frame.sun_direction.w, 0.25);
     let ahead = textureSampleGrad(albedo_height, layer_sampler, footing(Planar(p + toward * 0.05, plane.ddx, plane.ddy), best.x).uv, best.x, footing(plane, best.x).ddx, footing(plane, best.x).ddy).a;
     let shaded = clamp((ahead - first.height) * 2.2, 0.0, 0.45) * select(1.0, smoothstep(4.0, 9.0, water.shore), best.x == SAND) * relief_keep * mixed.x * (1.0 - crag);
-    albedo *= 1.0 - shaded;
+    albedo *= 1.0 - shaded * (1.0 - quiet);
     if frame.overlay.x > 0.0 {
         albedo = soil_survey(albedo, site_at(p).fertility, 1.0 - under_water);
     }

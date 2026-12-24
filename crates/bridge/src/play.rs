@@ -128,6 +128,11 @@ pub struct CameraView {
     pub view_size: f32,
 }
 
+/// The whole land painted from above, north up, one square picture. It hides
+/// nothing: cover what this side has not seen.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LandPicture(pub Option<Handle<Image>>);
+
 /// All this player's side may know of the others, refreshed with sight. Show
 /// other players' rows from here and never from the sim.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]

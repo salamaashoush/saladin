@@ -3,7 +3,9 @@
 
 use bevy::prelude::*;
 
+use super::noise::{noise, ramp};
 use super::sim_source::{GroundKind, LATTICE, Road, Site, TILES, WorldFields, natural_split};
+use super::{crags, streams};
 
 /// Land as a generator lays it: `TILES`^2 values each, taken at tile centres,
 /// apron included.
@@ -26,8 +28,6 @@ pub struct TileWorld {
     pub wind: Vec2,
 }
 
-/// Half the width of a stream. Two that run side by side join into one.
-const STREAM: f32 = 0.57;
 /// How far up a bank water still knows its level.
 const BANK: usize = 4;
 
@@ -117,28 +117,29 @@ fn levels(world: &TileWorld, wet: &[bool]) -> Vec<f32> {
     level.iter().zip(&world.ground).map(|(level, ground)| if level.is_nan() { ground - 1.0 } else { *level }).collect()
 }
 
-/// Distance outside the banks of every stream, over the lattice.
-fn stream_edge(world: &TileWorld) -> Vec<f32> {
-    let mut edge = vec![f32::MAX; LATTICE * LATTICE];
-    for i in (0..TILES * TILES).filter(|i| world.kind[*i] == GroundKind::Stream) {
-        let (x, z) = ((i % TILES) as f32 + 0.5, (i / TILES) as f32 + 0.5);
-        let from = Vec2::new(x, z);
-        let step = world.flow[i].normalize_or_zero();
-        let along = Vec2::new(
-            if step.x.abs() > 0.38 { step.x.signum() } else { 0.0 },
-            if step.y.abs() > 0.38 { step.y.signum() } else { 0.0 },
-        );
-        let near = |v: f32| ((v * 2.0) as usize).saturating_sub(4)..=(((v * 2.0) as usize) + 5).min(LATTICE - 1);
-        for iz in near(z) {
-            for ix in near(x) {
-                let p = Vec2::new(ix as f32, iz as f32) * 0.5 - from;
-                let t = (p.dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
-                let here = &mut edge[iz * LATTICE + ix];
-                *here = here.min(p.distance(along * t) - STREAM);
+/// What grows or lies around a stream tile, so its line can run through the
+/// country instead of along a strip of its own.
+fn without_streams(kind: &[GroundKind]) -> Vec<GroundKind> {
+    use GroundKind::{Cliff, Ford, Riverbed, Seabed, Stream};
+    (0..TILES * TILES)
+        .map(|i| {
+            if kind[i] != Stream {
+                return kind[i];
             }
-        }
-    }
-    edge
+            let (x, z) = ((i % TILES) as isize, (i / TILES) as isize);
+            let mut votes = [0u8; GroundKind::ALL.len()];
+            for dz in -2..=2 {
+                for dx in -2..=2 {
+                    let there = kind[index(x + dx, z + dz)];
+                    if !matches!(there, Stream | Seabed | Riverbed | Ford | Cliff) {
+                        votes[there as usize] += 1;
+                    }
+                }
+            }
+            let most = (0..votes.len()).max_by_key(|k| (votes[*k], usize::MAX - k)).unwrap_or(0);
+            if votes[most] == 0 { GroundKind::Meadow } else { GroundKind::ALL[most] }
+        })
+        .collect()
 }
 
 /// Rounds the corners a path takes from tile to tile.
@@ -155,58 +156,85 @@ fn rounded(points: &[Vec2]) -> Vec<Vec2> {
 
 impl TileWorld {
     pub fn into_fields(self) -> WorldFields {
-        let wet: Vec<bool> =
-            self.shore.iter().zip(&self.kind).map(|(shore, kind)| *shore < 0.0 || *kind == GroundKind::Stream).collect();
+        let salt = self.digest as u32;
+        let streams = streams::trace(&self);
+        let near = streams::chart(&streams, LATTICE, 4.0);
+        let wet: Vec<bool> = self.shore.iter().map(|shore| *shore < 0.0).collect();
         let level = levels(&self, &wet);
         let banks = soften(&soften(&self.shore));
-        let streams = stream_edge(&self);
+        let running = crags::share(&self.kind, |kind| matches!(kind, GroundKind::Riverbed | GroundKind::Ford));
+        let kind = without_streams(&self.kind);
         let count = LATTICE * LATTICE;
-        let mut ground = Vec::with_capacity(count);
+        let lattice = |i: usize| (i % LATTICE, i / LATTICE);
+        // Rivers wander inside the channel the generator gave them, past bars
+        // of gravel, from pool to riffle.
+        let bank: Vec<f32> = (0..count)
+            .map(|i| {
+                let (ix, iz) = lattice(i);
+                let p = Vec2::new(ix as f32, iz as f32) * 0.5;
+                let smooth = smooth(&banks, ix, iz);
+                let sway = (noise(p * 0.17, salt ^ 0x21) - 0.5) * 1.9 + (noise(p * 0.55, salt ^ 0x22) - 0.5) * 0.7;
+                let bar = ramp(0.60, 0.82, noise(p * 0.23, salt ^ 0x23)) * ramp(-2.2, -0.6, smooth) * 1.5;
+                smooth + (sway + bar) * ramp(0.05, 0.6, running[i])
+            })
+            .collect();
+        let edge: Vec<f32> = bank.iter().zip(&near).map(|(bank, near)| bank.min(near.outside)).collect();
+        let raw: Vec<f32> = (0..count).map(|i| lattice(i)).map(|(ix, iz)| smooth(&self.ground, ix, iz)).collect();
+        let cliff = crags::share(&self.kind, |kind| kind == GroundKind::Cliff);
+        let mut ground = crags::broken(&raw, &cliff, &edge, salt ^ 0x31);
+        crags::terrace(&mut ground, &crags::share(&kind, crags::farmed), &edge);
         let mut water = Vec::with_capacity(count);
-        let mut shore = Vec::with_capacity(count);
         let mut flow = Vec::with_capacity(count);
-        for iz in 0..LATTICE {
-            for ix in 0..LATTICE {
-                let around = between(ix, iz);
-                let mix = |values: &[f32]| around.iter().map(|(i, w)| values[*i] * w).sum::<f32>();
-                let bank = smooth(&banks, ix, iz);
-                let stream = streams[iz * LATTICE + ix];
-                let edge = bank.min(stream);
-                let surface = mix(&level);
-                let mut bed = smooth(&self.ground, ix, iz);
-                if edge < 0.0 {
-                    // The generator keeps its beds shallow enough to reason
-                    // about. The eye wants a shelf that falls away.
-                    let sea = around.iter().any(|(i, _)| self.kind[*i] == GroundKind::Seabed);
-                    let ford = around.iter().any(|(i, _)| self.kind[*i] == GroundKind::Ford);
-                    let off = -edge;
-                    let depth = if stream < bank {
-                        off * 0.35
-                    } else if ford {
-                        (off * 0.3).min(0.12)
-                    } else if sea {
-                        off * 0.16 + (off - 3.0).max(0.0) * 0.16
-                    } else {
-                        (off * 0.42).min(1.1)
-                    };
-                    bed = surface - depth.min(8.0);
-                } else if edge < 2.0 {
-                    bed = bed.max(surface + edge.min(0.4) * 0.2);
-                }
-                ground.push(bed);
-                water.push(surface);
-                shore.push(edge);
-                flow.push(around.iter().map(|(i, w)| self.flow[*i] * w).sum());
+        for i in 0..count {
+            let (ix, iz) = lattice(i);
+            let around = between(ix, iz);
+            let p = Vec2::new(ix as f32, iz as f32) * 0.5;
+            let mut surface: f32 = around.iter().map(|(i, w)| level[*i] * w).sum();
+            let mut current: Vec2 = around.iter().map(|(i, w)| self.flow[*i] * w).sum();
+            let (bank, stream) = (bank[i], near[i]);
+            let bed = &mut ground[i];
+            if bank < 0.0 {
+                // The generator keeps its beds shallow enough to reason
+                // about. The eye wants a shelf that falls away.
+                let sea = around.iter().any(|(i, _)| self.kind[*i] == GroundKind::Seabed);
+                let ford = around.iter().any(|(i, _)| self.kind[*i] == GroundKind::Ford);
+                let off = -bank;
+                let pool = ramp(0.30, 0.75, noise(p * 0.15, salt ^ 0x24));
+                let depth = if ford {
+                    (off * 0.3).min(0.14)
+                } else if sea {
+                    off * 0.16 + (off - 3.0).max(0.0) * 0.16
+                } else {
+                    (off * (0.16 + pool * 0.36)).min(0.32 + pool * 0.95) + (off - 1.8).max(0.0) * 0.35
+                };
+                *bed = surface - depth.min(8.0);
+                current *= 1.35 - pool * 0.8;
+            } else if bank < 2.0 {
+                *bed = bed.max(surface + bank.min(0.5) * (0.12 + running[i] * 0.10));
             }
+            if stream.outside < bank && stream.outside < 4.0 {
+                // A streamlet is narrower than the lattice can cut, so its
+                // hollow is cut wider and the water finds its own edge in it.
+                let hollow = stream.level - 0.05 - (stream.reach * 0.35).min(0.25) + (stream.outside + 0.1).max(0.0) * 0.28;
+                *bed = bed.min(hollow.max(stream.level - 0.4));
+                surface = stream.level;
+                current = stream.flow;
+            }
+            water.push(surface);
+            flow.push(current);
         }
+        // Near enough to a streamlet's line that some sample always counts as wet.
+        let shore = bank.iter().zip(&near).map(|(bank, near)| bank.min(near.outside + near.reach - near.reach.max(0.38))).collect();
         WorldFields {
             digest: self.digest,
             split: natural_split(&ground),
             ground,
             water,
             shore,
+            banks: bank,
+            streams,
             flow,
-            kind: self.kind,
+            kind,
             site: self.site,
             roads: self.roads.into_iter().map(|road| Road { points: rounded(&road.points), ..road }).collect(),
             seats: self.seats,
@@ -256,7 +284,9 @@ mod tests {
             if fields.shore[i] < 0.0 {
                 assert!(fields.ground[i] < fields.water[i], "no bed at {i}");
             } else {
-                assert!(fields.ground[i] >= fields.water[i], "drowned land at {i}");
+                // A streamlet's hollow is wider than its water.
+                let hollow = if fields.shore[i] < fields.banks[i] { 0.35 } else { 0.0 };
+                assert!(fields.ground[i] >= fields.water[i] - hollow, "drowned land at {i}");
             }
         }
         let row = &fields.ground[600 * LATTICE..601 * LATTICE];
@@ -268,8 +298,16 @@ mod tests {
     #[test]
     fn a_stream_runs_unbroken_to_the_sea() {
         let fields = coast().into_fields();
-        assert!((20..380).all(|x| fields.shore[201 * LATTICE + x] < 0.0));
-        assert!(fields.shore[205 * LATTICE + 200] > 0.0);
+        let stream = &fields.streams[0];
+        assert!(stream.points.last().unwrap().at.x > 167.0, "it ends in the sea");
+        for (i, point) in stream.points.iter().enumerate() {
+            let place = |v: f32| ((v - lattice_at(0)) * 2.0).round() as usize;
+            let (x, z) = (place(point.at.x), place(point.at.y));
+            let wet = (z - 1..=z + 1).any(|z| (x.saturating_sub(1)..=x + 1).any(|x| fields.shore[z * LATTICE + x] < 0.0));
+            assert!(wet, "dry at point {i}, {}", point.at);
+            assert!((point.at.y - 68.5).abs() < 1.5, "the stream left its valley at {}", point.at);
+        }
+        assert!(fields.shore[210 * LATTICE + 200] > 0.0);
     }
 
     #[test]

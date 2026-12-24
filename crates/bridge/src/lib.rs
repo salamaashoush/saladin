@@ -29,6 +29,7 @@ impl Plugin for BridgePlugin {
             .init_resource::<BuildHint>()
             .init_resource::<Hover>()
             .init_resource::<CameraView>()
+            .init_resource::<LandPicture>()
             .init_resource::<Sighted>()
             .init_resource::<Room>()
             .init_resource::<Loading>()

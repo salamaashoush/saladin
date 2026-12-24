@@ -1,103 +1,128 @@
-use bevy::asset::RenderAssetUsages;
-use bevy::light::CascadeShadowConfigBuilder;
-use bevy::mesh::{Indices, PrimitiveTopology};
+//! A settlement in the evening, behind the title: the game's own land drawn
+//! by the game's own renderer.
+
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use saladin_bridge::{MatchScoped, Screen};
+use saladin_sim::{GameMap, MapSpec, Theatre};
 
 use crate::camera::{CameraState, GameCamera};
 use crate::render::actors::ActorSystems;
 use crate::render::actors::scene::*;
-use saladin_bridge::Screen;
+use crate::render::core::sim_source;
+use crate::render::flora::{grass, plants};
+use crate::render::ground::{self, material::GroundMaterial};
+use crate::render::sky::light_rig::LightKey;
+use crate::render::sky::weather::{Held, Sky};
+use crate::render::water::{self, WaterMaterial};
+use crate::terrain::{HeightField, height_at};
 
-const MIDDLE: Vec3 = Vec3::new(192.0,0.0,192.0);
+const LAND: MapSpec = MapSpec { seed: 11, theatre: Theatre::Outremer, players: 2 };
+/// Tiles around the keep that no wild tree stands on.
+const TOWN: f32 = 11.0;
+const TEAM: u32 = 0x58714A;
 
-#[derive(Component)]
-struct TitleScene;
+/// The land behind the title. It is read once and kept for the next visit.
+#[derive(Resource, Default)]
+struct TitleLand {
+    reading: Option<Task<HeightField>>,
+    field: Option<HeightField>,
+}
 
 pub struct TitleScenePlugin;
 
 impl Plugin for TitleScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(Screen::Menu), spawn)
-            .add_systems(Update, (describe, compose).chain().in_set(ActorSystems::Describe).run_if(in_state(Screen::Menu)))
-            .add_systems(OnExit(Screen::Menu), cleanup);
+        app.init_resource::<TitleLand>()
+            .add_systems(OnEnter(Screen::Menu), open)
+            .add_systems(
+                Update,
+                (
+                    raise.run_if(not(resource_exists::<HeightField>)),
+                    (describe, compose).run_if(resource_exists::<HeightField>).in_set(ActorSystems::Describe),
+                )
+                    .run_if(in_state(Screen::Menu)),
+            )
+            .add_systems(OnExit(Screen::Menu), close);
     }
 }
 
-fn ground_height(x: f32, z: f32) -> f32 {
-    let radius = (x*x+z*z).sqrt();
-    let hills = (x*0.16+z*0.09).sin()*0.8+(z*0.23-x*0.07).cos()*0.7;
-    ((radius-7.0)/8.0).clamp(0.0,1.0)*hills
-}
-
-fn ground_mesh() -> Mesh {
-    let mut positions = Vec::new();
-    let mut colors = Vec::new();
-    let mut indices = Vec::new();
-    for z in 0..=64 {
-        for x in 0..=64 {
-            let (px,pz)=((x as f32-32.0)*1.5,(z as f32-32.0)*1.5);
-            positions.push([px,ground_height(px,pz)-0.03,pz]);
-            let variation=1.0+0.04*(px*0.7+pz*0.33).sin();
-            let color=Color::srgb(0.55*variation,0.47*variation,0.32*variation).to_linear();
-            colors.push([color.red,color.green,color.blue,1.0]);
-            if x<64 && z<64 {
-                let a=z*65+x;
-                indices.extend([a,a+65,a+1,a+1,a+65,a+66]);
-            }
-        }
+fn open(mut land: ResMut<TitleLand>, mut held: ResMut<Held>) {
+    held.0 = Some((LightKey::Golden, Sky::Fair));
+    if land.field.is_none() && land.reading.is_none() {
+        land.reading = Some(AsyncComputeTaskPool::get().spawn(async {
+            HeightField::new(std::sync::Arc::new(sim_source::read_world(&GameMap::generate(LAND))))
+        }));
     }
-    let mut mesh=Mesh::new(PrimitiveTopology::TriangleList,RenderAssetUsages::RENDER_WORLD);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION,positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR,colors);
-    mesh.insert_indices(Indices::U32(indices));
-    mesh.compute_smooth_normals();
-    mesh
 }
 
-fn spawn(
+/// Middle of the town, on the ground.
+fn seat(field: &HeightField) -> Vec3 {
+    let at = field.fields().seats.first().copied().unwrap_or(Vec2::splat(192.0));
+    Vec3::new(at.x, height_at(field, at.x, at.y), at.y)
+}
+
+fn standing(field: &HeightField, seat: Vec3, x: f32, z: f32) -> Vec3 {
+    Vec3::new(seat.x + x, height_at(field, seat.x + x, seat.z + z), seat.z + z)
+}
+
+type Models<'w> = (
+    ResMut<'w, Assets<GroundMaterial>>,
+    ResMut<'w, Assets<WaterMaterial>>,
+    ResMut<'w, Assets<grass::GrassMaterial>>,
+    ResMut<'w, Assets<plants::PlantMaterial>>,
+);
+
+fn raise(
     mut commands: Commands,
+    mut land: ResMut<TitleLand>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    camera: Query<Entity, With<GameCamera>>,
+    mut plain: ResMut<Assets<StandardMaterial>>,
+    (mut grounds, mut waters, mut grasses, mut foliage): Models,
 ) {
-    let ground=materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.96, ..default() });
-    commands.spawn((TitleScene,Transform::from_translation(MIDDLE),Visibility::Inherited,
-        Mesh3d(meshes.add(ground_mesh())),MeshMaterial3d(ground)));
-    commands.spawn((TitleScene,DirectionalLight { color: Color::srgb(1.0,0.79,0.55),
-        illuminance: 4200.0,shadow_maps_enabled: true,..default() },
-        CascadeShadowConfigBuilder { maximum_distance: 100.0,..default() }.build(),
-        Transform::from_xyz(175.0,25.0,204.0).looking_at(Vec3::new(192.0,0.0,192.0),Vec3::Y),Visibility::Inherited));
-    commands.spawn((TitleScene, DirectionalLight { color: Color::srgb(0.52,0.66,0.88),
-        illuminance: 1300.0, shadow_maps_enabled: false, ..default() },
-        Transform::from_xyz(210.0,18.0,180.0).looking_at(Vec3::new(192.0,0.0,192.0),Vec3::Y),Visibility::Inherited));
-    if let Ok(camera)=camera.single() {
-        let mut sky=EnvironmentMapLight::hemispherical_gradient(&mut images,
-            Color::srgb(0.38,0.48,0.65),Color::srgb(0.65,0.52,0.39),Color::srgb(0.14,0.16,0.18));
-        sky.intensity=360.0;
-        commands.entity(camera).insert((sky,AmbientLight { color: Color::srgb(0.55,0.65,0.78),brightness: 100.0,..default() },
-            DistanceFog { color: Color::srgb(0.065,0.085,0.11),falloff: FogFalloff::Linear { start: 20.0,end: 65.0 },..default() }));
+    if let Some(task) = &mut land.reading
+        && let Some(field) = block_on(poll_once(task))
+    {
+        land.reading = None;
+        land.field = Some(field);
     }
-}
+    let Some(field) = land.field.clone() else { return };
+    let seat = seat(&field);
+    ground::spawn(&mut commands, &mut meshes, &mut grounds, &mut plain, &field);
+    water::spawn(&mut commands, &mut meshes, &mut waters, &field);
+    grass::spawn(&mut commands, &mut meshes, &mut grasses, field.fields());
+    plants::spawn(&mut commands, &mut meshes, &mut foliage, &field, |x, z| {
+        Vec2::new(x as f32, z as f32).distance(seat.xz()) < TOWN
+    });
 
-const OLIVE_GREEN: u32 = 0x58714A;
+    let on_ground = |x: f32, z: f32| standing(&field, seat, x, z);
+    for x in [-1.1, 1.1] {
+        commands.spawn((
+            PointLight { color: Color::srgb(1.0, 0.58, 0.22), intensity: 24_000.0, range: 7.0, radius: 0.04, ..default() },
+            Transform::from_translation(on_ground(x, 3.2) + Vec3::Y * 1.4),
+            MatchScoped,
+        ));
+    }
+    commands.insert_resource(field);
+}
 
 /// A small town going about its morning, with a road round the keep.
-fn describe(time: Res<Time>, mut scene: ResMut<ActorScene>) {
+fn describe(time: Res<Time>, field: Res<HeightField>, mut scene: ResMut<ActorScene>) {
     use std::f32::consts::{PI, TAU};
     let clock = time.elapsed_secs();
-    let own = Livery { side: Side::Ayyubid, colour: OLIVE_GREEN };
-    let on = |x: f32, z: f32| MIDDLE + Vec3::new(x, ground_height(x, z), z);
+    let own = Livery { side: Side::Ayyubid, colour: TEAM };
+    let seat = seat(&field);
+    let on = |x: f32, z: f32| standing(&field, seat, x, z);
     scene.begin(0.0);
     let buildings = [
         (StructureLook::Keep, 0.0, 0.0, 0.0),
-        (StructureLook::House, 4.6, -2.8, -0.35),
-        (StructureLook::House, -4.7, -4.1, 0.2),
-        (StructureLook::House, 7.4, 1.0, -0.8),
-        (StructureLook::Market, -4.8, 2.4, 0.15),
-        (StructureLook::Bakery, -7.6, -1.2, 0.5),
-        (StructureLook::Shrine, 5.9, -6.6, -0.1),
-        (StructureLook::Mill, -1.6, -7.6, 0.3),
+        (StructureLook::House, 6.0, -3.6, -0.35),
+        (StructureLook::House, -6.1, -5.3, 0.2),
+        (StructureLook::House, 9.6, 1.3, -0.8),
+        (StructureLook::Market, -6.2, 3.1, 0.15),
+        (StructureLook::Bakery, -9.9, -1.6, 0.5),
+        (StructureLook::Shrine, 7.7, -8.6, -0.1),
+        (StructureLook::Mill, -2.1, -9.9, 0.3),
     ];
     for ((look, x, z, facing), id) in buildings.into_iter().zip(1..) {
         let draw = StructureDraw::new(id, look, own, on(x, z), facing);
@@ -139,32 +164,93 @@ fn describe(time: Res<Time>, mut scene: ResMut<ActorScene>) {
     }
 }
 
+/// The view drifts a few degrees to and fro; the town keeps to the right of
+/// the title.
 fn compose(
     time: Res<Time>,
+    field: Res<HeightField>,
+    mut state: ResMut<CameraState>,
     mut camera: Query<(&mut Transform, &Projection), With<GameCamera>>,
 ) {
-    if let Ok((mut transform,projection))=camera.single_mut() {
-        let aspect=if let Projection::Perspective(p)=projection { p.aspect_ratio } else { 1.0 };
-        let yaw=0.045*(time.elapsed_secs()*0.07).sin();
-        let offset=Quat::from_rotation_y(yaw)*Vec3::new(9.3,7.1,12.9);
-        let right=Vec3::new(offset.z,0.0,-offset.x).normalize();
-        let target=MIDDLE+Vec3::Y*1.2-right*(2.6*aspect.clamp(0.75,1.8));
-        *transform=Transform::from_translation(target+offset).looking_at(target,Vec3::Y);
-    }
+    let Ok((mut transform, projection)) = camera.single_mut() else { return };
+    let aspect = if let Projection::Perspective(p) = projection { p.aspect_ratio } else { 1.0 };
+    let yaw = 0.05 * (time.elapsed_secs() * 0.06).sin();
+    let offset = Quat::from_rotation_y(yaw) * Vec3::new(15.0, 15.5, 19.0);
+    let right = Vec3::new(offset.z, 0.0, -offset.x).normalize();
+    let target = seat(&field) + Vec3::Y * 0.8 - right * (4.6 * aspect.clamp(0.75, 1.8));
+    state.snap_center(target);
+    state.view_size = offset.length() * (20.0f32).to_radians().tan();
+    *transform = Transform::from_translation(target + offset).looking_at(target, Vec3::Y);
 }
 
-fn cleanup(
+fn close(
     mut commands: Commands,
-    scene: Query<Entity, With<TitleScene>>,
-    mut camera: Query<(Entity,&mut Transform,&mut Projection), With<GameCamera>>,
+    scene: Query<Entity, With<MatchScoped>>,
+    mut held: ResMut<Held>,
+    mut camera: Query<(&mut Transform, &mut Projection), With<GameCamera>>,
     mut state: ResMut<CameraState>,
     mut actors: ResMut<ActorScene>,
 ) {
     actors.clear();
-    for entity in &scene { commands.entity(entity).despawn(); }
-    *state=CameraState::default();
-    if let Ok((entity,mut transform,mut projection))=camera.single_mut() {
-        commands.entity(entity).remove::<(DistanceFog,EnvironmentMapLight,AmbientLight)>();
-        crate::camera::snap_to_targets(&mut state,&mut transform,&mut projection);
+    held.0 = None;
+    for entity in &scene {
+        commands.entity(entity).despawn();
+    }
+    commands.remove_resource::<HeightField>();
+    commands.insert_resource(plants::Growth::default());
+    *state = CameraState::default();
+    if let Ok((mut transform, mut projection)) = camera.single_mut() {
+        crate::camera::snap_to_targets(&mut state, &mut transform, &mut projection);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::state::app::StatesPlugin;
+
+    fn enter(app: &mut App, state: Screen) {
+        app.world_mut().resource_mut::<NextState<Screen>>().set(state);
+        app.update();
+    }
+
+    #[test]
+    fn a_match_inherits_nothing_from_the_title_and_the_next_visit_finds_the_land_read() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), StatesPlugin))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<GroundMaterial>()
+            .init_asset::<WaterMaterial>()
+            .init_asset::<grass::GrassMaterial>()
+            .init_asset::<plants::PlantMaterial>()
+            .init_resource::<ActorScene>()
+            .init_resource::<CameraState>()
+            .init_resource::<Held>()
+            .init_state::<Screen>()
+            .add_plugins(TitleScenePlugin);
+        app.world_mut().spawn((GameCamera, Transform::default(), Projection::default()));
+        let drawn = |app: &mut App| app.world_mut().query_filtered::<(), With<MatchScoped>>().iter(app.world()).count();
+        let until_raised = |app: &mut App, frames: usize| {
+            (0..frames).any(|_| {
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.world().contains_resource::<HeightField>()
+            })
+        };
+
+        enter(&mut app, Screen::Menu);
+        assert!(until_raised(&mut app, 12_000), "the land behind the title never came");
+        assert!(drawn(&mut app) > 1000);
+        assert!(app.world().resource::<Held>().0.is_some());
+
+        enter(&mut app, Screen::Loading);
+        assert_eq!(drawn(&mut app), 0);
+        assert!(!app.world().contains_resource::<HeightField>());
+        assert!(app.world().resource::<Held>().0.is_none(), "a match has its own light and weather");
+        assert_eq!(app.world().resource::<CameraState>().target_center, CameraState::default().target_center);
+
+        enter(&mut app, Screen::Menu);
+        assert!(until_raised(&mut app, 3), "the land was read a second time");
     }
 }

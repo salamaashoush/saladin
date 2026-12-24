@@ -3,10 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use saladin_bridge::{Loading, LocalPlayer, Notice, Screen};
+use saladin_bridge::{LandPicture, Loading, LocalPlayer, Notice, Screen};
 use saladin_protocol::net_msg::Msg;
 use saladin_protocol::save::Loaded;
 use saladin_protocol::{LockstepDriver, Map, MatchSetup, MemTransport, PlayerCommand, Replay, TcpTransport, local_relay};
@@ -14,7 +16,7 @@ use saladin_sim::{GameMap, MapSpec};
 
 use super::session::{Line, Session};
 use crate::environment;
-use crate::render::core::{sim_source, world_file};
+use crate::render::core::{chart::chart, sim_source, world_file};
 use crate::render::{flora, ground, water};
 use crate::terrain::HeightField;
 
@@ -42,6 +44,7 @@ impl Opening {
 struct Laid {
     map: Arc<GameMap>,
     field: HeightField,
+    picture: Image,
 }
 
 #[derive(Resource)]
@@ -63,12 +66,24 @@ pub fn begin(world: &mut World, opening: Opening) {
         count.store(1, Ordering::Release);
         let fields = world_file::from_env(map.digest()).unwrap_or_else(|| sim_source::read_world(&map));
         let field = HeightField::new(Arc::new(fields));
+        let picture = picture(&field);
         count.store(2, Ordering::Release);
-        Laid { map, field }
+        Laid { map, field, picture }
     });
     world.insert_resource(Laying { opening: std::sync::Mutex::new(Some(opening)), task, done });
     world.insert_resource(Loading { share: 0.0, doing: STEPS[0] });
     world.resource_mut::<NextState<Screen>>().set(Screen::Loading);
+}
+
+fn picture(field: &HeightField) -> Image {
+    const SIDE: u32 = 512;
+    Image::new(
+        Extent3d { width: SIDE, height: SIDE, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        chart(field.fields(), SIDE as usize),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
 
 /// Waits for the ground and starts the match on it.
@@ -78,7 +93,7 @@ pub fn settle(world: &mut World) {
     let laid = block_on(poll_once(&mut laying.task));
     let doing = STEPS[usize::from(step).min(STEPS.len() - 1)];
     world.resource_mut::<Loading>().set_if_neq(Loading { share: f32::from(step) * 0.35, doing });
-    let Some(Laid { map, field }) = laid else { return };
+    let Some(Laid { map, field, picture }) = laid else { return };
     let laying = world.remove_resource::<Laying>().expect("found above");
     let opening = laying.opening.into_inner().expect("nobody else holds it").expect("used once");
     match open(world, map.clone(), opening) {
@@ -90,6 +105,8 @@ pub fn settle(world: &mut World) {
         }
     };
     dress(world, &map, field);
+    let picture = world.resource_mut::<Assets<Image>>().add(picture);
+    world.insert_resource(LandPicture(Some(picture)));
     world.resource_mut::<Loading>().share = 0.9;
     world.resource_mut::<NextState<Screen>>().set(Screen::Playing);
 }

@@ -59,11 +59,15 @@ def shell(kit, x0, y0, x1, y1, z0, z1, finish="stone", color=PLASTER, footing=0.
         else:
             plaster(kit, wall, color)
         walls.append(wall)
+    if kit.state:
+        kit.litter(x0, y0, x1, y1, z1 - 0.015)
     return walls
 
 
 def gable(kit, x0, y0, x1, y1, eave, rise, axis="x", over=0.08, color=TILE, finish="stone", ends=(True, True), tile=0.09, row=0.11):
     """Ridge roof over a rectangle with end walls and barge boards."""
+    if kit.state:
+        kit.litter(x0, y0, x1, y1, eave - 0.012)
     if axis == "x":
         along, across, length, width = Vector((1, 0, 0)), Vector((0, 1, 0)), x1 - x0, y1 - y0
     else:
@@ -102,6 +106,9 @@ def gable(kit, x0, y0, x1, y1, eave, rise, axis="x", over=0.08, color=TILE, fini
 def flat_roof(kit, x0, y0, x1, y1, z, rim=0.10, color=PLASTER, beams=True, thick=0.07):
     """Beaten earth roof behind a low parapet with pole ends showing at the front and right."""
     base = linear(color)
+    if kit.state == "frame":
+        kit.litter(x0, y0, x1, y1, z)
+        return
     kit.floor(x0, y0, x1, y1, z + 0.02, color=scaled(mixed(base, kit.warm, 0.35), 0.90), tile=0.5)
     for (ax, ay), (bx, by) in edges(rect(x0, y0, x1, y1)):
         size = (abs(bx - ax) + thick * (ay == by), abs(by - ay) + thick * (ax == bx))
@@ -217,8 +224,8 @@ def awning(kit, wall, u0, u1, z, reach=0.36, drop=0.14, posts=True, stripes=7, t
             kit.add(under, [(0, 1, 3, 2), (2, 3, 5, 4), (4, 5, 7, 6)], color, CLOTH)
     if posts:
         for u in (u0 + 0.02, u1 - 0.02):
-            foot = wall.straight(u, ground, reach - 0.02)
-            kit.beam(foot, Vector((foot.x, foot.y, z - drop)), 0.034)
+            foot = wall.straight(u, ground, reach - 0.048)
+            kit.beam(foot, Vector((foot.x, foot.y, z - drop - 0.004)), 0.034)
 
 
 # -- turned shapes ----------------------------------------------------------
@@ -261,6 +268,21 @@ def sack(kit, x, y, z=0.0, r=0.085, color=SACKING, open_=None):
     if open_:
         colors[4:] = [open_, scaled(open_, 1.1)]
     lathe(kit, x, y, z, [(r * a, r * h) for a, h in profile], colors, CLOTH, sides=9, squash=turn)
+
+
+def flour(kit, x, y, z=0.0, r=0.08, yaw=0.0, open_=False):
+    """Pillow of pale sailcloth, tied at the neck and marked with a miller's stripe."""
+    pale, stripe = scaled(CREAM, 0.92), linear(0x9C4A34)
+    if kit.state:
+        return
+    lathe(kit, x, y, z, [(r * 0.90, 0), (r * 1.06, r * 0.45), (r * 1.08, r * 1.0)], [scaled(pale, 0.72), pale, pale], CLOTH, sides=9, squash=0.78)
+    lathe(kit, x, y, z + r, [(r * 1.085, 0), (r * 1.085, r * 0.22)], stripe, CLOTH, sides=9, squash=0.78)
+    if open_:
+        lathe(kit, x, y, z + r * 1.22, [(r * 1.08, 0), (r * 1.02, r * 0.5), (r * 1.12, r * 0.62), (r * 0.86, r * 0.60), (r * 0.30, r * 0.84)], [pale, pale, scaled(pale, 1.05), linear(0xF4EEDF), linear(0xFBF7EC)], CLOTH, sides=9, squash=0.78)
+        return
+    lathe(kit, x, y, z + r * 1.22, [(r * 1.08, 0), (r * 0.80, r * 0.55), (r * 0.26, r * 0.88)], [pale, scaled(pale, 1.02), scaled(pale, 0.7)], CLOTH, sides=9, squash=0.78)
+    lathe(kit, x, y, z + r * 2.08, [(r * 0.30, 0), (r * 0.30, r * 0.12)], scaled(TIMBER, 0.8), WOOD, sides=6)
+    lathe(kit, x, y, z + r * 2.18, [(r * 0.24, 0), (r * 0.48, r * 0.36)], [scaled(pale, 0.75), scaled(pale, 1.05)], CLOTH, sides=8)
 
 
 def jar(kit, x, y, z=0.0, r=0.07, h=0.22, color=CLAY):

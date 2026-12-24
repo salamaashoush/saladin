@@ -22,8 +22,11 @@ struct Site {
 // square, whose edge length is `size`.
 const APRON: f32 = 32.0;
 
+// Past the apron the maps fold back over themselves, so the country runs on
+// instead of smearing its last row into the distance.
 fn map_share(world: vec2<f32>, size: f32) -> vec2<f32> {
-    return clamp((world + APRON) / (size + 2.0 * APRON), vec2<f32>(0.0), vec2<f32>(1.0));
+    let share = (world + APRON) / (size + 2.0 * APRON);
+    return clamp(1.0 - abs(1.0 - abs(share)), vec2<f32>(0.0), vec2<f32>(1.0));
 }
 
 // Maps store samples on lattice corners, so the first and last texel centres

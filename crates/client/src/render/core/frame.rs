@@ -30,6 +30,8 @@ pub struct FrameParams {
     pub sky_horizon: Vec4,
     /// Wetness, snow line (world height), snow amount, valley mist amount.
     pub weather: Vec4,
+    /// Rain, blown dust and sheet cloud, each 0 to 1.
+    pub air: Vec4,
     /// Rows that take a world position to the cloud pattern's texture
     /// coordinates; both zero while there are no cloud shadows.
     pub cloud_u: Vec4,
@@ -60,6 +62,7 @@ impl Default for FrameParams {
             sky_zenith: Vec4::splat(400.0),
             sky_horizon: Vec4::splat(400.0),
             weather: Vec4::new(0.0, f32::MAX, 0.0, 0.0),
+            air: Vec4::ZERO,
             cloud_u: Vec4::ZERO,
             cloud_v: Vec4::ZERO,
             haze: Vec4::ZERO,
@@ -165,8 +168,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "weather", "cloud_u",
-                "cloud_v", "haze", "focus", "overlay", "grade", "balance", "palette", "flags",
+                "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "weather", "air",
+                "cloud_u", "cloud_v", "haze", "focus", "overlay", "grade", "balance", "palette", "flags",
             ]
         );
         let vectors: usize = fields

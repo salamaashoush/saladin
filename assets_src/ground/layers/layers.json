@@ -11,8 +11,8 @@
  },
  "forest_floor": {
   "index": 2,
-  "height_span": 0.4512,
-  "height_gamma": 0.687
+  "height_span": 0.4336,
+  "height_gamma": 0.632
  },
  "packed_soil": {
   "index": 3,

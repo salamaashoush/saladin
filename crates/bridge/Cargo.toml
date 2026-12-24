@@ -9,4 +9,4 @@ publish.workspace = true
 saladin-protocol.workspace = true
 saladin-sim.workspace = true
 serde.workspace = true
-bevy = { version = "0.20.1", default-features = false, features = ["bevy_state", "keyboard"] }
+bevy = { version = "0.20.1", default-features = false, features = ["bevy_image", "bevy_state", "keyboard"] }

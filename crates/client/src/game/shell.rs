@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use bevy::prelude::*;
 use saladin_bridge::{
-    Act, BuildHint, Groups, Hover, Link, Loading, LocalPlayer, MatchCommand, MatchScoped, Mode, Notice, Outcome, Room,
+    Act, BuildHint, Groups, Hover, LandPicture, Link, Loading, LocalPlayer, MatchCommand, MatchScoped, Mode, Notice, Outcome, Room,
     Screen, Selection, Settings, Shell, Sighted,
 };
 use saladin_protocol::save::Loaded;
@@ -158,6 +158,7 @@ fn leave(world: &mut World) {
     world.insert_resource(Mode::default());
     world.insert_resource(BuildHint::default());
     world.insert_resource(Hover::default());
+    world.insert_resource(LandPicture::default());
     world.insert_resource(Sighted::default());
     world.insert_resource(Loading::default());
     world.insert_resource(Link::default());

@@ -3,7 +3,6 @@ use bevy::light::{CascadeShadowConfig, SimulationLightSystems};
 use bevy::prelude::*;
 
 use super::light_rig::SunLight;
-use saladin_bridge::Screen;
 use crate::camera::GameCamera;
 use crate::render::core::quality::ActiveQuality;
 use crate::render::core::world_maps::{Relief, WorldMaps};
@@ -32,7 +31,7 @@ impl Plugin for CascadePlugin {
             fit_cascades
                 .after(CameraUpdateSystems)
                 .before(SimulationLightSystems::UpdateDirectionalLightCascades)
-                .run_if(in_state(Screen::Playing)),
+                .run_if(crate::render::core::land_is_drawn),
         );
     }
 }

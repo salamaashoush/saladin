@@ -28,7 +28,8 @@ impl Plugin for FogPlugin {
             lift.after(saladin_bridge::FrameSet::Publish)
                 .run_if(in_state(Screen::Playing))
                 .run_if(resource_exists::<saladin_protocol::Map>),
-        );
+        )
+        .add_systems(OnExit(Screen::Playing), |mut fog: ResMut<FogOfWar>| fog.0 = 0.0);
     }
 }
 

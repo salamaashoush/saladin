@@ -6,7 +6,7 @@ import time
 import bpy
 from mathutils import Vector
 
-TEAM_COLORS = {"crusader": 0xB71C1C, "ayyubid": 0x2E7D32}
+TEAM_COLORS = {"crusader": 0xB71C1C, "ayyubid": 0x2E7D32, "neutral": 0xB9A98A}
 SUN = Vector((-55, -45, 70))
 
 
