@@ -130,6 +130,8 @@ fn check_build_of(app: &bevy_app::App, kind: BuildingKind, at: Tile) -> Result<(
 #[test]
 fn a_blueprint_costs_nothing_blocks_nobody_and_is_undone_whole() {
     let mut app = field();
+    // With no builders allowed, a drawing stays a drawing.
+    ask(&mut app, 1, C::SetLabour { shares: [1, 1, 1, 1, 0] }).unwrap();
     let before = stock(&app, 1);
     let line = |x| C::Draw {
         kind: BuildingKind::Palisade,

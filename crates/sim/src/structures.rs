@@ -202,8 +202,8 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         price: Goods::of(&[(Good::Wood, 60), (Good::Stone, 20)]),
         requires: Some(BuildingKind::Farm),
         recipe: Some(Recipe {
-            takes: Goods::of(&[(Good::Grain, 4)]),
-            gives: (Good::Flour, 4),
+            takes: Goods::of(&[(Good::Grain, 10)]),
+            gives: (Good::Flour, 10),
             secs: crate::fx!("8"),
         }),
         ..PLAIN
@@ -213,8 +213,8 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         price: Goods::of(&[(Good::Wood, 40), (Good::Stone, 20)]),
         requires: Some(BuildingKind::Mill),
         recipe: Some(Recipe {
-            takes: Goods::of(&[(Good::Flour, 4)]),
-            gives: (Good::Food, 8),
+            takes: Goods::of(&[(Good::Flour, 10)]),
+            gives: (Good::Food, 20),
             secs: crate::fx!("8"),
         }),
         ..PLAIN
@@ -440,11 +440,11 @@ mod tests {
                 .any(|&k| structure_def(k).recipe.is_some_and(|r| r.gives.0 == g))
         };
         assert!(made(Good::Flour) && made(Good::Food) && made(Good::Arms));
-        let bread: i32 = [BuildingKind::Mill, BuildingKind::Bakery].iter().fold(4, |n, &k| {
+        let bread: i32 = [BuildingKind::Mill, BuildingKind::Bakery].iter().fold(10, |n, &k| {
             let r = structure_def(k).recipe.unwrap();
             n * r.gives.1 / r.takes.0.iter().sum::<i32>()
         });
-        assert_eq!(bread, 8, "the chain doubles what a field gives");
+        assert_eq!(bread, 20, "the chain doubles what a field gives");
     }
 
     #[test]

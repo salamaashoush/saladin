@@ -4,6 +4,7 @@ use saladin_sim::cause::CAUSE_START;
 use saladin_sim::labour::{CALLINGS, LABOUR_START};
 use saladin_sim::mind::{Plan, Sighting, Thought};
 use saladin_sim::mood::MOOD_START;
+use saladin_sim::market;
 use saladin_sim::{Call, Choice, Faction, Goods, Moment, Ration, Tax};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,7 @@ pub(super) fn rows(r: &mut Rows) {
     r.component::<Treasury>();
     r.component::<Policy>();
     r.component::<Mood>();
+    r.component::<Prices>();
     r.component::<Cause>();
     r.component::<Council>();
     r.component::<Tally>();
@@ -20,7 +22,7 @@ pub(super) fn rows(r: &mut Rows) {
 
 /// One player's side of the match. Its `GameId` is the player's id.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[require(Policy, Mood, Cause, Council, Tally)]
+#[require(Policy, Mood, Prices, Cause, Council, Tally)]
 pub struct Realm {
     pub name: String,
     pub faction: Faction,
@@ -67,6 +69,10 @@ impl Default for Mood {
         Mood(MOOD_START)
     }
 }
+
+/// What the merchants who come to this realm ask and pay.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prices(pub market::Prices);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {

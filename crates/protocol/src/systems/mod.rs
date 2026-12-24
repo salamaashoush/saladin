@@ -20,6 +20,7 @@ mod vision;
 mod work;
 
 pub use march::path_between;
+pub use work::{Ledger, ledger};
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;

@@ -3,8 +3,6 @@ use saladin_sim::placement::{self, Site as Ground};
 use saladin_sim::structures::{Pen, price_at, structure_def};
 use saladin_sim::{BuildState, Fx, Goods};
 
-/// Gold paid for a load sold, and the load it buys, in hundredths.
-const SELL_PCT: i32 = 60;
 const TRADE_MAX: i32 = 1000;
 
 pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) -> Result<(), Why> {
@@ -78,11 +76,11 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
                 own(world, player, work)?;
             }
             settle(world, player, settlers, |s| {
-                (s.work, s.pinned, s.errand) = (work, true, Errand::ToWork);
+                (s.work, s.pinned, s.errand, s.wait) = (work, true, Errand::ToWork, None);
             })
         }
         C::Release { settlers } => settle(world, player, settlers, |s| {
-            (s.work, s.pinned, s.errand) = (0, false, Errand::Idle);
+            (s.work, s.pinned, s.errand, s.wait) = (0, false, Errand::Idle, None);
         }),
         C::Alarm { on } => {
             get_mut::<Policy>(world, player).ok_or(Why::Gone)?.alarm = on;
@@ -267,7 +265,7 @@ fn settle(world: &mut World, player: u64, ids: Vec<u64>, change: impl Fn(&mut Se
     last
 }
 
-/// Goods change hands through gold: anything sells at `SELL_PCT` of its weight.
+/// Goods change hands through gold, at the prices of the day.
 fn trade(world: &mut World, player: u64, sell: Good, amount: i32, buy: Good) -> Result<(), Why> {
     if amount <= 0 || amount > TRADE_MAX || sell == buy {
         return Err(Why::Nothing);
@@ -276,13 +274,20 @@ fn trade(world: &mut World, player: u64, sell: Good, amount: i32, buy: Good) -> 
     if !all.iter(world).any(|(o, b)| o.0 == player && b.kind == BuildingKind::Market && b.standing()) {
         return Err(Why::Place(Fault::Requires(BuildingKind::Market)));
     }
-    let through_gold = sell == Good::Gold || buy == Good::Gold;
-    let pct = if through_gold { SELL_PCT } else { SELL_PCT * SELL_PCT / 100 };
-    let gained = amount * pct / 100;
+    let before = get::<Prices>(world, player).ok_or(Why::Gone)?.0;
+    let (gold, prices) = if sell == Good::Gold { (amount, before) } else { before.sell(sell, amount) };
+    let (gained, change, prices) = if buy == Good::Gold {
+        (gold, 0, prices)
+    } else {
+        let gained = prices.affordable(buy, gold, TRADE_MAX);
+        let (cost, prices) = prices.buy(buy, gained);
+        (gained, gold - cost, prices)
+    };
     if gained == 0 {
         return Err(Why::TooFew);
     }
     pay(world, player, &Goods::of(&[(sell, amount)]))?;
-    refund(world, player, &Goods::of(&[(buy, gained)]));
+    refund(world, player, &Goods::of(&[(buy, gained), (Good::Gold, change)]));
+    get_mut::<Prices>(world, player).ok_or(Why::Gone)?.0 = prices;
     Ok(())
 }
