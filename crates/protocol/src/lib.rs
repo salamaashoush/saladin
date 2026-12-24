@@ -168,6 +168,8 @@ impl Plugin for SimPlugin {
             .init_resource::<Works>()
             .init_resource::<StateHash>()
             .init_resource::<Chronicle>()
+            .init_resource::<systems::Wounds>()
+            .init_resource::<systems::Shocks>()
             .init_resource::<Refusals>()
             .init_resource::<CommandQueue>()
             .insert_resource(rows::Rows::sim())

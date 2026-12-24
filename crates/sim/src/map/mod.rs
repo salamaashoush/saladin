@@ -10,12 +10,13 @@ pub use types::*;
 
 use crate::biomes::{biome_is_fresh_water, biome_is_water};
 use crate::math::{Fnv1a, Fx, V2, dist2};
-use crate::pathfinding::{AStar, Smoothing, clear_straight_line};
+use crate::fortress::Layer;
+use crate::pathfinding::{AStar, Ground, Spot, clear_straight_line};
 use crate::surface::SurfaceGrid;
 use crate::terrain::Domain;
 
 /// Per-tile answers for one movement domain.
-struct Way {
+struct Going {
     open: Vec<bool>,
     cost: Vec<Fx>,
     region: Vec<RegionId>,
@@ -25,8 +26,8 @@ pub struct GameMap {
     spec: MapSpec,
     size: i32,
     tiles: Vec<TileInfo>,
-    land: Way,
-    sea: Way,
+    land: Going,
+    sea: Going,
     main_sea: Option<RegionId>,
     buildable: Vec<bool>,
     surface: SurfaceGrid,
@@ -137,7 +138,7 @@ impl GameMap {
         self.contains(t) && biome_is_fresh_water(self.tile(t).cover)
     }
 
-    fn way(&self, domain: Domain) -> &Way {
+    fn way(&self, domain: Domain) -> &Going {
         match domain {
             Domain::Land => &self.land,
             Domain::Sea => &self.sea,
@@ -247,22 +248,34 @@ impl GameMap {
         to: V2,
         budget: usize,
     ) -> Vec<V2> {
-        let passable = |x, y| {
-            let t = Tile::new(x, y);
-            self.passable(domain, t) && open(t)
-        };
-        let cost = |x, y| self.move_cost(domain, Tile::new(x, y));
-        astar.find_path_validated_in(
-            &passable,
-            &cost,
-            from.x,
-            from.y,
-            to.x,
-            to.y,
-            budget,
-            Smoothing::Exact,
-            &|a, b| self.segment_clear(domain, a, b),
-        )
+        let way = astar.search(&Bare { map: self, domain, open }, Spot::ground(from), Spot::ground(to), budget);
+        if way.whole { way.points[1..].iter().map(|p| p.at).collect() } else { Vec::new() }
+    }
+}
+
+/// Ground of one domain with a say in what is built on it.
+struct Bare<'a, F> {
+    map: &'a GameMap,
+    domain: Domain,
+    open: &'a F,
+}
+
+impl<F: Fn(Tile) -> bool> Ground for Bare<'_, F> {
+    fn size(&self) -> i32 {
+        self.map.size
+    }
+    fn open(&self, t: Tile, layer: Layer) -> bool {
+        layer == Layer::Ground && self.map.passable(self.domain, t) && (self.open)(t)
+    }
+    fn cost(&self, t: Tile, _: Layer) -> Fx {
+        self.map.move_cost(self.domain, t)
+    }
+    fn clear(&self, a: V2, b: V2, layer: Layer) -> bool {
+        clear_straight_line(&|x, y| self.open(Tile::new(x, y), layer), a, b)
+            && (!self.map.curved_banks || self.map.surface.segment_passable(self.domain, a, b))
+    }
+    fn joined(&self, a: Tile, b: Tile, _: Layer) -> bool {
+        !self.map.curved_banks || self.map.surface.segment_passable(self.domain, a.centre(), b.centre())
     }
 }
 

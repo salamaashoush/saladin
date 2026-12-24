@@ -5,6 +5,7 @@
 //! was told to hit, or when no enemy man is in its reach.
 
 use super::castle::{Band, CastleWork, Field, Man, clear, fall, gap2, hurt, within};
+use super::fight::walled_off;
 use crate::*;
 use bevy_platform::collections::HashSet;
 use saladin_sim::combat::blow;
@@ -23,12 +24,20 @@ const BEAT: Fx = fx!("0.2");
 const HAND: Fx = fx!("1.3");
 /// Men this near the mouth of a gallery take their turn in it.
 const GALLERY: Fx = fx!("2.5");
-/// Enemies on foot this near a gallery's mouth stop the digging.
+/// Enemies on foot this near a gallery stop the digging where they can get at the
+/// diggers. From behind the wall they dig to meet it: each of them undoes the
+/// work of so much of a man.
 const COUNTERMINE: Fx = fx!("3");
+const COUNTERMINER: Fx = fx!("0.08");
 /// Digging this long puts the crew under a roof of its own.
 const ROOFED: Fx = fx!("2");
 const ROOF: Fx = fx!("0.9");
-const LADDER_SECS: Fx = fx!("12");
+/// Mantlets keep this much of what is shot down at men who stand before a wall.
+/// On the move, or against another who stands on the ground, they have none.
+const MANTLET: Fx = fx!("0.6");
+const LADDER_SECS: Fx = fx!("25");
+/// Men who can carry and raise one ladder.
+const RUNGS: Fx = fx!("4");
 /// Seconds of raising one man on top undoes in a beat: he holds off a whole crew,
 /// so the wall has to be shot clear before anybody climbs.
 const PUSH: Fx = fx!("0.2");
@@ -50,7 +59,7 @@ const TORCH_BURNS: u64 = 40 * TICKS_PER_SECOND;
 
 const INVEST_REACH: Fx = fx!("14");
 /// Ground this near an enemy company is no way out.
-const BLOCKADE: Fx = fx!("8");
+const BLOCKADE: Fx = fx!("10");
 const LOOK_FOR_WAY_OUT: usize = 24_000;
 
 pub(super) fn add(schedule: &mut Schedule) {
@@ -77,7 +86,9 @@ fn assault(world: &mut World) {
         }
         match band.order.task {
             Task::Attack => hands(world, &field, band, tick, &mut gangs),
-            Task::Occupy if matches!(role, Role::Foot | Role::Missile) => raise_ladders(world, &field, band),
+            Task::Occupy if matches!(role, Role::Foot | Role::Missile) => {
+                raise_ladders(world, &field, band, &mut gangs)
+            }
             Task::Fill if matches!(role, Role::Foot | Role::Missile) => {
                 fill(world, &field, band, tick, &mut gangs)
             }
@@ -97,9 +108,8 @@ fn assault(world: &mut World) {
 struct Gangs(Vec<(u64, Fx)>);
 
 impl Gangs {
-    /// How many of `men` still find room.
-    fn join(&mut self, piece: u64, men: Fx) -> Fx {
-        let room = Fx::from_num(CREW);
+    /// How many of `men` still find room, where so many can work.
+    fn join(&mut self, piece: u64, men: Fx, room: Fx) -> Fx {
         match self.0.iter_mut().find(|g| g.0 == piece) {
             Some(g) => {
                 let taken = men.min(room - g.1);
@@ -259,15 +269,15 @@ fn throw(world: &mut World, field: &Field, band: &Band, by: u64, from: V2, aim: 
     shot(world, by, from, to);
     let def = company_def(CompanyKind::Mangonel);
     let hit = blow(def.attack, def.damage, ArmorClass::Stone, bite(Tool::Stone, b.kind));
-    let on_top: Vec<(u64, Entity)> = field
+    let on_top: Vec<(u64, u64)> = field
         .near(to, SPLASH)
         .filter(|m| m.host == 0 && m.layer == Layer::Walkway && m.team != band.team)
-        .map(|m| (m.company, m.entity))
+        .map(|m| (m.company, m.id))
         .collect();
     let fell = batter(world, id, hit);
     let mut shaken: Vec<u64> = on_top.iter().map(|m| m.0).collect();
     for (_, man) in on_top {
-        hurt(world, man, SPLINTERS);
+        hurt(world, man, band.id, SPLINTERS);
     }
     shaken.sort_unstable();
     shaken.dedup();
@@ -355,9 +365,12 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     }
     let Some(secs) = sap_secs(b.kind, b.level).filter(|_| def.role == Role::Foot) else { return };
     let crew: Fx = near(GALLERY).map(|m| effort(world, m)).sum::<Fx>();
-    let met = field
-        .near(b.centre(), COUNTERMINE)
-        .any(|m| m.team != band.team && m.company != 0 && m.host == 0 && m.layer == Layer::Ground);
+    let foes = || {
+        let near = field.near(b.centre(), COUNTERMINE);
+        near.filter(|m| m.team != band.team && m.company != 0 && m.host == 0 && m.layer == Layer::Ground)
+    };
+    let met = foes().any(|m| !walled_off(world, m.team, m.pos, band.anchor));
+    let within = (foes().count() as i64).min(CREW);
     let works = world.resource::<Works>();
     // Water finds its way into any digging beside it.
     let drowned = saladin_sim::placement::border(b.kind, b.at, b.facing)
@@ -367,13 +380,13 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
         return;
     }
     let first = gangs.0.iter().all(|g| g.0 != id);
-    let crew = gangs.join(id, crew);
+    let crew = gangs.join(id, crew, Fx::from_num(CREW));
     let sappers = chose(world, band.owner, Faction::Ayyubid, Choice::First);
     let secs = if sappers { secs * 2 / 3 } else { secs };
     let Some(e) = entity(world, id) else { return };
     let so_far = world.get::<Mine>(e).filter(|m| field.team(m.by) == band.team).map_or(Fx::ZERO, |m| m.done);
     // What the timbers slacken by in a beat is added back.
-    let done = so_far + BEAT * crew / CREW + if first { SLACK } else { Fx::ZERO };
+    let done = so_far + BEAT * crew / CREW / (Fx::ONE + COUNTERMINER * within) + if first { SLACK } else { Fx::ZERO };
     if done < secs {
         world.entity_mut(e).insert(Mine { by: band.owner, done });
         return;
@@ -423,20 +436,24 @@ fn slacken(world: &mut World) {
     }
 }
 
-/// Share of missile damage a company is spared by the roof over its gallery.
-pub fn shelter(world: &World, company: u64) -> Fx {
+/// Share of missile damage a company is spared by what it has put up against it:
+/// mantlets where it stands under a wall, and a roof over its gallery.
+pub fn shelter(world: &World, company: u64, from: Layer) -> Fx {
+    let stands = get::<Route>(world, company).is_some_and(|r| r.arrived && r.layer == Layer::Ground);
+    let foot = get::<Company>(world, company).is_some_and(|c| company_def(c.kind).role != Role::Horse);
+    let mantlet = if from == Layer::Walkway && stands && foot { MANTLET } else { Fx::ZERO };
     let Some(o) = get::<Orders>(world, company).map(|o| o.now).filter(|o| o.task == Task::Attack) else {
-        return Fx::ZERO;
+        return mantlet;
     };
     let ours = get::<Owner>(world, company).map(|o| o.0);
     let deep = get::<Mine>(world, o.subject).is_some_and(|m| Some(m.by) == ours && m.done >= ROOFED);
-    if deep { ROOF } else { Fx::ZERO }
+    if deep { ROOF } else { mantlet }
 }
 
 // Ladders and ditches
 
 /// Up to three ladders, one for every four men, on the stretch they were sent to.
-fn raise_ladders(world: &mut World, field: &Field, band: &Band) {
+fn raise_ladders(world: &mut World, field: &Field, band: &Band, gangs: &mut Gangs) {
     let Some(b) = hostile_piece(world, field, band.team, band.order.subject) else { return };
     let works = world.resource::<Works>();
     let men = field.of(band);
@@ -476,7 +493,7 @@ fn raise_ladders(world: &mut World, field: &Field, band: &Band) {
             .map(|m| effort(world, m))
             .sum();
         if crew >= Fx::ONE {
-            ready.push((id, foot, crew.min(fx!("4"))));
+            ready.push((id, foot, crew.min(RUNGS)));
         }
     }
     for (id, foot, crew) in ready {
@@ -486,7 +503,7 @@ fn raise_ladders(world: &mut World, field: &Field, band: &Band) {
         }
         if let Some(mut l) = world.get_mut::<Ladder>(e).filter(|l| l.done < LADDER_SECS) {
             // Read past change detection: only a ladder that is up changes the ground.
-            l.bypass_change_detection().done += BEAT * crew / 4;
+            l.bypass_change_detection().done += BEAT * gangs.join(id, crew, RUNGS) / RUNGS;
         }
     }
 }
@@ -555,7 +572,7 @@ fn fill(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut Ga
     }
     let Some((_, _, id, secs, crew)) = best else { return };
     let Some(e) = entity(world, id) else { return };
-    let done = world.get::<Filling>(e).map_or(Fx::ZERO, |f| f.0) + BEAT * gangs.join(id, crew) / CREW;
+    let done = world.get::<Filling>(e).map_or(Fx::ZERO, |f| f.0) + BEAT * gangs.join(id, crew, Fx::from_num(CREW)) / CREW;
     if done >= secs {
         clear(world, id);
     } else {
@@ -584,7 +601,7 @@ fn volley(world: &mut World, field: &Field, band: &Band, tick: u64) {
         let cover = cover_of(world, t);
         let hit = blow(def.attack, def.damage, armour(t), Fx::ONE - cover);
         world.resource_mut::<Chronicle>().0.push(Event::Shot { by: m.id, from, to: t.pos, engine: false });
-        hurt(world, t.entity, hit);
+        hurt(world, t.id, band.id, hit);
         if let Some(mut n) = get_mut::<Nerve>(world, t.company) {
             n.last_blow = tick;
         }
@@ -597,7 +614,7 @@ fn armour(m: &Man) -> ArmorClass {
 
 fn cover_of(world: &World, m: &Man) -> Fx {
     let Vantage { cover, .. } = world.resource::<Works>().vantage(m.tile(), m.layer);
-    cover.max(shelter(world, m.company))
+    cover.max(shelter(world, m.company, Layer::Walkway))
 }
 
 // Hunger and terms
@@ -614,7 +631,7 @@ struct Place {
 
 /// The place's own walls this near it are part of it.
 const PRECINCT: Fx = fx!("20");
-const CAMP_BEYOND_WALLS: Fx = fx!("10");
+const CAMP_BEYOND_WALLS: Fx = fx!("14");
 
 fn places(world: &mut World, field: &Field) -> Vec<Place> {
     let mut out = Vec::new();

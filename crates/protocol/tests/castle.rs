@@ -1,13 +1,9 @@
 //! Castles as a player meets them: who gets in, how, and what it costs.
 
-#[path = "../examples/siege/stand_in.rs"]
-mod stand_in;
-
 use bevy_app::App;
 use saladin_protocol::PlayerCommand as C;
 use saladin_protocol::setup::{raise_company, raise_piece};
 use saladin_protocol::*;
-use saladin_sim::fortress::Climber;
 use saladin_sim::*;
 use std::sync::Arc;
 
@@ -36,7 +32,6 @@ fn field() -> App {
     let setup = MatchSetup { map: map.spec(), rules: Rules::ALL, seats };
     let mut app = App::new();
     app.add_plugins(SimPlugin);
-    stand_in::install(&mut app);
     app.insert_resource(Map(Arc::new(map)));
     ask(&mut app, 0, C::Begin(setup)).unwrap();
     app
@@ -78,7 +73,9 @@ fn hp(app: &App, id: u64) -> i32 {
 }
 
 fn bodies(app: &App, id: u64) -> Vec<Body> {
-    commands::men_of(app.world(), id).iter().map(|m| *app.world().get::<Body>(m.1).unwrap()).collect()
+    let mut men = commands::men_of(app.world(), id);
+    men.sort_unstable();
+    men.iter().map(|m| *app.world().get::<Body>(m.1).unwrap()).collect()
 }
 
 fn aloft(app: &App, id: u64) -> usize {
@@ -112,16 +109,14 @@ fn ring(app: &mut App, level: u8) -> Vec<u64> {
     out
 }
 
+/// The places a way leads through, tile by tile where it climbs.
 fn way(app: &App, team: u8, from: (Tile, Layer), to: (Tile, Layer)) -> Vec<(Tile, Layer)> {
-    let w = app.world();
-    w.resource::<Works>().route(
-        w.resource::<Map>(),
-        &mut Climber::default(),
-        team,
-        CompanyKind::Sergeants,
-        from,
-        to,
-    )
+    let spot = |(t, layer): (Tile, Layer)| Spot { at: t.centre(), layer };
+    let mut astar = AStar::new();
+    systems::path_between(app.world(), &mut astar, team, CompanyKind::Sergeants, spot(from), spot(to))
+        .into_iter()
+        .map(|p| (Tile::under(p.at), p.layer))
+        .collect()
 }
 
 const G: Layer = Layer::Ground;
@@ -154,6 +149,51 @@ fn a_tower_door_is_barred_to_the_enemy_but_not_its_stairs_down() {
     let (out, up) = ((t(23, 24), G), (t(24, 24), W));
     assert!(works.may_step(0, out, up, false) && !works.may_step(1, out, up, false));
     assert!(works.may_step(1, up, out, false));
+    piece(&mut app, 1, BuildingKind::Gatehouse, t(44, 30), 1, 1);
+    run(&mut app, 1);
+    let works = app.world().resource::<Works>();
+    let (out, up) = ((t(43, 30), G), (t(44, 30), W));
+    assert!(works.may_step(0, out, up, false) && !works.may_step(1, out, up, false));
+}
+
+#[test]
+fn fallen_stones_are_a_ramp_up_a_low_wall_but_not_up_a_high_one() {
+    let climbed = |level: u8| {
+        let mut app = field();
+        for x in [30, 31] {
+            piece(&mut app, 1, BuildingKind::Wall, t(x, 30), 0, level);
+        }
+        run(&mut app, 1);
+        let outer = app.world().resource::<Works>().cell(t(30, 30)).unwrap().id;
+        get_mut::<Health>(app.world_mut(), outer).unwrap().hp = 1;
+        let ram = company(&mut app, 2, CompanyKind::Ram, t(27, 30));
+        order(&mut app, 2, ram, Task::Attack, outer, t(30, 30));
+        until(&mut app, 600, "the breach", |a| state(a, outer) == Some(BuildState::Rubble));
+        app.world().resource::<Works>().may_step(1, (t(30, 30), G), (t(31, 30), W), false)
+    };
+    assert!(climbed(1) && !climbed(2));
+}
+
+#[test]
+fn men_with_buckets_save_a_burning_gate() {
+    let left = |guard: bool| {
+        let mut app = field();
+        let gate = piece(&mut app, 1, BuildingKind::Gatehouse, t(30, 30), 1, 1);
+        let fire = company(&mut app, 2, CompanyKind::Naffatun, t(37, 30));
+        order(&mut app, 2, fire, Task::Attack, gate, t(30, 30));
+        until(&mut app, 600, "the fire", |a| get::<Burning>(a.world(), gate).is_some());
+        for (man, _) in commands::men_of(app.world(), fire) {
+            despawn(app.world_mut(), man);
+        }
+        despawn(app.world_mut(), fire);
+        if guard {
+            company(&mut app, 1, CompanyKind::Sergeants, t(29, 30));
+        }
+        until(&mut app, 4000, "the end of the fire", |a| get::<Burning>(a.world(), gate).is_none());
+        hp(&app, gate)
+    };
+    let (alone, tended) = (left(false), left(true));
+    assert!(tended > alone, "{tended} left with buckets and {alone} without");
 }
 
 #[test]
@@ -169,7 +209,7 @@ fn men_walk_the_wall_by_its_stair_and_come_down_again() {
         let works = app.world().resource::<Works>();
         for (a, b) in last.iter().zip(&now).filter(|(a, b)| a.layer != b.layer) {
             let (from, to) = ((Tile::under(a.pos), a.layer), (Tile::under(b.pos), b.layer));
-            assert!(works.may_step(0, from, to, false), "climbed at {from:?}");
+            assert!(works.may_step(0, from, to, false), "climbed from {from:?} to {to:?}");
         }
         last = now;
     }
@@ -192,7 +232,7 @@ fn a_thick_wall_holds_three_times_as_long_under_one_order() {
         let last = app.world().resource::<Works>().cell(t(29 + thick, 30)).unwrap().id;
         let ram = company(&mut app, 2, CompanyKind::Ram, t(29, 30));
         order(&mut app, 2, ram, Task::Attack, first, t(30, 30));
-        until(&mut app, 6000, "the breach", |a| state(a, last) == Some(BuildState::Rubble))
+        until(&mut app, 12_000, "the breach", |a| state(a, last) == Some(BuildState::Rubble))
     };
     let (thin, thick) = (took(1), took(3));
     assert!(thick * 10 >= thin * 27, "one tile took {thin} ticks and three took {thick}");
@@ -201,11 +241,12 @@ fn a_thick_wall_holds_three_times_as_long_under_one_order() {
 #[test]
 fn a_falling_wall_drops_its_men_and_leaves_a_ramp() {
     let mut app = field();
-    let wall = ring(&mut app, 2);
+    ring(&mut app, 1);
+    let under = t(26, 30);
     let id = company(&mut app, 1, CompanyKind::Crossbows, t(32, 32));
-    order(&mut app, 1, id, Task::Occupy, wall[8], t(32, 32));
+    let post = app.world().resource::<Works>().cell(under).unwrap().id;
+    order(&mut app, 1, id, Task::Occupy, post, under);
     run(&mut app, 900);
-    let under = Tile::under(bodies(&app, id)[0].pos);
     let cell = *app.world().resource::<Works>().cell(under).unwrap();
     get_mut::<Health>(app.world_mut(), cell.id).unwrap().hp = 1;
     let ram = company(&mut app, 2, CompanyKind::Ram, under.step(-1, 0));
@@ -214,7 +255,8 @@ fn a_falling_wall_drops_its_men_and_leaves_a_ramp() {
     run(&mut app, 2);
     let fallen: Vec<Body> = bodies(&app, id).into_iter().filter(|b| b.layer == G).collect();
     assert!(!fallen.is_empty());
-    let hurt = commands::men_of(app.world(), id).iter().filter(|m| hp(&app, m.0) == 52 - 52 / 5).count();
+    let whole = company_def(CompanyKind::Crossbows).hp;
+    let hurt = commands::men_of(app.world(), id).iter().filter(|m| hp(&app, m.0) == whole - whole / 5).count();
     assert_eq!(hurt, fallen.len(), "each who fell loses a fifth, and nobody else");
     let works = app.world().resource::<Works>();
     assert!(works.may_stand(1, under, G, false), "a breach nobody can enter");
@@ -328,7 +370,8 @@ fn ladders_take_a_low_wall_and_nothing_higher_and_can_be_thrown_down() {
 
 #[test]
 fn a_gallery_brings_a_wall_down_unless_the_garrison_comes_out() {
-    let dug = |guarded| {
+    // How long the digging takes, or `None` while the wall stands after four minutes.
+    let dug = |guard: Option<Tile>| {
         let mut app = field();
         let mine = piece(&mut app, 1, BuildingKind::Wall, t(30, 30), 0, 2);
         for y in (25..30).chain(31..36) {
@@ -336,14 +379,18 @@ fn a_gallery_brings_a_wall_down_unless_the_garrison_comes_out() {
         }
         let id = company(&mut app, 2, CompanyKind::SpearGuard, t(28, 30));
         order(&mut app, 2, id, Task::Attack, mine, t(30, 30));
-        if guarded {
-            company(&mut app, 1, CompanyKind::Sergeants, t(32, 30));
+        if let Some(at) = guard {
+            company(&mut app, 1, CompanyKind::Sergeants, at);
         }
-        run(&mut app, 110 * 20);
-        state(&app, mine) == Some(BuildState::Rubble)
+        (0..240 * 20).find(|_| {
+            run(&mut app, 1);
+            state(&app, mine) == Some(BuildState::Rubble)
+        })
     };
-    assert!(dug(false));
-    assert!(!dug(true), "they dug on under the guard's feet");
+    let quiet = dug(None).expect("nobody hindered them");
+    let countered = dug(Some(t(32, 30))).expect("a gallery met from within is slowed, not stopped");
+    assert!(countered * 2 > quiet * 3, "{quiet} ticks alone and {countered} against a countermine");
+    assert_eq!(dug(Some(t(28, 34))), None, "they dug on with the garrison among them");
 }
 
 #[test]
@@ -380,7 +427,7 @@ fn a_tower_takes_one_company_outranges_the_field_and_lets_them_out() {
     order(&mut app, 1, b, Task::Occupy, tower, t(30, 30));
     run(&mut app, 200);
     assert_eq!(housed(&app, b), 0, "two companies in a tower for one");
-    let foe = company(&mut app, 2, CompanyKind::Archers, t(39, 31));
+    let foe = company(&mut app, 2, CompanyKind::Archers, t(42, 31));
     let reach = company_def(CompanyKind::Crossbows).range;
     let near = bodies(&app, foe).iter().map(|m| dist(m.pos, t(31, 31).centre())).min().unwrap();
     assert!(near > reach + Fx::ONE, "the test stands too near to show anything");
@@ -423,8 +470,13 @@ fn a_piece_under_fire_is_not_mended() {
     until(&mut app, 200, "a blow", |a| hp(a, wall) < 700);
     assert!(!systems::may_mend(app.world(), wall));
     order(&mut app, 2, ram, Task::March, 0, t(10, 40));
-    run(&mut app, 40 + systems::REST_BEFORE_MENDING);
+    run(&mut app, 40);
+    let low = hp(&app, wall);
+    run(&mut app, systems::REST_BEFORE_MENDING - 60);
+    assert_eq!(hp(&app, wall), low, "settlers mended a wall that was struck a moment ago");
+    run(&mut app, 60);
     assert!(systems::may_mend(app.world(), wall));
+    until(&mut app, 2000, "settlers to mend the wall", |a| hp(a, wall) > low);
 }
 
 /// Player 1's camp in the field with one company in it and three round it.

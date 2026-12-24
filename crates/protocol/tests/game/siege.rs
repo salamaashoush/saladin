@@ -1,0 +1,194 @@
+//! Marching and fighting where there are walls.
+
+use crate::common::*;
+use bevy_app::App;
+use saladin_protocol::*;
+use saladin_sim::*;
+
+/// A closed square of low wall, its corners at (24, 24) and (36, 36), with a gate
+/// in its west side at (24, 30) and a stair inside its east.
+fn castle(app: &mut App) -> u64 {
+    let gate = build(app, 1, BuildingKind::Gatehouse, (24, 30), 1);
+    for n in 24..=36 {
+        for at in [(n, 24), (n, 36), (24, n), (36, n)] {
+            if app.world().resource::<Works>().cell(Tile::new(at.0, at.1)).is_none() {
+                build(app, 1, BuildingKind::Wall, at, 0);
+            }
+        }
+    }
+    build(app, 1, BuildingKind::Stair, (35, 28), 3);
+    tick(app, 1);
+    gate
+}
+
+fn piece(app: &App, at: (i32, i32)) -> u64 {
+    app.world().resource::<Works>().cell(Tile::new(at.0, at.1)).unwrap().id
+}
+
+fn against(app: &mut App, player: u64, company: u64, task: Task, at: (i32, i32)) {
+    let intent = Intent { subject: piece(app, at), ..Intent::to(task, Tile::new(at.0, at.1).centre()) };
+    give(app, player, PlayerCommand::Order { companies: vec![company], intent, queued: false });
+}
+
+fn bodies(app: &App, company: u64) -> Vec<Body> {
+    let men = commands::men_of(app.world(), company);
+    men.iter().map(|m| *app.world().get::<Body>(m.1).unwrap()).collect()
+}
+
+fn aloft(app: &App, company: u64) -> usize {
+    bodies(app, company).iter().filter(|b| b.layer == Layer::Walkway).count()
+}
+
+fn inside(app: &App, company: u64) -> usize {
+    let within = |v: Fx| v > Fx::from_num(25) && v < Fx::from_num(36);
+    bodies(app, company).iter().filter(|b| b.layer == Layer::Ground && within(b.pos.x) && within(b.pos.y)).count()
+}
+
+fn hp(app: &App, company: u64) -> i32 {
+    commands::men_of(app.world(), company).iter().map(|m| app.world().get::<Health>(m.1).unwrap().hp).sum()
+}
+
+#[test]
+fn men_told_to_go_in_wait_outside_until_the_wall_is_down() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (44, 32), 8);
+    send(&mut app, 2, &[foe], Task::March, (30, 32));
+    tick(&mut app, 300);
+    assert_eq!((inside(&app, foe), aloft(&app, foe)), (0, 0), "they walked through a wall");
+    let wall = piece(&app, (36, 32));
+    get_mut::<Health>(app.world_mut(), wall).unwrap().hp = 1;
+    let ram = raise(&mut app, 2, CompanyKind::Ram, (38, 32), 8);
+    against(&mut app, 2, ram, Task::Attack, (36, 32));
+    tick(&mut app, 700);
+    assert_eq!(part::<Building>(&app, wall).state, BuildState::Rubble);
+    assert_eq!(inside(&app, foe), strength(&app, foe), "nobody told them twice, and nobody should have to");
+}
+
+#[test]
+fn a_barred_gate_holds_back_its_own_side_until_it_is_unbarred() {
+    let mut app = meadow(70);
+    let gate = castle(&mut app);
+    ask(&mut app, 1, PlayerCommand::SetGate { building: gate, stance: GateStance::Shut }).unwrap();
+    let horse = raise(&mut app, 1, CompanyKind::Turcopoles, (14, 30), 0);
+    send(&mut app, 1, &[horse], Task::March, (30, 30));
+    tick(&mut app, 300);
+    assert_eq!((inside(&app, horse), aloft(&app, horse)), (0, 0), "in at a barred gate, or over it on horseback");
+    ask(&mut app, 1, PlayerCommand::SetGate { building: gate, stance: GateStance::Auto }).unwrap();
+    send(&mut app, 1, &[horse], Task::March, (30, 31));
+    tick(&mut app, 400);
+    assert_eq!(inside(&app, horse), strength(&app, horse));
+}
+
+#[test]
+fn a_company_goes_up_its_ladder_and_down_into_the_yard() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (46, 32), 8);
+    against(&mut app, 2, foe, Task::Occupy, (36, 32));
+    let mut most = 0;
+    for _ in 0..1400 {
+        tick(&mut app, 1);
+        most = most.max(aloft(&app, foe));
+    }
+    assert_eq!(most, 12, "the wall was not taken");
+    send(&mut app, 2, &[foe], Task::March, (30, 32));
+    tick(&mut app, 900);
+    assert_eq!(inside(&app, foe), 12, "they did not come down by the stair within: {:?} {:?}", bodies(&app, foe), part::<Route>(&app, foe));
+}
+
+#[test]
+fn a_plain_march_onto_ones_own_wall_mans_it_from_without_and_within() {
+    for from in [(30, 32), (16, 30)] {
+        let mut app = meadow(70);
+        castle(&mut app);
+        let id = raise(&mut app, 1, CompanyKind::Crossbows, from, 0);
+        send(&mut app, 1, &[id], Task::March, (36, 31));
+        tick(&mut app, 700);
+        assert_eq!(aloft(&app, id), strength(&app, id), "sent from {from:?}");
+    }
+}
+
+#[test]
+fn bows_and_engines_sent_against_a_wall_stop_within_range_of_it() {
+    for kind in [CompanyKind::Archers, CompanyKind::Mangonel] {
+        let mut app = meadow(70);
+        castle(&mut app);
+        let id = raise(&mut app, 2, kind, (60, 32), 8);
+        against(&mut app, 2, id, Task::Attack, (36, 32));
+        tick(&mut app, 700);
+        let range = company_def(kind).range;
+        let wall = Tile::new(36, 32).centre();
+        let near = bodies(&app, id).iter().map(|b| dist(b.pos, wall)).min().unwrap();
+        assert!(near <= range && near > range - fx!("3"), "{kind:?} stands {near} away");
+        assert!(part::<Route>(&app, id).arrived);
+    }
+}
+
+#[test]
+fn arrows_do_not_pass_through_a_wall_but_fly_down_from_it() {
+    let lost = |up: bool| {
+        let mut app = meadow(70);
+        castle(&mut app);
+        let bows = raise(&mut app, 1, CompanyKind::Crossbows, (33, 31), 0);
+        if up {
+            against(&mut app, 1, bows, Task::Occupy, (36, 31));
+            tick(&mut app, 500);
+            assert_eq!(aloft(&app, bows), 12);
+        }
+        let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (40, 31), 8);
+        let whole = hp(&app, foe);
+        tick(&mut app, 200);
+        whole - hp(&app, foe)
+    };
+    assert_eq!(lost(false), 0);
+    assert!(lost(true) > 0);
+}
+
+#[test]
+fn men_who_stand_before_a_wall_have_mantlets_and_men_on_the_move_have_none() {
+    let mut app = meadow(70);
+    let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (40, 31), 8);
+    tick(&mut app, 20);
+    let shelter = |app: &App, from| systems::shelter(app.world(), foe, from);
+    assert!(shelter(&app, Layer::Walkway) > Fx::ZERO);
+    assert_eq!(shelter(&app, Layer::Ground), Fx::ZERO, "a mantlet is no use in the open field");
+    send(&mut app, 2, &[foe], Task::March, (20, 31));
+    tick(&mut app, 20);
+    assert_eq!(shelter(&app, Layer::Walkway), Fx::ZERO);
+}
+
+#[test]
+fn whoever_has_no_life_left_is_buried_whatever_took_it() {
+    let mut app = meadow(70);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (30, 30), 0);
+    tick(&mut app, 4);
+    let lost = part::<Tally>(&app, 1).lost;
+    let men = commands::men_of(app.world(), id);
+    for (_, e) in &men[..3] {
+        app.world_mut().get_mut::<Health>(*e).unwrap().hp = 0;
+    }
+    tick(&mut app, 4);
+    assert_eq!(strength(&app, id), men.len() - 3);
+    assert_eq!(part::<Tally>(&app, 1).lost, lost + 3);
+}
+
+#[test]
+fn a_broken_garrison_rallies_behind_its_walls() {
+    let rallied = |walls: bool| {
+        let mut app = meadow(70);
+        build(&mut app, 1, BuildingKind::Store, (29, 29), 0);
+        if walls {
+            castle(&mut app);
+        }
+        let ours = raise(&mut app, 1, CompanyKind::Sergeants, (30, 33), 0);
+        raise(&mut app, 2, CompanyKind::Ram, (39, 33), 8);
+        raise(&mut app, 2, CompanyKind::Levy, (42, 33), 8);
+        *get_mut::<Nerve>(app.world_mut(), ours).unwrap() =
+            Nerve { now: Fx::ZERO, broken: true, ..part::<Nerve>(&app, ours) };
+        tick(&mut app, 1600);
+        !part::<Nerve>(&app, ours).broken
+    };
+    assert!(rallied(true), "they cower in a sound castle");
+    assert!(!rallied(false), "they rallied in the face of the enemy");
+}

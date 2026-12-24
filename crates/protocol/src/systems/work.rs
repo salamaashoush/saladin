@@ -109,6 +109,8 @@ pub(super) struct Place {
     pub lord: usize,
     pub b: Building,
     pub hp: Health,
+    /// Neither burning nor lately struck, so it may be mended.
+    calm: bool,
     pub raising: Option<Raising>,
     pub shop: Option<Workshop>,
     pub field: Option<Field>,
@@ -287,8 +289,10 @@ impl Town {
         type Row<'a> = (
             (&'a GameId, Entity, &'a Owner, &'a Building, &'a Health),
             (Option<&'a Raising>, Option<&'a Workshop>, Option<&'a Field>, Has<Yard>),
+            (Option<&'a Struck>, Has<Burning>),
         );
-        for ((id, entity, o, b, hp), (raising, shop, field, yard)) in world.query::<Row>().iter(world) {
+        let tick = world.resource::<Tick>().0;
+        for ((id, entity, o, b, hp), (raising, shop, field, yard), (struck, burning)) in world.query::<Row>().iter(world) {
             let quiet = b.def().pen == Pen::Line && raising.is_none() && hp.hp >= hp.max;
             let Some(lord) = self.lords.iter().position(|l| l.id == o.0) else { continue };
             if quiet || b.state == BuildState::Rubble {
@@ -300,6 +304,7 @@ impl Town {
                 lord,
                 b: *b,
                 hp: *hp,
+                calm: super::castle::calm(tick, struck, burning),
                 raising: raising.cloned(),
                 shop: shop.copied(),
                 field: field.copied(),
@@ -488,7 +493,7 @@ impl Town {
             return false;
         }
         if p.damaged() {
-            return p.hands < 2 && !self.in_danger(p);
+            return p.hands < 2 && p.calm && !self.in_danger(p);
         }
         if !p.open {
             return false;
@@ -1223,7 +1228,7 @@ impl Town {
 
     /// A tenth of the hurt at a time, for half the price of what is mended.
     fn mend(&mut self, h: &mut Hand, p: usize) {
-        if self.in_danger(&self.places[p]) {
+        if !self.places[p].calm || self.in_danger(&self.places[p]) {
             h.s.wait = Some(Wait::Enemy);
             if !h.s.pinned {
                 self.set_work(h, 0);

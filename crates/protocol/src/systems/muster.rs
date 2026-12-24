@@ -146,7 +146,7 @@ fn join(world: &mut World, player: u64, company: u64, kind: CompanyKind, at: V2)
     let last = commands::men_of(world, company).last().and_then(|m| world.get::<Soldier>(m.1)).map(|s| s.slot);
     let slot = last.map_or(0, |s| s + 1);
     let facing = get::<Route>(world, company).map_or(0, |r| r.heading);
-    let soldier = Soldier { kind, slot, cooldown: 0, target: 0 };
+    let soldier = Soldier::new(kind, slot);
     spawn(world, (Owner(player), Member(company), soldier, Body::at(at, facing), Health::full(company_def(kind).hp)));
     if let Some(mut t) = get_mut::<Tally>(world, player) {
         t.raised += 1;

@@ -65,9 +65,10 @@ pub use map::{
 pub use math::{Fnv1a, Fx, ONE, V2, ZERO, dist, dist2, fx_sqrt, step_toward};
 pub use mood::{Ration, Tax};
 pub use orders::{Drill, Intent, Order, Shape, Task};
-pub use pathfinding::{AStar, Smoothing};
+pub use pathfinding::{AStar, Ground, Spot, Way};
 pub use placement::Fault;
 pub use rng::{Rng, hash2, hash2_u32};
 pub use rules::{MAX_PLAYERS, MAX_TEAMS, Rules, hostile};
+pub use spatial::Buckets;
 pub use structures::{BuildState, BuildingKind, GateStance, StructureDef, structure_def};
 pub use terrain::Domain;

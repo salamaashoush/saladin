@@ -13,7 +13,7 @@ use super::catalogue::{CATALOGUE, FigureSpec, Kit};
 use super::clips::Motion;
 use super::rig::{self, Part, Skeleton, bone, man};
 use super::scene::{FigureDraw, FigureLook, Good, Side};
-use super::shape::{Shape, Vertex, class, solid};
+use super::shape::{Shape, Vertex, class};
 use super::simplify::simplify;
 
 pub const LEVELS: usize = 4;

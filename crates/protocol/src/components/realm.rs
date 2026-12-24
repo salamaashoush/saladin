@@ -114,6 +114,9 @@ pub struct Tally {
     pub raised: u32,
     pub lost: u32,
     pub slain: u32,
+    /// Companies that left the field for good, and times the commander was taken.
+    pub shattered: u32,
+    pub captured: u32,
     pub built: u32,
     pub gathered: u64,
 }

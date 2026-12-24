@@ -4,17 +4,14 @@
 //! cargo run --release -p saladin-protocol --example siege -- [seeds] [castle] [approach] [-v]
 //! ```
 //! Prints how long each way took to get in, how often it won and what it cost.
-//! `-v` tells one siege minute by minute. `cost` instead times the castle, the
+//! `-v` tells the siege of that number, twenty seconds at a time. `cost` instead times the castle, the
 //! besieger's work and sight with eight players of two hundred men at close walls.
-
-mod stand_in;
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use saladin_protocol::PlayerCommand as C;
 use saladin_protocol::setup::{raise_company, raise_piece};
 use saladin_protocol::*;
-use saladin_sim::fortress::Climber;
 use saladin_sim::*;
 use std::sync::Arc;
 
@@ -55,11 +52,13 @@ struct Siegeworks {
     bows: Vec<u64>,
     guard: Vec<u64>,
     walls: Vec<u64>,
-    climber: Climber,
+    astar: AStar,
     target: u64,
     breached: Option<u64>,
     /// The captain has given the word.
     storming: bool,
+    /// And the word to go in.
+    rushing: bool,
 }
 
 struct Outcome {
@@ -160,7 +159,6 @@ impl Siegeworks {
         let setup = MatchSetup { map: map.spec(), rules: Rules::ALL, seats };
         let mut app = App::new();
         app.add_plugins(SimPlugin);
-        stand_in::install(&mut app);
         app.insert_resource(Map(Arc::new(map)));
         app.world_mut().resource_mut::<CommandQueue>().0.push((0, C::Begin(setup)));
         step(app.world_mut());
@@ -236,10 +234,11 @@ impl Siegeworks {
             bows,
             guard,
             walls,
-            climber: Climber::default(),
+            astar: AStar::new(),
             target: 0,
             breached: None,
             storming: false,
+            rushing: false,
         }
     }
 
@@ -274,12 +273,9 @@ impl Siegeworks {
 
     /// Whether the besieger's foot can walk from their lines to the Keep.
     fn way_in(&mut self) -> bool {
-        let w = self.app.world();
-        let (works, map) = (w.resource::<Works>(), w.resource::<Map>());
-        let from = (t(48, 70), Layer::Ground);
-        !works
-            .route(map, &mut self.climber, 1, CompanyKind::SpearGuard, from, (KEEP.step(3, 0), Layer::Ground))
-            .is_empty()
+        let (from, yard) = (Spot::ground(t(48, 70).centre()), Spot::ground(KEEP.step(3, 0).centre()));
+        let kind = CompanyKind::SpearGuard;
+        !systems::path_between(self.app.world(), &mut self.astar, 1, kind, from, yard).is_empty()
     }
 
     /// The piece this approach goes for: the outermost still in the way.
@@ -309,11 +305,11 @@ impl Siegeworks {
                 [(-20, 0), (-15, 15), (0, 20), (15, 15), (20, 0), (15, -15), (0, -20), (-15, -15), (12, 18)];
             for (id, (x, y)) in ring.into_iter().zip(posts) {
                 // Near enough to shut the place up, far enough from the bows.
-                let far = if self.castle == Castle::Concentric { 22 } else { 18 };
+                let far = if self.castle == Castle::Concentric { 26 } else { 21 };
                 // Those bound for the far side go round it out of bowshot.
                 let round = y < 0 && tick < 30 * TICKS_PER_SECOND;
                 let post =
-                    if round { (if x < 0 { -28 } else { 28 }, -15) } else { (x * far / 20, y * far / 20) };
+                    if round { (if x < 0 { -32 } else { 32 }, -15) } else { (x * far / 20, y * far / 20) };
                 self.give(2, &[id], Task::March, 0, KEEP.step(post.0, post.1).centre());
             }
             return;
@@ -332,18 +328,28 @@ impl Siegeworks {
         if !self.storming {
             // Everybody forms up out of bowshot, so the wall has many marks at once.
             let all: Vec<u64> = foot.iter().chain(&tools).chain(&bows).copied().collect();
-            let ready = all.iter().filter_map(|&id| self.spot(id)).all(|p| p.y < aim.y + fx!("17"));
+            let ready = all.iter().filter_map(|&id| self.spot(id)).all(|p| p.y < aim.y + fx!("21"));
             self.storming = ready || tick > 40 * TICKS_PER_SECOND;
             for (n, id) in foot.iter().enumerate() {
-                self.give(2, &[*id], Task::March, 0, line(n, 6, fx!("12")));
+                self.give(2, &[*id], Task::March, 0, line(n, 6, fx!("16")));
             }
             for (n, id) in tools.iter().chain(&bows).enumerate() {
-                self.give(2, &[*id], Task::March, 0, line(n, 6, fx!("14")));
+                self.give(2, &[*id], Task::March, 0, line(n, 6, fx!("18")));
             }
             return;
         }
         let into = if open { &foot } else { &up };
-        self.give(2, into, Task::March, 0, KEEP.step(2, 3).centre());
+        // Through a breach they go together or they are cut up one by one.
+        let massed = into.iter().filter_map(|&id| self.spot(id)).filter(|p| dist2(*p, aim) < 100).count();
+        let late = self.breached.is_some_and(|b| tick > b + 30 * TICKS_PER_SECOND);
+        self.rushing |= massed * 4 >= into.len() * 3 || late;
+        if open && !self.rushing {
+            for (n, id) in into.iter().enumerate() {
+                self.give(2, &[*id], Task::March, 0, line(n % 4, 4, Fx::from_num(4 + n as i32 / 4 * 3)));
+            }
+        } else {
+            self.give(2, into, Task::Advance, 0, KEEP.step(2, 3).centre());
+        }
         if open {
             self.give(2, &tools, Task::Hold, 0, aim.add(V2::new(Fx::ZERO, fx!("9"))));
         } else {
@@ -363,7 +369,7 @@ impl Siegeworks {
                     for (n, id) in waiting.into_iter().enumerate() {
                         match n {
                             0 | 1 => self.give(2, &[id], Task::Attack, target, aim),
-                            _ => self.give(2, &[id], Task::March, 0, line(n, 6, fx!("12"))),
+                            _ => self.give(2, &[id], Task::March, 0, line(n, 6, fx!("16"))),
                         }
                     }
                 }
@@ -371,7 +377,7 @@ impl Siegeworks {
                     let alight = get::<Burning>(self.app.world(), target).is_some();
                     if self.approach == Approach::Fire && alight {
                         // The pitch is doing its work: out of bowshot until it dies down.
-                        self.give(2, &tools, Task::March, 0, line(1, 6, fx!("12")));
+                        self.give(2, &tools, Task::March, 0, line(1, 6, fx!("16")));
                     } else {
                         self.give(2, &tools, Task::Attack, target, aim);
                     }
@@ -388,7 +394,7 @@ impl Siegeworks {
                             Approach::Ram if n < 2 => {
                                 self.give(2, &[id], Task::March, 0, line(n, 6, fx!("2.5")))
                             }
-                            _ => self.give(2, &[id], Task::March, 0, line(n, 6, fx!("12"))),
+                            _ => self.give(2, &[id], Task::March, 0, line(n, 6, fx!("16"))),
                         }
                     }
                 }
@@ -562,7 +568,7 @@ impl Siegeworks {
                 }
             }
             step(self.app.world_mut());
-            if tell && n % (30 * TICKS_PER_SECOND) == 0 {
+            if tell && n % (20 * TICKS_PER_SECOND) == 0 {
                 self.tell(n);
             }
             if n % 20 == 0
@@ -626,6 +632,35 @@ impl Siegeworks {
             self.foot.iter().map(|&id| self.aloft(id)).sum::<usize>(),
             self.breached.is_some(),
         );
+        for &id in self.guard.iter().chain(&self.tools).chain(&self.foot).chain(&self.bows) {
+            let Some(c) = get::<Company>(w, id) else { continue };
+            let (o, r) = (get::<Orders>(w, id).expect("a company"), get::<Route>(w, id).expect("a company"));
+            let (n, k) = (get::<Nerve>(w, id).expect("a company"), get::<Contact>(w, id).expect("a company"));
+            println!(
+                "      {:<12} {:>2} men  {:>2} up  at {:>3},{:>3} {:?}{}{}  {:?} {:?} {}  nerve {:.0}{}  foe {}  kills {}",
+                format!("{:?}", c.kind),
+                commands::men_of(w, id).len(),
+                self.aloft(id),
+                r.anchor.x.to_num::<i32>(),
+                r.anchor.y.to_num::<i32>(),
+                r.layer,
+                if r.arrived { " there" } else { "" },
+                if r.short { " short" } else { "" },
+                o.now.task,
+                Tile::under(o.now.at),
+                o.now.subject,
+                n.now.to_num::<f64>(),
+                if n.broken { " BROKEN" } else { "" },
+                k.foe,
+                c.kills,
+            );
+            if std::env::var("MEN").is_ok() {
+                for (m, e) in commands::men_of(w, id) {
+                    let (b, s) = (w.get::<Body>(e).expect("a man"), w.get::<Soldier>(e).expect("a man"));
+                    println!("          {m} {:.1},{:.1} {:?} slot {} target {}", b.pos.x, b.pos.y, b.layer, s.slot, s.target);
+                }
+            }
+        }
     }
 }
 
@@ -682,7 +717,7 @@ fn cost() {
             start.after(SimSet::Command).before(SimSet::Know),
             know_done.after(SimSet::Know).before(SimSet::Think),
             start.after(SimSet::March).before(systems::CastleWork),
-            works_done.in_set(SimSet::Fight),
+            works_done.in_set(SimSet::Fight).before(systems::Blows::Men),
         ),
     );
     app.world_mut().resource_mut::<CommandQueue>().0.push((0, C::Begin(setup)));
@@ -771,8 +806,10 @@ fn main() {
     if args.iter().any(|a| a == "cost") {
         return cost();
     }
-    let seeds: u64 = args.iter().find_map(|a| a.parse().ok()).unwrap_or(6);
     let tell = args.iter().any(|a| a == "-v");
+    let number: Option<u64> = args.iter().find_map(|a| a.parse().ok());
+    // Told in full, the number names the one siege to tell.
+    let seeds = if tell { number.unwrap_or(0)..number.unwrap_or(0) + 1 } else { 0..number.unwrap_or(6) };
     let named = |name: String| {
         let words: Vec<&String> = args.iter().filter(|a| a.parse::<u64>().is_err() && *a != "-v").collect();
         move |all: &[String]| {
@@ -792,13 +829,13 @@ fn main() {
                 continue;
             }
             let runs: Vec<Outcome> = std::thread::scope(|s| {
-                let all: Vec<_> = (0..seeds).collect();
+                let all: Vec<_> = seeds.clone().collect();
                 let mut out = Vec::new();
                 for some in all.chunks(6) {
                     let going: Vec<_> = some
                         .iter()
                         .map(|&seed| {
-                            s.spawn(move || Siegeworks::begin(castle, approach, seed).play(tell && seed == 0))
+                            s.spawn(move || Siegeworks::begin(castle, approach, seed).play(tell))
                         })
                         .collect();
                     out.extend(going.into_iter().map(|g| g.join().expect("a siege ends")));

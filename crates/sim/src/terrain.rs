@@ -367,21 +367,6 @@ pub enum Domain {
     Sea,
 }
 
-impl Domain {
-    /// How tight a smoothed path leg has to be for a mover here. Land is
-    /// SAMPLED, exactly as every march in the game has always been measured — a
-    /// man shaving a tenth of a tile off a wall corner is invisible. The sea is
-    /// EXACT: `movement` walks whatever waypoints it is handed with no terrain
-    /// test at all, so the same tenth of a tile is a hull standing on a headland
-    /// and nothing downstream ever puts it back.
-    pub fn smoothing(self) -> crate::pathfinding::Smoothing {
-        match self {
-            Domain::Land => crate::pathfinding::Smoothing::Sampled,
-            Domain::Sea => crate::pathfinding::Smoothing::Exact,
-        }
-    }
-}
-
 /// Tile-space passability for one domain — the single place a closure-building
 /// call site should go to decide what its mover may enter.
 pub fn domain_passable(seed: u64, domain: Domain, tx: i32, ty: i32) -> bool {

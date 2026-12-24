@@ -100,6 +100,7 @@ fn a_friendly_gate_lets_its_own_through_and_nobody_else() {
         }
         let e = app.world_mut().query_filtered::<bevy_ecs::entity::Entity, bevy_ecs::query::With<Gate>>().single(app.world()).unwrap();
         app.world_mut().get_mut::<Gate>(e).unwrap().open = owner == 1;
+        Works::rebuild(app.world_mut());
         let id = companies(&mut app, 1)[0];
         ask(&mut app, 1, march(vec![id], 35, 20)).unwrap();
         tick(&mut app, 1200);
@@ -152,10 +153,10 @@ fn a_body_shoved_toward_the_water_stays_ashore() {
     // A route the ground does not carry, as drift or a bug might leave behind.
     let e = entity(app.world(), id).unwrap();
     let order = get::<Orders>(app.world(), id).unwrap().now;
-    let points = vec![Tile::new(7, 4).centre()];
     let anchor = Tile::new(3, 4).centre();
+    let points = vec![Spot::ground(anchor), Spot::ground(Tile::new(7, 4).centre())];
     *app.world_mut().get_mut::<Route>(e).unwrap() =
-        Route { order: Some(order), anchor, points, ..Route::default() };
+        Route { order: Some(order), anchor, points, next: 1, ..Route::default() };
     tick(&mut app, 200);
 }
 
