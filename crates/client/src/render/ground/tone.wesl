@@ -5,7 +5,7 @@ import package::render::shaders::lib::{
     material::{cover_a_at, frame, map_sampler, water_at},
     noise::value_noise,
     palette::{dry, lush, luminance},
-    world::world_map,
+    world::{world_map, world_map_broad},
 };
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var tone_map: texture_2d<f32>;
@@ -30,7 +30,12 @@ fn drift(world: vec2<f32>) -> vec2<f32> {
 }
 
 fn country(world: vec2<f32>) -> Tone {
-    let raw = world_map(tone_map, map_sampler, world, frame.focus.w);
+    let near = world_map(tone_map, map_sampler, world, frame.focus.w);
+    // The higher the eye, the more a region speaks with one voice. Shores keep
+    // their own, or the sand would bleed into the fields behind it.
+    let region = world_map_broad(tone_map, map_sampler, world, frame.focus.w, 4.0).rgb;
+    let inland = smoothstep(3.0, 9.0, water_at(world).shore);
+    let raw = vec4<f32>(mix(near.rgb, region, smoothstep(14.0, 60.0, frame.time.w) * 0.42 * inland), near.a);
     let wander = drift(world);
     let turf = cover_a_at(world);
     let climate = mix(
@@ -55,6 +60,10 @@ fn country(world: vec2<f32>) -> Tone {
     let reach = water_at(world).shore + (value_noise(world * 0.8 + 8.3) - 0.5) * 1.6;
     let drinks = (1.0 - smoothstep(0.5, 2.6, reach)) * smoothstep(0.35, 0.65, l.z) * (1.0 - smoothstep(0.25, 0.6, l.w));
     color = mix(color, lush(frame) * vec3<f32>(0.62, 0.80, 0.60), drinks * 0.72);
+    // Beyond the bank the green thins out into the dry country over a stone's
+    // throw, so every valley shows from above.
+    let valley = (1.0 - smoothstep(2.0, 15.0, reach + wander.x * 9.0)) * smoothstep(0.35, 0.65, l.z) * turf.y;
+    color = mix(color, color * vec3<f32>(0.72, 0.94, 0.70), valley * 0.8);
     return Tone(color, raw.a * (1.0 - drinks));
 }
 

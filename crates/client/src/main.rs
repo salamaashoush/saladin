@@ -193,6 +193,13 @@ fn main() {
                 file_path: asset_root().to_string_lossy().into_owned(),
                 ..default()
             })
+            .set(bevy::render::RenderPlugin {
+                render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(bevy::render::settings::WgpuSettings {
+                    memory_hints: render::core::memory::block_sizes(),
+                    ..default()
+                })),
+                ..default()
+            })
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Saladin".into(),
@@ -461,6 +468,14 @@ fn main() {
     audio::register(&mut app);
     devctl_client::register(&mut app);
     dev::setup(&mut app);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.world_mut().resource_mut::<ui::menu::MenuError>().0 = read_notice(&notice_path());
+        app.add_systems(
+            Update,
+            leave_without_video_memory.run_if(resource_added::<render::core::memory::OutOfVideoMemory>),
+        );
+    }
     app.run();
 }
 
@@ -669,6 +684,66 @@ fn check_gameover(
     if i_lost || !enemy_alive {
         next.set(GameState::GameOver);
     }
+}
+
+/// Where the reason for an abrupt end waits for the next start.
+#[cfg(not(target_arch = "wasm32"))]
+fn notice_path() -> std::path::PathBuf {
+    save_path().with_file_name("notice.txt")
+}
+
+/// Seconds a match must have run before losing it is worth a save slot.
+#[cfg(not(target_arch = "wasm32"))]
+const WORTH_KEEPING: u64 = 60;
+
+/// The last picture stands still and no words can be drawn over it any more, so
+/// the match is saved, the reason written down and the window closed.
+#[cfg(not(target_arch = "wasm32"))]
+fn leave_without_video_memory(world: &mut World) {
+    leave_to(world, &save_path(), &notice_path());
+    world.write_message(AppExit::error());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn leave_to(world: &mut World, save: &std::path::Path, notice: &std::path::Path) {
+    let playing = *world.resource::<State<GameState>>().get() == GameState::Playing;
+    let alone = !world.resource::<Multiplayer>().0;
+    let ran = world.resource::<saladin_protocol::Tick>().0 >= WORTH_KEEPING * 20;
+    let kept = if playing && alone && ran {
+        // A paused match would load into a settlement that never moves again.
+        if world.query::<&MatchInfo>().iter(world).any(|m| m.status == saladin_sim::MatchStatus::Paused) {
+            let player_id = world.resource::<LocalPlayer>().0;
+            world.resource_mut::<saladin_protocol::CommandQueue>().0.push(PlayerCommand::Resume { player_id });
+            saladin_protocol::step(world);
+        }
+        let snap = saladin_protocol::save::snapshot(world);
+        match write_save(save, &saladin_protocol::save::to_bytes(&snap)) {
+            Ok(()) => " Your match was saved.",
+            Err(error) => {
+                error!("the match could not be saved: {error}");
+                " Your match could not be saved."
+            }
+        }
+    } else {
+        ""
+    };
+    let words = format!(
+        "The graphics card ran out of memory and the game had to close.{kept} Close other programs or lower the graphics quality in Settings."
+    );
+    error!("{words}");
+    if let Err(error) = write_save(notice, words.as_bytes()) {
+        error!("{}: {error}", notice.display());
+    }
+}
+
+/// Tells the player why the last session ended, once.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_notice(path: &std::path::Path) -> Option<String> {
+    let words = std::fs::read_to_string(path).ok()?;
+    if let Err(error) = std::fs::remove_file(path) {
+        warn!("{}: {error}", path.display());
+    }
+    Some(words)
 }
 
 /// Snapshot the sim to disk when Save & Quit was pressed, then back to menu.
@@ -883,6 +958,34 @@ mod lifecycle_tests {
         assert_eq!(loaded.world().resource::<saladin_protocol::MatchStats>().0[&1].gathered, 991);
         assert_eq!(saladin_protocol::save::to_bytes(&saladin_protocol::save::snapshot(loaded.world_mut())),
             saladin_protocol::save::to_bytes(&saladin_protocol::save::snapshot(source.world_mut())));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_match_the_renderer_could_not_finish_is_saved_and_explained_once() {
+        let mut app = save_test_app();
+        app.insert_resource(Multiplayer(false)).insert_resource(State::new(GameState::Playing));
+        let folder = std::env::temp_dir().join(format!("saladin-short-memory-{}", std::process::id()));
+        let (save, notice) = (folder.join("save.bin"), folder.join("notice.txt"));
+        app.world_mut().resource_mut::<saladin_protocol::CommandQueue>().0.extend([
+            PlayerCommand::Join { player_id: 1, name: "Salama".into(), faction: Faction::Ayyubid, match_id: 1 },
+            PlayerCommand::Pause { player_id: 1 },
+        ]);
+        saladin_protocol::step(app.world_mut());
+        leave_to(app.world_mut(), &save, &notice);
+        assert!(!save.exists(), "a match that has hardly begun does not cost an older save");
+        assert!(!read_notice(&notice).unwrap().contains("saved"));
+
+        app.world_mut().resource_mut::<saladin_protocol::Tick>().0 = WORTH_KEEPING * 20;
+        leave_to(app.world_mut(), &save, &notice);
+        let kept = saladin_protocol::save::from_bytes(&std::fs::read(&save).unwrap()).unwrap();
+        let mut loaded = save_test_app();
+        saladin_protocol::save::restore(loaded.world_mut(), kept);
+        let info = loaded.world_mut().query::<&MatchInfo>().single(loaded.world()).unwrap();
+        assert_eq!(info.status, saladin_sim::MatchStatus::Active);
+        assert!(read_notice(&notice).unwrap().contains("Your match was saved."));
+        assert_eq!(read_notice(&notice), None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

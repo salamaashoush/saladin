@@ -46,6 +46,7 @@ pub fn setup_perf(mut commands: Commands, font: Res<UiFont>) {
 pub fn update_perf(
     keys: Res<ButtonInput<KeyCode>>,
     diagnostics: Res<DiagnosticsStore>,
+    memory: Res<crate::render::core::memory::VideoMemory>,
     mut visible: ResMut<PerfVisible>,
     q_units: Query<(), With<Unit>>,
     q_buildings: Query<(), With<Building>>,
@@ -76,6 +77,10 @@ pub fn update_perf(
         q_buildings.iter().count(),
         q_nodes.iter().count(),
     );
+    if let Some(video) = memory.line() {
+        line.push('\n');
+        line.push_str(&video);
+    }
     let spans = crate::render::core::timings::gpu_spans(&diagnostics);
     for (name, ms) in spans.iter().take(GPU_ROWS) {
         line.push_str(&format!("\n{name}  {ms:.2}"));

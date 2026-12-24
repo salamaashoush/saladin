@@ -34,7 +34,8 @@ def gatehouse(faction, low=False):
             kit.loop(wall, wall.length / 2, 2.34)
         kit.parapet(a, b, TOP, reach=0.045, corbels=7 if a[1] == b[1] else 5, corbel_height=0.16, pitch=0.25 if a[1] == b[1] else 0.22)
     passage(kit, DEPTH, CEILING)
-    kit.floor(-HALF, -DEPTH, HALF, DEPTH, TOP + 0.012)
+    if kit.state != "frame":
+        kit.floor(-HALF, -DEPTH, HALF, DEPTH, TOP + 0.012)
     _crown(kit, faction)
     kit.launch += [(-0.45, -DEPTH, TOP + 0.2), (0.45, -DEPTH, TOP + 0.2), (-0.45, DEPTH, TOP + 0.2), (0.45, DEPTH, TOP + 0.2)]
     return kit
@@ -42,6 +43,10 @@ def gatehouse(faction, low=False):
 
 def passage(kit, depth, ceiling):
     """Lining behind the front and rear arches, wide enough to swallow an open leaf."""
+    if kit.crown:
+        for a, b in (((-INNER, depth - 0.04), (-INNER, 0.04 - depth)), ((INNER, 0.04 - depth), (INNER, depth - 0.04))):
+            kit.masonry(Plane(a, b, 0, ceiling, mitre=0), course=0.16, brick=0.26, shade=0.8)
+        return
     shade = scaled(kit.stone, 0.72)
     y0, y1 = -depth + 0.10, depth - 0.10
     for x, order in ((-INNER, (0, 1, 2, 3)), (INNER, (3, 2, 1, 0))):
@@ -50,6 +55,8 @@ def passage(kit, depth, ceiling):
 
 
 def leaves(kit, hinge_y):
+    if kit.state:
+        return
     kit.pivots = {"GateLeafL": (-HINGE_X, hinge_y, 0.0), "GateLeafR": (HINGE_X, hinge_y, 0.0)}
     count = 8
     for part, side in (("GateLeafL", -1), ("GateLeafR", 1)):

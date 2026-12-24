@@ -15,7 +15,7 @@ fn models_root() -> PathBuf {
 
 /// Parse a single-mesh GLB (positions/normals/COLOR_0/indices) into a Mesh.
 /// Vertex colors are linear floats, same convention as the procedural path.
-fn load_glb_mesh(path: &std::path::Path) -> Option<Mesh> {
+pub(crate) fn load_glb_mesh(path: &std::path::Path) -> Option<Mesh> {
     let bytes = std::fs::read(path).ok()?;
     let glb = gltf::Gltf::from_slice(&bytes).ok()?;
     let blob = glb.blob.as_deref()?;

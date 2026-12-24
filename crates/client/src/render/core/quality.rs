@@ -5,6 +5,7 @@ use bevy::pbr::decal::clustered::clustered_decals_are_usable;
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use serde::{Deserialize, Serialize};
 
+use super::memory::MemoryCap;
 use super::overrides::RenderOverrides;
 use crate::config::UserConfig;
 
@@ -40,6 +41,18 @@ impl GraphicsQuality {
             DeviceType::IntegratedGpu | DeviceType::VirtualGpu | DeviceType::Other => Self::Medium,
             DeviceType::Cpu => Self::Low,
         }
+    }
+
+    /// Video memory the tier may use, at 1440p with a grown town and an army on
+    /// screen. High has to leave an 8 GB card room for a desktop.
+    pub fn video_memory(self) -> u64 {
+        super::memory::MB
+            * match self {
+                Self::Low => 1200,
+                Self::Medium => 1600,
+                Self::High => 2000,
+                Self::Ultra => 2400,
+            }
     }
 
     pub fn settings(self) -> QualitySettings {
@@ -129,6 +142,8 @@ pub struct QualitySettings {
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct ActiveQuality {
     pub tier: GraphicsQuality,
+    /// What the player or the adapter would have, were memory no object.
+    pub wanted: GraphicsQuality,
     pub settings: QualitySettings,
 }
 
@@ -145,7 +160,7 @@ impl ActiveQuality {
             settings.shadows.filter = ShadowFilteringMethod::Temporal;
         }
         settings.cloud_shadows &= light_textures;
-        Self { tier, settings }
+        Self { tier, wanted: tier, settings }
     }
 }
 
@@ -159,11 +174,12 @@ pub struct QualityPlugin;
 
 impl Plugin for QualityPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ActiveQuality>().add_systems(PreUpdate, select_quality);
+        app.init_resource::<ActiveQuality>().init_resource::<MemoryCap>().add_systems(PreUpdate, select_quality);
     }
 }
 
-fn select_quality(
+pub fn select_quality(
+    cap: Res<MemoryCap>,
     config: Res<UserConfig>,
     overrides: Res<RenderOverrides>,
     adapter: Option<Res<RenderAdapter>>,
@@ -173,11 +189,13 @@ fn select_quality(
 ) {
     let automatic = adapter.as_ref()
         .map_or(GraphicsQuality::High, |adapter| GraphicsQuality::for_adapter(adapter.get_info().device_type));
-    let wanted = ActiveQuality::resolve(
-        overrides.quality.or(config.graphics).unwrap_or(automatic),
+    let tier = overrides.quality.or(config.graphics).unwrap_or(automatic);
+    let mut wanted = ActiveQuality::resolve(
+        cap.hold(tier),
         overrides.temporal_antialiasing.unwrap_or(config.temporal_antialiasing),
         device.zip(adapter).is_some_and(|(device, adapter)| clustered_decals_are_usable(&device, &adapter)),
     );
+    wanted.wanted = tier;
     if active.set_if_neq(wanted) || active.is_added() {
         commands.insert_resource(DirectionalLightShadowMap { size: wanted.settings.shadows.resolution });
     }

@@ -81,7 +81,7 @@ pub fn broken(ground: &[f32], cliff: &[f32], edge: &[f32], salt: u32) -> Vec<f32
 }
 
 /// Height of a terrace riser.
-const RISER: f32 = 0.42;
+pub const RISER: f32 = 0.42;
 
 pub fn farmed(kind: GroundKind) -> bool {
     use GroundKind::*;

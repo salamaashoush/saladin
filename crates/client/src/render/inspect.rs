@@ -32,7 +32,11 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = clock(world, &ask);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (render-side names: render, clock)")),
+        "memory" => {
+            let v = crate::render::core::memory::report(world);
+            ask.ok(v);
+        }
+        other => ask.err(format!("unknown query: {other} (render-side names: render, clock, memory)")),
     }
 }
 

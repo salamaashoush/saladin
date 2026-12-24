@@ -4,7 +4,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{ShaderRef, load_shader_library};
 
-use super::layers::{ALBEDO_HEIGHT, LAYERS, NORMAL_ROUGH_AO, layer_means};
+use super::layers::{ALBEDO_HEIGHT, LAYERS, NORMAL_ROUGH_AO, layer_facts};
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::world_maps::{
     COVER_A, COVER_B, HEIGHT_MAP, LAND_MAP, RELIEF_MAP, SITE_MAP, TONE_MAP, WATER_FIELD,
@@ -43,7 +43,7 @@ pub struct GroundExtension {
     #[texture(113, dimension = "2d_array")]
     pub normal_rough_ao: Handle<Image>,
     #[uniform(115)]
-    pub means: [Vec4; LAYERS],
+    pub facts: [[Vec4; LAYERS]; 2],
 }
 
 impl Default for GroundExtension {
@@ -61,7 +61,7 @@ impl Default for GroundExtension {
             land: LAND_MAP,
             albedo_height: ALBEDO_HEIGHT,
             normal_rough_ao: NORMAL_ROUGH_AO,
-            means: layer_means(),
+            facts: layer_facts(),
         }
     }
 }

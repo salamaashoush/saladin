@@ -17,12 +17,17 @@ sys.path.insert(0, str(Path(__file__).parent))
 import bpy
 from mathutils import Vector
 
+import figures
 import scenes
 import studio
 from assets import ASSETS
+from sculptures import catalogue
 
 ROOT = Path(__file__).resolve().parents[2]
 BAKED, UNITS = ROOT / "assets" / "models_v2" / "buildings", ROOT / "assets" / "models" / "units"
+
+
+MODELS = {name: (build, spec) for name, build, spec in catalogue()}
 
 
 def place(name, at, yaw=0.0, z=0.0, source=False):
@@ -42,10 +47,15 @@ def place(name, at, yaw=0.0, z=0.0, source=False):
     obj.location, obj.rotation_euler = (at[0], at[1], z), (0, 0, yaw)
 
 
-def unit(name, at, yaw=0.0, z=0.0):
-    faction = name.rsplit("_", 1)[1]
+def unit(name, at, yaw=0.0, z=0.0, holder="crusader"):
+    """A soldier of the game, or one of the new figures and props, dyed for show."""
+    faction = name.rsplit("_", 1)[-1]
     path = UNITS / f"{name}.glb"
-    if path.exists():
+    if name in MODELS:
+        build, spec = MODELS[name]
+        team = studio.TEAM_COLORS.get(faction if faction in studio.TEAM_COLORS else holder)
+        figures.show(build(), at, yaw, studio.srgb(team), spec.get("tunic", 0.0), z, spec["folder"] == "units")
+    elif path.exists():
         studio.load(path, at, yaw, studio.TEAM_COLORS[faction]).location.z = z
 
 
@@ -72,7 +82,7 @@ def main():
         origin = right * (column - (width - 1) / 2) * args.spacing - up * (row - (rows - 1) / 2) * args.spacing * 1.25
         kind, faction = name.rsplit("_", 1)
         if kind in scenes.SCENES:
-            scenes.SCENES[kind](faction, origin, lambda *a, **k: place(*a, source=args.source, **k), unit)
+            scenes.SCENES[kind](faction, origin, lambda *a, **k: place(*a, source=args.source, **k), lambda *a, faction=faction, **k: unit(*a, holder=faction, **k))
             continue
         place(name, origin, source=args.source)
         front = origin - up * args.spacing * 0.42 + right * args.spacing * 0.2

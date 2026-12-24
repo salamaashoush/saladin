@@ -12,11 +12,11 @@ use crate::render::core::sim_source::{APRON, GroundKind, LATTICE, TILES, WorldFi
 /// Length of the hedge and wall models.
 pub const PIECE: f32 = 1.5;
 /// A plot with less edge than this is a kitchen garden, open on all sides.
-const SHORTEST: f32 = 12.0;
+const SHORTEST: f32 = 18.0;
 
 /// Lines where a share crosses a half, in world units, with the shared side
 /// on the right.
-fn contours(share: &[f32]) -> Vec<Vec<Vec2>> {
+pub fn contours(share: &[f32]) -> Vec<Vec<Vec2>> {
     const HALF: f32 = 0.5;
     let at = |x: usize, z: usize| share[z * LATTICE + x];
     // Every crossed cell edge is named by its low corner and its direction.
@@ -66,9 +66,9 @@ fn contours(share: &[f32]) -> Vec<Vec<Vec2>> {
 }
 
 /// Points `PIECE` apart along a line, with the direction it runs there.
-fn paced(line: &[Vec2]) -> Vec<(Vec2, Vec2)> {
+pub fn paced(line: &[Vec2], shortest: f32) -> Vec<(Vec2, Vec2)> {
     let length: f32 = line.windows(2).map(|ends| ends[0].distance(ends[1])).sum();
-    if length < SHORTEST {
+    if length < shortest {
         return Vec::new();
     }
     let mut corners = vec![line[0]];
@@ -93,7 +93,7 @@ pub fn placed(fields: &WorldFields, roads: &[bool]) -> Vec<Placed> {
     let mut out = Vec::new();
     for kind in GroundKind::ALL.into_iter().filter(|kind| crags::farmed(*kind)) {
         for line in contours(&crags::share(&fields.kind, |k| k == kind)) {
-            for (n, (at, along)) in paced(&line).into_iter().enumerate() {
+            for (n, (at, along)) in paced(&line, SHORTEST).into_iter().enumerate() {
                 let beside = [at + along.perp() * 0.9, at - along.perp() * 0.9];
                 // Two plots share one edge; the first kind of the two plants it.
                 let shared = beside.iter().any(|p| {
@@ -109,8 +109,12 @@ pub fn placed(fields: &WorldFields, roads: &[bool]) -> Vec<Placed> {
                 if shore < 0.8 || roll(1) < 0.09 {
                     continue;
                 }
+                // The pear hedges the plots that no brook reaches.
+                let dry = noise(at * 0.021, salt ^ 0x9ea) > 0.6;
                 let plant = match noise(at * 0.043, salt) {
+                    v if v < 0.46 && dry => Plant::PricklyPear,
                     v if v < 0.46 => Plant::Hedge,
+                    v if v < 0.66 && roll(3) < 0.08 => Plant::TumbledWall,
                     v if v < 0.66 => Plant::DryWall,
                     _ => continue,
                 };
@@ -139,7 +143,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0][0], *lines[0].last().unwrap());
         assert!(lines[0].iter().all(|p| (p.distance(centre) - 10.0).abs() < 0.1));
-        let pieces = paced(&lines[0]);
+        let pieces = paced(&lines[0], SHORTEST);
         assert_eq!(pieces.len(), (std::f32::consts::TAU * 10.0 / PIECE) as usize);
         assert!(pieces.iter().all(|(at, along)| along.dot((*at - centre).normalize()).abs() < 0.1));
     }
