@@ -62,8 +62,8 @@ LANDMARKS = {
     "well": (1.2, 1.2, 3000, 0),
     "spring": (1.2, 1.2, 3000, 0),
     "post": (1.0, 1.0, 3000, 0),
-    "bridge_span": (1.0, 1.0, 2000, 0),
-    "bridge_end": (1.0, 1.0, 2000, 0),
+    "bridge_span": (1.0, 1.4, 2000, 0),
+    "bridge_end": (1.0, 1.1, 2000, 0),
     "ruin_temple": (2.0, 2.0, 5000, 0),
     "ruin_aqueduct": (2.5, 1.5, 5000, 0),
     "ruin_fort": (1.5, 1.5, 5000, 0),
@@ -71,11 +71,17 @@ LANDMARKS = {
     **{name: (2.55, 2.55, 12000, 0) for name in ("cathedral", "cathedral_stage1", "cathedral_stage2", "madrasa", "madrasa_stage1", "madrasa_stage2")},
 }
 LIMITS |= LANDMARKS
+# A state keeps its building's ground. Torn walls carry more faces than whole ones.
+for kind in ("keep", "great_tower", "tower_large", "gatehouse_wide", "gatehouse", "tower", "watchtower", "fishing_hut"):
+    x, y, budget, _ = LIMITS[kind]
+    LIMITS |= {f"{kind}_{state}": (x, y, max(3000, budget), 0) for state in ("frame", "burnt")}
+LIMITS |= {f"wall_side_{height}_damaged": (0.5, 0.67, 1000, 0) for height in ("low", "high")}
 GATES = ("gatehouse", "gatehouse_wide")
 TEAM_FREE = SMALL
 # Lances reach higher, but the client lowers them at a gate.
 RIDER = 1.75
-BELOW_GROUND = {"harbour": 0.31, "fishing_hut": 0.26}
+BELOW_GROUND = {"bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "wall_top_damaged": 0.80}
+BELOW_GROUND |= {f"{kind}_{state}": BELOW_GROUND[kind] for kind in ("harbour", "fishing_hut") for state in ("frame", "burnt")}
 LEAVES = {"GateLeafL": 1, "GateLeafR": -1}
 
 

@@ -13,6 +13,7 @@ use saladin_bridge::{FrameSet, Screen};
 use saladin_protocol::{Event, PlayerCommand, Refusal};
 
 use crate::render::actors::ActorSystems;
+use crate::render::core::memory::OutOfVideoMemory;
 
 /// Orders given on this machine and not yet sent. They reach the simulation
 /// only through the lockstep driver, so every peer applies them alike.
@@ -41,6 +42,8 @@ impl Plugin for GamePlugin {
             .init_resource::<Pace>()
             .init_resource::<shell::Waiting>()
             .add_systems(OnEnter(Screen::Menu), shelf::look)
+            .add_systems(PostStartup, shelf::pass_on_the_word)
+            .add_systems(Update, shelf::close_for_want_of_memory.run_if(resource_added::<OutOfVideoMemory>))
             .add_systems(Last, shell::on_exit.run_if(on_message::<AppExit>))
             .configure_sets(
                 Update,

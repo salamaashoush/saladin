@@ -23,7 +23,8 @@ def gatehouse_wide(faction, low=False):
         out = -1 if a[1] < 0 else 1
         kit.cloth((0, a[1], 2.36), (-out, 0, 0), (0, out, 0), 0.24, 0.32, roundel if ayyubid else cross)
     passage(kit, front, 2.0)
-    kit.floor(-0.62, -front, 0.62, front, top + 0.012)
+    if kit.state != "frame":
+        kit.floor(-0.62, -front, 0.62, front, top + 0.012)
     hatch(kit, 0, 0.1, top + 0.012)
     for x in (-0.735, 0.735):
         if ayyubid:

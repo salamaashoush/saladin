@@ -3,6 +3,8 @@
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{RenderCreation, WgpuSettings};
 use saladin_bridge::{Act, BridgePlugin, FrameSet, Screen, Shell};
 
 mod audio;
@@ -58,6 +60,13 @@ fn main() {
     app.add_plugins(
         DefaultPlugins
             .set(AssetPlugin { file_path: asset_root().to_string_lossy().into_owned(), ..default() })
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    memory_hints: render::core::memory::block_sizes(),
+                    ..default()
+                })),
+                ..default()
+            })
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Saladin".into(),

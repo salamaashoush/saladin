@@ -232,6 +232,9 @@ def _tent(kit, x, y, width, depth, height, team=True, yaw=0.0):
     def at(u, v, z):
         return Vector((x + u * c - v * s, y + u * s + v * c, z))
 
+    if kit.state:
+        _tent_poles(kit, at, width, depth, height)
+        return
     panels = 1 if kit.low else 8
     for side in (-1, 1):
         for i in range(panels):
@@ -254,8 +257,75 @@ def _tent(kit, x, y, width, depth, height, team=True, yaw=0.0):
         kit.beam(at(side * width * 0.36, -depth / 2 - 0.10, 0.0), at(0, -depth / 2 - 0.01, height + 0.05), 0.018)
 
 
+def _tent_poles(kit, at, width, depth, height):
+    """A ridge tent before its canvas is on, or after the canvas has burnt off."""
+    burnt = kit.state == "burnt"
+    pole = scaled(TIMBER, 1.5)
+    for end in (-1, 1):
+        for side in (-1, 1):
+            if burnt and (end, side) == (-1, 1):
+                kit.beam(at(width * 0.55, -depth * 0.55, 0.015), at(-width * 0.2, -depth * 0.2, 0.02), 0.026, pole)
+                continue
+            kit.beam(at(side * width * 0.46, end * depth * 0.5, 0), at(0, end * depth * 0.5, height + 0.03), 0.026, pole)
+    if burnt:
+        kit.beam(at(0.04, -depth * 0.5, 0.02), at(0, depth * 0.5, height), 0.028, pole)
+        _rag(kit, [at(-width * 0.44, depth * 0.5, 0), at(-width * 0.40, 0.02, 0), at(-width * 0.16, depth * 0.16, height * 0.62), at(-0.01, depth * 0.5, height * 0.96)])
+        _ash(kit, at(0, 0, 0), max(width, depth) * 0.56)
+        return
+    kit.beam(at(0, -depth * 0.56, height), at(0, depth * 0.56, height), 0.028, pole)
+    _canvas_roll(kit, at(-width * 0.12, -depth * 0.2, 0.05), at(width * 0.10, depth * 0.24, 0.05), 0.055)
+
+
+def _canvas_roll(kit, a, b, r):
+    p.log(kit, a, b, r, scaled(CREAM, 0.92))
+    for t in (0.25, 0.75):
+        middle = Vector(a).lerp(Vector(b), t)
+        along = (Vector(b) - Vector(a)).normalized() * 0.012
+        p.log(kit, middle - along, middle + along, r * 1.12, scaled(TIMBER, 1.1))
+
+
+def _rag(kit, points):
+    """Singed canvas left hanging, seen from both sides."""
+    n = len(points)
+    colors = [scaled(CREAM, 0.34 + 0.10 * (i % 3)) for i in range(n)]
+    lift = Vector((0.004, 0.004, 0.004))
+    kit.add(points, [tuple(range(n))], colors, WOOD)
+    kit.add([Vector(q) - lift for q in points], [tuple(reversed(range(n)))], colors, WOOD)
+
+
+def _ash(kit, at, r):
+    n = 9
+    ring = [(at[0] + math.cos(i / n * math.tau) * r * (0.8 + 0.2 * (i * 5 % 3) / 2), at[1] + math.sin(i / n * math.tau) * r * (0.8 + 0.2 * (i * 7 % 3) / 2), 0.004) for i in range(n)]
+    kit.add([*ring, (at[0], at[1], 0.022)], [(i, (i + 1) % n, n) for i in range(n)], linear(0x4A443D), WOOD)
+
+
+def _pavilion_poles(kit, x, y, r, wall, height):
+    burnt, n = kit.state == "burnt", 12
+    pole = scaled(TIMBER, 1.5)
+    kit.beam((x, y, 0), (x, y, height + 0.04 if not burnt else height * 0.92), 0.040, pole)
+    for i in range(n):
+        c, s = math.cos(i / n * math.tau), math.sin(i / n * math.tau)
+        if burnt and i % 4 in (1, 2):
+            continue
+        kit.beam((x + c * r, y + s * r, 0), (x + c * r, y + s * r, wall), 0.026, pole)
+        kit.beam((x + c * r, y + s * r, wall), (x, y, height * (0.90 if burnt else 0.97)), 0.024, pole)
+        if not burnt:
+            t = (i + 1) / n * math.tau
+            kit.beam((x + c * r, y + s * r, wall), (x + math.cos(t) * r, y + math.sin(t) * r, wall), 0.022, pole)
+    if burnt:
+        _ash(kit, (x, y), r * 1.05)
+        for i, k in ((3, 0.5), (7, 0.35), (11, 0.6)):
+            a, b = (j / n * math.tau for j in (i, i + 1))
+            _rag(kit, [(x + math.cos(a) * r, y + math.sin(a) * r, 0.0), (x + math.cos(b) * r, y + math.sin(b) * r, 0.0), (x + math.cos(b) * r, y + math.sin(b) * r, wall * k), (x + math.cos(a) * r, y + math.sin(a) * r, wall)])
+        return
+    _canvas_roll(kit, (x - 0.16, y - r - 0.12, 0.07), (x + 0.20, y - r - 0.06, 0.07), 0.07)
+
+
 def _pavilion(kit, x, y, r, wall, height):
     """Round commander's tent with a striped roof and scalloped hem."""
+    if kit.state:
+        _pavilion_poles(kit, x, y, r, wall, height)
+        return
     n = 12 if kit.low else 24
     ring = [(math.cos(i / n * math.tau), math.sin(i / n * math.tau)) for i in range(n)]
     for i in range(n):

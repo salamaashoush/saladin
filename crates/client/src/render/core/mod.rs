@@ -1,9 +1,11 @@
 //! Shared renderer state: quality, per-frame shader parameters, world maps.
 
 pub mod chart;
+pub mod composition;
 pub mod crags;
 pub mod frame;
 pub mod ground_kind;
+pub mod memory;
 pub mod noise;
 pub mod overrides;
 pub mod palette;
@@ -27,6 +29,7 @@ pub struct RenderCorePlugin;
 impl Plugin for RenderCorePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(overrides::RenderOverrides::from_env()).add_plugins((
+            memory::VideoMemoryPlugin,
             quality::QualityPlugin,
             frame::FrameParamsPlugin,
             world_maps::WorldMapsPlugin,

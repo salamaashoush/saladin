@@ -8,6 +8,7 @@ use saladin_sim::terrain::{compose_seed, sample_terrain, seed_base, seed_bias, s
 use saladin_sim::{Biome, Fx, GameMap, V2, WORLD_SIZE, hash2};
 
 pub use super::ground_kind::GroundKind;
+use super::composition;
 use super::streams::Stream;
 
 /// Edge of the playable square.
@@ -60,6 +61,10 @@ pub struct WorldFields {
     pub split: Vec<bool>,
     /// `TILES`^2.
     pub kind: Vec<GroundKind>,
+    /// `LATTICE`^2 share of the ground lying under snow.
+    pub snow: Vec<f32>,
+    /// Height snow starts at, if the world has any.
+    pub snow_line: Option<f32>,
     /// `TILES`^2.
     pub site: Vec<Site>,
     pub roads: Vec<Road>,
@@ -75,6 +80,42 @@ pub struct WorldFields {
 /// World coordinate of a lattice sample.
 pub fn lattice_at(index: usize) -> f32 {
     index as f32 * 0.5 - APRON as f32
+}
+
+/// Height and steepness of a tile, read at its centre.
+fn lie(ground: &[f32], tile: usize) -> (f32, f32) {
+    let i = (tile / TILES * 2 + 1) * LATTICE + tile % TILES * 2 + 1;
+    let slope = Vec2::new(ground[i + 1] - ground[i - 1], ground[i + LATTICE] - ground[i - LATTICE]);
+    (ground[i], slope.length())
+}
+
+/// Gathers the generator's stands into broad country and lays the snow.
+pub fn dress(kind: &[GroundKind], water: &[GroundKind], ground: &[f32], seats: &[Vec2], salt: u32) -> Dressed {
+    let heights: Vec<f32> = (0..TILES * TILES).map(|i| lie(ground, i).0).collect();
+    let snow_line = composition::snow_line(kind, &heights);
+    let bare: Vec<GroundKind> =
+        kind.iter().enumerate().map(|(i, kind)| composition::without_snow(*kind, lie(ground, i).1)).collect();
+    let snow = match snow_line {
+        None => vec![0.0; LATTICE * LATTICE],
+        Some(line) => (0..LATTICE * LATTICE)
+            .map(|i| {
+                let (x, z) = (i % LATTICE, i / LATTICE);
+                let hold = |v: usize, d: isize| (v as isize + d).clamp(0, LATTICE as isize - 1) as usize;
+                let at = |dx: isize, dz: isize| ground[hold(z, dz) * LATTICE + hold(x, dx)];
+                // Every light of the day stands to the left of the default
+                // view, toward low x and high z.
+                let shaded = ((at(2, 0) - at(-2, 0)) * -1.0 + (at(0, 2) - at(0, -2))) * 0.35;
+                composition::snow_at(ground[i], line, shaded.clamp(-1.0, 1.0), Vec2::new(lattice_at(x), lattice_at(z)), salt ^ 0x5e0)
+            })
+            .collect(),
+    };
+    Dressed { kind: composition::compose(&bare, water, seats, salt), snow, snow_line }
+}
+
+pub struct Dressed {
+    pub kind: Vec<GroundKind>,
+    pub snow: Vec<f32>,
+    pub snow_line: Option<f32>,
 }
 
 /// Splits each cell along the diagonal its heights bend least across, which
@@ -250,6 +291,15 @@ pub fn read_world(map: &GameMap) -> WorldFields {
     let inside = |v: usize| v.saturating_sub(APRON).min(PLAY - 1);
     let tiles = (0..TILES * TILES).map(|i| (i % TILES, i / TILES));
     let index = |(x, z): (usize, usize)| inside(z) * PLAY + inside(x);
+    let stands: Vec<GroundKind> = tiles
+        .clone()
+        .map(|(x, z)| {
+            let i = index((x, z));
+            kind_of(grid.biome[i], grid.moisture[i].to_num(), stand(x, z, base))
+        })
+        .collect();
+    let seats: Vec<Vec2> = map.seats().iter().map(|seat| flat(seat.keep.centre())).collect();
+    let Dressed { kind, snow, snow_line } = dress(&stands, &stands, &ground, &seats, base as u32);
     WorldFields {
         digest: map.digest(),
         split: natural_split(&ground),
@@ -259,13 +309,9 @@ pub fn read_world(map: &GameMap) -> WorldFields {
         streams: Vec::new(),
         shore,
         flow,
-        kind: tiles
-            .clone()
-            .map(|(x, z)| {
-                let i = index((x, z));
-                kind_of(grid.biome[i], grid.moisture[i].to_num(), stand(x, z, base))
-            })
-            .collect(),
+        kind,
+        snow,
+        snow_line,
         site: tiles
             .map(|tile| {
                 let i = index(tile);
@@ -283,7 +329,7 @@ pub fn read_world(map: &GameMap) -> WorldFields {
             .iter()
             .map(|line| Road { points: line.iter().map(|t| flat(t.centre())).collect(), width: ROAD_WIDTH })
             .collect(),
-        seats: map.seats().iter().map(|seat| flat(seat.keep.centre())).collect(),
+        seats,
         climate: grid.climate.id,
         wind: Vec2::new(grid.wind.0 as f32, grid.wind.1 as f32).try_normalize().unwrap_or(Vec2::X),
         identity: base,

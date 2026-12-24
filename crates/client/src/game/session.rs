@@ -62,7 +62,7 @@ pub struct Session {
     /// When it was sat down to, which names its files.
     pub began: u64,
     /// The tick this machine joined at.
-    first: u64,
+    pub first: u64,
     owed: Duration,
     waiting: Duration,
 }

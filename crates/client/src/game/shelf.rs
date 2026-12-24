@@ -200,6 +200,44 @@ pub fn look(mut library: ResMut<Library>, mut forms: ResMut<Forms>) {
     }
 }
 
+const WORD: &str = "word.txt";
+
+/// The last picture stands still and no words can be drawn over it any more, so
+/// the match is saved, the reason written down and the window closed.
+pub fn close_for_want_of_memory(world: &mut World) {
+    let folder = folder();
+    let played = world.get_resource::<Session>().is_some_and(|s| !s.networked() && s.driver.tick - s.first >= WORTH_KEEPING);
+    let kept = match played.then(|| save(world)) {
+        Some(Ok(())) => " Your match was saved.",
+        Some(Err(_)) => " Your match could not be saved.",
+        None => "",
+    };
+    let words = format!(
+        "The graphics card ran out of memory and the game had to close.{kept} Close other programs or lower the graphics quality."
+    );
+    error!("{words}");
+    if let Err(problem) = write(&folder.join(WORD), words.as_bytes()) {
+        error!("the reason was not written down: {problem}");
+    }
+    world.write_message(AppExit::error());
+}
+
+/// Tells once why the last sitting ended.
+pub fn pass_on_the_word(mut notices: MessageWriter<Notice>) {
+    if let Some(words) = take_word(&folder()) {
+        notices.write(Notice::Said(words));
+    }
+}
+
+fn take_word(folder: &Path) -> Option<String> {
+    let path = folder.join(WORD);
+    let words = std::fs::read_to_string(&path).ok()?;
+    if let Err(problem) = std::fs::remove_file(&path) {
+        warn!("{}: {problem}", path.display());
+    }
+    Some(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +258,14 @@ mod tests {
         assert_eq!((shown[0].title.as_str(), shown[0].recorded), ("Second", false));
         assert_eq!(shown[0].detail, "Outremer, 1:00 played, 3 days ago");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_reason_for_an_abrupt_end_is_told_once() {
+        let folder = std::env::temp_dir().join(format!("saladin-word-{}", std::process::id()));
+        write(&folder.join(WORD), b"The card is full.").unwrap();
+        assert_eq!(take_word(&folder).as_deref(), Some("The card is full."));
+        assert_eq!(take_word(&folder), None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

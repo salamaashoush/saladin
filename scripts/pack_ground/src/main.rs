@@ -3,7 +3,10 @@
 //!
 //!     cargo run --release --manifest-path scripts/pack_ground/Cargo.toml --target-dir target/pack
 //!
-//! Reads `assets_src/ground/layers`, writes `assets/ground`.
+//! Reads `assets_src/ground/layers`, writes `assets/ground` and a list of the
+//! hashes it read, which the client's build holds against the sources.
+
+mod sources;
 
 use std::error::Error;
 use std::path::Path;
@@ -141,6 +144,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let source = root.join("assets_src/ground/layers");
     let target = root.join("assets/ground");
     std::fs::create_dir_all(&target)?;
+    // Read before the art, so a layer baked meanwhile still counts as new.
+    let now = sources::list(&source)?;
+    let packed = std::fs::read_to_string(target.join(sources::LIST)).unwrap_or_default();
+    println!("changed since the last run: {}", sources::changed(&packed, &now).join(", "));
     let catalogue: serde_json::Map<String, Value> =
         serde_json::from_str(&std::fs::read_to_string(source.join("layers.json"))?)?;
     let mut entries: Vec<(u64, String, Value)> = catalogue
@@ -160,10 +167,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         colors.push(mips);
         let (side, texels) = read(&source.join(format!("{index:02}_{name}_normal_rough_ao.png")))?;
         details.push(detail_mips(side, texels));
-        facts.push(json!({ "name": name, "mean": &mean[..3], "mean_height": mean[3], "height_span": entry["height_span"] }));
+        facts.push(json!({ "name": name, "mean": &mean[..3], "mean_height": mean[3], "height_span": entry["height_span"], "height_gamma": entry["height_gamma"] }));
     }
     write(&target.join("albedo_height.ktx2"), &colors, true)?;
     write(&target.join("normal_rough_ao.ktx2"), &details, false)?;
     std::fs::write(target.join("layers.json"), serde_json::to_string_pretty(&facts)? + "\n")?;
+    std::fs::write(target.join(sources::LIST), now)?;
     Ok(())
 }

@@ -52,7 +52,11 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             Ok(v) => ask.ok(v),
             Err(why) => ask.err(why),
         },
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, panels, hand, act)")),
+        "memory" => {
+            let v = crate::render::core::memory::report(world);
+            ask.ok(v);
+        }
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act)")),
     }
 }
 

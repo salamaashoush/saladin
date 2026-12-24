@@ -77,6 +77,11 @@ fn world_map(map: texture_2d<f32>, map_sampler: sampler, world: vec2<f32>, size:
     return textureSampleLevel(map, map_sampler, corner_uv(world, size, f32(textureDimensions(map).x)), 0.0);
 }
 
+// The same map averaged over ever broader country, one doubling a level.
+fn world_map_broad(map: texture_2d<f32>, map_sampler: sampler, world: vec2<f32>, size: f32, level: f32) -> vec4<f32> {
+    return textureSampleLevel(map, map_sampler, map_share(world, size), level);
+}
+
 fn world_water(map: texture_2d<f32>, map_sampler: sampler, world: vec2<f32>, size: f32) -> Water {
     let w = world_map(map, map_sampler, world, size);
     return Water(w.x, w.y, w.zw);
