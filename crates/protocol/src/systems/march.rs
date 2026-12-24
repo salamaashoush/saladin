@@ -16,7 +16,8 @@ const TICK: Fx = fx!("0.05");
 const HURRY: Fx = fx!("1.25");
 /// The standard waits when the middle of its men falls this far behind.
 const LEASH: Fx = fx!("5");
-const ROUTE_BUDGET: usize = 40_000;
+/// More than there are tiles, so that any place one can walk to has a way there.
+const ROUTE_BUDGET: usize = 160_000;
 const RETRY: u64 = TICKS_PER_SECOND;
 /// Something followed must stray this far before the path is laid again.
 const STRAY: Fx = fx!("1.5");
@@ -67,12 +68,13 @@ fn march(world: &mut World) {
         let before = (orders.clone(), route.clone());
         let fresh = orders.now.issued == tick;
         if route.order != Some(orders.now) && (fresh || tick >= route.retry_at) {
-            let start = foothold(&map, company_def(kind).domain, middle, men[0].body.pos);
+            let start = foothold(&men, middle);
             if !lay(world, &map, &mut route, &orders.now, (team, kind), start) {
                 route.retry_at = tick + RETRY;
             }
         }
-        advance_standard(&mut route, &orders.now, kind, middle);
+        let thirst = world.get::<Supply>(e).map_or(Fx::ZERO, |s| s.thirst);
+        advance_standard(&mut route, &orders.now, kind, &men, saladin_sim::water::pace(thirst));
         if route.arrived && route.order == Some(orders.now) {
             next_order(&mut orders, tick);
         }
@@ -133,9 +135,10 @@ pub fn path_between(world: &World, astar: &mut AStar, team: u8, kind: CompanyKin
     map.route(astar, def.domain, &open, from, to, ROUTE_BUDGET)
 }
 
-/// Where the standard sets out from: amid the men, on ground they share.
-fn foothold(map: &Map, domain: Domain, middle: V2, front: V2) -> V2 {
-    map.nearest_open(domain, middle, 6).filter(|&p| map.connected(domain, front, p)).unwrap_or(front)
+/// Where the standard sets out from: beside the man in the midst of the rest.
+/// Their middle itself may lie across a rock that none of them can see past.
+fn foothold(men: &[Man], middle: V2) -> V2 {
+    men.iter().min_by_key(|m| (dist2(m.body.pos, middle), m.slot)).map_or(middle, |m| m.body.pos)
 }
 
 /// Lay the way to an order's place. False when there is none.
@@ -180,16 +183,18 @@ fn beside(world: &World, map: &Map, order: &Order, team: u8, kind: CompanyKind, 
         .map(Tile::centre)
 }
 
-fn advance_standard(route: &mut Route, order: &Order, kind: CompanyKind, middle: V2) {
+fn advance_standard(route: &mut Route, order: &Order, kind: CompanyKind, men: &[Man], fresh: Fx) {
     if route.order != Some(*order) || route.arrived {
         return;
     }
-    if dist2(middle, route.anchor) > LEASH * LEASH {
+    // The standard waits for half its men, not for the one caught behind a rock.
+    let up = men.iter().filter(|m| dist2(m.body.pos, route.anchor) <= LEASH * LEASH).count();
+    if up * 2 < men.len() {
         return;
     }
     let own = company_def(kind).speed;
     let pace = if order.pace > Fx::ZERO { order.pace.min(own) } else { own };
-    let mut left = pace * TICK;
+    let mut left = pace * fresh * TICK;
     while let Some(&goal) = route.points.get(usize::from(route.next)) {
         let gap = dist(route.anchor, goal);
         if gap > left {

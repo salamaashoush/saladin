@@ -51,7 +51,7 @@ pub use basins::WaterBalance;
 pub use biomes::Biome;
 pub use companies::{CompanyDef, CompanyKind, Role, Standard, Trait, company_def, strength_of};
 pub use constants::WORLD_SIZE;
-pub use cause::{Call, Choice, Grant, Moment};
+pub use cause::{Boon, Call, Choice, Grant, Moment, Toll};
 pub use enums::{ArmorClass, DamageType, Difficulty, Faction, Persona};
 pub use fortress::Layer;
 pub use goods::{Good, Goods};

@@ -19,7 +19,11 @@ mod supply;
 mod vision;
 mod work;
 
+pub(crate) use council::enlist;
+pub use council::{may_raise, price_now};
 pub use march::path_between;
+pub use outcome::{Standing, standings};
+pub use sites::{Band, Grip, Lay, Post, Seated, Side};
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;

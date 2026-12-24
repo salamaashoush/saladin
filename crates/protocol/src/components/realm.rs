@@ -1,6 +1,6 @@
 use crate::rows::Rows;
 use bevy_ecs::prelude::*;
-use saladin_sim::cause::CAUSE_START;
+use saladin_sim::cause::{CAUSE_START, TOLLS};
 use saladin_sim::labour::{CALLINGS, LABOUR_START};
 use saladin_sim::mind::{Plan, Sighting, Thought};
 use saladin_sim::mood::MOOD_START;
@@ -81,12 +81,20 @@ pub struct Cause {
     pub offer: Option<Offer>,
     /// Chosen but not yet come into effect.
     pub answered: Option<Call>,
+    /// Calls answered, each with what is left of it: the tick it ends or
+    /// arrives, gold still owed, or companies still free.
     pub taken: Vec<(Call, u64)>,
+    /// Last tick he held the City.
+    pub city_at: u64,
+    /// His hold on the City has been hailed.
+    pub hailed: bool,
+    /// Lost so far to each `Toll`, in tenths.
+    pub tolls: [i32; TOLLS],
 }
 
 impl Default for Cause {
     fn default() -> Cause {
-        Cause { left: CAUSE_START, offer: None, answered: None, taken: Vec::new() }
+        Cause { left: CAUSE_START, offer: None, answered: None, taken: Vec::new(), city_at: 0, hailed: false, tolls: [0; TOLLS] }
     }
 }
 
