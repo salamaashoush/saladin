@@ -37,6 +37,7 @@ fn spawn_player(app: &mut App, id: u64, faction: Faction) {
             slot: id as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -76,7 +77,7 @@ fn pos_of(app: &mut App, id: u64) -> Option<V2> {
 }
 
 /// A long strip of walkable ground, so a march is never a pathfinding story.
-fn strip(seed: u32, len: i32) -> (i32, i32) {
+fn strip(seed: u64, len: i32) -> (i32, i32) {
     for cy in 20..220 {
         for cx in 20..220 {
             if (0..len).all(|dx| (0..8).all(|dy| is_passable(seed, cx + dx, cy + dy))) {

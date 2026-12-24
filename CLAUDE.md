@@ -51,15 +51,19 @@ crates/
    which calls a cliff water. The A* core knows nothing about domains: it takes
    a `passable` closure, and `approach_tile_in` takes the region labelling as a
    parameter so a hull and a walker share one implementation.
-8. **The map preset rides in the seed's top 3 bits** (`compose_seed(base,
-   preset)`), so every per-seed cache and the wire stay plain u32. Always
-   compose before writing `WorldConfig.seed`; `seed_base`/`seed_preset`/
-   `seed_bias` decode.
+8. **The seed carries geography and generation** (`compose_seed(base, preset)`).
+   The lower 32 bits retain legacy seeds (preset bits 29-30 and generation bit 31); the upper 32 bits version new geography. World seeds and their cache keys are u64.
+   Existing saves keep their original seed and terrain. All four presets use
+   local water levels and habitat placement in new worlds. Always compose NEW matches before writing `WorldConfig.seed`;
+   restore saved seeds verbatim. `seed_base`/`seed_preset`/`seed_bias` decode.
+   Generation 4 adds regional uplands before erosion. On islands, uplift is
+   gated by emerged ground after the island mask so it cannot raise straits
+   into land bridges. Generation 3 and earlier remain unchanged.
 
 ## Commands
 
 ```bash
-cargo test --workspace                 # 502 tests, all must stay green
+cargo test --workspace                 # all workspace tests must stay green
 cargo run -p saladin-client --bin saladin-client          # single player
 cargo run -p saladin-client --bin saladin-client connect <ip>   # dev shortcut (menus cover all MP flows)
 cargo run -p saladin-server                                # internet relay (rooms) — VPS docs: crates/server/README.md
@@ -172,15 +176,16 @@ python3 scripts/soak.py --seeds 10 --minutes 12 [--preset n]
                                        # corpse-chasing and self-walling bugs.
 ```
 
-Multiplayer (all menu-driven; protocol v2 handshake rejects mismatched builds):
+Multiplayer (all menu-driven; protocol v22 handshake rejects mismatched builds):
 - Host LAN: embeds the relay (port 5000), self-connects, shows LAN IPs.
 - Join by IP: text input (LAN/port-forwarded hosts).
 - Host Internet / Join Room: both sides connect OUTBOUND to a public relay
   (`saladin-server` on any VPS) — room-keyed (`relay_core::Rooms`), 6-char
   codes, zero NAT config. Relay address in `~/.config/saladin/config.toml`.
 - Lobby: names (persisted in config), per-player faction, ready flags, host
-  adds AI seats + picks map (seed+preset ship in `Welcome`; only the host
-  originates `AddAi` commands — still lockstep-deterministic).
+  adds AI seats + picks map. `Welcome` freezes the roster and map. The relay
+  supplies canonical Join/AddAi commands at tick zero, so initialization survives
+  the host disconnecting during loading.
 - Mid-match drops broadcast `PeerLeft`: survivors get a banner, ticks
   complete without the leaver. `TcpTransport` shuts the socket down on Drop
   (the reader thread's fd clone otherwise keeps dead clients seated).
@@ -262,14 +267,21 @@ shooting leaves the transform where it was.
 
 ## Worldgen (sim/plates.rs -> climate.rs -> worldgrid.rs)
 
-WORLD_SIZE 384. Three layers, all fixed-point and cache-compatible:
+WORLD_SIZE 384. All geography is fixed-point and cached by the full u64 world seed.
+Generation 2 uses `geography.rs` to arrange overlapping land regions with seeded
+position, orientation, width and bends, plus marine intrusions. A coastal passage
+stays inside the playable boundary so peninsulas do not sever fleet routes.
+Generations 0 and 1 retain their captured terrain and resource algorithms.
+The geological and climate layers follow:
 
 1. **Tectonics** (`plates.rs`): a domain-WARPED Worley lattice of drifting
    plates (warp first, or the cell walls print straight coastlines). Relative
    motion at each seam picks the landform - convergence raises orogenic belts /
    volcanic arcs / island arcs, divergence opens rifts with uplifted shoulders,
-   shear offsets ridges. Ranges chain along their suture; ORE follows the seams
-   that mineralize.
+   shear offsets ridges. Current-generation sampling blends all supported plate
+   pairs continuously, including mixed crust boundaries and three-plate junctions.
+   Ranges chain along their suture; ORE follows mineralized seams. Legacy seeds
+   retain their original pair selection and resource rows.
 2. **Climate** (`climate.rs`): temperature = latitude + elevation lapse rate;
    precipitation = an advected moisture parcel (recharges over water, rains out
    on uplift, mixes cross-wind so shadows do not stripe). Each seed draws one of
@@ -282,6 +294,15 @@ WORLD_SIZE 384. Three layers, all fixed-point and cache-compatible:
    passes -> Barnes priority-flood -> basins (lakes where it rains, salt pans
    where it does not) -> D8 flow + accumulation -> rivers/fords/deltas/marsh ->
    climate -> soil fertility + ore -> classify.
+
+Current-generation hydrology uses D8 depression filling to match drainage and
+shared mesh corners. Ocean cells must connect to the map edge; an enclosed
+depression below sea level is not automatically ocean. `water_level` stores
+each lake or channel's local surface. Lake corners retain one level through
+river junctions; `water_surface_at` is the authority for hull and fish heights.
+Perennial channels depend on accumulated upstream rainfall, so a dry tributary
+cannot erase a flowing river. Floodplain moisture reaches nearby low ground
+without crossing a ridge and affects vegetation as well as fertility.
 
 Classification is Whittaker(temp x precip) for lowlands, climate-aware
 highlands, then arid refinement (dunes need flat ground and a dry fetch,
@@ -611,10 +632,18 @@ probe — including one blocked by a peasant standing on the only legal tile. It
 suppresses the rung through the same `sites_in_flight` mechanism every other
 blocked rung uses, and it comes back.
 
-**The crossing is crude ON PURPOSE**: muster on the quay, fill the hold, sail,
-put the party on the nearest legal enemy shore, hand straight off to the LAND
-assault that already exists. No escort, no beach selection, no withdrawal by
-sea. Three things it must keep doing:
+**A crossing delivers a combined force.** `fleet_manifest` reserves a pioneer
+when supply is missing and uses the existing siege target before filling hulls
+with escorts. A full hull at the quay waits for those reserved specialists;
+a hull already crossing finishes its journey. Landings use a camp outside
+known fortification fire, muster the actual regional force, and share one
+reachable fortification objective. Escorts suppress active repair hands on that
+objective and return when those hands stop working; engines stay on the structure.
+A depleted expedition regroups at its camp.
+The home defense census only reads buildings the keep can reach on land.
+
+Three transport constraints remain:
+
 - Men and hull are sent to the SAME point (`quay_spot`). A hull at its berth and
   a column at the quay beside it end up outside a gangplank across a corner.
 - The muster is ONE ORDER PER MAN, not a group march. `lay_march` routes from
@@ -678,20 +707,21 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
 
 - Bevy 0.19: `TextFont { font: handle.into(), font_size: FontSize::Px(13.0) }`;
   do NOT downgrade to 0.18 (its text renderer shreds glyphs on this machine).
-- Ortho iso camera: keep `near` at 0 — negative near pulls behind-camera
-  geometry (the ocean disc) over the map.
-- UI = `ui/` module: ALL art is baked procedurally at startup in
-  `ui/assets.rs` (parchment 9-slice panels, flat bronze buttons, 31 pixel-art
-  icons as string-art tables, ring/flag textures) — no binary assets. Widget
-  builders in `ui/widgets.rs` (`tool_button` icon cards, `screen_button`/
-  `wide_button`, `panel_bg`); button states are ImageNode tints via
-  `button_feedback`. `UiAction` central dispatch, digest-based rebuild
-  (rebuild section only when its state key changes). Text inputs:
-  `ui/text_input.rs` (values live in `MpForm` so rebuilds never eat typed
-  text — always compare-before-write to avoid rebuild loops).
-- HUD UX rules: market trading lives on the selected Market only; Orders
-  (Gather/Demolish mode) only when nothing is selected; build tabs sit ABOVE
-  the card grid. Absolute bottom-anchored panels need explicit min_height.
+- Perspective camera: 40-degree vertical field of view, dolly distance derived
+  from `view_size`. Ground picking and cursor-anchored zoom intersect the rendered
+  terrain. The minimap renders to its own texture and appears through a UI image.
+- UI = `ui/` module. `command_center.rs` owns the resource ledger, contextual
+  command deck and explicit Construction/Research/Trade/Help panels. `hud.rs`
+  supplies semantic descriptions, hit regions and notifications. `menu.rs`
+  supplies shared controls for main, skirmish, multiplayer, lobby, settings,
+  pause and results screens. `navigation.rs` handles bounded scrolling.
+  Text input values live in `MpForm`, so rebuilds preserve typing and focus.
+  Escape closes the active command panel before opening pause.
+- Match results preserve the world and statistics until the player returns to
+  Menu. Saving waits for the Resume command to reach the simulation, syncs a
+  temporary file, then atomically replaces the save. A failure keeps the match
+  open. Loading remains visible until the local player exists and render
+  pipelines have settled; screenshot capture observes the same readiness gate.
 - Render = shared mesh+material handles per kind×team so Bevy
   auto-instances; sim→render reconciliation in `render/sync.rs`.
 - **Terrain ships CONTINUOUS FIELDS, never a biome label.** `build_fields`
@@ -710,9 +740,14 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
   noise-warped `smoothstep` at PIXEL resolution. Quad diagonals alternate by
   parity and interior detail vertices jitter +-0.15 tile, so a silhouette is
   an irregular edge instead of a run of identical teeth. `HeightField` samples
-  the same half-tile lattice the mesh is built on. Camera: `Msaa::Sample4` +
-  TonyMcMapface with a `ColorGrading` contrast bump (AgX was measured and is
-  FLATTER here, not sharper).
+  the same half-tile lattice the mesh is built on. Camera: configurable temporal
+  antialiasing or SMAA High, SSAO, AgX and procedural hemispherical lighting.
+  Scripted screenshots force SMAA; TAA jitter uses render-frame count and keeps
+  advancing when simulation time is frozen. Camera cuts reset TAA history.
+- Baked model UV1.x encodes surface class: stone 0, timber 1, metal 2, cloth 3,
+  skin 4 and leather 5.
+  `render/surface.wgsl` shades buildings and unit rigs through `SurfaceMaterial`.
+  Exact-white vertex colors mark ownership cloth; protect them during AO baking.
 - Units are RIGS, not single meshes: `unit_rig(kind)` returns parts tagged
   `RigGroup` (Body/legs/arms/wheel slots) with joint pivots; mesh verts are
   pivot-relative, one child entity per part (still instanced per
@@ -725,26 +760,20 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
   +X). Wheel axles along X. Mounted: wheel-group slots are the four horse
   legs (per-leg hip pivots — a shared pivot sweeps sawhorse arcs); rider is
   authored foot-size then shrunk `RIDER_SCALE` about the saddle.
-- ANYTHING AFLOAT USES `float_y`, NEVER `height_at`: hulls and fish schools are
-  clamped to `WATERLINE_Y` (-0.015, the highest value `surface_height` returns
-  for a wet tile). Measured, the drawn water is not one plane — deep water is
-  exactly -0.215 on every preset, shallows ramp up to -0.015, rivers floor
-  -0.063..-0.192, lakes -0.063..-0.215 — so a fixed sea plane buries a lake
-  skiff; and raw `height_at` bilinear-blends the beach in and walks a boat up
-  the sand. Hulls are ONE `Body` rig part pivoted at the origin (that origin is
-  the waterline) so `animate_units` can heave/roll the whole boat; they get no
-  walk `hop`. The wake is one shared quad + one shared material per hull, shown
-  only while moving AND floating.
+- Anything afloat uses `float_y`, never ground height. It reads the sim's local
+  water surface, so river and lake craft do not snap to ocean level. Hulls are one
+  Body rig part pivoted at the waterline; animation heaves and rolls the hull.
+  Wakes use a shared mesh and material and appear only while moving on water.
 - WHICH FOOD NODE IS A FISHERY IS THE SIM'S ANSWER (`is_sailable`), never a
   render height. The two disagree — 221/6793/8919/0 tiles per preset over base
   11 — and every disagreement is dry ground drawn low, which is how a HERD came
   to wear ripple rings. Deep water draws the bigger `fish_shoal` mesh.
-- Animal food nodes wander render-only (`AnimalNode` + `animate_animals`):
-  graze/stand mesh swap at waypoints around the SIM anchor (gatherers walk
-  to the anchor), and on the first harvest tick (remaining < first-seen)
-  they swap to a carcass mesh and stop forever — AoE-style. Never write
-  sim state from any of this.
-- The embedded `ui.ttf` (DejaVu) has no emoji glyphs AND the atlas pre-warm
+- Animal food nodes use twelve articulated parts in `render/animal_render.rs`:
+  body, neck, head, tail and upper/lower legs. Render-only grazing and wandering
+  stay on land, avoid foundations, and recover when construction occupies a
+  waypoint. Harvested nodes become carcasses, including after loading a save.
+  Picking uses the drawn animal's bounds and returns the original resource ID.
+- The embedded `fira.ttf` (Fira Sans) has no emoji glyphs AND the atlas pre-warm
   is ASCII-only — never put non-ASCII in UI strings (em dashes included).
 - Config (`~/.config/saladin/config.toml`): player name, relay address,
   edge-scroll, UI scale, volume placeholder — `client/src/config.rs`.

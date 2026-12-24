@@ -132,9 +132,9 @@ pub const CLIMATES: [ClimateArchetype; 8] = [
 
 /// The climate regime a seed rolls. Independent of the map preset: the preset
 /// shapes the GEOGRAPHY (islands, rivers, cliffs), the archetype the WEATHER.
-pub fn climate_archetype(seed: u32) -> &'static ClimateArchetype {
+pub fn climate_archetype(seed: u64) -> &'static ClimateArchetype {
     let base = crate::terrain::seed_base(seed);
-    &CLIMATES[(hash2_u32(0x51ed, 0x0c1, base) % CLIMATES.len() as u32) as usize]
+    &CLIMATES[(hash2_u32(0x51ed, 0x0c1, base as u32) % CLIMATES.len() as u32) as usize]
 }
 
 // Annual mean temperature by latitude, normalized 0 (polar) .. 1 (equatorial).
@@ -207,7 +207,7 @@ pub struct ClimateField {
 /// out where the ground climbs, and dries slowly over flat land — so leeward
 /// slopes get a real rain shadow and windward ranges get a forest belt.
 pub fn build(
-    seed: u32,
+    seed: u64,
     c: &ClimateArchetype,
     tile_h: &[Fx],
     is_water: &dyn Fn(usize) -> bool,
@@ -216,7 +216,7 @@ pub fn build(
 ) -> ClimateField {
     let n = WORLD_SIZE as usize;
     let base = crate::terrain::seed_base(seed);
-    let wind = match hash2_u32(7, 13, base ^ 0x1d0f) % 4 {
+    let wind = match hash2_u32(7, 13, base as u32 ^ 0x1d0f) % 4 {
         0 => (1i32, 0i32),
         1 => (-1, 0),
         2 => (0, 1),
@@ -360,13 +360,13 @@ const SALT_T: u32 = 0x7a11;
 const SALT_P: u32 = 0x3b29;
 const SALT_H: u32 = 0x5c07;
 
-fn ecotone(x: Fx, y: Fx, base: u32, salt: u32, amp: Fx) -> Fx {
-    (fbm(x * ECOTONE_SCALE, y * ECOTONE_SCALE, base ^ salt, 3) - crate::fx!("0.5")) * amp
+fn ecotone(x: Fx, y: Fx, base: u64, salt: u32, amp: Fx) -> Fx {
+    (fbm(x * ECOTONE_SCALE, y * ECOTONE_SCALE, base ^ u64::from(salt), 3) - crate::fx!("0.5")) * amp
 }
 
 /// Ragged offset for a height iso-line, in normalized height. Same wander the
 /// climate axes get, so a tree line breaks up the way a biome edge does.
-pub fn ecotone_h(x: Fx, y: Fx, base: u32) -> Fx {
+pub fn ecotone_h(x: Fx, y: Fx, base: u64) -> Fx {
     ecotone(x, y, base, SALT_H, ECOTONE_H)
 }
 
@@ -392,7 +392,7 @@ fn bin(v: Fx, bins: usize) -> usize {
 
 /// The lowland biome at a tile, from its (temperature, precipitation) pair
 /// dithered by the ecotone noise at that position.
-pub fn whittaker(temp: Fx, precip: Fx, x: Fx, y: Fx, base: u32) -> Biome {
+pub fn whittaker(temp: Fx, precip: Fx, x: Fx, y: Fx, base: u64) -> Biome {
     let t = temp + ecotone(x, y, base, SALT_T, ECOTONE_AMP);
     let p = precip + ecotone(x, y, base, SALT_P, ECOTONE_AMP);
     WHITTAKER[bin(t, T_BINS)][bin(p, P_BINS)]
@@ -400,7 +400,7 @@ pub fn whittaker(temp: Fx, precip: Fx, x: Fx, y: Fx, base: u32) -> Biome {
 
 /// The highland biome for ground above the hill line: climate still decides
 /// whether an upland is cedar forest, bare rock or alpine meadow.
-pub fn highland(temp: Fx, precip: Fx, tree_line: Fx, h: Fx, x: Fx, y: Fx, base: u32) -> Biome {
+pub fn highland(temp: Fx, precip: Fx, tree_line: Fx, h: Fx, x: Fx, y: Fx, base: u64) -> Biome {
     if h > tree_line + ecotone_h(x, y, base) {
         return Biome::Alpine;
     }
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn every_archetype_is_reachable() {
         let mut seen = [false; CLIMATES.len()];
-        for s in 0..400u32 {
+        for s in 0..400u64 {
             let a = climate_archetype(crate::terrain::compose_seed(s, 0));
             let i = CLIMATES.iter().position(|c| c.id == a.id).unwrap();
             seen[i] = true;

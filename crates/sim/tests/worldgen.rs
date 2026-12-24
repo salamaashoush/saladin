@@ -4,7 +4,7 @@
 
 use saladin_sim::*;
 
-fn passable_count(seed: u32) -> (u32, u32) {
+fn passable_count(seed: u64) -> (u32, u32) {
     let grid = region_grid(seed);
     let main = dominant_region(seed);
     let mut pass = 0u32;
@@ -23,7 +23,7 @@ fn passable_count(seed: u32) -> (u32, u32) {
 #[test]
 fn fair_starts_hold_for_100_seeds_across_presets() {
     // 25 base seeds x 4 presets = 100 generated worlds
-    for base in 1..=25u32 {
+    for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let nodes = scatter_nodes(seed, &node_kinds());
@@ -69,7 +69,7 @@ fn fair_starts_hold_for_100_seeds_across_presets() {
 fn rivers_and_cliffs_leave_one_dominant_landmass() {
     // mainland presets must stay one connected battlefield (fords + ramps work);
     // archipelago is allowed to be islands by design
-    for base in [1u32, 7, 13, 21, 34, 55, 89, 99] {
+    for base in [1u64, 7, 13, 21, 34, 55, 89, 99] {
         for preset in 0..3u8 {
             let seed = compose_seed(base, preset);
             let (pass, dom) = passable_count(seed);
@@ -110,7 +110,7 @@ fn keep_sites_are_buildable_open_and_on_a_start_island() {
     // on the archipelago it is strictly stronger — footprint-coherent AND on a
     // legal island, where the old form could only have been satisfied by
     // stranding all eight players on one shore.
-    for base in 1..=25u32 {
+    for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let legal = start_regions(seed);
@@ -179,7 +179,7 @@ fn what_you_see_is_where_you_can_walk() {
     let buckets = 6;
     let mut cost_sum = vec![Fx::ZERO; buckets];
     let mut cost_n = vec![0i32; buckets];
-    for base in 1..=25u32 {
+    for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let g = worldgrid::world_grid(seed);
@@ -231,7 +231,7 @@ fn what_you_see_is_where_you_can_walk() {
 
 /// Which land regions a hull floating in `body` can put a keel ashore on, and
 /// how big each region is.
-fn regions_on_body(seed: u32, body: u16) -> (std::collections::HashSet<u16>, Vec<u32>) {
+fn regions_on_body(seed: u64, body: u16) -> (std::collections::HashSet<u16>, Vec<u32>) {
     let rg = region_grid(seed);
     let wb = water_region_grid(seed);
     let mut on = std::collections::HashSet::new();
@@ -272,7 +272,7 @@ fn no_fishery_sits_on_walkable_land() {
     // change: 0 of them on water, on all four presets. The Fishing Hut's aura,
     // its restock and the fish-school mesh all key off the water predicate, so
     // all three were unreachable code for the whole life of the feature.
-    for base in [1u32, 5, 11, 13, 21, 48] {
+    for base in [1u64, 5, 11, 13, 21, 48] {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let (mut fish, mut land_food) = (0usize, 0usize);
@@ -313,14 +313,14 @@ fn fisheries_reach_the_inland_water_the_biome_table_promised() {
     // ever be chosen, because the old gate demanded a SEA neighbour before the
     // density function ran at all. Highlands (many lakes) and River Valley (wide
     // rivers) are where that shows.
-    let count = |seed: u32, want: Biome| {
+    let count = |seed: u64, want: Biome| {
         scatter_nodes(seed, &node_kinds())
             .into_iter()
             .filter(|n| n.regen > 0 && sample_terrain(seed, n.pos.x, n.pos.y).biome == want)
             .count()
     };
-    let lakes: usize = (1..=8u32).map(|b| count(compose_seed(b, 2), Biome::Lake)).sum();
-    let rivers: usize = (1..=8u32).map(|b| count(compose_seed(b, 1), Biome::River)).sum();
+    let lakes: usize = (1..=8u32).map(|b| count(compose_seed(b as u64, 2), Biome::Lake)).sum();
+    let rivers: usize = (1..=8u32).map(|b| count(compose_seed(b as u64, 1), Biome::River)).sum();
     assert!(lakes > 0, "not one lake fishery across eight highland maps");
     assert!(rivers > 0, "not one river fishery across eight river-valley maps");
 }
@@ -332,7 +332,7 @@ fn every_start_reaches_every_other_by_water() {
     // the sea really does connect them, so assert it directly on every preset:
     // each start's island has a shore on the ONE main water body, which is what
     // makes a barge between any two starts possible at all.
-    for base in 1..=25u32 {
+    for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let ocean = main_water_body(seed);
@@ -362,7 +362,7 @@ fn archipelago_keeps_playable_land() {
     // the seating change, a start could work 47.6% of the map's nodes on average
     // and 13.1% on the worst seed, because all eight players were snapped onto a
     // dominant region holding less than half the land.
-    for base in [1u32, 5, 7, 13, 21, 34, 55, 99] {
+    for base in [1u64, 5, 7, 13, 21, 34, 55, 99] {
         let seed = compose_seed(base, 3);
         let grid = region_grid(seed);
         let wb = water_region_grid(seed);
@@ -434,7 +434,7 @@ fn the_sea_is_one_body_and_no_tile_is_both_domains() {
     // below 59 000 tiles, 40% of the whole map — and a big enclosed sea is a
     // legitimate feature, not a defect. It is exactly what `sea_reachable` is
     // for: a skiff launched into a landlocked sea belongs to it and stays in it.
-    for base in [1u32, 5, 7, 8, 9, 11, 13, 21, 34, 48, 55, 99] {
+    for base in [1u64, 5, 7, 8, 9, 11, 13, 21, 34, 48, 55, 99] {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let g = worldgrid::world_grid(seed);
@@ -594,6 +594,42 @@ fn composed_seeds_are_deterministic() {
 }
 
 #[test]
+fn new_worlds_leave_old_world_seeds_intact() {
+    for preset in 0..4u8 {
+        let legacy = 42 | ((preset as u64) << 29);
+        let current = compose_seed(42, preset);
+        assert_eq!(seed_base(current), 42);
+        assert_eq!(seed_preset(current), preset);
+        assert_eq!(seed_bias(legacy).mainland_gain, Fx::ZERO);
+        assert_eq!(seed_generation(legacy), 0);
+        assert_eq!(seed_generation(current), 4);
+        assert_ne!(current, legacy, "new terrain needs a distinct cache and save key");
+        if preset != 3 {
+            assert!(seed_bias(current).mainland_gain > Fx::ZERO);
+        }
+    }
+}
+
+#[test]
+fn continental_maps_offer_a_larger_connected_battlefield() {
+    let mut legacy_land = 0;
+    let mut current_land = 0;
+    let mut legacy_mainland = 0;
+    let mut current_mainland = 0;
+    for base in [1, 7, 13, 21, 34, 55, 89, 99] {
+        let (old_land, old_main) = passable_count(base);
+        let (new_land, new_main) = passable_count(compose_seed(base, 0));
+        legacy_land += old_land;
+        current_land += new_land;
+        legacy_mainland += old_main;
+        current_mainland += new_main;
+        assert!(new_main > 20_000, "seed {base}: main battlefield has only {new_main} tiles");
+    }
+    assert!(current_land * 4 > legacy_land * 5, "expanded maps did not gain usable land");
+    assert!(current_mainland * 4 > legacy_mainland * 5, "extra land did not join the battlefield");
+}
+
+#[test]
 fn ford_passable_river_cliff_not() {
     assert!(biome_passable(Biome::Ford));
     assert!(!biome_passable(Biome::River));
@@ -603,7 +639,7 @@ fn ford_passable_river_cliff_not() {
 
 // ── climate + biome diversity (worldgen v3) ─────────────────────────────────
 
-fn land_biome_counts(seed: u32) -> std::collections::HashMap<Biome, u32> {
+fn land_biome_counts(seed: u64) -> std::collections::HashMap<Biome, u32> {
     let g = worldgrid::world_grid(seed);
     let mut counts = std::collections::HashMap::new();
     for &b in &g.biome {
@@ -619,7 +655,7 @@ fn no_map_is_a_single_biome() {
     // The failure this guards against is the one the old one-axis moisture ramp
     // had: every seed reading as the same green blob. A map must hold at least
     // four land biomes with real presence, and none may swallow the continent.
-    for base in [3u32, 40, 91, 212, 777, 1500, 4096, 31337] {
+    for base in [3u64, 40, 91, 212, 777, 1500, 4096, 31337] {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let counts = land_biome_counts(seed);
@@ -646,8 +682,8 @@ fn biome_boundaries_interlock_without_speckling() {
     // isolated anyway (fords, oasis pockets, one-tile channels); the cap sits
     // just over that, and `ECOTONE_SCALE` at 5x puts it past 16%.
     let n = WORLD_SIZE as usize;
-    let mut worst = (0u32, 0u32, 0u8);
-    for base in [3u32, 40, 91, 212, 777, 1500, 4096, 31337] {
+    let mut worst = (0u32, 0u64, 0u8);
+    for base in [3u64, 40, 91, 212, 777, 1500, 4096, 31337] {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let g = worldgrid::world_grid(seed);
@@ -690,9 +726,9 @@ fn biome_boundaries_interlock_without_speckling() {
 fn climate_archetypes_actually_change_the_world() {
     // Two seeds that roll different regimes must differ in kind, not just in
     // noise: the wet ones grow forest, the dry ones grow desert.
-    let mut wettest = (Fx::ZERO, 0u32);
-    let mut driest = (Fx::ONE, 0u32);
-    for base in 1..40u32 {
+    let mut wettest = (Fx::ZERO, 0u64);
+    let mut driest = (Fx::ONE, 0u64);
+    for base in 1..40u64 {
         let seed = compose_seed(base, 0);
         let c = climate::climate_archetype(seed);
         if c.target_precip > wettest.0 {
@@ -719,7 +755,7 @@ fn highlands_preset_actually_reaches_the_high_country() {
     // "Highlands" promised mountains and used to deliver 0.3% of them.
     let mut high = 0u32;
     let mut total = 0u32;
-    for base in 1..=8u32 {
+    for base in 1..=8u64 {
         let counts = land_biome_counts(compose_seed(base, 2));
         let g = worldgrid::world_grid(compose_seed(base, 2));
         for &b in &g.biome {
@@ -774,7 +810,7 @@ fn resources_read_the_relief_not_just_the_biome_label() {
     // ones the fair-start test already built.
     let mean = |v: &[Fx]| v.iter().copied().sum::<Fx>() / Fx::from_num(v.len().max(1) as i32);
     let mut too_steep_for_trees = 0usize;
-    for base in [3u32, 12, 21] {
+    for base in [3u64, 12, 21] {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let g = worldgrid::world_grid(seed);
@@ -874,7 +910,7 @@ fn a_snowfield_is_ground_a_snowy_crag_is_a_wall() {
     // white domes were invisible walls: nothing about them told the player an
     // army could not cross. Steepness decides passability, altitude only
     // decides what the ground wears.
-    for base in [7u32, 91, 204, 512] {
+    for base in [7u64, 91, 204, 512] {
         let seed = compose_seed(base, 2);
         let g = worldgrid::world_grid(seed);
         let n = WORLD_SIZE as usize;
@@ -892,5 +928,57 @@ fn a_snowfield_is_ground_a_snowy_crag_is_a_wall() {
         assert!(gentle_snow > 0, "seed {base} has no snowfield at all");
         assert_eq!(steep_snow, 0, "seed {base} labelled {steep_snow} unwalkably steep tiles as Snow");
         assert!(biome_passable(Biome::Snow), "a snowfield must be crossable");
+    }
+}
+
+#[test]
+fn fair_resources_surround_the_keep_clear_of_its_footprint() {
+    let footprint = building_def(BuildingKind::Keep).footprint;
+    for base in 1..=25u64 {
+        for preset in 0..4u8 {
+            let seed = compose_seed(base, preset);
+            let keeps: Vec<_> = (0..MAX_PLAYERS)
+                .map(|slot| find_keep_site(seed, slot, footprint))
+                .collect();
+            let covered: std::collections::BTreeSet<_> = keeps
+                .iter()
+                .flat_map(|p| footprint_tiles(footprint, p.x, p.y))
+                .map(|t| (t.tx, t.ty))
+                .collect();
+            let mut nodes = scatter_nodes(seed, &node_kinds());
+            let extra = fair_start_nodes(seed, &nodes, MAX_PLAYERS, TREE_WOOD, STONE_YIELD, FOOD_YIELD);
+            for n in &extra {
+                assert!(
+                    !covered.contains(&(n.pos.x.to_num::<i32>(), n.pos.y.to_num::<i32>())),
+                    "seed {base} preset {preset}: guaranteed resource under a keep at {:?}",
+                    n.pos
+                );
+            }
+            nodes.extend(extra);
+            for (slot, keep) in keeps.iter().enumerate() {
+                let region = region_at(seed, keep.x, keep.y);
+                let mut have = [0usize; 3];
+                for n in &nodes {
+                    let d = n.pos.sub(*keep);
+                    if d.x * d.x + d.y * d.y > FAIR_RADIUS * FAIR_RADIUS
+                        || region_at(seed, n.pos.x, n.pos.y) != region
+                        || covered.contains(&(n.pos.x.to_num::<i32>(), n.pos.y.to_num::<i32>()))
+                    {
+                        continue;
+                    }
+                    match n.res_type {
+                        ResourceType::Wood => have[0] += 1,
+                        ResourceType::Stone => have[1] += 1,
+                        ResourceType::Food => have[2] += 1,
+                        ResourceType::Gold => {}
+                    }
+                }
+                assert!(
+                    have[0] >= FAIR_MIN_WOOD && have[1] >= FAIR_MIN_STONE && have[2] >= FAIR_MIN_FOOD,
+                    "seed {base} preset {preset} slot {slot}: keep at {keep:?} has wood {} stone {} food {}",
+                    have[0], have[1], have[2]
+                );
+            }
+        }
     }
 }

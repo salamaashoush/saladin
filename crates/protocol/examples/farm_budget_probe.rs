@@ -7,7 +7,7 @@ use saladin_protocol::*;
 use saladin_sim::{AiDifficulty, BuildingKind, Faction, UnitKind, compose_seed, operational};
 
 fn main() {
-    let seed: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(32676);
+    let seed: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(32676);
     let ticks: usize = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4000);
 
     let mut app = App::new();

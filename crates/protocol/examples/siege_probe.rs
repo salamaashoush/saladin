@@ -6,7 +6,7 @@ use bevy_ecs::prelude::Entity;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-const SEED: u32 = 1;
+const SEED: u64 = 1;
 
 fn build_app() -> App {
     let mut app = App::new();
@@ -33,6 +33,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: id as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -718,11 +719,10 @@ fn part6() {
         set_attack(&mut app, 300 + i as u64, 200 + (9 + i) as u64);
     }
     let mut t = 0;
-    let mut gap = 0;
     while t < 4000 {
         step(app.world_mut());
         t += 1;
-        gap = {
+        let gap = {
             let w = app.world_mut();
             let mut q = w.query::<&Building>();
             20 - q.iter(w).count() as i32

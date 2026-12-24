@@ -1,28 +1,17 @@
-//! In-game HUD (port of HUD.tsx + ResourceBar/CommandCard/BuildBar/
-//! ResearchPanel/Toasts): a top resource bar, top-right match buttons, and a
-//! bottom bar with the command card (selection / building), the tabbed build
-//! bar with costs + tech locks, research panel and garrison group.
-//!
-//! The resource bar updates its Text values in place; the bottom bar sections
-//! rebuild when their state digest changes (selection, stock, tab, mode...).
-
-use super::actions::{BuildTab, MARKET_LOT, UiAction};
 use super::assets::UiAssets;
 use super::theme::*;
-use super::widgets::*;
-use crate::input::{InputMode, PlaceHint};
-use crate::selection::{CropInfo, FormationPick, SelectedBuilding, SelectionInfo};
+use super::widgets::{cost_line, label, panel_bg_dark};
+use crate::input::InputMode;
+use crate::selection::{CropInfo, SelectedBuilding};
 use crate::{LocalPlayer, UiFont};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use saladin_sim::{
-    AuraTarget, BUILD_CATEGORIES, BuildState, BuildStatus, BuildingDef, BuildingKind, FULL_RATION,
-    FormationShape, Fx, ResearchProgressRow, ResearchStatus, ResourceCost, ResourceType,
-    Stance, UnitRole, V2, accepts, building_def, build_panel_state, can_host_garrison,
-    cancel_refund, demolish_refund, dist, draws_rations, hall_label, operational,
-    place_error_text, research_panel_state, roster_for, techs_in_mask, unit_def, upgrade_def,
+    AuraTarget, BuildingDef, BuildingKind, FULL_RATION, FormationShape, Fx,
+    ResourceCost, ResourceType, V2, accepts, building_def, dist, draws_rations,
+    operational, place_error_text, roster_for, techs_in_mask, unit_def, upgrade_def,
 };
-use saladin_protocol::{Building, Owner, Player, Pos, Research, Unit};
+use saladin_protocol::{Building, Owner, Player, Pos, Unit};
 use std::collections::HashSet;
 
 #[derive(Component)]
@@ -47,14 +36,16 @@ impl HudRects {
 
 pub fn measure_hud(
     mut rects: ResMut<HudRects>,
+    windows: Query<&Window>,
+    capture: Option<Res<crate::dev::CaptureTarget>>,
     q: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<HudBlocker>>,
 ) {
     rects.0.clear();
+    let inv = if capture.is_some() { 1.0 } else { windows.single().map_or(1.0, |w| 1.0 / w.scale_factor()) };
     for (n, t, vis) in &q {
         if !vis.get() {
             continue;
         }
-        let inv = n.inverse_scale_factor();
         let size = n.size() * inv;
         if size.x <= 0.0 || size.y <= 0.0 {
             continue;
@@ -63,128 +54,10 @@ pub fn measure_hud(
     }
 }
 
-#[derive(Component)]
-pub struct ResourceText(pub usize); // 0..=7: name,wood,stone,food,gold,peasants,army,pop
-
-/// Command card geometry. The card is a fixed-width column, so every text node
-/// in it gets that exact width (see `wrap_label`).
-///
-/// The inset is a MARGIN on the content, never padding on the panel: an
-/// `ImageNode` fills the node's CONTENT box, so padding would push the
-/// parchment inward and leave the text hugging its own frame.
-const CARD_W: f32 = 250.0;
-const CARD_PAD: f32 = 16.0;
-const CARD_TEXT_W: f32 = CARD_W - CARD_PAD * 2.0;
-const BAR_PAD_X: f32 = 18.0;
-const BAR_PAD_Y: f32 = 14.0;
-
-#[derive(Component)]
-pub struct BottomLeft; // command card container
-#[derive(Component)]
-pub struct BottomCenter; // build bar container
-
-/// Digest of everything the bottom bar renders — rebuild when it changes.
-#[derive(Resource, Default, PartialEq, Clone)]
-pub struct HudDigest(String);
-
-pub fn setup_hud(mut commands: Commands, font: Res<UiFont>, assets: Res<UiAssets>) {
-    // top resource bar
-    commands
-        .spawn((
-            HudRoot,
-            HudBlocker,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                height: Val::Px(26.0),
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(9.0),
-                padding: UiRect::horizontal(Val::Px(8.0)),
-                ..default()
-            },
-            panel_bg_dark(&assets),
-        ))
-        .with_children(|p| {
-            let icon_keys = [None, Some("res:wood"), Some("res:stone"), Some("res:food"), Some("res:gold"), None, None, None];
-            for i in 0..8 {
-                if let Some(h) = icon_keys[i].and_then(|k| assets.icon(k)) {
-                    p.spawn((
-                        Node { width: Val::Px(16.0), height: Val::Px(16.0), margin: UiRect::right(Val::Px(-5.0)), ..default() },
-                        ImageNode::new(h),
-                    ));
-                }
-                p.spawn((
-                    ResourceText(i),
-                    Text::new(""),
-                    TextFont { font: font.0.clone().into(), font_size: FontSize::Px(FONT_MD), font_smoothing: bevy::text::FontSmoothing::None, ..default() },
-                    TextColor(if i == 0 { ACCENT } else { TEXT }),
-                    bevy::text::LineHeight::RelativeToFont(1.3),
-                ));
-            }
-        });
-
-    // bottom bar containers (left card / center build bar; right = minimap viewport)
-    commands.spawn((
-        HudRoot,
-        HudBlocker,
-        BottomLeft,
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: Val::Px(5.0),
-            left: Val::Px(5.0),
-            width: Val::Px(CARD_W),
-            min_height: Val::Px(150.0),
-            flex_direction: FlexDirection::Column,
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        panel_bg(&assets),
-    ));
-    commands.spawn((
-        HudRoot,
-        HudBlocker,
-        BottomCenter,
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: Val::Px(5.0),
-            left: Val::Px(CARD_W + 10.0),
-            right: Val::Px(172.0),
-            min_height: Val::Px(178.0),
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::FlexStart,
-            align_items: AlignItems::FlexStart,
-            overflow: Overflow::clip(),
-            ..default()
-        },
-        panel_bg(&assets),
-    ));
-
-    // minimap frame (the minimap itself is a camera viewport bottom-right)
-    commands.spawn((
-        HudRoot,
-        HudBlocker,
-        super::assets::MinimapFrame,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Px(0.0),
-            height: Val::Px(0.0),
-            ..default()
-        },
-        ImageNode::new(assets.bar_frame.clone())
-            .with_mode(bevy::ui::widget::NodeImageMode::Sliced(UiAssets::bar_slicer())),
-    ));
-}
-
 pub fn cleanup_hud(mut commands: Commands, q: Query<Entity, With<HudRoot>>) {
     for e in &q {
         commands.entity(e).despawn();
     }
-}
-
-fn my_player<'a>(players: &'a Query<&Player>, me: u64) -> Option<&'a Player> {
-    players.iter().find(|p| p.player_id == me)
 }
 
 /// What the army is actually eating, and what the road is costing. A garrison
@@ -266,150 +139,8 @@ pub fn supply_stores<'a>(
         .collect()
 }
 
-/// Refresh the top bar texts in place.
-pub fn update_resource_bar(
-    local: Res<LocalPlayer>,
-    q_players: Query<&Player>,
-    q_units: Query<(&Owner, &Pos, &Unit)>,
-    q_buildings: Query<(&Owner, &Pos, &Building)>,
-    mut q_text: Query<(&ResourceText, &mut Text, &mut TextColor)>,
-) {
-    let Some(p) = my_player(&q_players, local.0) else { return };
-    let (mut peasants, mut soldiers, mut pop) = (0, 0, 0);
-    for (o, _, u) in &q_units {
-        if o.0 != local.0 {
-            continue;
-        }
-        pop += unit_def(u.kind).pop_cost;
-        if u.kind == saladin_sim::UnitKind::Peasant {
-            peasants += 1;
-        }
-        // an Imam is in the army even though he never swings: role, not attack.
-        // A hull is not — it is shipping.
-        if !matches!(unit_def(u.kind).role, UnitRole::Worker | UnitRole::Boat) {
-            soldiers += 1;
-        }
-    }
-    // a hole in the ground shelters nobody — mirror the sim's pop_room gate
-    let cap: i32 = q_buildings
-        .iter()
-        .filter(|(o, _, b)| o.0 == local.0 && operational(b.state))
-        .map(|(_, _, b)| building_def(b.kind).pop)
-        .sum();
-    let stores = supply_stores(q_buildings.iter(), local.0);
-    let supply = supply_readout(
-        q_units.iter().filter(|(o, _, _)| o.0 == local.0).map(|(_, pos, u)| (u.kind, u.ration, pos.pos)),
-        &stores,
-    );
-    let (food_line, short) = supply.line(p.stock.food);
-
-    for (slot, mut text, mut color) in &mut q_text {
-        let (s, c) = match slot.0 {
-            0 => (format!("{}  ({:?})", p.name, p.faction), ACCENT),
-            1 => (format!("{}", p.stock.wood), TEXT),
-            2 => (format!("{}", p.stock.stone), TEXT),
-            3 => (food_line.clone(), if short { WARN } else { TEXT }),
-            4 => (format!("{}", p.stock.gold), GOLD),
-            5 => (format!("Peasants {peasants}"), TEXT),
-            6 => (format!("Army {soldiers}"), TEXT),
-            _ => (format!("Pop {pop}/{cap}"), if pop >= cap { WARN } else { TEXT }),
-        };
-        if **text != s {
-            **text = s;
-        }
-        color.0 = c;
-    }
-}
-
-/// Rebuild the bottom bar when its digest changes.
-#[allow(clippy::too_many_arguments)]
-pub fn update_bottom_bar(
-    mut commands: Commands,
-    font: Res<UiFont>,
-    assets: Res<UiAssets>,
-    local: Res<LocalPlayer>,
-    info: Res<SelectionInfo>,
-    sel_building: Res<SelectedBuilding>,
-    tab: Res<BuildTab>,
-    mode: Res<InputMode>,
-    shape: Res<FormationPick>,
-    mut digest: ResMut<HudDigest>,
-    q_players: Query<&Player>,
-    q_buildings: Query<(&Owner, &Building)>,
-    q_research: Query<&Research>,
-    q_left: Query<Entity, With<BottomLeft>>,
-    q_center: Query<Entity, With<BottomCenter>>,
-) {
-    let Some(p) = my_player(&q_players, local.0) else { return };
-    // mirror the sim's BuildContext exactly: a SITE counts toward the per-kind
-    // limit but satisfies no prereq, because an unfinished barracks trains
-    // nothing. A build card that disagrees with the command is a UI lie.
-    let mut owned: HashSet<BuildingKind> = HashSet::new();
-    let mut counts = [0i32; BuildingKind::ALL.len()];
-    for (o, b) in &q_buildings {
-        if o.0 != local.0 {
-            continue;
-        }
-        counts[b.kind as usize] += 1;
-        if saladin_sim::operational(b.state) {
-            owned.insert(b.kind);
-        }
-    }
-    let rows: Vec<ResearchProgressRow> = q_research
-        .iter()
-        .filter(|r| r.owner == local.0)
-        .map(|r| ResearchProgressRow { tech: r.tech, progress: r.progress, done: r.done })
-        .collect();
-
-    let sb = &*sel_building;
-    let key = format!(
-        "{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:.2}|{:.2}|{}|{}/{}|{:?}|{:.2}|{}|{:?}|{:.2}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
-        p.stock,
-        info.by_kind,
-        info.total,
-        info.routing,
-        sb.id,
-        sb.occupants,
-        tab.0,
-        *mode,
-        counts,
-        owned.len(),
-        info.avg_hp,
-        info.avg_morale,
-        rows.iter().map(|r| format!("{}:{:.2}:{}", r.tech, r.progress.to_num::<f32>(), r.done)).collect::<Vec<_>>().join(","),
-        sb.hp,
-        sb.max_hp,
-        sb.state,
-        sb.work,
-        sb.builders,
-        sb.queue,
-        sb.train_progress,
-        sb.rally.is_some(),
-        sb.upgrade.map(|(k, _)| k),
-        shape.0,
-        info.short,
-        (info.worst_ration * 100.0) as i32,
-        p.faction,
-        sb.crop,
-    ) + &format!("|{}/{}", info.aboard, info.berths);
-    if digest.0 == key {
-        return;
-    }
-    digest.0 = key;
-
-    let Ok(left) = q_left.single() else { return };
-    let Ok(center) = q_center.single() else { return };
-    commands.entity(left).despawn_related::<Children>();
-    commands.entity(center).despawn_related::<Children>();
-
-    build_command_card(&mut commands, left, &font, &assets, &info, sb, p, shape.0, *mode);
-    build_build_bar(
-        &mut commands, center, &font, &assets, p, &owned, &counts, &rows, sb, tab.0, *mode,
-    );
-}
-
 /// "70W 20S" plus the labour it takes — a price is a time as well as a cost.
-fn price_line(cost: &ResourceCost, secs: Fx) -> String {
+pub(super) fn price_line(cost: &ResourceCost, secs: Fx) -> String {
     let c = cost_line(cost);
     let s = secs.to_num::<i32>();
     match (c.is_empty(), s > 0) {
@@ -421,7 +152,7 @@ fn price_line(cost: &ResourceCost, secs: Fx) -> String {
 }
 
 /// Where the season stands, in three words a player can read without counting.
-fn crop_stage_line(crop: &CropInfo) -> (&'static str, Color) {
+pub(super) fn crop_stage_line(crop: &CropInfo) -> (&'static str, Color) {
     match (crop.lodging, crop.ripe) {
         (true, _) => ("Crop is lodging", WARN),
         (_, true) => ("Harvest ready", GOLD),
@@ -441,18 +172,18 @@ fn farm_hands(hands: i32) -> String {
 /// before, and `line` takes one colour, so an empty field painted "Rich soil"
 /// in alarm red — the card's colour rule is "this needs you", and good ground
 /// never does.
-fn farm_line(crop: &CropInfo) -> String {
+pub(super) fn farm_line(crop: &CropInfo) -> String {
     format!("Soil  {}", crop.soil_word())
 }
 
-fn hands_line(crop: &CropInfo) -> (String, Color) {
+pub(super) fn hands_line(crop: &CropInfo) -> (String, Color) {
     (farm_hands(crop.hands), if crop.hands == 0 { WARN } else { TEXT_DIM })
 }
 
 /// The hold of a selected ferry, and how to work it. A laden barge and an empty
 /// one were the same row on the card, and unloading is a right-click on nearby
 /// ground with nothing else to tell the player it is about to happen.
-fn cargo_lines(aboard: u32, berths: u32) -> (String, &'static str) {
+pub(super) fn cargo_lines(aboard: u32, berths: u32) -> (String, &'static str) {
     let how = if aboard > 0 {
         "Right-click near shore to land"
     } else {
@@ -461,7 +192,7 @@ fn cargo_lines(aboard: u32, berths: u32) -> (String, &'static str) {
     (format!("Aboard {aboard}/{berths}"), how)
 }
 
-fn crew_line(builders: i32) -> String {
+pub(super) fn crew_line(builders: i32) -> String {
     match builders {
         0 => "no builders".into(),
         1 => "1 builder".into(),
@@ -471,7 +202,7 @@ fn crew_line(builders: i32) -> String {
 
 /// What this structure DOES, read straight off the def fields. A new role is a
 /// row in BUILDING_DEFS, so it shows up here without touching the HUD.
-fn role_lines(def: &BuildingDef, sel: &SelectedBuilding) -> Vec<String> {
+pub(super) fn role_lines(def: &BuildingDef, sel: &SelectedBuilding) -> Vec<String> {
     let mut out = Vec::new();
     if def.accepts != 0 {
         let names: Vec<&str> = [
@@ -540,642 +271,9 @@ pub const FORMATION_NAMES: [(FormationShape, &str); 4] = [
     (FormationShape::Box, "Box"),
 ];
 
-#[allow(clippy::too_many_arguments)]
-fn build_command_card(
-    commands: &mut Commands,
-    left: Entity,
-    font: &UiFont,
-    assets: &UiAssets,
-    info: &SelectionInfo,
-    sel_building: &SelectedBuilding,
-    p: &Player,
-    shape: FormationShape,
-    mode: InputMode,
-) {
-    commands.entity(left).with_children(|c| {
-      c.spawn((Node {
-          flex_direction: FlexDirection::Column,
-          row_gap: Val::Px(4.0),
-          margin: UiRect::all(Val::Px(CARD_PAD)),
-          ..default()
-      },))
-      .with_children(|c| {
-        let line = |c: &mut ChildSpawnerCommands, t: &str, size: f32, col: Color| {
-            wrap_label(c, font, t, size, col, CARD_TEXT_W);
-        };
-        if info.total > 0 {
-            line(c, "Selection", FONT_SM, TEXT_DIM);
-            line(c, &format!("{} unit{}", info.total, if info.total > 1 { "s" } else { "" }), FONT_MD, TEXT);
-            for (kind_idx, &count) in info.by_kind.iter().enumerate() {
-                if count == 0 {
-                    continue;
-                }
-                let kind = saladin_sim::UnitKind::from_u8(kind_idx as u8).unwrap();
-                let base = unit_def(kind);
-                let eff = saladin_sim::effective_unit_def(kind, p.tech_mask);
-                let up = if eff.attack != base.attack || eff.max_hp != base.max_hp { " ^" } else { "" };
-                line(c, &format!("{}{}  x{}", base.label, up, count), FONT_SM, TEXT);
-            }
-            if info.has_combat {
-                c.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(2.0), ..default() },))
-                    .with_children(|c| {
-                        for (stance, name, key) in [
-                            (Stance::Aggressive, "Attack", "G"),
-                            (Stance::Defensive, "Defend", "F"),
-                            (Stance::HoldGround, "Hold", "H"),
-                        ] {
-                            tool_button(
-                                c,
-                                font,
-                                assets,
-                                UiAction::Stance(stance),
-                                name,
-                                Some(key.to_string()),
-                                BtnStyle { min_width: 40.0, icon: assets.stance_icon(stance), ..default() },
-                            );
-                        }
-                    });
-                line(c, "Orders", 12.0, TEXT_DIM);
-                c.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(2.0), ..default() },))
-                    .with_children(|c| {
-                        tool_button(
-                            c,
-                            font,
-                            assets,
-                            UiAction::ArmAttackMove,
-                            "Adv",
-                            Some("V".into()),
-                            BtnStyle {
-                                min_width: 40.0,
-                                active: mode == InputMode::AttackMove,
-                                tint: TINT_RED,
-                                ..default()
-                            },
-                        );
-                        tool_button(
-                            c,
-                            font,
-                            assets,
-                            UiAction::StopSelected,
-                            "Stop",
-                            Some("X".into()),
-                            BtnStyle { min_width: 40.0, ..default() },
-                        );
-                    });
-                line(c, "March", 12.0, TEXT_DIM);
-                // four chips at the standard 64px width overflow the 218px card
-                // and the last one is clipped off the panel
-                c.spawn((Node {
-                    flex_direction: FlexDirection::Row,
-                    flex_wrap: FlexWrap::Wrap,
-                    width: Val::Px(CARD_TEXT_W),
-                    column_gap: Val::Px(2.0),
-                    row_gap: Val::Px(2.0),
-                    ..default()
-                },))
-                    .with_children(|c| {
-                        for (s, name) in FORMATION_NAMES {
-                            tool_button(
-                                c,
-                                font,
-                                assets,
-                                UiAction::Formation(s),
-                                name,
-                                None,
-                                BtnStyle {
-                                    min_width: 50.0,
-                                    min_height: 28.0,
-                                    active: s == shape,
-                                    ..default()
-                                },
-                            );
-                        }
-                    });
-            }
-            if info.berths > 0 {
-                let (hold, how) = cargo_lines(info.aboard, info.berths);
-                line(c, &hold, 12.0, TEXT_DIM);
-                line(c, how, 11.0, TEXT_DIM);
-            }
-            if info.short > 0 {
-                let pct = (info.worst_ration * 100.0) as i32;
-                line(c, &format!("On {pct}% rations   {} men", info.short), 12.0, WARN);
-            }
-            line(c, "Health", 12.0, TEXT_DIM);
-            ratio_bar(c, assets, CARD_TEXT_W, info.avg_hp, hp_color(info.avg_hp));
-            if info.has_combat {
-                let routing = if info.routing > 0 { format!("Morale   {} routing!", info.routing) } else { "Morale".into() };
-                line(c, &routing, 12.0, if info.routing > 0 { WARN } else { TEXT_DIM });
-                ratio_bar(c, assets, CARD_TEXT_W, info.avg_morale, morale_color(info.avg_morale));
-            }
-        } else if sel_building.id.is_some() {
-            building_panel(c, font, assets, sel_building);
-        } else {
-            line(c, "No selection", FONT_SM, TEXT_DIM);
-            line(c, "Drag to select units.", 12.0, TEXT_DIM);
-            line(c, "Right-click to order.", 12.0, TEXT_DIM);
-            for (key, what) in crate::input::HOTKEY_HELP {
-                line(c, &format!("{key}  {what}"), 11.0, TEXT_DIM);
-            }
-        }
-      });
-    });
-}
-
-/// The selected building's own panel: what it is, how it is, what it is doing.
-fn building_panel(
-    c: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    assets: &UiAssets,
-    sel: &SelectedBuilding,
-) {
-    let def = building_def(sel.kind);
-    let line = |c: &mut ChildSpawnerCommands, t: &str, size: f32, col: Color| {
-        wrap_label(c, font, t, size, col, CARD_TEXT_W);
-    };
-    line(c, hall_label(sel.kind, sel.faction), FONT_MD, ACCENT);
-    line(c, def.blurb, 11.0, TEXT_DIM);
-    match sel.state {
-        BuildState::Site => line(c, "Under construction", FONT_SM, GOLD),
-        BuildState::Upgrading => {
-            line(c, &format!("Becoming {}", hall_label(sel.target_kind, sel.faction)), FONT_SM, GOLD)
-        }
-        BuildState::Complete if sel.damaged() => line(c, "Damaged", FONT_SM, WARN),
-        BuildState::Complete => {}
-    }
-
-    // on a farm the SEASON is the headline and health is the footnote: a plot
-    // is never the thing an enemy shoots first
-    if let Some(crop) = sel.crop {
-        let (stage, col) = crop_stage_line(&crop);
-        line(c, stage, FONT_SM, col);
-        line(c, &format!("Crop  {}/{}", crop.remaining, crop.cap), 12.0, TEXT_DIM);
-        ratio_bar(c, assets, CARD_TEXT_W, crop.fill(), if crop.ripe { GOLD } else { HP_GREEN });
-        line(c, &farm_line(&crop), 12.0, TEXT_DIM);
-        let (hands, col) = hands_line(&crop);
-        line(c, &hands, 12.0, col);
-        if let (true, Some((kind, _))) = (crop.tended, sel.hub) {
-            line(c, &format!("Tended by {}", building_def(kind).label), 12.0, ACCENT);
-        }
-    }
-
-    let hp = (sel.hp as f32 / sel.max_hp.max(1) as f32).clamp(0.0, 1.0);
-    line(c, &format!("Health  {}/{}", sel.hp, sel.max_hp), 12.0, TEXT_DIM);
-    ratio_bar(c, assets, CARD_TEXT_W, hp, hp_color(hp));
-
-    // progress and health answer two different questions, so they are two bars
-    if sel.state != BuildState::Complete {
-        let idle = sel.builders == 0;
-        let pct = (sel.work * 100.0) as i32;
-        line(
-            c,
-            &format!("Building {pct}%  {}", crew_line(sel.builders)),
-            12.0,
-            if idle { WARN } else { TEXT_DIM },
-        );
-        ratio_bar(c, assets, CARD_TEXT_W, sel.work, GOLD);
-    } else if sel.builders > 0 && (sel.crop.is_none() || sel.damaged()) {
-        // a farm's crew is not mending it — the farm line already counts them,
-        // and calling a reaper a builder is exactly the lie this card is for
-        line(c, &format!("Mending  {}", crew_line(sel.builders)), 12.0, TEXT_DIM);
-    }
-
-    if let Some(k) = sel.queue.first() {
-        let more = sel.queue.len() - 1;
-        let tail = if more > 0 { format!("  +{more}") } else { String::new() };
-        line(c, &format!("Training {}{tail}", unit_def(*k).label), 12.0, TEXT_DIM);
-        ratio_bar(c, assets, CARD_TEXT_W, sel.train_progress, ACCENT);
-    }
-
-    for role in role_lines(def, sel) {
-        line(c, &role, FONT_SM, TEXT);
-    }
-    match sel.rally {
-        Some(r) => {
-            line(c, &format!("Rally {}, {}", r.x.to_num::<i32>(), r.y.to_num::<i32>()), 11.0, GOLD)
-        }
-        None if !def.trains.is_empty() => line(c, "Right-click sets rally", 11.0, TEXT_DIM),
-        None => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_build_bar(
-    commands: &mut Commands,
-    center: Entity,
-    font: &UiFont,
-    assets: &UiAssets,
-    p: &Player,
-    owned: &HashSet<BuildingKind>,
-    counts: &[i32; BuildingKind::ALL.len()],
-    rows: &[ResearchProgressRow],
-    sel_building: &SelectedBuilding,
-    tab: usize,
-    mode: InputMode,
-) {
-    let stock = p.stock;
-    commands.entity(center).with_children(|c| {
-      c.spawn((Node {
-          flex_direction: FlexDirection::Row,
-          align_items: AlignItems::FlexStart,
-          column_gap: Val::Px(16.0),
-          margin: UiRect::axes(Val::Px(BAR_PAD_X), Val::Px(BAR_PAD_Y)),
-          ..default()
-      },))
-      .with_children(|c| {
-        if sel_building.id.is_some() {
-            let bdef = building_def(sel_building.kind);
-            let live = saladin_sim::operational(sel_building.state);
-            if !bdef.trains.is_empty() {
-                production_group(c, font, assets, sel_building, &stock, owned, live);
-            }
-            orders_group(c, font, assets, bdef, sel_building, &stock);
-            // trade group on the market: sell goods for gold, buy them back
-            // at the merchant's spread
-            if bdef.enables_trade && live {
-                group(c, font, "Sell", |c, font| {
-                    for (res, key, name) in [
-                        (ResourceType::Wood, "res:wood", "Sell Wood"),
-                        (ResourceType::Stone, "res:stone", "Sell Stone"),
-                        (ResourceType::Food, "res:food", "Sell Food"),
-                    ] {
-                        let have = stock.get(res);
-                        tool_button(
-                            c,
-                            font,
-                            assets,
-                            UiAction::Sell(res),
-                            name,
-                            Some(format!("{MARKET_LOT} for {} Gold", MARKET_LOT / saladin_sim::MARKET_RATE)),
-                            BtnStyle { disabled: have < MARKET_LOT, icon: assets.icon(key), ..default() },
-                        );
-                    }
-                });
-                group(c, font, "Buy", |c, font| {
-                    for (res, key, name) in [
-                        (ResourceType::Wood, "res:wood", "Buy Wood"),
-                        (ResourceType::Stone, "res:stone", "Buy Stone"),
-                        (ResourceType::Food, "res:food", "Buy Food"),
-                    ] {
-                        let cost = MARKET_LOT * saladin_sim::MARKET_BUY_RATE;
-                        tool_button(
-                            c,
-                            font,
-                            assets,
-                            UiAction::Buy(res),
-                            name,
-                            Some(format!("{MARKET_LOT} for {cost} Gold")),
-                            BtnStyle { disabled: stock.gold < cost, icon: assets.icon(key), ..default() },
-                        );
-                    }
-                });
-            }
-            // research panel wherever research is hosted
-            if bdef.hosts_research && live {
-                let states = research_panel_state(p.tech_mask, rows, &stock, owned);
-                group_wrapping(c, font, "Research", |c, font| {
-                    for r in states {
-                        let (sub, disabled) = match r.status {
-                            ResearchStatus::Done => (Some("Done".to_string()), true),
-                            ResearchStatus::InProgress => {
-                                (Some(format!("{}%", (r.progress.to_num::<f32>() * 100.0) as i32)), true)
-                            }
-                            ResearchStatus::Locked => (r.lock_note.clone(), true),
-                            ResearchStatus::Unaffordable => (Some(cost_line(&r.cost)), true),
-                            ResearchStatus::Available => (Some(cost_line(&r.cost)), false),
-                        };
-                        tool_button(
-                            c,
-                            font,
-                            assets,
-                            UiAction::Research(r.tech as u8),
-                            r.label,
-                            sub,
-                            BtnStyle { disabled, icon: assets.icon("tech:scroll"), ..default() },
-                        );
-                    }
-                });
-            }
-            if can_host_garrison(bdef) {
-                group(c, font, "Garrison", |c, font| {
-                    tool_button(
-                        c,
-                        font,
-                        assets,
-                        UiAction::Ungarrison,
-                        "Ungarrison",
-                        Some(format!("{}/{}", sel_building.occupants, sel_building.garrison_cap)),
-                        BtnStyle { disabled: sel_building.occupants == 0, ..default() },
-                    );
-                });
-            }
-        } else {
-            // build menu: category tabs ABOVE the building cards (AoE-style)
-            c.spawn((Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.0),
-                flex_grow: 0.0,
-                flex_shrink: 0.0,
-                ..default()
-            },))
-                .with_children(|c| {
-                    label(c, font, "BUILD", 11.0, GOLD);
-                    c.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(2.0), ..default() },))
-                        .with_children(|c| {
-                            for (i, cat) in BUILD_CATEGORIES.iter().enumerate() {
-                                tool_button(
-                                    c,
-                                    font,
-                                    assets,
-                                    UiAction::Tab(i),
-                                    cat.label,
-                                    None,
-                                    BtnStyle { active: i == tab, ..BtnStyle::chip() },
-                                );
-                            }
-                        });
-                    c.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(2.0), ..default() },))
-                        .with_children(|c| {
-                            // the COST rides on every card, locked or not: a
-                            // player has to be able to learn what a Siege
-                            // Workshop costs before he can build one
-                            for r in build_panel_state(tab, owned, counts, &stock) {
-                                let active = mode == InputMode::Build(r.kind);
-                                tool_button(
-                                    c,
-                                    font,
-                                    assets,
-                                    UiAction::Build(r.kind),
-                                    hall_label(r.kind, p.faction),
-                                    Some(price_line(&r.cost, r.build_time)),
-                                    BtnStyle {
-                                        active,
-                                        disabled: !active && r.status != BuildStatus::Available,
-                                        icon: assets.building_icon(r.kind),
-                                        note: r.note,
-                                        ..default()
-                                    },
-                                );
-                            }
-                        });
-                });
-        }
-
-        // orders group — general commands, only on the no-selection view (a
-        // selected building shows just its own commands)
-        if sel_building.id.is_none() {
-        group(c, font, "Orders", |c, font| {
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::GatherAll,
-                "Gather",
-                Some("idle peasants".into()),
-                BtnStyle { tint: TINT_GREEN, icon: assets.icon("res:food"), ..default() },
-            );
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::ToggleDemolish,
-                "Demolish",
-                Some("click buildings".into()),
-                BtnStyle {
-                    tint: TINT_RED,
-                    active: mode == InputMode::Demolish,
-                    icon: assets.icon("act:demolish"),
-                    ..default()
-                },
-            );
-        });
-        }
-
-        // completed techs badge row
-        let done: Vec<_> = techs_in_mask(p.tech_mask);
-        if !done.is_empty() {
-            group(c, font, "Upgrades", |c, font| {
-                for t in done {
-                    label(c, font, upgrade_def(t).label, FONT_SM, GOLD);
-                }
-            });
-        }
-      });
-    });
-}
-
-/// Train-at-this-hall cards plus the live queue. Orders are addressed to the
-/// selected building by GameId, so "which barracks" is finally defined.
-#[allow(clippy::too_many_arguments)]
-fn production_group(
-    c: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    assets: &UiAssets,
-    sel: &SelectedBuilding,
-    stock: &saladin_sim::Stockpile,
-    owned: &HashSet<BuildingKind>,
-    live: bool,
-) {
-    let full = sel.queue.len() >= saladin_sim::QUEUE_CAP;
-    // faction exclusivity is a FILTER over one shared table, and the card is
-    // where a player learns it: an Ayyubid Stable offers Mamluks, never Knights
-    let roster = roster_for(sel.kind, sel.faction);
-    group(c, font, "Train", |c, font| {
-        for &kind in &roster {
-            let u = unit_def(kind);
-            let missing = u.requires.filter(|r| !owned.contains(r));
-            let note = match (live, missing, full) {
-                (false, _, _) => Some("Not finished".to_string()),
-                (_, Some(r), _) => Some(format!("Needs {}", building_def(r).label)),
-                (_, None, true) => Some("Queue full".to_string()),
-                _ => None,
-            };
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::TrainAt(kind),
-                u.label,
-                Some(price_line(&u.cost, u.train_time)),
-                BtnStyle {
-                    disabled: note.is_some() || !stock.can_afford(&u.cost),
-                    icon: assets.unit_icon(kind),
-                    note,
-                    ..default()
-                },
-            );
-        }
-    });
-    if sel.queue.is_empty() {
-        return;
-    }
-    // only the LAST order can be dropped — that is what the sim does, so that
-    // is the only chip that is a button
-    let last = sel.queue.len() - 1;
-    group(c, font, "Queue", |c, font| {
-        for (i, kind) in sel.queue.iter().enumerate() {
-            let sub = if i == 0 { format!("{}%", (sel.train_progress * 100.0) as i32) } else { String::new() };
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::CancelTrain,
-                &sub,
-                None,
-                BtnStyle {
-                    tint: if i == last { TINT_RED } else { TINT_NORMAL },
-                    disabled: i != last,
-                    icon: assets.unit_icon(*kind),
-                    ..BtnStyle::slot()
-                },
-            );
-        }
-    });
-}
-
-/// Send Builders / Upgrade / Cancel / Demolish, each carrying its live price.
-fn orders_group(
-    c: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    assets: &UiAssets,
-    bdef: &BuildingDef,
-    sel: &SelectedBuilding,
-    stock: &saladin_sim::Stockpile,
-) {
-    let anything = sel.wants_work() || sel.upgrade.is_some() || bdef.buildable;
-    if !anything {
-        return;
-    }
-    group(c, font, "Orders", |c, font| {
-        if sel.wants_work() {
-            // a farm asks for FARMHANDS, and it asks for them while it is whole
-            let farm = sel.crop.is_some() && !sel.damaged();
-            let sub = if sel.builders > 0 && farm {
-                sel.crop.map(|c| farm_hands(c.hands)).unwrap_or_default()
-            } else if sel.builders > 0 {
-                crew_line(sel.builders)
-            } else if farm {
-                "work the field".into()
-            } else if sel.state == BuildState::Complete {
-                "repair it".into()
-            } else {
-                "finish it".into()
-            };
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::SendBuilders,
-                if farm { "Send Farmhands" } else { "Send Builders" },
-                Some(sub),
-                BtnStyle {
-                    tint: TINT_GREEN,
-                    disabled: sel.builders >= saladin_sim::MAX_BUILDERS,
-                    icon: assets.icon(if farm { "res:food" } else { "act:builders" }),
-                    ..default()
-                },
-            );
-        }
-        if let Some((into, cost)) = sel.upgrade {
-            let time = building_def(sel.kind).upgrade_time;
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::UpgradeSelected,
-                building_def(into).label,
-                Some(price_line(&cost, time)),
-                BtnStyle {
-                    disabled: !stock.can_afford(&cost),
-                    icon: assets.icon("act:upgrade"),
-                    note: (!stock.can_afford(&cost)).then(|| "Cannot afford".to_string()),
-                    ..default()
-                },
-            );
-        }
-        if sel.state == BuildState::Site {
-            let back = cancel_refund(&bdef.cost, Fx::from_num(sel.work));
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::CancelSite,
-                "Cancel",
-                Some(format!("back {}", cost_line(&back))),
-                BtnStyle { tint: TINT_RED, icon: assets.icon("act:cancel"), ..default() },
-            );
-        } else if bdef.buildable {
-            let back = demolish_refund(&bdef.cost, sel.hp, bdef.max_hp);
-            tool_button(
-                c,
-                font,
-                assets,
-                UiAction::DemolishSelected,
-                "Demolish",
-                Some(format!("back {}", cost_line(&back))),
-                BtnStyle { tint: TINT_RED, icon: assets.icon("act:demolish"), ..default() },
-            );
-        }
-    });
-}
-
-fn group(
-    c: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    title: &str,
-    body: impl FnOnce(&mut ChildSpawnerCommands, &UiFont),
-) {
-    group_inner(c, font, title, false, body);
-}
-
-/// A card group whose row wraps rather than running off the bar, which clips.
-/// Opt-in: a wrapping row is line-broken against available width, not against
-/// its own content, so a three-card row breaks after two even with the bar
-/// half empty. Only the research shelf is long enough to need it.
-fn group_wrapping(
-    c: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    title: &str,
-    body: impl FnOnce(&mut ChildSpawnerCommands, &UiFont),
-) {
-    group_inner(c, font, title, true, body);
-}
-
-fn group_inner(
-    c: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    title: &str,
-    wrap: bool,
-    body: impl FnOnce(&mut ChildSpawnerCommands, &UiFont),
-) {
-    c.spawn((Node {
-        flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(6.0),
-        flex_grow: 0.0,
-        flex_shrink: if wrap { 1.0 } else { 0.0 },
-        ..default()
-    },))
-        .with_children(|c| {
-            label(c, font, &title.to_uppercase(), 11.0, GOLD);
-            c.spawn((Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Stretch,
-                flex_wrap: if wrap { FlexWrap::Wrap } else { FlexWrap::NoWrap },
-                column_gap: Val::Px(4.0),
-                row_gap: Val::Px(4.0),
-                ..default()
-            },))
-                .with_children(|c| body(c, font));
-        });
-}
-
-/// Build/demolish mode hint chip (top-center): rotation + cancel shortcuts.
-#[derive(Component)]
-pub struct ModeHint;
-
 /// What the mode chip says. Ten distinct refusals used to render as one silent
 /// red box; the ghost publishes which one it is and the chip says it out loud.
-fn mode_hint_text(mode: InputMode, refused: Option<saladin_sim::PlaceError>) -> String {
+pub(super) fn mode_hint_text(mode: InputMode, refused: Option<saladin_sim::PlaceError>) -> String {
     match (mode, refused) {
         (InputMode::Build(_), Some(e)) => format!("{}  -  Esc cancels", place_error_text(e)),
         (InputMode::Build(BuildingKind::Wall), None) => {
@@ -1184,6 +282,9 @@ fn mode_hint_text(mode: InputMode, refused: Option<saladin_sim::PlaceError>) -> 
         (InputMode::Build(k), None) if building_def(k).min_fertility > saladin_sim::ZERO => {
             "Green ground is fertile - fields only take on good soil  -  Esc cancels".into()
         }
+        (InputMode::Build(k), None) if building_def(k).requires_water => {
+            "The quay faces its launch berth  -  Esc cancels".into()
+        }
         (InputMode::Build(_), None) => "R rotates the building  -  Esc cancels".into(),
         (InputMode::Demolish, _) => "Click your buildings to demolish  -  Esc cancels".into(),
         (InputMode::AttackMove, _) => {
@@ -1191,50 +292,6 @@ fn mode_hint_text(mode: InputMode, refused: Option<saladin_sim::PlaceError>) -> 
         }
         (InputMode::Normal, _) => String::new(),
     }
-}
-
-pub fn build_mode_hint(
-    mut commands: Commands,
-    font: Res<UiFont>,
-    assets: Res<UiAssets>,
-    mode: Res<InputMode>,
-    hint: Res<PlaceHint>,
-    q: Query<Entity, With<ModeHint>>,
-    mut shown: Local<String>,
-) {
-    let refused = matches!(*mode, InputMode::Build(_)).then(|| hint.0).flatten();
-    let text = mode_hint_text(*mode, refused);
-    if *shown == text {
-        return;
-    }
-    shown.clone_from(&text);
-    for e in &q {
-        commands.entity(e).despawn();
-    }
-    if text.is_empty() {
-        return;
-    }
-    let color = if refused.is_some() { WARN } else { GOLD };
-    commands
-        .spawn((
-            ModeHint,
-            HudRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(34.0),
-                width: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            GlobalZIndex(30),
-        ))
-        .with_children(|p| {
-            p.spawn((
-                Node { padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)), ..default() },
-                panel_bg_dark(&assets),
-            ))
-            .with_children(|p| label(p, &font, &text, FONT_SM, color));
-        });
 }
 
 /// Starvation toast trigger: food low while owning soldiers.
@@ -1273,8 +330,8 @@ pub fn render_toasts(
             HudRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(30.0),
-                left: Val::Percent(38.0),
+                top: Val::Px(100.0),
+                left: Val::Px(24.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
                 ..default()
@@ -1357,7 +414,7 @@ pub fn watch_toasts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use saladin_sim::{Faction, Stockpile, UnitKind};
+    use saladin_sim::{BuildStatus, Faction, Stockpile, UnitKind, build_panel_state, hall_label};
 
     fn sel_of(kind: BuildingKind, faction: Faction) -> SelectedBuilding {
         let d = building_def(kind);
@@ -1551,7 +608,7 @@ mod tests {
         let mut tally: std::collections::BTreeMap<&str, u32> = Default::default();
         let mut plots = 0u32;
         for (base, preset) in [(11u32, 1u8), (48514, 0), (1234, 2)] {
-            let seed = compose_seed(base, preset);
+            let seed = compose_seed(base as u64, preset);
             let start = start_point(seed, 0);
             let (sx, sy) = (start.x.to_num::<i32>(), start.y.to_num::<i32>());
             let reach = saladin_sim::TOWN_RADIUS.to_num::<i32>();

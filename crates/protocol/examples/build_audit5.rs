@@ -4,7 +4,7 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();

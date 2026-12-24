@@ -176,12 +176,25 @@ pub fn repair_charge(cost: &ResourceCost, hp_added: i32, max_hp: i32) -> Resourc
     scaled_cost(cost, REPAIR_COST_PCT as i64 * hp_added.clamp(0, max_hp.max(1)) as i64, 100 * m)
 }
 
+pub fn repair_installment(cost: &ResourceCost, hp_added: i32, max_hp: i32, credit: [Fx; 4]) -> (ResourceCost, [Fx; 4]) {
+    let fraction = Fx::from_num(REPAIR_COST_PCT as i64 * hp_added.clamp(0, max_hp.max(1)) as i64)
+        / Fx::from_num(100_i64 * max_hp.max(1) as i64);
+    let mut paid = [0; 4];
+    let mut remaining = credit;
+    for (i, base) in [cost.wood, cost.stone, cost.food, cost.gold].into_iter().enumerate() {
+        let due = Fx::from_num(base.max(0)) * fraction;
+        paid[i] = (due - credit[i]).max(Fx::ZERO).ceil().to_num();
+        remaining[i] = credit[i] + Fx::from_num(paid[i]) - due;
+    }
+    (ResourceCost::new(paid[0], paid[1], paid[2], paid[3]), remaining)
+}
+
 /// The tile a waterside structure's hulls float on: the water tile orthogonally
 /// bordering its footprint, ocean first and then lowest `tile_key`. Ocean first
 /// so a hut wedged between a puddle and the sea berths its skiff on the sea;
 /// lowest key after that so the answer is the same on every peer forever. A
 /// landlocked footprint has none, which is what refuses a beached hull.
-pub fn berth_of(seed: u32, footprint: i32, pos: V2) -> Option<V2> {
+pub fn berth_of(seed: u64, footprint: i32, pos: V2) -> Option<V2> {
     let tiles = footprint_tiles(footprint, pos.x, pos.y);
     let inside: HashSet<i32> = tiles.iter().map(|t| tile_key(t.tx, t.ty)).collect();
     let ocean = main_water_body(seed);
@@ -208,7 +221,7 @@ pub fn berth_of(seed: u32, footprint: i32, pos: V2) -> Option<V2> {
 
 /// True when a structure's berth is on the map's main body of water — the ocean
 /// every coast shares, and therefore the only water a barge can cross anywhere.
-pub fn berth_is_seagoing(seed: u32, footprint: i32, pos: V2) -> bool {
+pub fn berth_is_seagoing(seed: u64, footprint: i32, pos: V2) -> bool {
     berth_of(seed, footprint, pos)
         .is_some_and(|b| water_region_at(seed, b.x, b.y) == main_water_body(seed))
 }
@@ -286,14 +299,15 @@ pub const FOUNDATION_RELIEF: Fx = crate::fx!("0.60");
 
 /// Rise from the lowest to the highest point of the meshed surface under a
 /// footprint — what a single foundation plane has to hide.
-pub fn footprint_relief(seed: u32, footprint: i32, x: Fx, y: Fx) -> Fx {
+pub fn footprint_relief(seed: u64, footprint: i32, x: Fx, y: Fx) -> Fx {
     let g = crate::worldgrid::world_grid(seed);
     let gain = crate::terrain::seed_bias(seed).elev_gain;
     let half = crate::fx!("0.5");
     let (mut lo, mut hi) = (Fx::MAX, Fx::MIN);
     for t in footprint_tiles(footprint, x, y) {
         let i = crate::worldgrid::tile_index(Fx::from_num(t.tx) + half, Fx::from_num(t.ty) + half);
-        let s = crate::terrain::surface_height(g.tile_h[i], gain);
+        let s = g.surface().map_or_else(||crate::terrain::surface_height(g.tile_h[i], gain),
+            |surface|surface.sample(V2::new(Fx::from_num(t.tx)+half,Fx::from_num(t.ty)+half)).ground);
         lo = lo.min(s);
         hi = hi.max(s);
     }
@@ -302,7 +316,7 @@ pub fn footprint_relief(seed: u32, footprint: i32, x: Fx, y: Fx) -> Fx {
 
 /// Mean soil fertility under a footprint — a field is only as good as the
 /// worst of the ground it covers, so this averages rather than samples.
-pub fn soil_quality(seed: u32, footprint: i32, x: Fx, y: Fx) -> Fx {
+pub fn soil_quality(seed: u64, footprint: i32, x: Fx, y: Fx) -> Fx {
     let tiles = footprint_tiles(footprint, x, y);
     if tiles.is_empty() {
         return Fx::ZERO;
@@ -317,7 +331,7 @@ pub fn soil_quality(seed: u32, footprint: i32, x: Fx, y: Fx) -> Fx {
 /// Every tile of a footprint must be buildable ground, clear of other work and
 /// no steeper than a foundation can sit on.
 fn check_ground<O: Fn(i32, i32) -> bool>(
-    seed: u32,
+    seed: u64,
     tiles: &[Tile],
     occupied: O,
 ) -> Result<(), PlaceError> {
@@ -408,8 +422,7 @@ pub fn town_reach<W: Fn(i32, i32) -> bool>(
     seen
 }
 
-/// The COMPLETE placement rule set, shared by the build command, the wall
-/// drag, the AI planner and the client's ghost preview.
+/// Terrain and pre-placement approach checks used by `PlacementContext`.
 ///
 /// `occupied` is what covers GROUND (buildings including passable ones, plus
 /// resource nodes). `reachable` is a different question and a different set:
@@ -417,7 +430,7 @@ pub fn town_reach<W: Fn(i32, i32) -> bool>(
 /// which excludes tiles a building stands on and tiles walled off from the
 /// town. `|_, _| true` waives it, which is what a caller with no town does.
 pub fn check_place<O: Fn(i32, i32) -> bool, R: Fn(i32, i32) -> bool>(
-    seed: u32,
+    seed: u64,
     kind: BuildingKind,
     x: Fx,
     y: Fx,
@@ -474,13 +487,11 @@ pub fn check_place<O: Fn(i32, i32) -> bool, R: Fn(i32, i32) -> bool>(
     Ok(())
 }
 
-/// `check_place` plus the rules that used to live in the build COMMAND —
-/// buildability, the full prereq set, the per-kind limit and affordability. The
-/// ghost, the command and the AI all ask this, so a preview can never turn
-/// green on a placement the command will refuse.
+/// Local placement, prerequisites, per-kind limits and affordability.
+/// `PlacementContext` also checks what the new footprint disconnects after it lands.
 #[allow(clippy::too_many_arguments)]
 pub fn check_build<O: Fn(i32, i32) -> bool, R: Fn(i32, i32) -> bool>(
-    seed: u32,
+    seed: u64,
     kind: BuildingKind,
     x: Fx,
     y: Fx,
@@ -604,6 +615,27 @@ mod tests {
         assert_eq!(hp_step(1000, Fx::ONE), 900);
         assert_eq!(hp_step(1000, Fx::ZERO), 0);
         assert!(hp_step(1000, crate::fx!("0.0001")) >= 1, "progress is always visible");
+    }
+
+    #[test]
+    fn repair_credit_prices_partitioned_labour_and_survives_changed_costs() {
+        let cost = ResourceCost::new(200, 300, 0, 0);
+        let mut credit = [Fx::ZERO; 4];
+        let mut wood = 0;
+        let mut stone = 0;
+        for _ in 0..1500 {
+            let (charge, next) = repair_installment(&cost, 1, 1500, credit);
+            wood += charge.wood;
+            stone += charge.stone;
+            credit = next;
+            assert!(credit.iter().all(|v| *v >= Fx::ZERO && *v < Fx::ONE));
+            assert_eq!((charge.food, charge.gold), (0, 0));
+        }
+        assert_eq!((wood, stone), (100, 150));
+        let (charge, next) = repair_installment(&ResourceCost::new(70, 20, 0, 0), 1, 650, credit);
+        assert!(charge.wood <= 1 && charge.stone <= 1);
+        assert!(next.iter().all(|v| *v >= Fx::ZERO && *v < Fx::ONE));
+        assert_eq!(repair_installment(&cost, 0, 1500, credit), (ResourceCost::ZERO, credit));
     }
 
     #[test]
@@ -757,7 +789,7 @@ mod tests {
     fn a_lake_takes_a_hut_and_refuses_a_harbour() {
         let free = |_: i32, _: i32| false;
         let (mut huts, mut quays) = (0, 0);
-        for seed in 1..40u32 {
+        for seed in 1..40u64 {
             let ocean = crate::terrain::main_water_body(seed);
             let off_ocean = |fp: i32, c: V2| {
                 berth_of(seed, fp, c).is_some_and(|b| water_region_at(seed, b.x, b.y) != ocean)
@@ -801,7 +833,7 @@ mod tests {
     fn the_ocean_shore_takes_a_harbour() {
         let free = |_: i32, _: i32| false;
         let mut sited = 0;
-        for seed in 1..12u32 {
+        for seed in 1..12u64 {
             let ocean = crate::terrain::main_water_body(seed);
             'seed: for ty in 0..WORLD_SIZE {
                 for tx in 0..WORLD_SIZE {

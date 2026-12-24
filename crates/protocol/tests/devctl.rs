@@ -23,7 +23,7 @@ struct Peer {
 }
 
 impl Peer {
-    fn new(player: u64, relay: SharedRelay, seed: u32, with_devctl: bool) -> (Peer, u16) {
+    fn new(player: u64, relay: SharedRelay, seed: u64, with_devctl: bool) -> (Peer, u16) {
         let mut app = App::new();
         app.add_plugins(SimPlugin);
         let port = if with_devctl { devctl::attach(&mut app, 0).expect("devctl binds") } else { 0 };
@@ -130,7 +130,7 @@ fn ask(peer: &mut Peer, client: &mut Client, req: Value) -> Value {
     panic!("devctl never answered {req}");
 }
 
-fn land_block(seed: u32) -> (i32, i32) {
+fn land_block(seed: u64) -> (i32, i32) {
     for cy in 16..160 {
         for cx in 16..160 {
             if (0..8).all(|dx| (0..8).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -174,6 +174,7 @@ fn found_player(peer: &mut Peer, id: u64, at: V2) {
             slot: id as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     spawn_building(peer, 100 + id, id, BuildingKind::Keep, at);

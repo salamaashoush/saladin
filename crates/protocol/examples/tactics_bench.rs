@@ -31,7 +31,7 @@ fn cost_total(c: &ResourceCost) -> i32 {
 
 // ── arena ────────────────────────────────────────────────────────────────────
 
-fn arena(seed: u32) -> App {
+fn arena(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -42,7 +42,7 @@ fn arena(seed: u32) -> App {
 
 /// The lowest-left `w x h` block of passable, flat-enough ground — every fight
 /// happens on the same patch so terrain never explains a result.
-fn flat_block(seed: u32, w: i32, h: i32) -> (i32, i32) {
+fn flat_block(seed: u64, w: i32, h: i32) -> (i32, i32) {
     for cy in 24..(WORLD_SIZE - h - 8) {
         for cx in 24..(WORLD_SIZE - w - 8) {
             let ok = (0..w).all(|dx| (0..h).all(|dy| is_passable(seed, cx + dx, cy + dy)));
@@ -278,7 +278,7 @@ fn fighters() -> Vec<UnitKind> {
 }
 
 /// One equal-resource duel: both sides get as many bodies as `budget` buys.
-fn duel(seed: u32, a: UnitKind, b: UnitKind, budget: i32, max_ticks: usize) -> (usize, usize, usize, usize, usize) {
+fn duel(seed: u64, a: UnitKind, b: UnitKind, budget: i32, max_ticks: usize) -> (usize, usize, usize, usize, usize) {
     let na = (budget / cost_total(&unit_def(a).cost).max(1)).clamp(1, 40) as usize;
     let nb = (budget / cost_total(&unit_def(b).cost).max(1)).clamp(1, 40) as usize;
     let (cx, cy) = flat_block(seed, 24, 32);
@@ -292,7 +292,7 @@ fn duel(seed: u32, a: UnitKind, b: UnitKind, budget: i32, max_ticks: usize) -> (
     (na, nb, sa, sb, ticks)
 }
 
-fn duels(seed: u32) {
+fn duels(seed: u64) {
     let ks = fighters();
     let budget = 1200;
     println!("== EQUAL-RESOURCE DUELS ({budget} resources a side, 240 s cap) ==");
@@ -349,7 +349,7 @@ fn duels(seed: u32) {
 
 // ── gap ──────────────────────────────────────────────────────────────────────
 
-fn gap(seed: u32) {
+fn gap(seed: u64) {
     println!("== DOES A FIGHT EVEN START? 20v20, 240 s, varying separation ==");
     println!("{:<24} {:>5} {:>9} {:>9} {:>9}", "pairing", "gap", "A left", "B left", "contact");
     let pairs = [
@@ -388,7 +388,7 @@ fn seg_cross(p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), p4: (f64, f64)) -> 
     ((d1 > 0.0) != (d2 > 0.0)) && ((d3 > 0.0) != (d4 > 0.0))
 }
 
-fn shape(seed: u32) {
+fn shape(seed: u64) {
     // 40v40 mirror: does it finish, and what does the field look like after?
     let (cx, cy) = flat_block(seed, 32, 32);
     let mut app = arena(seed);
@@ -512,7 +512,7 @@ impl OrderResult {
 /// and measure what the tick it lands on costs, how many of the men cross each
 /// other reaching their places, and how far apart they arrive.
 fn march_order(
-    seed: u32,
+    seed: u64,
     men: usize,
     dist: i32,
     shape: Option<FormationShape>,
@@ -640,7 +640,7 @@ fn march_order(
 
 // ── siege ────────────────────────────────────────────────────────────────────
 
-fn siege(seed: u32) {
+fn siege(seed: u64) {
     println!("== HITS TO FELL (a single engine, no upgrades) ==");
     println!("{:<14} {:>7} {:>8} {:>7} {:>10} {:>8} {:>10}", "structure", "hp", "resist", "ram", "ram secs", "mangonel", "mang secs");
     for &bk in BuildingKind::ALL {
@@ -741,7 +741,7 @@ fn siege(seed: u32) {
 
 // ── perf ─────────────────────────────────────────────────────────────────────
 
-fn perf(seed: u32) {
+fn perf(seed: u64) {
     println!("== COMBAT TICK COST ==");
     println!("{:<28} {:>7} {:>12} {:>12}", "scenario", "units", "ms/base tick", "ms/combat tk");
     for (label, owners) in [("packed idle (one side)", 1u64), ("packed melee (two sides)", 2u64)] {
@@ -779,7 +779,7 @@ fn perf(seed: u32) {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "all".into());
-    let seed: u32 = std::env::var("TACTICS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let seed: u64 = std::env::var("TACTICS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     println!("tactics_bench mode={mode} seed={seed}\n");
     let run = |m: &str| mode == m || mode == "all";
     if run("roster") {

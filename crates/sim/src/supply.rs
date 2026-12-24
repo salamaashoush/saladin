@@ -90,11 +90,11 @@ pub fn man_draw(strain: Fx) -> Fx {
 
 /// PROPORTIONAL rationing: what fraction of a full ration each mouth in the
 /// field gets. A shortfall of one man's food costs one man's food.
-pub fn ration(food: i32, bill: Fx) -> Fx {
-    if bill <= Fx::ZERO {
+pub fn ration(food: Fx, bill: Fx) -> Fx {
+    if bill <= Fx::ZERO || food >= bill {
         return FULL_RATION;
     }
-    (Fx::from_num(food.max(0)) / bill).min(FULL_RATION)
+    food.max(Fx::ZERO) / bill
 }
 
 /// The heart a man keeps on a given ration. Full commons cost nothing; an empty
@@ -145,21 +145,83 @@ pub fn campaign_reserve(soldiers: i32) -> i32 {
 
 pub struct SupplyResult {
     pub food: i32,
+    pub credit: Fx,
+    pub consumed: Fx,
     /// Fraction of a full ration every mouth in the field drew this tick.
     pub ration: Fx,
 }
 
-/// One economy tick of supply: issue what the larder covers and debit it.
 pub fn apply_supply(food: i32, bill: Fx) -> SupplyResult {
-    let r = ration(food, bill);
-    let drawn = (bill * r).ceil().to_num::<i32>().min(food.max(0));
-    SupplyResult { food: (food - drawn).max(0), ration: r }
+    apply_supply_with_credit(food, Fx::ZERO, bill)
+}
+
+/// One economy tick of supply: issue what the larder covers and debit it.
+pub fn apply_supply_with_credit(food: i32, credit: Fx, bill: Fx) -> SupplyResult {
+    let food = food.max(0);
+    let available = Fx::from_num(food) + credit;
+    let consumed = bill.max(Fx::ZERO).min(available);
+    let drawn = (consumed - credit).max(Fx::ZERO).ceil().to_num::<i32>();
+    SupplyResult {
+        food: food - drawn,
+        credit: credit + Fx::from_num(drawn) - consumed,
+        consumed,
+        ration: ration(available, bill),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::constants::TOWN_RADIUS;
+
+    #[test]
+    fn repeated_small_draws_do_not_round_each_tick_up() {
+        let mut food = 10;
+        let mut credit = Fx::ZERO;
+        for _ in 0..2 {
+            let out = apply_supply_with_credit(food, credit, man_draw(MAX_STRAIN));
+            food = out.food;
+            credit = out.credit;
+        }
+        assert_eq!(food, 9, "two fractional meals should open only one loaf");
+    }
+
+    #[test]
+    fn every_supply_step_conserves_food_and_prepaid_credit() {
+        let mut food = 9;
+        let mut credit = crate::fx!("0.375");
+        let initial = Fx::from_num(food) + credit;
+        let mut consumed = Fx::ZERO;
+        for tick in 0..1000 {
+            let bill = [Fx::from_bits(1), crate::fx!("0.003"), crate::fx!("0.3"), Fx::ZERO][tick % 4];
+            let out = apply_supply_with_credit(food, credit, bill);
+            consumed += out.consumed;
+            food = out.food;
+            credit = out.credit;
+            assert!(food >= 0 && credit >= Fx::ZERO && credit < Fx::ONE);
+            assert_eq!(Fx::from_num(food) + credit + consumed, initial, "tick {tick}");
+        }
+        assert_eq!(food, 0);
+        assert_eq!(credit, Fx::ZERO);
+        assert_eq!(consumed, initial);
+    }
+
+    #[test]
+    fn prepaid_food_survives_an_empty_stockpile_and_a_return_home() {
+        let home = apply_supply_with_credit(0, crate::fx!("0.75"), Fx::ZERO);
+        assert_eq!(home.credit, crate::fx!("0.75"));
+        assert_eq!(home.consumed, Fx::ZERO);
+        assert_eq!(home.ration, FULL_RATION);
+        let mut credit = home.credit;
+        for _ in 0..3 {
+            let out = apply_supply_with_credit(0, credit, crate::fx!("0.25"));
+            assert_eq!(out.food, 0);
+            assert_eq!(out.ration, FULL_RATION);
+            credit = out.credit;
+        }
+        assert_eq!(credit, Fx::ZERO);
+        assert_eq!(apply_supply_with_credit(0, credit, crate::fx!("0.25")).ration, Fx::ZERO);
+    }
 
     /// THE WHOLE MODEL, IN ONE TEST. An army at home is free. The flat per-head
     /// tax this replaces was charged wherever a man stood, which is what made it
@@ -170,7 +232,7 @@ mod tests {
         assert_eq!(strain(SUPPLY_RADIUS), Fx::ZERO);
         assert_eq!(supply_bill(Fx::ZERO), Fx::ZERO);
         // a thousand men beside the keep bill nothing
-        let out = apply_supply(500, supply_bill(Fx::ZERO));
+        let out = apply_supply_with_credit(500, Fx::ZERO, supply_bill(Fx::ZERO));
         assert_eq!(out.food, 500);
         assert_eq!(out.ration, FULL_RATION);
         assert!(SUPPLY_RADIUS > TOWN_RADIUS, "a town cannot be out of its own supply");
@@ -209,12 +271,12 @@ mod tests {
         // 80 men at full strain bill 24
         let bill = supply_bill(MAX_STRAIN * Fx::from_num(80));
         let short_food = bill.to_num::<i32>() - 1;
-        let r = ration(short_food, bill);
+        let r = ration(Fx::from_num(short_food), bill);
         assert!(r > crate::fx!("0.94") && r < FULL_RATION, "ration was {r}");
-        let out = apply_supply(short_food, bill);
+        let out = apply_supply_with_credit(short_food, Fx::ZERO, bill);
         assert_eq!(out.food, 0);
         // and an army with an empty larder is on nothing
-        assert_eq!(apply_supply(0, bill).ration, Fx::ZERO);
+        assert_eq!(apply_supply_with_credit(0, Fx::ZERO, bill).ration, Fx::ZERO);
     }
 
     /// Hunger costs an army its spirit and then its men. It never costs them

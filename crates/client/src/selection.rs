@@ -3,7 +3,7 @@
 
 use crate::LocalPlayer;
 use bevy::prelude::*;
-use saladin_protocol::{Building, Crop, FieldOf, GameId, Owner, Player, Pos, ResourceNode, Unit};
+use saladin_protocol::{Building, Crop, EnterTarget, FieldOf, GameId, Owner, Player, Pos, ResourceNode, Unit};
 use saladin_sim::{
     AuraTarget, BuildState, BuildingKind, FARM_RIPE_GRACE, Faction, Fx, FormationShape,
     FULL_RATION, ResourceCost, UnitKind, V2, building_def, dist, draws_rations,
@@ -19,6 +19,7 @@ use saladin_sim::{
 pub struct Selection {
     units: Vec<u64>,
     pub building: Option<u64>,
+    pub resource: Option<u64>,
 }
 
 impl Selection {
@@ -29,6 +30,7 @@ impl Selection {
         self.units.binary_search(id).is_ok()
     }
     pub fn insert(&mut self, id: u64) -> bool {
+        self.resource = None;
         match self.units.binary_search(&id) {
             Ok(_) => false,
             Err(i) => {
@@ -39,6 +41,7 @@ impl Selection {
     }
     pub fn clear(&mut self) {
         self.units.clear();
+        self.resource = None;
     }
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
@@ -54,6 +57,9 @@ impl Selection {
         self.units.extend(ids);
         self.units.sort_unstable();
         self.units.dedup();
+        if !self.units.is_empty() {
+            self.resource = None;
+        }
     }
 }
 
@@ -69,6 +75,7 @@ impl<'a> IntoIterator for &'a Selection {
 /// the command card. Cheap relative to rendering; keeps the HUD reactive.
 #[derive(Resource, Default)]
 pub struct SelectionInfo {
+    pub resource: Option<SelectedResource>,
     pub total: usize,
     pub by_kind: [u32; UnitKind::ALL.len()],
     pub has_combat: bool,
@@ -83,6 +90,44 @@ pub struct SelectionInfo {
     /// unloading is a click on nearby ground with no other tell.
     pub aboard: u32,
     pub berths: u32,
+    pub approaching: u32,
+    pub entering: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct SelectedResource {
+    pub id: u64,
+    pub pos: V2,
+    pub kind: saladin_sim::ResourceType,
+    pub remaining: i32,
+    pub cap: i32,
+    pub renewable: bool,
+    pub sea: bool,
+    pub habitat: &'static str,
+    pub hands: usize,
+}
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct ResourceGizmos;
+
+pub fn draw_resource_highlight(
+    info: Res<SelectionInfo>,
+    field: Option<Res<crate::terrain::HeightField>>,
+    mut gizmos: Gizmos<ResourceGizmos>,
+    config: Option<Res<saladin_protocol::WorldConfig>>,
+) {
+    let (Some(node), Some(field)) = (&info.resource, field) else { return };
+    let x = node.pos.x.to_num::<f32>();
+    let z = node.pos.y.to_num::<f32>();
+    let points = (0..=48).map(|i| {
+        let angle = i as f32 * std::f32::consts::TAU / 48.0;
+        let (px, pz) = (x + angle.cos() * 0.9, z + angle.sin() * 0.9);
+        let ground=crate::terrain::height_at(&field, px, pz);
+        let water=config.as_ref().and_then(|config|saladin_sim::water_surface_at(config.seed,
+            saladin_sim::Fx::from_num(px),saladin_sim::Fx::from_num(pz))).map(|height|height.to_num::<f32>());
+        Vec3::new(px,water.map_or(ground,|water|water.max(ground))+0.08,pz)
+    });
+    gizmos.linestrip(points, Color::srgb(0.9, 0.72, 0.3));
 }
 
 /// Shape a group order marches in. Held on the client because it rides in the
@@ -119,22 +164,12 @@ impl CropInfo {
         if self.cap > 0 { (self.remaining as f32 / self.cap as f32).clamp(0.0, 1.0) } else { 0.0 }
     }
 
-    /// Thin / Fair / Rich, straight off the yield the soil bought. A farm that
-    /// carries half again what its neighbour does is a different farm, and this
-    /// is the only place the fertility overlay's promise is ever cashed.
-    ///
-    /// The bands are NOT equal thirds of `FARM_CAP_MIN..FARM_CAP_MAX`. That span
-    /// is what `field_cap` could return; real ground lives in the bottom quarter
-    /// of it. Measured over every plot a farm can be sown on within a town radius
-    /// (12 seeds x 4 presets, 26159 plots): caps run 70..190 but p33 is 85 and
-    /// p67 is 101, so equal thirds called four plots in five "Thin" and said
-    /// "Rich" of one in 24 — the same collapse the flat `regen` had, one layer up.
     pub fn soil_word(&self) -> &'static str {
-        let span = saladin_sim::FARM_CAP_MAX - saladin_sim::FARM_CAP_MIN;
-        let over = self.cap - saladin_sim::FARM_CAP_MIN;
-        match () {
-            _ if over * 8 < span => "Thin",
-            _ if over * 4 < span => "Fair",
+        let minimum = saladin_sim::FARM_CAP_MIN;
+        // Labels describe harvest capacity relative to marginal sowable soil.
+        match self.cap {
+            cap if cap * 4 < minimum * 5 => "Thin",
+            cap if cap * 2 < minimum * 3 => "Fair",
             _ => "Rich",
         }
     }
@@ -154,6 +189,7 @@ pub struct SelectedBuilding {
     /// What an `Upgrading` structure is becoming; equal to `kind` otherwise.
     pub target_kind: BuildingKind,
     pub occupants: i32,
+    pub approaching: i32,
     pub garrison_cap: i32,
     pub pos: V2,
     pub hp: i32,
@@ -183,6 +219,7 @@ impl Default for SelectedBuilding {
             faction: Faction::Ayyubid,
             target_kind: BuildingKind::default(),
             occupants: 0,
+            approaching: 0,
             garrison_cap: 0,
             pos: V2::new(Fx::ZERO, Fx::ZERO),
             hp: 0,
@@ -235,6 +272,9 @@ pub fn publish_selection(
     q_buildings: Query<(&GameId, &Owner, &Pos, &Building)>,
     q_fields: Query<(&FieldOf, &ResourceNode, Option<&Crop>)>,
     q_players: Query<&Player>,
+    cfg: Res<saladin_protocol::WorldConfig>,
+    q_nodes: Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>,
+    q_entries: Query<(&GameId, &EnterTarget)>,
 ) {
     // prune ids whose entities died, drop garrisoned units from the live selection
     let mut live: Vec<u64> = Vec::with_capacity(selection.len());
@@ -303,6 +343,24 @@ pub fn publish_selection(
     }
     info.aboard = aboard;
     info.berths = berths;
+    info.approaching = q_entries.iter().filter(|(_, entry)| selection.contains(&entry.host)).count() as u32;
+    info.entering = q_entries.iter().filter(|(id, _)| selection.contains(&id.0)).count() as u32;
+    info.resource = selection.resource.and_then(|id| {
+        let (_, pos, node, field) = q_nodes.iter().find(|(g, ..)| g.0 == id)?;
+        Some(SelectedResource {
+            id,
+            pos: pos.pos,
+            kind: node.res_type,
+            remaining: node.remaining,
+            cap: node.cap,
+            renewable: node.regen > 0 || field.is_some(),
+            sea: saladin_sim::is_sailable(cfg.seed, pos.pos.x.floor().to_num(), pos.pos.y.floor().to_num()),
+            habitat: saladin_sim::biome_def(saladin_sim::sample_terrain(cfg.seed, pos.pos.x, pos.pos.y).biome).label,
+            hands: q_units.iter().filter(|(_, o, u)| o.0 == local.0
+                && (u.target_node == id || field.is_some_and(|f| u.job_site == f.0))).count(),
+        })
+    });
+    selection.resource = info.resource.as_ref().map(|node| node.id);
 
     // selected building digest (occupants derived from garrisoned_in)
     let Some(id) = selection.building else {
@@ -324,6 +382,7 @@ pub fn publish_selection(
     sel_building.faction = me.map(|p| p.faction).unwrap_or(Faction::Ayyubid);
     sel_building.target_kind = b.target_kind;
     sel_building.occupants = q_units.iter().filter(|(_, _, u)| u.garrisoned_in == id).count() as i32;
+    sel_building.approaching = q_entries.iter().filter(|(_, entry)| entry.host == id).count() as i32;
     sel_building.garrison_cap = base.garrison_cap;
     sel_building.pos = p.pos;
     sel_building.hp = b.hp;

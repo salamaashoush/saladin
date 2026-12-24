@@ -19,9 +19,10 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-const STALL_SEED: u32 = 48514;
+// The coordinate repros retain the original packed seed and its terrain.
+const STALL_SEED: u64 = 48514;
 
-fn build(seed: u32) -> App {
+fn build(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -30,7 +31,7 @@ fn build(seed: u32) -> App {
     app
 }
 
-fn hard_bot(seed: u32) -> App {
+fn hard_bot(seed: u64) -> App {
     let mut app = build(seed);
     scatter_world_nodes(app.world_mut(), 1);
     app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::AddAi {
@@ -65,7 +66,7 @@ fn hauled(app: &mut App) -> u64 {
 /// away, with a ridge between them.
 #[test]
 fn the_capped_flood_and_the_region_disagree_at_the_stall_site() {
-    let seed = compose_seed(STALL_SEED, 0);
+    let seed = STALL_SEED;
     let pass = |x: i32, y: i32| is_passable(seed, x, y);
     let from = V2::new(fx!("131.5"), fx!("151.5"));
     let node = V2::new(fx!("129.022"), fx!("153.008"));
@@ -93,7 +94,7 @@ fn the_capped_flood_and_the_region_disagree_at_the_stall_site() {
 /// node for the rest of the match without ever swinging.
 #[test]
 fn a_gatherer_behind_the_ridge_reaches_its_node() {
-    let seed = compose_seed(STALL_SEED, 0);
+    let seed = STALL_SEED;
     let mut app = build(seed);
     let node_pos = V2::new(fx!("129.022"), fx!("153.008"));
     let start = V2::new(fx!("131.5"), fx!("151.5"));
@@ -112,6 +113,7 @@ fn a_gatherer_behind_the_ridge_reaches_its_node() {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     let kdef = building_def(BuildingKind::Keep);
@@ -169,7 +171,7 @@ fn a_hard_bot_never_pins_its_workforce() {
     }
 }
 
-fn never_pins(base: u32) {
+fn never_pins(base: u64) {
     const PIN_TICKS: u32 = 400;
     const PIN_TILES: Fx = fx!("3");
     let mut app = hard_bot(compose_seed(base, 0));
@@ -272,7 +274,7 @@ fn two_bot_economies_stay_in_lockstep() {
 /// one of them converging on the single closest.
 #[test]
 fn idle_gatherers_spread_over_nearby_nodes() {
-    let seed = 1u32;
+    let seed = 1u64;
     let mut app = build(seed);
     let c = |t: i32| Fx::from_num(t) + fx!("0.5");
     let (cx, cy) = {
@@ -302,6 +304,7 @@ fn idle_gatherers_spread_over_nearby_nodes() {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     // four equally good wood nodes in a row, and six idle hands

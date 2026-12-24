@@ -6,7 +6,7 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -68,7 +68,7 @@ fn secs(t: u64) -> String {
 }
 
 /// Find a free buildable spot near the keep by scanning outward.
-fn free_spot(app: &mut App, seed: u32, id: u64, kind: BuildingKind, from: V2, start_r: i32) -> Option<V2> {
+fn free_spot(app: &mut App, seed: u64, id: u64, kind: BuildingKind, from: V2, start_r: i32) -> Option<V2> {
     let own: Vec<V2> = {
         let w = app.world_mut();
         let mut q = w.query::<(&Owner, &Building, &Pos)>();

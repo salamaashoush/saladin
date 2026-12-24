@@ -8,7 +8,7 @@ use saladin_sim::{
     AuraTarget, DEPOSIT_RANGE, Domain, Fx, GatherState, harvest_reach,
     HARVEST_TIME, MAX_EXPANSIONS, Occupant, ResourceType, V2, WorkAura, approach_tile_in, berth_of, building_def, dist, domain_passable, is_sailable, move_cost_at,
     gate_blocks, nearest_reachable_passable_grid, occupancy_set, operational,
-    reach_budget, region_at, region_grid, res_bit, sea_reachable, tile_key, unit_def,
+    reach_budget, region_at, region_grid, res_bit, tile_key, unit_def,
     water_region_at, water_region_grid,
 };
 
@@ -37,7 +37,7 @@ const APPROACH_RADIUS: i32 = 4;
 #[allow(clippy::too_many_arguments)]
 fn move_patch(
     scratch: &mut PathScratch,
-    seed: u32,
+    seed: u64,
     dom: Domain,
     occ: &std::collections::HashSet<i32>,
     gates: &[(i32, u64)],
@@ -60,18 +60,21 @@ fn move_patch(
         Domain::Land => (region_grid(seed), region_at(seed, from.x, from.y)),
         Domain::Sea => (water_region_grid(seed), water_region_at(seed, from.x, from.y)),
     };
-    if let Some(goal) = approach_tile_in(regions, region, &passable, from, to, APPROACH_RADIUS) {
-        let path =
+    let continuous = saladin_sim::worldgrid::world_grid(seed).channels().is_some();
+    let route = |scratch: &mut PathScratch, goal: V2| {
+        if continuous {
+            scratch.0.find_path_validated_in(
+                &passable, &cost, from.x, from.y, goal.x, goal.y, MAX_EXPANSIONS,
+                dom.smoothing(), &|a, b| saladin_sim::domain_segment_clear(seed, dom, a, b),
+            )
+        } else {
             scratch.0.find_path_costed_in(
-                &passable,
-                &cost,
-                from.x,
-                from.y,
-                goal.x,
-                goal.y,
-                MAX_EXPANSIONS,
-                dom.smoothing(),
-            );
+                &passable, &cost, from.x, from.y, goal.x, goal.y, MAX_EXPANSIONS, dom.smoothing(),
+            )
+        }
+    };
+    if let Some(goal) = approach_tile_in(regions, region, &passable, from, to, APPROACH_RADIUS) {
+        let path = route(scratch, goal);
         if !path.is_empty() {
             return Some(MovePatch { target: path[0], path, end: goal });
         }
@@ -85,17 +88,7 @@ fn move_patch(
     if reach.truncated && saladin_sim::dist2(reach.at, to) >= saladin_sim::dist2(tile_centre(from), to) {
         reach = nearest_reachable_passable_grid(&mut scratch.1, &passable, from, to, MAX_EXPANSIONS)?;
     }
-    let path =
-        scratch.0.find_path_costed_in(
-            &passable,
-            &cost,
-            from.x,
-            from.y,
-            reach.at.x,
-            reach.at.y,
-            MAX_EXPANSIONS,
-            dom.smoothing(),
-        );
+    let path = route(scratch, reach.at);
     if path.is_empty() {
         None
     } else {
@@ -110,8 +103,31 @@ fn tile_centre(p: V2) -> V2 {
     V2::new(p.x.floor() + saladin_sim::fx!("0.5"), p.y.floor() + saladin_sim::fx!("0.5"))
 }
 
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn a_gathering_route_goes_around_a_subtile_river_bank() {
+        let seed = (saladin_sim::compose_seed(1, 1) & u32::MAX as u64) | (3u64 << 32);
+        let from = V2::new(saladin_sim::fx!("119.5"), saladin_sim::fx!("20.5"));
+        let to = V2::new(saladin_sim::fx!("120.5"), saladin_sim::fx!("21.5"));
+        assert!(saladin_sim::node_reachable(seed, from, to));
+        assert!(!saladin_sim::domain_segment_clear(seed, Domain::Land, from, to));
+        let patch = move_patch(&mut PathScratch::default(), seed, Domain::Land,
+            &std::collections::HashSet::new(), &[], 1, from, to).unwrap();
+        assert_eq!(patch.path.last(), Some(&to));
+        let mut previous = from;
+        for next in patch.path {
+            assert!(saladin_sim::domain_segment_clear(seed, Domain::Land, previous, next));
+            previous = next;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Dropoff {
+    id: u64,
     owner: u64,
     pos: V2,
     footprint: i32,
@@ -143,9 +159,10 @@ pub fn gather(
     q_buildings: Query<(&GameId, &Pos, &Building, &Owner)>,
     mut q_nodes: Query<(&GameId, &Pos, &mut ResourceNode, &MatchId, Option<&mut Crop>)>,
     mut q_players: Query<(Entity, &mut Player)>,
-    mut q_units: Query<(&GameId, &Pos, &Owner, &MatchId, &mut Unit)>,
+    mut q_units: Query<(Entity, &GameId, &Pos, &Owner, &MatchId, &mut Unit)>,
     q_fields: Query<(&GameId, &FieldOf)>,
     mut stats: ResMut<crate::MatchStats>,
+    mut active: Local<Vec<(u64, Entity)>>,
 ) {
     let seed = cfg.seed;
 
@@ -163,9 +180,10 @@ pub fn gather(
     let dropoffs: Vec<Dropoff> = q_buildings
         .iter()
         .filter(|(_, _, b, _)| operational(b.state))
-        .filter_map(|(_, p, b, owner)| {
+        .filter_map(|(g, p, b, owner)| {
             let def = building_def(b.kind);
             (def.accepts != 0).then(|| Dropoff {
+                id: g.0,
                 owner: owner.0,
                 pos: p.pos,
                 footprint: def.footprint,
@@ -194,6 +212,12 @@ pub fn gather(
     // whole footprint.
     let footprint_of: HashMap<u64, i32> =
         q_buildings.iter().map(|(g, _, b, _)| (g.0, building_def(b.kind).footprint)).collect();
+    let depot_sites: HashMap<u64, (u64, u8)> = q_buildings.iter()
+        .filter(|(_, _, b, _)| b.state == saladin_sim::BuildState::Site)
+        .filter_map(|(g, _, b, o)| {
+            let accepts = building_def(b.kind).accepts;
+            (accepts != 0).then_some((g.0, (o.0, accepts)))
+        }).collect();
     // One walk, both directions. Field to footprint is what a reaper's reach
     // needs; farm to field is what lets the hand tending a plot be handed the
     // very crop he has been working the moment it comes in. Construction cannot
@@ -251,11 +275,14 @@ pub fn gather(
             if d.accepts & res_bit(carry) == 0 {
                 continue;
             }
-            if dom == Domain::Sea && !d.berth.is_some_and(|b| sea_reachable(seed, from, b)) {
+            if dom == Domain::Land && !reachable(seed, dom, from, d.pos) {
+                continue;
+            }
+            if dom == Domain::Sea && !d.berth.is_some_and(|b| reachable(seed, dom, from, b)) {
                 continue;
             }
             let dd = dist(from, d.pos);
-            if dd < best_d {
+            if best.is_none_or(|b| dd < best_d || (dd == best_d && d.id < b.id)) {
                 best_d = dd;
                 best = Some(*d);
             }
@@ -268,19 +295,36 @@ pub fn gather(
         Look { seed, occ: &occ, gates: &gates, nodes: &nodes_list, node_map: &node_map };
 
     // ── mutate units ─────────────────────────────────────────────────────────
-    for (_gid, pos, owner, mid, mut u) in &mut q_units {
-        // An idle hand still booked on a job site falls THROUGH to the arm below:
-        // he is the one case the tend -> reap -> haul -> tend loop can lose, and
-        // nothing else in the sim is looking for him.
-        if u.garrisoned_in != 0
-            || (u.gather_state == GatherState::Idle && u.job_site == 0)
-            || !statuses.simulates(mid.0)
-        {
-            continue;
-        }
+    // An idle hand still booked on a job site falls THROUGH to the arm below:
+    // he is the one case the tend -> reap -> haul -> tend loop can lose, and
+    // nothing else in the sim is looking for him.
+    active.clear();
+    active.extend(
+        q_units.iter()
+            .filter(|(_, _, _, _, mid, u)| {
+                u.garrisoned_in == 0
+                    && (u.gather_state != GatherState::Idle || u.job_site != 0)
+                    && statuses.simulates(mid.0)
+            })
+            .map(|(entity, id, ..)| (id.0, entity)),
+    );
+    active.sort_unstable_by_key(|(id, _)| *id);
+    for &(_, entity) in active.iter() {
+        let Ok((_, _, pos, owner, mid, mut u)) = q_units.get_mut(entity) else { continue };
         let here = pos.pos;
         let mid = mid.0;
         let dom = unit_def(u.kind).domain;
+        let establishing_depot = u.carrying > 0 && unit_def(u.kind).builds()
+            && depot_sites.get(&u.job_site).is_some_and(|(o, accepts)| {
+                *o == owner.0 && accepts & res_bit(u.carry_type) != 0
+            })
+            && nearest_dropoff(owner.0, u.carry_type, here, dom).is_none();
+
+        if !establishing_depot && u.carrying > 0 && matches!(u.gather_state,
+            GatherState::ToResource | GatherState::Harvesting | GatherState::Constructing) {
+            u.gather_state = GatherState::ToStockpile;
+            u.has_target = false;
+        }
 
         match u.gather_state {
             GatherState::ToResource => {
@@ -340,7 +384,7 @@ pub fn gather(
                     }
                     continue;
                 };
-                if node_domain(seed, npos.pos) != dom {
+                if node_domain(seed, npos.pos) != dom || !reachable(seed, dom, here, npos.pos) {
                     let skip = u.target_node;
                     if !back_to_work(&mut u) {
                         retarget(&mut u, best_node(&mut scratch.1, &look, dom, here, mid, owner.0, skip));
@@ -436,8 +480,20 @@ pub fn gather(
                 u.gather_state = GatherState::ToStockpile;
             }
             GatherState::ToStockpile => {
+                // A loaded hull has no harvest in progress; its clock paces
+                // retries without erasing the school or inventing an idle job.
+                if dom == Domain::Sea && u.harvest_timer > Fx::ZERO {
+                    u.harvest_timer = (u.harvest_timer - AI_DT).max(Fx::ZERO);
+                    continue;
+                }
                 let Some(drop) = nearest_dropoff(owner.0, u.carry_type, here, dom) else {
-                    u.gather_state = GatherState::Idle;
+                    if establishing_depot {
+                        u.gather_state = GatherState::Constructing;
+                    } else if dom == Domain::Sea {
+                        u.harvest_timer = HARVEST_TIME;
+                    } else {
+                        u.gather_state = GatherState::Idle;
+                    }
                     u.has_target = false;
                     continue;
                 };
@@ -497,10 +553,13 @@ pub fn gather(
                             u.has_target = true;
                         }
                         None => {
-                            // no route to any deposit from here — idle instead of
-                            // re-running a failing A* every tick forever (the
-                            // auto-gather / player order will re-task the unit)
-                            u.gather_state = GatherState::Idle;
+                            // Failed sea routes retain their haul with a paced
+                            // retry; idle hulls have no automatic work allocator.
+                            if dom == Domain::Sea {
+                                u.harvest_timer = HARVEST_TIME;
+                            } else {
+                                u.gather_state = GatherState::Idle;
+                            }
                             u.has_target = false;
                         }
                     }
@@ -600,7 +659,7 @@ fn retarget(u: &mut Unit, node: Option<u64>) {
 /// whole footprint for a crop, the water tile itself for a school of fish.
 /// WATER, not "impassable" — a cliff is impassable and dry, and a herd grazing
 /// under one was being handed the fishery's span.
-pub(crate) fn node_reach(seed: u32, pos: V2, field_footprint: Option<i32>) -> Fx {
+pub(crate) fn node_reach(seed: u64, pos: V2, field_footprint: Option<i32>) -> Fx {
     let span = match field_footprint {
         Some(fp) => fp,
         None if is_sailable(seed, pos.x.to_num::<i32>(), pos.y.to_num::<i32>()) => 1,
@@ -636,7 +695,7 @@ pub(crate) fn workable(flood: &saladin_sim::Flood, npos: V2, reach: Fx) -> bool 
 /// cached O(1), and it needs no field on the row, no word in the StateHash and
 /// no save migration. The old test was `!is_passable`, which called a cliff
 /// face the sea.
-pub(crate) fn node_domain(seed: u32, at: V2) -> Domain {
+pub(crate) fn node_domain(seed: u64, at: V2) -> Domain {
     if is_sailable(seed, at.x.to_num::<i32>(), at.y.to_num::<i32>()) {
         Domain::Sea
     } else {
@@ -645,16 +704,19 @@ pub(crate) fn node_domain(seed: u32, at: V2) -> Domain {
 }
 
 /// "Could this mover ever get there" — the region filter of its own domain.
-fn reachable(seed: u32, dom: Domain, from: V2, to: V2) -> bool {
+pub(crate) fn reachable(seed: u64, dom: Domain, from: V2, to: V2) -> bool {
     match dom {
         Domain::Land => saladin_sim::node_reachable(seed, from, to),
-        Domain::Sea => sea_reachable(seed, from, to),
+        Domain::Sea => {
+            let body = water_region_at(seed, from.x, from.y);
+            body != u16::MAX && body == water_region_at(seed, to.x, to.y)
+        }
     }
 }
 
 /// Everything `best_node` needs to judge a node without touching the world.
 struct Look<'a> {
-    seed: u32,
+    seed: u64,
     occ: &'a std::collections::HashSet<i32>,
     gates: &'a [(i32, u64)],
     nodes: &'a [(u64, V2, u64, Domain)],

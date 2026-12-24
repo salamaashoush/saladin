@@ -10,7 +10,7 @@ fn center(tx: i32, ty: i32) -> V2 {
     V2::new(Fx::from_num(tx) + fx!("0.5"), Fx::from_num(ty) + fx!("0.5"))
 }
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -35,6 +35,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -81,7 +82,7 @@ fn field_state(app: &mut App) -> Option<(i32, i32, i32)> {
 }
 
 /// A clear buildable block whose 2x2 farm soil lands in [lo, hi].
-fn block(seed: u32, lo: Fx, hi: Fx) -> Option<(i32, i32, Fx)> {
+fn block(seed: u64, lo: Fx, hi: Fx) -> Option<(i32, i32, Fx)> {
     for cy in 20..WORLD_SIZE - 24 {
         for cx in 20..WORLD_SIZE - 24 {
             if !(-9..4).all(|dx| (-9..4).all(|dy| is_buildable_tile(seed, cx + dx, cy + dy))) {
@@ -105,7 +106,7 @@ struct Run {
 }
 
 /// Raise a farm instantly, hand it `hands` peasants, run `secs`.
-fn run_farm(seed: u32, bx: i32, by: i32, hands: u64, granary: bool, secs: u32) -> Run {
+fn run_farm(seed: u64, bx: i32, by: i32, hands: u64, granary: bool, secs: u32) -> Run {
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);
     let farm_at = center(bx, by);
@@ -169,7 +170,7 @@ fn sow(app: &mut App, building: u64, pos: V2, regen: i32) {
 }
 
 /// One wild herd of FOOD_YIELD, `hands` peasants, no regen.
-fn run_wild(seed: u32, bx: i32, by: i32, hands: u64, secs: u32) -> (i32, Option<u32>) {
+fn run_wild(seed: u64, bx: i32, by: i32, hands: u64, secs: u32) -> (i32, Option<u32>) {
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);
     let at = center(bx, by);
@@ -204,7 +205,7 @@ fn run_wild(seed: u32, bx: i32, by: i32, hands: u64, secs: u32) -> (i32, Option<
 }
 
 fn main() {
-    let base: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11);
+    let base: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11);
     let seed = compose_seed(base, 1);
 
     println!("== 1. THE REGEN TABLE (what the soil buys) ==");
@@ -227,7 +228,7 @@ fn main() {
 
     println!("\n== 2. WHAT SOIL REALLY EXISTS (fertility of buildable land, 6 seeds) ==");
     for b in [11u32, 48514, 7, 1234, 99, 20250] {
-        let s = compose_seed(b, 1);
+        let s = compose_seed(b as u64, 1);
         let mut hist = [0u32; 10];
         let mut n = 0u32;
         let mut farmable = 0u32;
@@ -721,7 +722,7 @@ fn extra() {
     println!("\n== 11. ARE THERE ANY WATER FOOD NODES AT ALL? ==");
     for b in [11u32, 48514, 7, 1234, 99, 20250] {
         for preset in 0..4u8 {
-            let s = compose_seed(b, preset);
+            let s = compose_seed(b as u64, preset);
             let nodes = scatter_nodes(s, &node_kinds());
             let (mut wet, mut dry) = (0, 0);
             for n in &nodes {
@@ -741,7 +742,7 @@ fn extra() {
 
     println!("\n== 12. FOOD IN REACH OF A START (TOWN_RADIUS {TOWN_RADIUS}) ==");
     for b in [11u32, 48514, 7, 1234] {
-        let s = compose_seed(b, 0);
+        let s = compose_seed(b as u64, 0);
         let mut nodes = scatter_nodes(s, &node_kinds());
         nodes.extend(fair_start_nodes(s, &nodes, MAX_PLAYERS, TREE_WOOD, STONE_YIELD, FOOD_YIELD));
         for slot in 0..2 {

@@ -364,7 +364,7 @@ fn baked_dirs() -> Vec<std::path::PathBuf> {
     if let Ok(d) = std::env::var("SALADIN_VOICES") {
         dirs.push(d.into());
     }
-    dirs.push("assets/voices".into());
+    dirs.push(crate::asset_root().join("voices"));
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {

@@ -22,7 +22,7 @@ fn cmd(app: &mut App, c: PlayerCommand) {
     app.world_mut().resource_mut::<CommandQueue>().0.push(c);
 }
 
-fn find_land_block(seed: u32) -> (i32, i32) {
+fn find_land_block(seed: u64) -> (i32, i32) {
     for cy in 16..128 {
         for cx in 16..128 {
             if (0..6).all(|dx| (0..6).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -53,6 +53,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: id as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }

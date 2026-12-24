@@ -1,6 +1,5 @@
-//! One-shot SFX + world ambience, all rendered at boot. Hooks are render-side
-//! observations (new arrows, dying units, combat animation flags), never sim
-//! state — audio can desync from nothing.
+//! Recorded impacts and weapon releases alongside world ambience.
+//! Playback follows projectiles, strikes, work poses and dying render roots.
 
 use super::synth::*;
 use crate::camera::CameraState;
@@ -17,6 +16,7 @@ const EARSHOT: f32 = 46.0;
 #[derive(Resource)]
 pub struct SfxBank {
     bow: Vec<Handle<AudioSource>>,
+    crossbow: Vec<Handle<AudioSource>>,
     siege_launch: Handle<AudioSource>,
     clash: Vec<Handle<AudioSource>>,
     chop: Vec<Handle<AudioSource>>,
@@ -32,23 +32,6 @@ pub struct SfxBank {
 }
 
 // ── synthesis ────────────────────────────────────────────────────────────────
-
-fn bow_shot(rng: &mut Rng32) -> Vec<f32> {
-    // string twang + a short air whoosh
-    let mut out = pluck(rng.range(520.0, 640.0), 0.18, 0.99, rng);
-    for s in out.iter_mut() {
-        *s *= 0.8;
-    }
-    let mut wh = noise(0.16, rng);
-    bandpass(&mut wh, 1800.0, 1.2);
-    for (i, s) in wh.iter_mut().enumerate() {
-        let t = i as f32 / SRF;
-        *s *= adsr(t, 0.16, 0.01, 0.1, 0.3, 0.05) * 0.5;
-    }
-    mix(&mut out, &wh, 0.01, 1.0);
-    finalize(&mut out, 0.6);
-    out
-}
 
 fn siege_launch(rng: &mut Rng32) -> Vec<f32> {
     // arm creak, heavy frame thunk, then air
@@ -70,45 +53,6 @@ fn siege_launch(rng: &mut Rng32) -> Vec<f32> {
     }
     mix(&mut out, &wh, 0.12, 1.0);
     finalize(&mut out, 0.75);
-    out
-}
-
-fn sword_clash(rng: &mut Rng32) -> Vec<f32> {
-    // inharmonic metal partials + a hard noise transient
-    let partials: [f32; 4] = [
-        rng.range(1900.0, 2300.0),
-        rng.range(3000.0, 3600.0),
-        rng.range(4400.0, 5200.0),
-        rng.range(6300.0, 7000.0),
-    ];
-    let dur = 0.22;
-    let mut out = render(dur, |t| {
-        let mut v = 0.0;
-        for (i, f) in partials.iter().enumerate() {
-            let decay = (-(t) * (26.0 + i as f32 * 14.0)).exp();
-            v += (t * f * core::f32::consts::TAU).sin() * decay / (i + 1) as f32;
-        }
-        v
-    });
-    let mut tr = noise(0.02, rng);
-    highpass(&mut tr, 2000.0);
-    mix(&mut out, &tr, 0.0, 0.8);
-    finalize(&mut out, 0.55);
-    out
-}
-
-fn chop(rng: &mut Rng32) -> Vec<f32> {
-    let mut out = noise(0.07, rng);
-    bandpass(&mut out, rng.range(620.0, 900.0), 3.0);
-    for (i, s) in out.iter_mut().enumerate() {
-        *s *= adsr(i as f32 / SRF, 0.07, 0.002, 0.04, 0.15, 0.02);
-    }
-    // body knock underneath
-    let knock = render(0.06, |t| {
-        (t * 180.0 * core::f32::consts::TAU).sin() * adsr(t, 0.06, 0.002, 0.04, 0.1, 0.02)
-    });
-    mix(&mut out, &knock, 0.0, 0.8);
-    finalize(&mut out, 0.6);
     out
 }
 
@@ -307,11 +251,32 @@ pub fn bake_sfx(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>
     let add = |sources: &mut Assets<AudioSource>, buf: Vec<f32>| {
         sources.add(AudioSource { bytes: to_wav(&buf).into() })
     };
+    let recorded = |sources: &mut Assets<AudioSource>, bytes: &[&'static [u8]]| {
+        bytes.iter().map(|bytes| sources.add(AudioSource { bytes: (*bytes).into() })).collect()
+    };
     let bank = SfxBank {
-        bow: (0..3).map(|_| add(&mut sources, bow_shot(&mut rng))).collect(),
+        bow: recorded(&mut sources, &[
+            include_bytes!("../../../../assets/audio/bow-0.wav"),
+            include_bytes!("../../../../assets/audio/bow-1.wav"),
+            include_bytes!("../../../../assets/audio/bow-2.wav"),
+        ]),
+        crossbow: recorded(&mut sources, &[
+            include_bytes!("../../../../assets/audio/crossbow-0.wav"),
+            include_bytes!("../../../../assets/audio/crossbow-1.wav"),
+            include_bytes!("../../../../assets/audio/crossbow-2.wav"),
+        ]),
         siege_launch: add(&mut sources, siege_launch(&mut rng)),
-        clash: (0..4).map(|_| add(&mut sources, sword_clash(&mut rng))).collect(),
-        chop: (0..3).map(|_| add(&mut sources, chop(&mut rng))).collect(),
+        clash: recorded(&mut sources, &[
+            include_bytes!("../../../../assets/audio/clash-0.wav"),
+            include_bytes!("../../../../assets/audio/clash-1.wav"),
+            include_bytes!("../../../../assets/audio/clash-2.wav"),
+            include_bytes!("../../../../assets/audio/clash-3.wav"),
+        ]),
+        chop: recorded(&mut sources, &[
+            include_bytes!("../../../../assets/audio/wood-0.wav"),
+            include_bytes!("../../../../assets/audio/wood-1.wav"),
+            include_bytes!("../../../../assets/audio/wood-2.wav"),
+        ]),
         reap: (0..3).map(|_| add(&mut sources, reap(&mut rng))).collect(),
         death: (0..3).map(|_| add(&mut sources, death_cry(&mut rng))).collect(),
         collapse: add(&mut sources, collapse(&mut rng)),
@@ -362,14 +327,15 @@ pub fn projectile_sfx(
     let m = super::master(&cfg);
     let now = time.elapsed_secs();
     for a in &q_new {
-        let Some(vol) = earshot(&cam, a.from.x, a.from.y).map(|v| v * m) else { continue };
+        let Some(vol) = earshot(&cam, a.from.x, a.from.z).map(|v| v * m) else { continue };
         if a.stone {
             one_shot(&mut commands, bank.siege_launch.clone(), vol, 1.0);
         } else if now - *last_bow > 0.09 {
             *last_bow = now;
             *flip = flip.wrapping_add(1);
-            let h = bank.bow[*flip as usize % bank.bow.len()].clone();
-            one_shot(&mut commands, h, vol * 0.8, 0.92 + (*flip % 5) as f32 * 0.04);
+            let takes = if a.crossbow { &bank.crossbow } else { &bank.bow };
+            let h = takes[*flip as usize % takes.len()].clone();
+            one_shot(&mut commands, h, vol * 0.8, 1.0);
         }
     }
 }
@@ -399,9 +365,38 @@ pub fn death_sfx(
     }
 }
 
-/// The battle din: while fights animate near the camera, ring steel on a beat
-/// whose density follows the number of melees. Work ticks the same way — but the
-/// clip follows the ACTIVITY, so a farm no longer sounds like a lumberyard.
+pub fn combat_sfx(
+    mut commands: Commands,
+    bank: Option<Res<SfxBank>>,
+    cfg: Res<crate::config::UserConfig>,
+    cam: Res<CameraState>,
+    units: Query<(Entity, &AnimState, &Transform)>,
+    mut previous: Local<bevy::platform::collections::HashMap<Entity, i32>>,
+    mut strikes: Local<Vec<(f32, Entity)>>,
+    mut variant: Local<usize>,
+) {
+    let Some(bank) = bank else { return };
+    previous.retain(|entity, _| units.contains(*entity));
+    strikes.clear();
+    for (entity, unit, transform) in &units {
+        let prior = previous.insert(entity, unit.attack_cd).unwrap_or(unit.attack_cd);
+        if unit.attack_cd <= prior || !unit.engaged || saladin_sim::unit_def(unit.kind).ranged {
+            continue;
+        }
+        if let Some(volume) = earshot(&cam, transform.translation.x, transform.translation.z) {
+            strikes.push((volume, entity));
+        }
+    }
+    strikes.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let balance = 0.65 / (strikes.len().clamp(1, 4) as f32).sqrt();
+    for &(volume, _) in strikes.iter().take(4) {
+        let handle = bank.clash[*variant % bank.clash.len()].clone();
+        *variant = variant.wrapping_add(1);
+        one_shot(&mut commands, handle, volume * super::master(&cfg) * balance, 1.0);
+    }
+}
+
+/// The work clip follows the activity so grain does not sound like timber.
 pub fn crowd_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
@@ -409,7 +404,6 @@ pub fn crowd_sfx(
     cam: Res<CameraState>,
     time: Res<Time>,
     q_anim: Query<(&AnimState, &Transform)>,
-    mut next_clash: Local<f32>,
     mut next_chop: Local<f32>,
     mut next_reap: Local<f32>,
     mut flip: Local<u32>,
@@ -417,14 +411,10 @@ pub fn crowd_sfx(
     let Some(bank) = bank else { return };
     let m = super::master(&cfg);
     let now = time.elapsed_secs();
-    let (mut fights, mut chops, mut reaps) = (0.0_f32, 0.0_f32, 0.0_f32);
-    let (mut fv, mut cv, mut rv) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let (mut chops, mut reaps) = (0.0_f32, 0.0_f32);
+    let (mut cv, mut rv) = (0.0_f32, 0.0_f32);
     for (a, tf) in &q_anim {
         let Some(vol) = earshot(&cam, tf.translation.x, tf.translation.z) else { continue };
-        if a.combat {
-            fights += 1.0;
-            fv = fv.max(vol);
-        }
         if !a.harvest {
             continue;
         }
@@ -435,12 +425,6 @@ pub fn crowd_sfx(
             chops += 1.0;
             cv = cv.max(vol);
         }
-    }
-    if fights > 0.0 && now >= *next_clash {
-        *flip = flip.wrapping_add(1);
-        let h = bank.clash[*flip as usize % bank.clash.len()].clone();
-        one_shot(&mut commands, h, fv * m * (0.4 + (fights * 0.06).min(0.5)), 0.9 + (*flip % 6) as f32 * 0.035);
-        *next_clash = now + (0.55 / (1.0 + fights * 0.12)).max(0.12);
     }
     if chops > 0.0 && now >= *next_chop {
         *flip = flip.wrapping_add(1);
@@ -481,8 +465,8 @@ pub fn ambience(
     cam: Res<CameraState>,
     shore: Option<Res<ShoreList>>,
     time: Res<Time>,
-    mut q_wind: Query<&mut AudioSink, (With<WindLoop>, Without<WaveLoop>)>,
-    mut q_wave: Query<&mut AudioSink, (With<WaveLoop>, Without<WindLoop>)>,
+    mut q_wind: Query<Option<&mut AudioSink>, (With<WindLoop>, Without<WaveLoop>)>,
+    mut q_wave: Query<Option<&mut AudioSink>, (With<WaveLoop>, Without<WindLoop>)>,
     mut next_bird: Local<f32>,
     mut rng_state: Local<u32>,
 ) {
@@ -500,7 +484,7 @@ pub fn ambience(
             AudioPlayer(bank.wind.clone()),
             PlaybackSettings {
                 mode: PlaybackMode::Loop,
-                volume: Volume::Linear(AMBIENCE_GAIN),
+                volume: Volume::Linear(AMBIENCE_GAIN * m * 0.5),
                 ..default()
             },
         ));
@@ -519,7 +503,7 @@ pub fn ambience(
 
     // wind swells slightly as you zoom out (higher vantage, more weather)
     let zoom_t = ((cam.view_size - 10.0) / 75.0).clamp(0.0, 1.0);
-    if let Ok(mut sink) = q_wind.single_mut() {
+    if let Ok(Some(mut sink)) = q_wind.single_mut() {
         sink.set_volume(Volume::Linear(AMBIENCE_GAIN * m * (0.5 + zoom_t * 0.5)));
     }
 
@@ -531,7 +515,7 @@ pub fn ambience(
                 .fold(f32::MAX, f32::min)
         })
         .unwrap_or(f32::MAX);
-    if let Ok(mut sink) = q_wave.single_mut() {
+    if let Ok(Some(mut sink)) = q_wave.single_mut() {
         let v = if shore_near < 30.0 { (1.0 - shore_near / 30.0) * AMBIENCE_GAIN * m } else { 0.0 };
         sink.set_volume(Volume::Linear(v));
     }
@@ -556,6 +540,70 @@ pub fn ambience(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn melee_audio_follows_strikes_instead_of_a_combat_metronome() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>().init_resource::<CameraState>()
+            .init_resource::<crate::config::UserConfig>()
+            .add_systems(Startup, bake_sfx).add_systems(Update, combat_sfx);
+        let center = app.world().resource::<CameraState>().center;
+        for (kind, engaged) in [(saladin_sim::UnitKind::Spearman, true),
+            (saladin_sim::UnitKind::Archer, true), (saladin_sim::UnitKind::Spearman, false)] {
+            app.world_mut().spawn((Transform::from_translation(center), AnimState {
+                kind, engaged, moving: false, combat: true, attack_cd: 0, braced: false,
+                charging: false, routing: false, harvest: false, work_until: 0.0,
+                activity: Activity::None, carrying: false, phase: 0.0, stride: 1.0,
+            }));
+        }
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 0);
+        for mut unit in world.query::<&mut AnimState>().iter_mut(world) { unit.attack_cd = 10; }
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 1,
+            "ranged fire and approaching troops must not clang swords");
+        for _ in 0..20 { app.update(); }
+        let world = app.world_mut();
+        assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 1,
+            "combat activity without another strike invented repeated impacts");
+    }
+
+fn chop(rng: &mut Rng32) -> Vec<f32> {
+    let mut out = noise(0.07, rng);
+    bandpass(&mut out, rng.range(620.0, 900.0), 3.0);
+    for (i, s) in out.iter_mut().enumerate() {
+        *s *= adsr(i as f32 / SRF, 0.07, 0.002, 0.04, 0.15, 0.02);
+    }
+    // body knock underneath
+    let knock = render(0.06, |t| {
+        (t * 180.0 * core::f32::consts::TAU).sin() * adsr(t, 0.06, 0.002, 0.04, 0.1, 0.02)
+    });
+    mix(&mut out, &knock, 0.0, 0.8);
+    finalize(&mut out, 0.6);
+    out
+}
+
+
+
+    #[test]
+    fn delayed_audio_sinks_do_not_duplicate_ambience_or_ignore_mute() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<Time>()
+            .init_resource::<CameraState>()
+            .insert_resource(crate::config::UserConfig { master_volume: 0.0, ..default() })
+            .add_systems(Startup, bake_sfx)
+            .add_systems(Update, ambience);
+        for _ in 0..12 { app.update(); }
+        let world = app.world_mut();
+        assert_eq!(world.query_filtered::<Entity, With<WindLoop>>().iter(world).count(), 1);
+        assert_eq!(world.query_filtered::<Entity, With<WaveLoop>>().iter(world).count(), 1);
+        for settings in world.query_filtered::<&PlaybackSettings, Or<(With<WindLoop>, With<WaveLoop>)>>().iter(world) {
+            assert_eq!(settings.volume, Volume::Linear(0.0), "pending playback ignored master mute");
+        }
+    }
 
     /// A peasant cutting wheat made the sound of an axe hitting a tree, so a
     /// farm audibly WAS a lumberyard. The two have to be different EVENTS, not

@@ -18,7 +18,7 @@ use saladin_sim::*;
 
 const TICKS: u32 = 9000;
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -108,7 +108,7 @@ fn secs(t: u32) -> String {
 /// Pass 1: a player who gathers and never spends. This is the honest cost
 /// curve — a bot that spends every coin the tick it earns it may never hold a
 /// Blacksmith's price at any single instant, which says nothing about the cost.
-fn time_to_affordable(seed: u32) -> [Option<u32>; 16] {
+fn time_to_affordable(seed: u64) -> [Option<u32>; 16] {
     let mut app = build_app(seed);
     scatter_world_nodes(app.world_mut(), 1);
     cmd(&mut app, PlayerCommand::Join {
@@ -136,7 +136,7 @@ fn time_to_affordable(seed: u32) -> [Option<u32>; 16] {
 
 /// Pass 2: a real bot on the same map, siting and RAISING through the same
 /// commands a human uses.
-fn bot_timeline(seed: u32) -> ([Option<u32>; 16], [Option<u32>; 16]) {
+fn bot_timeline(seed: u64) -> ([Option<u32>; 16], [Option<u32>; 16]) {
     let mut app = build_app(seed);
     scatter_world_nodes(app.world_mut(), 1);
     cmd(&mut app, PlayerCommand::AddAi {

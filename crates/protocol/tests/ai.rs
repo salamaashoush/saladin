@@ -7,7 +7,7 @@ use saladin_sim::{
     AiDifficulty, BuildingKind, Faction, Fx, ResourceType, Stance, Stockpile,
     UnitKind, V2, WORLD_SIZE, ZERO, berth_of, building_def, check_place, compose_seed, dist,
     find_keep_site, is_buildable_tile, is_sailable, node_reachable, operational, region_at,
-    unit_def,
+    unit_def, fx, is_passable,
 };
 
 fn build() -> App {
@@ -16,9 +16,9 @@ fn build() -> App {
 
 /// Seed 32676 is the farming fixture: a hard bot has fields standing on it
 /// inside 2500 ticks, which is what makes a farm test affordable at all.
-const FARM_SEED: u32 = 32676;
+const FARM_SEED: u64 = 32676;
 
-fn build_on(seed: u32) -> App {
+fn build_on(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -956,7 +956,7 @@ const ISLE: u8 = 3;
 
 /// A base seed whose slots 0 and 1 are on separate landmasses, so a crossing is
 /// the only way one bot ever reaches the other.
-fn split_seed(base: u32) -> u32 {
+fn split_seed(base: u64) -> u64 {
     let seed = compose_seed(base, ISLE);
     let a = find_keep_site(seed, 0, 2);
     let b = find_keep_site(seed, 1, 2);
@@ -983,7 +983,7 @@ fn add_ai(app: &mut App, id: u64, faction: Faction, difficulty: AiDifficulty) {
 /// The first legal waterside site out from the keep — where a Fishing Hut used
 /// to go, because the anchor for every unremarkable building is the keep and the
 /// hut was never given one of its own.
-fn keep_anchored_shore(seed: u32, keep: V2) -> Option<V2> {
+fn keep_anchored_shore(seed: u64, keep: V2) -> Option<V2> {
     let (cx, cy) = (keep.x.to_num::<i32>(), keep.y.to_num::<i32>());
     let half = saladin_sim::fx!("0.5");
     for r in 0..=20i32 {
@@ -1013,7 +1013,7 @@ fn keep_anchored_shore(seed: u32, keep: V2) -> Option<V2> {
 
 /// Fisheries inside a Fishing Hut's aura at `at` — what its `harvest_mult` and
 /// its restock actually reach, and therefore what the 40 wood buys.
-fn fish_in_aura(app: &mut App, seed: u32, at: V2) -> usize {
+fn fish_in_aura(app: &mut App, seed: u64, at: V2) -> usize {
     let world = app.world_mut();
     let mut q = world.query::<(&Pos, &ResourceNode)>();
     q.iter(world)
@@ -1043,7 +1043,7 @@ fn owned_building(app: &mut App, owner: u64, kind: BuildingKind) -> Option<(u64,
 /// has NO fishery in reach at all.
 #[test]
 fn a_bot_sites_its_fishing_hut_at_the_fish_and_not_beside_its_keep() {
-    let seed = split_seed(4);
+    let seed = split_seed(2);
     let mut app = build_on(seed);
     add_ai(&mut app, 1000, Faction::Crusader, AiDifficulty::Hard);
     step(app.world_mut());
@@ -1106,7 +1106,7 @@ fn a_bot_launches_the_boats_its_hut_is_for() {
 /// Stand a bot up on an island map with a finished Harbour, a Barge at its
 /// berth and a wave to carry — the state the build ladder reaches on its own in
 /// about fifteen minutes, without spending fifteen minutes of test time on it.
-fn island_invasion_world(base: u32) -> (App, u32, V2) {
+fn island_invasion_world(base: u64) -> (App, u64, V2) {
     let seed = split_seed(base);
     let mut app = build_on(seed);
     add_ai(&mut app, 1, Faction::Ayyubid, AiDifficulty::Hard);
@@ -1219,8 +1219,12 @@ fn an_island_bot_ferries_an_army_onto_the_enemy_shore() {
 /// read EVERY tick, over load, cross and landing.
 #[test]
 fn a_ferrying_bot_stays_in_lockstep() {
-    let (mut a, _, _) = island_invasion_world(2);
+    let (mut a, seed, keep) = island_invasion_world(2);
     let (mut b, _, _) = island_invasion_world(2);
+    let enemy_keep = keep_pos_of(&mut a, 2);
+    assert!(!node_reachable(seed, keep, enemy_keep));
+    let mut ever_carried = 0;
+    let mut ever_landed = 0;
     for i in 0..3_000 {
         step(a.world_mut());
         step(b.world_mut());
@@ -1229,22 +1233,16 @@ fn a_ferrying_bot_stays_in_lockstep() {
             b.world().resource::<StateHash>().0,
             "ferrying worlds diverged at tick {i}"
         );
+        let world = a.world_mut();
+        let mut q = world.query::<(&GameId, &Owner, &Pos, &Unit)>();
+        let boats: std::collections::BTreeSet<_> = q.iter(world)
+            .filter(|(_,o,_,u)| o.0 == 1 && u.kind == UnitKind::Barge).map(|(id,_,_,_)|id.0).collect();
+        ever_carried = ever_carried.max(q.iter(world).filter(|(_,o,_,u)|o.0 == 1 && boats.contains(&u.garrisoned_in)).count());
+        ever_landed = ever_landed.max(q.iter(world).filter(|(_,o,p,u)|o.0 == 1 && u.garrisoned_in == 0
+            && unit_def(u.kind).attack > 0 && node_reachable(seed,p.pos,enemy_keep)).count());
     }
-    // and the run actually put men on a hull, or lockstep proved nothing
-    let world = a.world_mut();
-    let mut q = world.query::<(&GameId, &Unit)>();
-    let rows: Vec<(u64, UnitKind, u64)> = q.iter(world).map(|(g, u)| (g.0, u.kind, u.garrisoned_in)).collect();
-    let carried = rows
-        .iter()
-        .filter(|(_, _, host)| {
-            *host != 0 && rows.iter().any(|(g, k, _)| g == host && *k == UnitKind::Barge)
-        })
-        .count();
-    let landed = {
-        let mut q = world.query::<(&Owner, &Pos, &Unit)>();
-        q.iter(world).filter(|(o, _, u)| o.0 == 1 && u.garrisoned_in == 0 && unit_def(u.kind).attack > 0).count()
-    };
-    assert!(carried > 0 || landed > 0, "nothing was ever ferried, so the hashes covered nothing");
+    assert!(ever_carried > 0, "no friendly barge ever carried a passenger");
+    assert!(ever_landed > 0, "no soldier ever landed on the enemy island");
 }
 
 /// A waterside site is refused for reasons that PASS — a peasant standing on the
@@ -1290,4 +1288,648 @@ fn a_refused_shoreline_comes_back() {
         q.iter(world).all(|b| b.waterside_cd >= Fx::ZERO),
         "the cooldown ran past zero instead of resting there"
     );
+}
+
+#[test]
+fn island_fishing_camps_cover_reachable_schools_and_bank_their_catches() {
+    let mut findings = Vec::new();
+    for base in [1, 3, 6] {
+        let seed = compose_seed(base, ISLE);
+        let (mut a, mut b) = (build_on(seed), build_on(seed));
+        for app in [&mut a, &mut b] {
+            add_ai(app, 1000, Faction::Crusader, AiDifficulty::Hard);
+            step(app.world_mut());
+            warchest(app, 6000);
+        }
+        let started = std::time::Instant::now();
+        let mut loads = std::collections::BTreeMap::new();
+        let mut banked = 0;
+        let mut covered = None;
+        for tick in 0..12_000 {
+            step(a.world_mut()); step(b.world_mut());
+            assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0,
+                "fishing camp base{base} peers diverged at{tick}");
+            let world = a.world_mut();
+            let mut q = world.query::<(&GameId, &Unit)>();
+            for (id, unit) in q.iter(world).filter(|(_, u)| u.kind == UnitKind::FishingSkiff) {
+                if let Some(previous) = loads.insert(id.0, unit.carrying)
+                    && previous > 0 && unit.carrying == 0 { banked += previous; }
+            }
+            if covered.is_none()
+                && let Some((_, hut)) = owned_building(&mut a, 1000, BuildingKind::FishingHut)
+            {
+                let berth = berth_of(seed, building_def(BuildingKind::FishingHut).footprint, hut).unwrap();
+                let body = saladin_sim::water_region_at(seed, berth.x, berth.y);
+                let world = a.world_mut();
+                let mut q = world.query::<(&Pos, &ResourceNode)>();
+                let schools = q.iter(world).filter(|(p, n)| n.res_type == ResourceType::Food && n.regen > 0
+                    && saladin_sim::water_region_at(seed, p.pos.x, p.pos.y) == body
+                    && dist(p.pos, hut) <= saladin_sim::FISHING_HUT_RANGE).count();
+                covered = Some((tick, hut, schools));
+            }
+        }
+        eprintln!("fishing base{base}: camp={covered:?} skiff_deliveries={banked} two_peer_ms={} hash=0x{:016x}",
+            started.elapsed().as_millis(), a.world().resource::<StateHash>().0);
+        findings.push((base, covered, banked));
+    }
+    for (base, covered, banked) in findings {
+        let (_, _, schools) = covered.expect("a funded coastal bot never completed a fishing camp");
+        assert!(schools > 0, "base{base}: the actual legal camp covers no school reachable from its berth");
+        assert!(banked >= unit_def(UnitKind::FishingSkiff).carry, "base{base}: boats banked no full catch");
+    }
+}
+
+#[test]
+fn a_viable_offshore_school_does_not_require_an_inshore_aura() {
+    offshore_fishery_case(compose_seed(1, ISLE), false);
+}
+
+#[test]
+fn an_offshore_fleet_can_found_its_camp_beyond_the_nearby_shore_scan() {
+    let seed = (compose_seed(1, ISLE) & u32::MAX as u64) | (3u64 << 32);
+    offshore_fishery_case(seed, true);
+}
+
+fn offshore_fishery_case(seed: u64, occupied_shore: bool) {
+    let make = || {
+        let mut app = build_on(seed);
+        let world = app.world_mut();
+        let mut q = world.query::<(bevy_ecs::entity::Entity, &Pos, &ResourceNode)>();
+        let schools: Vec<_> = q.iter(world).filter(|(_, p, n)| n.res_type == ResourceType::Food
+            && is_sailable(seed, p.pos.x.to_num(), p.pos.y.to_num())).map(|(e, _, _)| e).collect();
+        for entity in schools { world.despawn(entity); }
+        add_ai(&mut app, 1000, Faction::Crusader, AiDifficulty::Hard);
+        step(app.world_mut());
+        warchest(&mut app, 6000);
+        app
+    };
+    let (mut a, mut b) = (make(), make());
+    let keep = keep_pos_of(&mut a, 1000);
+    let ocean = saladin_sim::main_water_body(seed);
+    let radius = saladin_sim::FISHING_HUT_RANGE.ceil().to_num::<i32>() + 1;
+    let mut deep = Vec::new();
+    for y in 0..WORLD_SIZE { for x in 0..WORLD_SIZE {
+        let pos = V2::new(Fx::from_num(x) + saladin_sim::fx!("0.5"), Fx::from_num(y) + saladin_sim::fx!("0.5"));
+        if dist(keep, pos) > Fx::from_num(40) || saladin_sim::water_region_at(seed, pos.x, pos.y) != ocean { continue; }
+        if (-radius..=radius).all(|dy| (-radius..=radius).all(|dx| is_sailable(seed, x + dx, y + dy))) {
+            deep.push(pos);
+        }
+    }}
+    deep.sort_by_key(|p| (saladin_sim::dist2(*p, keep), p.x, p.y));
+    let school = *deep.first().expect("the fixture needs an offshore school beyond every hut aura");
+    for app in [&mut a, &mut b] {
+        let id = app.world_mut().resource_mut::<NextEntityId>().alloc();
+        app.world_mut().spawn((GameId(id), MatchId(1), Pos { pos: school, facing: ZERO },
+            ResourceNode::renewable(ResourceType::Food, saladin_sim::FISH_OFFSHORE_CAP,
+                saladin_sim::FISH_OFFSHORE_CAP, saladin_sim::FISH_OFFSHORE_REGEN)));
+        if occupied_shore {
+            let (cx, cy) = (keep.x.floor().to_num::<i32>(), keep.y.floor().to_num::<i32>());
+            for y in cy - 20..=cy + 20 { for x in cx - 20..=cx + 20 {
+                if !is_buildable_tile(seed, x, y) { continue; }
+                let pos = V2::new(Fx::from_num(x) + saladin_sim::fx!("0.5"), Fx::from_num(y) + saladin_sim::fx!("0.5"));
+                if dist(pos, keep) < Fx::from_num(3) { continue; }
+                let id = app.world_mut().resource_mut::<NextEntityId>().alloc();
+                app.world_mut().spawn((GameId(id), MatchId(1), Pos { pos, facing: ZERO },
+                    ResourceNode::deposit(ResourceType::Stone, 100_000)));
+            }}
+        }
+    }
+    let mut loads = std::collections::BTreeMap::new();
+    let mut banked = 0;
+    for tick in 0..12_000 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0, "offshore peers diverged at{tick}");
+        let world = a.world_mut();
+        let mut q = world.query::<(&GameId, &Unit)>();
+        for (id, unit) in q.iter(world).filter(|(_, u)| u.kind == UnitKind::FishingSkiff) {
+            if let Some(previous) = loads.insert(id.0, unit.carrying)
+                && previous > 0 && unit.carrying == 0 { banked += previous; }
+        }
+    }
+    let (_, hut) = owned_building(&mut a, 1000, BuildingKind::FishingHut).expect("the viable offshore fishery was never served");
+    if occupied_shore {
+        assert!((hut.x - keep.x).abs().max((hut.y - keep.y).abs()) > Fx::from_num(20),
+            "the fixture did not require searching beyond the nearby shore");
+    }
+    assert!(dist(hut, school) > saladin_sim::FISHING_HUT_RANGE, "the fixture accidentally provides an inshore aura");
+    let berth = berth_of(seed, building_def(BuildingKind::FishingHut).footprint, hut).unwrap();
+    assert_eq!(saladin_sim::water_region_at(seed, berth.x, berth.y), ocean);
+    assert!(banked >= unit_def(UnitKind::FishingSkiff).carry, "the offshore fleet never banked a catch");
+}
+
+#[test]
+fn an_upgraded_tower_still_satisfies_the_bots_defense_quota() {
+    let mut a = build();
+    add_ai(&mut a, 1000, Faction::Crusader, AiDifficulty::Easy);
+    step(a.world_mut());
+    warchest(&mut a, 6000);
+    let keep = keep_pos_of(&mut a, 1000);
+    let kind = BuildingKind::Watchtower;
+    a.world_mut().spawn((GameId(5000), Owner(1000), MatchId(1),
+        Pos { pos: V2::new(keep.x + Fx::from_num(6), keep.y + Fx::from_num(2)), facing: ZERO },
+        Building::new(kind, building_def(kind).max_hp, keep)));
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    let quota = saladin_sim::planner_tuning(saladin_sim::ai_profile(AiDifficulty::Easy)).max_towers as usize;
+    for tick in 0..8000 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0,
+            "upgraded defense peers diverged at{tick}");
+        let world = a.world_mut();
+        let mut q = world.query::<(&Owner, &Building)>();
+        let defenses = q.iter(world).filter(|(o, b)| o.0 == 1000
+            && matches!(b.kind, BuildingKind::Tower | BuildingKind::Watchtower)).count();
+        assert!(defenses <= quota, "a standing Watchtower was replaced with extra defenses at{tick}: {defenses}>{quota}");
+    }
+}
+
+fn island_expedition(ordered: bool) -> (App, u64) {
+    let seed = split_seed(4);
+    let mut app = build_on(seed);
+    add_ai(&mut app, 1, Faction::Ayyubid, AiDifficulty::Hard);
+    cmd(&mut app, PlayerCommand::Join { player_id: 2, name: "Salama".into(), faction: Faction::Crusader, match_id: 1 });
+    step(app.world_mut());
+    let own = keep_pos_of(&mut app, 1);
+    let (enemy_id, enemy) = owned_building(&mut app, 2, BuildingKind::Keep).unwrap();
+    let spot = |centre: V2, away: Option<V2>| {
+        let region = region_at(seed, centre.x, centre.y);
+        let mut places = Vec::new();
+        for dy in -24..=24 { for dx in -24..=24 {
+            let pos = V2::new(centre.x + Fx::from_num(dx), centre.y + Fx::from_num(dy));
+            let distance = dist(pos, centre);
+            if distance >= Fx::from_num(20) && distance <= Fx::from_num(23)
+                && region_at(seed, pos.x, pos.y) == region
+                && saladin_sim::is_passable(seed, pos.x.to_num(), pos.y.to_num())
+                && away.is_none_or(|keep| dist(pos, keep) > Fx::from_num(35)) {
+                places.push(pos);
+            }
+        }}
+        places.sort_by_key(|p| (saladin_sim::dist2(*p, centre), p.x, p.y));
+        *places.first().expect("a legal position on this island")
+    };
+    let landing = spot(enemy, Some(own));
+    let raiders = spot(own, None);
+    spawn_unit_row(&mut app, 9000, 1, UnitKind::Ram, landing, Stance::Aggressive);
+    for id in 9100..9103 { spawn_unit_row(&mut app, id, 2, UnitKind::Knight, raiders, Stance::HoldGround); }
+    if ordered {
+        cmd(&mut app, PlayerCommand::GroupAttack { player_id: 1, units: vec![9000], target: enemy_id });
+    }
+    step(app.world_mut());
+    (app, enemy_id)
+}
+
+#[test]
+fn a_home_raid_does_not_recall_a_landed_party_across_the_sea() {
+    let (mut a, enemy_keep) = island_expedition(true);
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    for tick in 0..40 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+        let world = a.world_mut(); let mut q = world.query::<(&GameId, &Unit)>();
+        let unit = q.iter(world).find(|(id, _)| id.0 == 9000).unwrap().1;
+        assert_eq!(unit.order, ORDER_ATTACK, "home recall erased the expedition order at{tick}");
+        assert_eq!(unit.attack_target, enemy_keep);
+    }
+}
+
+#[test]
+fn an_idle_landed_party_keeps_its_objective_when_the_home_island_is_threatened() {
+    let (mut a, enemy_keep) = island_expedition(false);
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    for _ in 0..40 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+    }
+    let world = a.world_mut(); let mut q = world.query::<(&GameId, &Unit)>();
+    let unit = q.iter(world).find(|(id, _)| id.0 == 9000).unwrap().1;
+    assert_eq!(unit.order, ORDER_ATTACK, "the expedition waited for a new home muster");
+    assert_eq!(unit.attack_target, enemy_keep);
+}
+
+#[test]
+fn an_island_invasion_lands_a_pioneer_and_establishes_real_supply() {
+    let seed = split_seed(1);
+    let mut a = build_on(seed);
+    add_ai(&mut a, 1, Faction::Ayyubid, AiDifficulty::Hard);
+    cmd(&mut a, PlayerCommand::Join { player_id: 2, name: "Salama".into(), faction: Faction::Crusader, match_id: 1 });
+    step(a.world_mut());
+    let home = keep_pos_of(&mut a, 1);
+    let enemy = keep_pos_of(&mut a, 2);
+    let foreign = region_at(seed, enemy.x, enemy.y);
+    assert_ne!(region_at(seed, home.x, home.y), foreign);
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    let (mut boarded, mut landed, mut supplied) = (std::collections::BTreeSet::new(), false, false);
+    for tick in 0..18000 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0, "camp peers diverged at{tick}");
+        let world = a.world_mut();
+        let mut q = world.query::<(&GameId, &Unit)>();
+        let boats: std::collections::BTreeSet<_> = q.iter(world)
+            .filter(|(_,u)| unit_def(u.kind).cargo_cap > 0).map(|(id,_)| id.0).collect();
+        let mut q = world.query::<(&GameId, &Owner, &Unit, &Pos)>();
+        for (id,_,u,p) in q.iter(world).filter(|(_,o,u,_)| o.0 == 1 && u.kind == UnitKind::Peasant) {
+            if boats.contains(&u.garrisoned_in) { boarded.insert(id.0); }
+            landed |= u.garrisoned_in == 0 && region_at(seed, p.pos.x, p.pos.y) == foreign;
+        }
+        let mut q = world.query::<(&Owner, &Building, &Pos)>();
+        supplied = q.iter(world).any(|(o,b,p)| o.0 == 1 && b.kind == BuildingKind::Storehouse
+            && saladin_sim::operational(b.state) && region_at(seed, p.pos.x, p.pos.y) == foreign
+            && dist(p.pos, enemy) <= saladin_sim::SUPPLY_RADIUS);
+        if supplied { break; }
+    }
+    assert_eq!(boarded.len(), 1, "one supply camp needs one pioneer, not an exported workforce");
+    assert!(landed, "the pioneer never reached the enemy island");
+    assert!(supplied, "the pioneer never finished a forward supply camp through Build");
+}
+
+#[test]
+fn fighting_beside_an_overseas_camp_does_not_trigger_a_home_defense() {
+    let (mut a,_) = island_expedition(false);
+    let landing = {
+        let w=a.world_mut();let mut q=w.query::<(&GameId,&Pos)>();
+        q.iter(w).find(|(id,_)|id.0==9000).unwrap().1.pos
+    };
+    let seed=a.world().resource::<WorldConfig>().seed;
+    let camp=(-8..=8).flat_map(|y|(-8..=8).map(move|x|(x,y))).map(|(x,y)|
+        V2::new(landing.x+Fx::from_num(x),landing.y+Fx::from_num(y)))
+        .find(|p|dist(*p,landing)>Fx::from_num(3) && dist(*p,landing)<Fx::from_num(8)
+            && saladin_sim::check_place(seed,BuildingKind::Storehouse,p.x,p.y,|_,_|false,|_,_|true,&[]).is_ok()).unwrap();
+    {
+        let w=a.world_mut();let mut q=w.query::<(&GameId,&mut Pos)>();
+        for(id,mut p)in q.iter_mut(w){if (9100..9103).contains(&id.0){p.pos=landing;}}
+    }
+    a.world_mut().spawn((GameId(9200),Owner(1),MatchId(1),Pos{pos:camp,facing:ZERO},
+        Building::new(BuildingKind::Storehouse,building_def(BuildingKind::Storehouse).max_hp,camp)));
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();
+    save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for tick in 0..40 {
+        step(a.world_mut());step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+        let w=a.world_mut();let mut q=w.query::<(&Player,&Bot)>();
+        let bot=q.iter(w).find(|(p,_)|p.player_id==1).unwrap().1;
+        assert_eq!(bot.threat_timer,ZERO,"the siege camp called a home emergency at{tick}");
+    }
+}
+
+#[test]
+fn a_fleet_waits_for_its_siege_manifest_before_sailing() {
+    let (mut a,seed,keep)=island_invasion_world(2);
+    let (_,harbour)=owned_building(&mut a,1,BuildingKind::Harbour).unwrap();
+    let berth=berth_of(seed,building_def(BuildingKind::Harbour).footprint,harbour).unwrap();
+    let far=(-22..=22).flat_map(|y|(-22..=22).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(keep.x+Fx::from_num(x),keep.y+Fx::from_num(y)))
+        .filter(|p|is_passable(seed,p.x.to_num(),p.y.to_num())&&node_reachable(seed,keep,*p))
+        .max_by_key(|p|saladin_sim::dist2(*p,berth)).unwrap();
+    for id in 9300..9302 {spawn_unit_row(&mut a,id,1,UnitKind::Ram,far,Stance::Aggressive);}
+    {let w=a.world_mut();let mut q=w.query::<&mut Bot>();for mut bot in q.iter_mut(w){bot.decision_cd=Fx::from_num(1000);}}
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    let mut sailed=false;
+    for tick in 0..2000 {
+        step(a.world_mut());step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+        let w=a.world_mut();let mut q=w.query::<(&GameId,&Owner,&Pos,&Unit)>();
+        let boats:Vec<_>=q.iter(w).filter(|(_,o,_,u)|o.0==1&&u.kind==UnitKind::Barge).map(|(id,_,_,_)|id.0).collect();
+        if q.iter(w).any(|(_,o,p,u)|o.0==1&&u.kind==UnitKind::Barge&&dist(p.pos,berth)>Fx::from_num(8)) {
+            let engines=q.iter(w).filter(|(_,o,_,u)|o.0==1&&u.kind==UnitKind::Ram&&boats.contains(&u.garrisoned_in)).count();
+            assert_eq!(engines,2,"fleet departed without its ready siege engines at{tick}");
+            sailed=true;break;
+        }
+    }
+    assert!(sailed,"a ready combined force never sailed");
+}
+
+fn a_camp_with_landed_soldiers(count:usize)->(App,Vec<u64>,V2,V2){
+    let (mut a,seed,_)=island_invasion_world(4);
+    let enemy=keep_pos_of(&mut a,2);
+    let camp=(-26..=26).flat_map(|y|(-26..=26).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(enemy.x+Fx::from_num(x),enemy.y+Fx::from_num(y)))
+        .find(|p|dist(*p,enemy)>Fx::from_num(21)&&dist(*p,enemy)<Fx::from_num(24)
+            &&node_reachable(seed,enemy,*p)
+            &&check_place(seed,BuildingKind::Storehouse,p.x,p.y,|_,_|false,|_,_|true,&[]).is_ok()).unwrap();
+    let camp=saladin_sim::footprint_center(building_def(BuildingKind::Storehouse).footprint,camp.x,camp.y);
+    a.world_mut().spawn((GameId(9400),Owner(1),MatchId(1),Pos{pos:camp,facing:ZERO},
+        Building::new(BuildingKind::Storehouse,building_def(BuildingKind::Storehouse).max_hp,camp)));
+    let mut positions:Vec<_>=(-5..=5).flat_map(|y|(-5..=5).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(camp.x+Fx::from_num(x)+fx!("0.5"),camp.y+Fx::from_num(y)+fx!("0.5")))
+        .filter(|p|dist(*p,camp)>Fx::from_num(2)&&is_passable(seed,p.x.to_num(),p.y.to_num())&&node_reachable(seed,camp,*p)).collect();
+    positions.sort_by_key(|p|(saladin_sim::dist2(*p,camp),p.x,p.y));
+    let ids:Vec<_>=(0..count).map(|i|9500+i as u64).collect();
+    for (i,id)in ids.iter().enumerate(){spawn_unit_row(&mut a,*id,1,if i+2>=count{UnitKind::Ram}else{UnitKind::Spearman},positions[i],Stance::Aggressive);}
+    {let w=a.world_mut();let mut q=w.query::<&mut Bot>();for mut bot in q.iter_mut(w){bot.decision_cd=Fx::from_num(1000);bot.wave_timer=ZERO;}}
+    (a,ids,camp,enemy)
+}
+
+#[test]
+fn a_partial_landing_musters_at_its_camp_instead_of_charging_the_keep(){
+    let(mut a,ids,camp,_)=a_camp_with_landed_soldiers(6);
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for tick in 0..40{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+        let w=a.world_mut();let mut q=w.query::<(&GameId,&Unit,&Pos)>();for(id,u,p)in q.iter(w).filter(|(id,_,_)|ids.contains(&id.0)){
+            assert_ne!(u.order,ORDER_ATTACK,"partial wave soldier{} was committed at{tick}",id.0);
+            assert!(dist(p.pos,camp)<Fx::from_num(8));
+        }
+    }
+}
+
+fn a_camp_facing_a_fortification()->(App,Vec<u64>,V2){
+    let(mut a,ids,camp,enemy)=a_camp_with_landed_soldiers(8);let seed=a.world().resource::<WorldConfig>().seed;
+    let tower=(-16..=16).flat_map(|y|(-16..=16).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(camp.x+Fx::from_num(x),camp.y+Fx::from_num(y)))
+        .filter(|p|dist(*p,camp)>Fx::from_num(10)&&dist(*p,camp)<Fx::from_num(14)&&dist(*p,enemy)>Fx::from_num(4)
+            &&node_reachable(seed,camp,*p)
+            &&check_place(seed,BuildingKind::Tower,p.x,p.y,|_,_|false,|_,_|true,&[]).is_ok())
+        .min_by_key(|p|saladin_sim::dist2(*p,enemy)).unwrap();
+    a.world_mut().spawn((GameId(9600),Owner(2),MatchId(1),Pos{pos:tower,facing:ZERO},
+        Building::new(BuildingKind::Watchtower,building_def(BuildingKind::Watchtower).max_hp,tower)));
+    (a,ids,tower)
+}
+
+#[test]
+fn the_landed_escort_and_siege_train_share_a_fortification_objective(){
+    let(mut a,ids,_)=a_camp_facing_a_fortification();
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for _ in 0..20{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);}
+    let w=a.world_mut();let mut q=w.query::<(&GameId,&Unit)>();
+    for(id,u)in q.iter(w).filter(|(id,_)|ids.contains(&id.0)){
+        assert_eq!(u.attack_target,9600,"unit{} abandoned the shared siege objective",id.0);
+        assert_eq!(u.speed,unit_def(UnitKind::Ram).speed,"the escort left its engines behind: id{} {:?}",id.0,u);
+    }
+}
+
+#[test]
+fn a_partly_laden_hull_finishes_when_a_home_raid_closes_the_muster(){
+    let(mut a,seed,keep)=island_invasion_world(2);
+    let (_,harbour)=owned_building(&mut a,1,BuildingKind::Harbour).unwrap();
+    let berth=berth_of(seed,building_def(BuildingKind::Harbour).footprint,harbour).unwrap();
+    let occ={let w=a.world_mut();let mut q=w.query::<(&Pos,&Building)>();
+        saladin_sim::occupancy_set(&q.iter(w).map(|(p,b)|saladin_sim::Occupant{kind:b.kind,pos:p.pos}).collect::<Vec<_>>(),false)};
+    let shore=saladin_sim::nearest_passable_grid(&|x,y|is_passable(seed,x,y)&&!occ.contains(&saladin_sim::tile_key(x,y)),berth.x,berth.y);
+    assert!(dist(shore,berth)<=saladin_sim::EMBARK_RANGE);
+    {let w=a.world_mut();let mut q=w.query::<(&GameId,&mut Pos)>();for(id,mut p)in q.iter_mut(w){if (9200..9205).contains(&id.0){p.pos=shore;}}}
+    let threat=(-20..=20).flat_map(|y|(-20..=20).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(keep.x+Fx::from_num(x),keep.y+Fx::from_num(y)))
+        .find(|p|dist(*p,keep)>Fx::from_num(17)&&dist(*p,keep)<Fx::from_num(19)
+            &&is_passable(seed,p.x.to_num(),p.y.to_num())&&node_reachable(seed,keep,*p)).unwrap();
+    for id in 9700..9703{spawn_unit_row(&mut a,id,2,UnitKind::Knight,threat,Stance::HoldGround);}
+    {let w=a.world_mut();let mut q=w.query::<&mut Bot>();for mut bot in q.iter_mut(w){bot.decision_cd=Fx::from_num(1000);}}
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for app in [&mut a,&mut b]{cmd(app,PlayerCommand::Embark{player_id:1,units:(9200..9205).collect(),boat:9100});}
+    for tick in 0..21{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+        if tick==0{let w=a.world_mut();let mut q=w.query::<&Unit>();assert_eq!(q.iter(w).filter(|u|u.garrisoned_in==9100).count(),5);}}
+    let w=a.world_mut();let mut q=w.query::<(&Player,&Bot)>();
+    assert_eq!(q.iter(w).find(|(p,_)|p.player_id==1).unwrap().1.phase,saladin_sim::AiPhase::Defend);
+    let mut q=w.query::<(&GameId,&Unit)>();let boat=q.iter(w).find(|(id,_)|id.0==9100).unwrap().1;
+    assert!(boat.has_target&&dist(boat.order_target,berth)>Fx::from_num(8),"paid passengers were stranded by a closed muster: {boat:?}");
+}
+
+#[test]
+fn escorts_suppress_active_repairs_then_return_to_the_siege_objective(){
+    let(mut a,ids,tower)=a_camp_facing_a_fortification();
+    let seed=a.world().resource::<WorldConfig>().seed;
+    {
+        let w=a.world_mut();let mut q=w.query::<(bevy_ecs::entity::Entity,&Player)>();
+        let enemy=q.iter(w).find(|(_,p)|p.player_id==2).unwrap().0;
+        w.entity_mut(enemy).remove::<Bot>();
+        let mut q=w.query::<(&GameId,&mut Building)>();
+        q.iter_mut(w).find(|(id,_)|id.0==9600).unwrap().1.hp=building_def(BuildingKind::Watchtower).max_hp/2;
+    }
+    let hand=[(1,0),(-1,0),(0,1),(0,-1)].into_iter().map(|(x,y)|
+        V2::new(tower.x+Fx::from_num(x)*fx!("1.5"),tower.y+Fx::from_num(y)*fx!("1.5")))
+        .find(|p|is_passable(seed,p.x.to_num(),p.y.to_num())&&node_reachable(seed,tower,*p)).unwrap();
+    spawn_unit_row(&mut a,9700,2,UnitKind::Peasant,hand,Stance::HoldGround);
+    let enemy_keep=keep_pos_of(&mut a,2);
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for app in [&mut a,&mut b]{cmd(app,PlayerCommand::Repair{player_id:2,unit:9700,building:9600});}
+    for _ in 0..20{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);}
+    {
+        let w=a.world_mut();let mut q=w.query::<(&GameId,&Unit)>();
+        let repairer=q.iter(w).find(|(id,_)|id.0==9700).unwrap().1;
+        assert_eq!(repairer.job_site,9600);assert_eq!(repairer.gather_state,saladin_sim::GatherState::Constructing);
+        for(id,u)in q.iter(w).filter(|(id,_)|ids.contains(&id.0)){
+            let expected=if u.kind==UnitKind::Ram{9600}else{9700};
+            assert_eq!(u.attack_target,expected,"unit{} ignored its role against a repairing fortification",id.0);
+        }
+    }
+    for app in [&mut a,&mut b]{cmd(app,PlayerCommand::Move{player_id:2,unit:9700,target:enemy_keep});}
+    for _ in 0..20{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);}
+    let w=a.world_mut();let mut q=w.query::<(&GameId,&Unit)>();
+    for(id,u)in q.iter(w).filter(|(id,_)|ids.contains(&id.0)){
+        assert_eq!(u.attack_target,9600,"unit{} chased a former repairer away from its engines",id.0);
+    }
+}
+
+#[test]
+fn an_adequate_home_force_clears_a_reachable_threat_instead_of_waiting_forever(){
+    let(mut a,enemy_keep)=island_expedition(true);
+    let keep=keep_pos_of(&mut a,1);let seed=a.world().resource::<WorldConfig>().seed;
+    let start=saladin_sim::nearest_passable_grid(&|x,y|is_passable(seed,x,y),keep.x+Fx::from_num(3),keep.y);
+    for id in 9800..9816{spawn_unit_row(&mut a,id,1,UnitKind::Mamluk,start,Stance::Aggressive);}
+    {let w=a.world_mut();let mut q=w.query::<&mut Bot>();for mut bot in q.iter_mut(w){bot.decision_cd=Fx::from_num(1000);}}
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for _ in 0..400{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);}
+    let w=a.world_mut();let mut q=w.query::<(&GameId,&Unit)>();
+    let enemies:Vec<_>=q.iter(w).filter(|(id,_)|(9100..9103).contains(&id.0)).map(|(_,u)|u.hp).collect();
+    assert!(enemies.len()<3 || enemies.iter().any(|hp|*hp<unit_def(UnitKind::Knight).max_hp),
+        "a superior home force never contested the nearby enemy camp");
+    let abroad=q.iter(w).find(|(id,_)|id.0==9000).unwrap().1;
+    assert_eq!(abroad.order,ORDER_ATTACK);assert_eq!(abroad.attack_target,enemy_keep,"home defense recalled an overseas engine");
+}
+
+#[test]
+fn resource_resteering_uses_game_ids_instead_of_ecs_row_order(){
+    let mut a=build();add_ai(&mut a,1,Faction::Ayyubid,AiDifficulty::Hard);step(a.world_mut());warchest(&mut a,6000);
+    let keep=keep_pos_of(&mut a,1);let seed=a.world().resource::<WorldConfig>().seed;
+    let food=(-24..=24).flat_map(|y|(-24..=24).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(keep.x+Fx::from_num(x),keep.y+Fx::from_num(y)))
+        .find(|p|dist(*p,keep)>Fx::from_num(14)&&is_passable(seed,p.x.to_num(),p.y.to_num())&&node_reachable(seed,keep,*p)).unwrap();
+    a.world_mut().spawn((GameId(80000),MatchId(1),Pos{pos:food,facing:ZERO},ResourceNode::deposit(ResourceType::Food,10000)));
+    {let w=a.world_mut();let mut q=w.query::<&mut Unit>();for mut u in q.iter_mut(w){if u.kind==UnitKind::Peasant{u.gather_state=saladin_sim::GatherState::ToResource;u.target_node=80000;u.job_site=0;u.has_target=false;u.path.clear();u.path_idx=0;}}
+        let mut q=w.query::<&mut Bot>();for mut bot in q.iter_mut(w){bot.decision_cd=Fx::from_num(1000);}}
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    {let w=b.world_mut();let mut q=w.query::<(bevy_ecs::entity::Entity,&GameId,&Owner,&MatchId,&Pos,&Unit)>();
+        let rows:Vec<_>=q.iter(w).map(|(e,id,o,m,p,u)|(e,*id,*o,*m,*p,u.clone())).collect();
+        for(e,..)in&rows{w.despawn(*e);}
+        for(_,id,o,m,p,u)in rows.into_iter().rev(){w.spawn((id,o,m,p,u));}
+        w.resource_mut::<GameIndex>().0.clear();
+    }
+    for tick in 0..80{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0,
+        "equivalent worker rows caused different AI assignments at{tick}");
+        if a.world().resource::<Tick>().0==20 {
+            let w=a.world_mut();let mut q=w.query::<(&GameId,&ResourceNode)>();
+            let wood:std::collections::BTreeSet<_>=q.iter(w).filter(|(_,n)|n.res_type==ResourceType::Wood).map(|(id,_)|id.0).collect();
+            let mut q=w.query::<&Unit>();
+            assert!(q.iter(w).any(|u|u.kind==UnitKind::Peasant&&u.gather_state==saladin_sim::GatherState::ToResource&&wood.contains(&u.target_node)),
+                "re-tasked gatherers kept walking the abandoned resource route");
+        }
+    }
+}
+
+#[test]
+fn a_complete_reinforcement_manifest_sails_without_a_sixth_home_soldier(){
+    let(mut a,foreign,_,_)=a_camp_with_landed_soldiers(5);
+    let seed=a.world().resource::<WorldConfig>().seed;
+    let(_,harbour)=owned_building(&mut a,1,BuildingKind::Harbour).unwrap();
+    let berth=berth_of(seed,building_def(BuildingKind::Harbour).footprint,harbour).unwrap();
+    let occupied={let w=a.world_mut();let mut q=w.query::<(&Pos,&Building)>();
+        saladin_sim::occupancy_set(&q.iter(w).map(|(p,b)|saladin_sim::Occupant{kind:b.kind,pos:p.pos}).collect::<Vec<_>>(),false)};
+    let shore=saladin_sim::nearest_passable_grid(&|x,y|is_passable(seed,x,y)&&!occupied.contains(&saladin_sim::tile_key(x,y)),berth.x,berth.y);
+    {let w=a.world_mut();let mut q=w.query::<(bevy_ecs::entity::Entity,&GameId)>();
+        let remove:Vec<_>=q.iter(w).filter(|(_,id)|(9205..9210).contains(&id.0)).map(|(e,_)|e).collect();
+        for e in remove {assert!(w.despawn(e));}
+        let mut q=w.query::<(&GameId,&mut Pos,&mut Unit)>();
+        for(id,mut p,mut u)in q.iter_mut(w){if (9200..9205).contains(&id.0){p.pos=shore;}
+            if foreign.contains(&id.0){u.stance=Stance::HoldGround;}}
+    }
+    let mut b=App::new();b.add_plugins(SimPlugin);b.finish();b.cleanup();save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for app in [&mut a,&mut b]{cmd(app,PlayerCommand::Embark{player_id:1,units:(9200..9205).collect(),boat:9100});}
+    let mut sailed=false;
+    for _ in 0..200{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+        let w=a.world_mut();let mut q=w.query::<(&GameId,&Pos,&Unit)>();
+        let(_,p,_)=q.iter(w).find(|(id,_,_)|id.0==9100).unwrap();
+        if dist(p.pos,berth)>Fx::from_num(8){
+            assert_eq!(q.iter(w).filter(|(_,_,u)|u.garrisoned_in==9100).count(),5);
+            sailed=true;break;
+        }
+    }
+    assert!(sailed,"five ready reinforcements waited for a sixth man already overseas");
+}
+
+#[test]
+fn a_reserved_siege_passenger_keeps_its_boarding_order_through_fleet_planning() {
+    let (mut a, seed, keep) = island_invasion_world(2);
+    let (_, harbour) = owned_building(&mut a, 1, BuildingKind::Harbour).unwrap();
+    let berth = berth_of(seed, building_def(BuildingKind::Harbour).footprint, harbour).unwrap();
+    let far = (-22..=22).flat_map(|y|(-22..=22).map(move|x|(x,y)))
+        .map(|(x,y)|V2::new(keep.x+Fx::from_num(x),keep.y+Fx::from_num(y)))
+        .filter(|p|is_passable(seed,p.x.to_num(),p.y.to_num())&&node_reachable(seed,keep,*p))
+        .max_by_key(|p|saladin_sim::dist2(*p,berth)).unwrap();
+    spawn_unit_row(&mut a, 9300, 1, UnitKind::Ram, far, Stance::Aggressive);
+    { let w = a.world_mut(); let mut q = w.query::<&mut Bot>();
+      for mut bot in q.iter_mut(w) { bot.decision_cd = Fx::from_num(1000); } }
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    for app in [&mut a, &mut b] {
+        cmd(app, PlayerCommand::Embark { player_id: 1, units: vec![9300], boat: 9100 });
+    }
+    let mut approached = false;
+    let mut boarded = false;
+    for tick in 0..2000 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+        let w = a.world_mut();
+        let mut q = w.query::<(&GameId, &Unit, Option<&EnterTarget>)>();
+        let (_, ram, entry) = q.iter(w).find(|(id,_,_)|id.0 == 9300).unwrap();
+        if ram.garrisoned_in != 0 {
+            assert_eq!(ram.garrisoned_in, 9100);
+            boarded = true;
+            break;
+        }
+        assert_eq!(entry.map(|e|e.host), Some(9100), "fleet stole its reserved siege passenger at{tick}");
+        approached = true;
+    }
+    assert!(approached && boarded, "the reserved ram never completed its approach and boarding");
+}
+
+#[test]
+fn a_home_sortie_retries_idle_members_whose_route_did_not_attach() {
+    let (mut a, enemy_keep) = island_expedition(true);
+    let keep = keep_pos_of(&mut a, 1);
+    let seed = a.world().resource::<WorldConfig>().seed;
+    let target = {
+        let w = a.world_mut(); let mut q = w.query::<(&GameId, &Pos)>();
+        q.iter(w).find(|(id,_)|id.0 == 9100).unwrap().1.pos
+    };
+    let start = saladin_sim::nearest_passable_grid(&|x,y|is_passable(seed,x,y), keep.x + Fx::from_num(3), keep.y);
+    for id in 9800..9816 { spawn_unit_row(&mut a,id,1,UnitKind::Mamluk,start,Stance::Defensive); }
+    {
+        let w = a.world_mut(); let mut q = w.query::<(&GameId,&mut Unit)>();
+        for (_, mut u) in q.iter_mut(w).filter(|(id,_)|(9800..9816).contains(&id.0)) {
+            u.order = ORDER_MOVE; u.order_target = target; u.has_target = false; u.path.clear();
+        }
+        let mut q = w.query::<&mut Bot>();
+        for mut bot in q.iter_mut(w) { bot.decision_cd = Fx::from_num(1000); }
+    }
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    for _ in 0..400 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+    }
+    let w = a.world_mut(); let mut q = w.query::<(&GameId,&Unit)>();
+    let enemies: Vec<_> = q.iter(w).filter(|(id,_)|(9100..9103).contains(&id.0)).map(|(_,u)|u.hp).collect();
+    assert!(enemies.len() < 3 || enemies.iter().any(|hp|*hp < unit_def(UnitKind::Knight).max_hp),
+        "an old Move label prevented idle defenders from retrying their failed sortie");
+    let abroad = q.iter(w).find(|(id,_)|id.0 == 9000).unwrap().1;
+    assert_eq!(abroad.order, ORDER_ATTACK);
+    assert_eq!(abroad.attack_target, enemy_keep);
+}
+
+#[test]
+fn a_first_lift_houses_and_trains_capacity_for_its_assault_cohort() {
+    let (mut a, seed, keep) = island_invasion_world(4);
+    let enemy_keep = keep_pos_of(&mut a, 2);
+    let (_, harbour) = owned_building(&mut a, 1, BuildingKind::Harbour).unwrap();
+    let berth = berth_of(seed, building_def(BuildingKind::Harbour).footprint, harbour).unwrap();
+    let shore = saladin_sim::nearest_passable_grid(&|x,y|is_passable(seed,x,y), berth.x, berth.y);
+    for id in 9300..9308 {
+        spawn_unit_row(&mut a, id, 1, if id < 9302 { UnitKind::Ram } else { UnitKind::Spearman }, shore, Stance::Defensive);
+    }
+    let enemy_post = saladin_sim::nearest_passable_grid(&|x,y|is_passable(seed,x,y), enemy_keep.x + Fx::from_num(4), enemy_keep.y);
+    for id in 9400..9420 { spawn_unit_row(&mut a,id,2,UnitKind::Knight,enemy_post,Stance::HoldGround); }
+    {
+        let w = a.world_mut();
+        let mut q = w.query::<(bevy_ecs::entity::Entity,&Player)>();
+        let enemy = q.iter(w).find(|(_,p)|p.player_id == 2).unwrap().0;
+        w.entity_mut(enemy).remove::<Bot>();
+        let mut q = w.query::<(&GameId,&mut Pos,&mut Unit)>();
+        for (_,mut pos,mut u) in q.iter_mut(w).filter(|(id,_,_)|(9200..9210).contains(&id.0)) {
+            pos.pos = shore; u.home = shore; u.anchor = shore;
+        }
+        let mut q = w.query::<&mut Bot>();
+        for mut bot in q.iter_mut(w) { bot.decision_cd = Fx::from_num(1000); }
+    }
+    let profile = saladin_sim::ai_profile(AiDifficulty::Hard);
+    let mut b = App::new(); b.add_plugins(SimPlugin); b.finish(); b.cleanup();
+    save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+    let mut sailed = false;
+    let mut housed = false;
+    for tick in 0..18000 {
+        if tick == 200 {
+            for app in [&mut a,&mut b] { let w = app.world_mut(); let mut q = w.query::<&mut Bot>();
+                for mut bot in q.iter_mut(w) { bot.decision_cd = ZERO; } }
+        }
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+        let w = a.world_mut();
+        let mut q = w.query::<(&Owner,&Building)>();
+        housed |= q.iter(w).any(|(o,b)|o.0 == 1 && b.kind == BuildingKind::House && operational(b.state));
+        let cap: i32 = q.iter(w).filter(|(o,b)|o.0 == 1 && operational(b.state))
+            .map(|(_,b)|building_def(b.kind).pop).sum();
+        let mut q = w.query::<(&GameId,&Owner,&Pos,&Unit)>();
+        let boats: std::collections::BTreeSet<_> = q.iter(w).filter(|(_,o,_,u)|o.0 == 1 && u.kind == UnitKind::Barge)
+            .map(|(id,_,_,_)|id.0).collect();
+        if q.iter(w).any(|(_,o,p,u)|o.0 == 1 && u.kind == UnitKind::Barge && dist(p.pos,berth) > Fx::from_num(8)) {
+            let mut loaded = saladin_sim::EMPTY_CENSUS;
+            let mut enemy = saladin_sim::EMPTY_CENSUS;
+            let mut combatants = 0;
+            for (_,o,_,u) in q.iter(w) {
+                if o.0 == 1 && boats.contains(&u.garrisoned_in) {
+                    loaded[u.kind as usize] += 1;
+                    combatants += i32::from(unit_def(u.kind).attack > 0);
+                } else if o.0 == 2 && unit_def(u.kind).attack > 0 { enemy[u.kind as usize] += 1; }
+            }
+            assert!(combatants >= profile.wave_size * 2 || saladin_sim::should_assault(&loaded,&enemy,0,profile.advantage_margin_pct),
+                "the first lift split a strong total army into {combatants} insufficient passengers at{tick}");
+            assert!(housed, "the expanded fleet bypassed legal housing");
+            assert!(boats.len() > profile.barge_target as usize, "no additional lift was actually trained");
+            let pop: i32 = q.iter(w).filter(|(_,o,_,_)|o.0 == 1).map(|(_,_,_,u)|unit_def(u.kind).pop_cost).sum();
+            assert!(pop <= cap, "the new lift exceeded its actual housing");
+            eprintln!("first lift: tick{tick}, {} barges, {combatants} combatants aboard, population{pop}/{cap}",boats.len());
+            sailed = true; break;
+        }
+    }
+    assert!(sailed, "housing and production never supported the required first lift from {keep:?}");
 }

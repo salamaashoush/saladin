@@ -1,7 +1,5 @@
-//! Terrain surface material: StandardMaterial (vertex-colored biome palette)
-//! extended with a slope-aware WGSL fragment — steep faces blend to banded
-//! rock instead of smearing interpolated vertex colors, and every fragment
-//! gets world-anchored procedural grain. See assets/shaders/terrain.wgsl.
+//! Terrain extends StandardMaterial with climate-weighted ground textures,
+//! triplanar rock, traffic wear, water and a farm-siting overlay.
 
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -39,13 +37,46 @@ pub struct TerrainUniform {
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[reflect(opaque)]
 pub struct TerrainExtension {
+    #[uniform(115)]
+    pub layers: Vec4,
     #[uniform(100)]
     pub settings: TerrainUniform,
+    #[texture(105, sample_type = "float", filterable = false)]
+    pub channel_map: Option<Handle<Image>>,
+    #[texture(106, sample_type = "float", filterable = false)]
+    pub flow_map: Option<Handle<Image>>,
+    #[uniform(107)]
+    pub channels: Vec4,
+    #[texture(101)]
+    #[sampler(102)]
+    pub trail_map: Option<Handle<Image>>,
+    #[uniform(103)]
+    pub trails: Vec4,
+    #[texture(109)]
+    #[sampler(110)]
+    pub substrate_map: Option<Handle<Image>>,
+    #[texture(111, dimension = "2d_array")]
+    #[sampler(112)]
+    pub surface_albedo: Option<Handle<Image>>,
+    #[texture(113, dimension = "2d_array")]
+    pub surface_normal: Option<Handle<Image>>,
+    #[uniform(114)]
+    pub surface: Vec4,
 }
 
 impl Default for TerrainExtension {
     fn default() -> Self {
         TerrainExtension {
+            layers: Vec4::ZERO,
+            channel_map: None,
+            flow_map: None,
+            channels: Vec4::ZERO,
+            trail_map: None,
+            trails: Vec4::ZERO,
+            substrate_map: None,
+            surface_albedo: None,
+            surface_normal: None,
+            surface: Vec4::ZERO,
             settings: TerrainUniform {
                 rock_warm: Color::srgb_u8(0xb2, 0x91, 0x60).to_linear(),
                 rock_cool: Color::srgb_u8(0x77, 0x76, 0x72).to_linear(),
@@ -61,6 +92,8 @@ impl Default for TerrainExtension {
 }
 
 impl MaterialExtension for TerrainExtension {
+    fn deferred_fragment_shader() -> ShaderRef { Self::fragment_shader() }
+
     fn fragment_shader() -> ShaderRef {
         // embedded: release binaries ship without an assets directory, and a
         // missing material shader doesn't degrade — the terrain vanishes

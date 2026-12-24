@@ -7,26 +7,68 @@ use saladin_sim::{
     surface_height,
 };
 
+mod shoreline;
+
 /// Precomputed per-tile render heights — sampled once at match start so the hot
 /// render path is an O(1) array lookup instead of fbm per unit per frame.
 #[derive(Resource)]
 pub struct HeightField {
+    canonical: Option<&'static saladin_sim::surface::SurfaceGrid>,
+    seed: u64,
     h: Vec<f32>,
+    bed: Vec<f32>,
     n: i32,
+    diagonals:Vec<u8>,
+    shores: std::collections::HashMap<usize, shoreline::Patch>,
 }
 
 /// `surface_height` already carries the world's whole vertical scale.
 const TERRAIN_SCALE: f32 = 1.0;
 
-fn sample_height(seed: u32, x: Fx, y: Fx) -> f32 {
+pub fn ocean_height(seed: u64) -> f32 {
+    if saladin_sim::seed_generation(seed)>=5 {
+        let bias=seed_bias(seed);
+        return saladin_sim::surface::elevation(SEA_LEVEL+bias.sea_shift,bias.elev_gain).to_num();
+    }
+    let level = if saladin_sim::seed_generation(seed) == 0 {
+        surface_height(Fx::ZERO, Fx::ONE)
+    } else {
+        let bias = seed_bias(seed);
+        surface_height(SEA_LEVEL + bias.sea_shift, bias.elev_gain)
+    };
+    level.to_num::<f32>() * TERRAIN_SCALE
+}
+
+fn sample_height(seed: u64, x: Fx, y: Fx) -> f32 {
+    if let Some(surface)=saladin_sim::worldgrid::world_grid(seed).surface() {
+        let sample=surface.sample(saladin_sim::V2::new(x,y));
+        return sample.water.unwrap_or(sample.ground).to_num();
+    }
     let s = sample_terrain(seed, x, y);
-    surface_height(s.height, seed_bias(seed).elev_gain).to_num::<f32>() * TERRAIN_SCALE
+    let point = saladin_sim::V2::new(x,y);
+    let height = saladin_sim::worldgrid::world_grid(seed).channels()
+        .filter(|field| field.water_at(point).to_num::<f32>() <= shoreline::SHORE_EPSILON)
+        .map_or(s.height, |field| field.water_height(point));
+    surface_height(height, seed_bias(seed).elev_gain).to_num::<f32>() * TERRAIN_SCALE
 }
 
 /// Sampled on the SAME half-tile lattice the detail mesh is built from, not on
 /// tile centres — otherwise props, units and picking sit up to half a tile of
 /// relief off the surface the camera actually draws.
-pub fn build_height_field(seed: u32) -> HeightField {
+pub fn build_height_field(seed: u64) -> HeightField {
+    if let Some(surface)=saladin_sim::worldgrid::world_grid(seed).surface() {
+        let (n,_)=surface.dimensions();
+        let (ground,_)=surface.vertices();
+        let mut h=Vec::with_capacity(n*n);
+        let mut diagonals=Vec::with_capacity((n-1)*(n-1));
+        for y in 0..n { for x in 0..n {
+            let point=saladin_sim::V2::new(Fx::from_num(x)*saladin_sim::fx!("0.5"),Fx::from_num(y)*saladin_sim::fx!("0.5"));
+            let sample=surface.sample(point);
+            h.push(sample.water.unwrap_or(sample.ground).to_num());
+            if x<n-1 && y<n-1 {diagonals.push(if surface.diagonal(x,y){1}else{2});}
+        }}
+        return HeightField {canonical:Some(surface),seed,h,bed:ground.iter().map(|h|h.to_num()).collect(),n:n as i32,diagonals,shores:Default::default()};
+    }
     let n = WORLD_SIZE * 2 + 1;
     let mut h = Vec::with_capacity((n * n) as usize);
     for iy in 0..n {
@@ -38,20 +80,67 @@ pub fn build_height_field(seed: u32) -> HeightField {
             ));
         }
     }
-    HeightField { h, n }
+    let grid=saladin_sim::worldgrid::world_grid(seed);
+    let mut diagonals=vec![0;((n-1)*(n-1)) as usize];
+    if let Some(field)=grid.channels() {
+        for y in 0..n-1 {for x in 0..n-1 {
+            let p=saladin_sim::V2::new((Fx::from_num(x)+saladin_sim::fx!("0.5"))*saladin_sim::fx!("0.5"),(Fx::from_num(y)+saladin_sim::fx!("0.5"))*saladin_sim::fx!("0.5"));
+            if field.affected(p){diagonals[(y*(n-1)+x) as usize]=if field.diagonal_at(p){1}else{2};}
+        }}
+    }
+    let mut shores = std::collections::HashMap::new();
+    if let Some(field) = grid.channels() {
+        for y in 0..n-1 { for x in 0..n-1 {
+            let cell = (y*(n-1)+x) as usize;
+            if diagonals[cell] == 0 { continue; }
+            let corners = [(x,y),(x+1,y),(x+1,y+1),(x,y+1)].map(|(x,y)| Vec3::new(x as f32 * 0.5, h[(y*n+x) as usize], y as f32 * 0.5));
+            if let Some(patch) = shoreline::split(field, seed_bias(seed).elev_gain, corners, diagonals[cell] == 1) { shores.insert(cell, patch); }
+        }}
+    }
+    let bed = if grid.channels().is_some() {
+        h.iter().enumerate().map(|(i,height)| height - crate::render::channel_surface::depth(seed,
+            (i % n as usize) as f32 * 0.5, (i / n as usize) as f32 * 0.5)).collect()
+    } else { Vec::new() };
+    HeightField { canonical:None,seed, h, bed, n, diagonals, shores }
 }
 
 /// O(1) render height at world (x, z) — bilinear between the four nearest
 /// lattice samples, so props/units track the sloped surface instead of
 /// stepping per tile (nearest-tile left rocks hovering on every hillside).
 pub fn height_at(field: &HeightField, x: f32, z: f32) -> f32 {
+    height_from(field,x,z,false)
+}
+
+pub fn bed_height_at(field: &HeightField, x: f32, z: f32) -> f32 {
+    height_from(field,x,z,true)
+}
+
+fn height_from(field: &HeightField, x: f32, z: f32, bed: bool) -> f32 {
+    if let Some(surface)=field.canonical {
+        let sample=surface.sample(saladin_sim::V2::new(Fx::from_num(x),Fx::from_num(z)));
+        return if bed {sample.ground}else{sample.water.unwrap_or(sample.ground)}.to_num();
+    }
     let n = field.n;
     let fx = (x * 2.0).clamp(0.0, (n - 1) as f32);
     let fz = (z * 2.0).clamp(0.0, (n - 1) as f32);
     let (x0, z0) = (fx.floor() as i32, fz.floor() as i32);
     let (x1, z1) = ((x0 + 1).min(n - 1), (z0 + 1).min(n - 1));
     let (tx, tz) = (fx - x0 as f32, fz - z0 as f32);
-    let s = |gx: i32, gz: i32| field.h[(gz * n + gx) as usize];
+    if let Some(height) = field.shores.get(&((z0.min(n-2)*(n-1)+x0.min(n-2)) as usize))
+        .and_then(|patch| if bed {
+            patch.height_with(Vec2::new(x,z), |vertex| vertex.position.y
+                - crate::render::channel_surface::depth(field.seed,vertex.position.x,vertex.position.z))
+        } else { patch.height(Vec2::new(x,z)) }) {
+        return height;
+    }
+    let heights = if bed && !field.bed.is_empty() { &field.bed } else { &field.h };
+    let s = |gx: i32, gz: i32| heights[(gz * n + gx) as usize];
+    let diagonal=field.diagonals[(z0.min(n-2)*(n-1)+x0.min(n-2)) as usize];
+    if diagonal!=0 {
+        let (a,b,c,d)=(s(x0,z0),s(x1,z0),s(x0,z1),s(x1,z1));
+        return if diagonal==1 {if tx>=tz {a+(b-a)*tx+(d-b)*tz}else{a+(c-a)*tz+(d-c)*tx}}
+            else if tx+tz<=1.0 {a+(b-a)*tx+(c-a)*tz}else{d+(b-d)*(1.0-tz)+(c-d)*(1.0-tx)};
+    }
     let a = s(x0, z0) * (1.0 - tx) + s(x1, z0) * tx;
     let b = s(x0, z1) * (1.0 - tx) + s(x1, z1) * tx;
     a * (1.0 - tz) + b * tz
@@ -64,6 +153,13 @@ pub fn normal_at(field: &HeightField, x: f32, z: f32) -> Vec3 {
     let hx = height_at(field, x + e, z) - height_at(field, x - e, z);
     let hz = height_at(field, x, z + e) - height_at(field, x, z - e);
     Vec3::new(-hx, 2.0 * e, -hz).normalize()
+}
+
+pub fn bed_normal_at(field:&HeightField,x:f32,z:f32)->Vec3 {
+    let e=0.6;
+    let dx=bed_height_at(field,x+e,z)-bed_height_at(field,x-e,z);
+    let dz=bed_height_at(field,x,z+e)-bed_height_at(field,x,z-e);
+    Vec3::new(-dx,2.0*e,-dz).normalize()
 }
 
 fn hex_linear(hex: u32) -> [f32; 3] {
@@ -79,17 +175,38 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Sun azimuth for the cheap per-vertex slope tint — matches the scene's
 /// directional light so lit faces agree with the real shading.
-const SUN: Vec3 = Vec3::new(40.0, 70.0, 20.0);
+const SUN: Vec3 = crate::environment::SUN_POSITION;
 
 /// Raw waterline of the height field (`SEA` in sim terrain) — the foam strip
 /// hugs this, not the TS-era 0.4.
-const SEA_LEVEL: f32 = 0.38;
+const SEA_LEVEL: Fx = saladin_sim::fx!("0.38");
 
 /// Unscaled render height at integer vertex coords — slope/elevation tints use
 /// this so contrast matches the source look regardless of TERRAIN_SCALE.
-fn raw_height(seed: u32, vx: i32, vy: i32) -> f32 {
+fn raw_height(seed: u64, vx: i32, vy: i32) -> f32 {
     let s = sample_terrain(seed, Fx::from_num(vx), Fx::from_num(vy));
     surface_height(s.height, seed_bias(seed).elev_gain).to_num::<f32>()
+}
+
+fn channel_water(seed: u64,x:f32,y:f32,fallback:[f32;3])->[f32;3] {
+    let grid=saladin_sim::worldgrid::world_grid(seed);
+    let p=saladin_sim::V2::new(Fx::from_num(x),Fx::from_num(y));
+    let i=saladin_sim::worldgrid::tile_index(p.x,p.y);
+    if matches!(grid.biome[i],Biome::DeepWater|Biome::ShallowWater|Biome::Lake){return fallback}
+    grid.channels().filter(|field|field.affected(p)).map_or(fallback,|field| {
+        let depth=field.sample(&field.depth,p).to_num::<f32>().max(0.0);
+        let opacity=1.0-(-depth*4.0).exp();
+        lerp3(hex_linear(0x908064),hex_linear(0x294f50),opacity)
+    })
+}
+
+fn channel_land(seed: u64,x:f32,y:f32,fallback:f32)->f32 {
+    let grid=saladin_sim::worldgrid::world_grid(seed);
+    let p=saladin_sim::V2::new(Fx::from_num(x),Fx::from_num(y));
+    grid.channels().filter(|field|field.affected(p)).map_or(fallback,|field| {
+        let distance=field.water_at(p).to_num::<f32>();
+        smooth01((distance+0.08)/0.16)
+    })
 }
 
 fn smooth01(t: f32) -> f32 {
@@ -107,9 +224,9 @@ fn smooth01(t: f32) -> f32 {
 /// into the sea hue, then large slow SWELL bands so the open ocean reads as
 /// living water instead of a flat fill.
 fn water_color(riverness: f32, shore_dist: f32, swell: f32) -> [f32; 3] {
-    let foam = hex_linear(0xd6f0f4);
-    let shore = hex_linear(0x8fd6e2);
-    let base = lerp3(hex_linear(0x4ea4bd), hex_linear(0x5cacc6), riverness);
+    let foam = hex_linear(0xb4c9bc);
+    let shore = hex_linear(0x5d9992);
+    let base = lerp3(hex_linear(0x234b60), hex_linear(0x426b64), riverness);
     // a WIDE easing — the band must read as a gradient at gameplay zoom,
     // never as a contour line
     let mut c = lerp3(shore, base, smooth01(shore_dist / 9.0));
@@ -327,11 +444,11 @@ struct Fields {
     river: Vec<f32>,
 }
 
-fn build_fields(seed: u32) -> Fields {
+fn build_fields(seed: u64) -> Fields {
     let n = FN;
     let g = saladin_sim::worldgrid::world_grid(seed);
     let gain = seed_bias(seed).elev_gain;
-    let sea = SEA_LEVEL + seed_bias(seed).sea_shift.to_num::<f32>();
+    let sea = SEA_LEVEL.to_num::<f32>() + seed_bias(seed).sea_shift.to_num::<f32>();
     let hs: Vec<f32> = g.tile_h.iter().map(|h| surface_height(*h, gain).to_num::<f32>()).collect();
     let mean = box_blur(&hs, AO_R);
 
@@ -405,7 +522,7 @@ fn build_fields(seed: u32) -> Fields {
 /// Tile distance to the nearest passable land, multi-source BFS over the
 /// whole grid (water tiles only; land = 0). Render-side, computed per mesh
 /// build — cheap (one pass over the map).
-fn land_distance_grid(seed: u32) -> Vec<f32> {
+fn land_distance_grid(seed: u64) -> Vec<f32> {
     // two-pass chamfer transform (3-4 metric): near-Euclidean iso-lines, so
     // the coast glow is round instead of a Manhattan diamond staircase
     let n = WORLD_SIZE as usize;
@@ -451,10 +568,17 @@ const APRON: i32 = 224;
 /// Split a quad, alternating the diagonal by parity. A fixed diagonal turns
 /// every silhouette into a run of identical, identically-handed teeth and
 /// biases `compute_smooth_normals` into a faint directional lattice.
-/// Corners are (a, b, c, d) = (x, y), (x+1, y), (x+1, y+1), (x, y+1); both
-/// splits keep the +Y winding.
-fn quad(a: u32, b: u32, c: u32, d: u32, parity: i32) -> [u32; 6] {
-    if parity & 1 == 0 { [a, c, b, a, d, c] } else { [a, d, b, b, d, c] }
+/// Corners are (a, b, c, d) = (x, y), (x+1, y), (x+1, y+1), (x, y+1).
+/// Jitter can make a quad concave, so its diagonal must keep both faces upward.
+fn quad(a: u32, b: u32, c: u32, d: u32, parity: i32, positions: &[[f32; 3]]) -> [u32; 6] {
+    let ac = [a, c, b, a, d, c];
+    let bd = [a, d, b, b, d, c];
+    let (preferred, alternate) = if parity & 1 == 0 { (ac, bd) } else { (bd, ac) };
+    let upward = preferred.chunks_exact(3).all(|triangle| {
+        let [p, q, r] = [positions[triangle[0] as usize], positions[triangle[1] as usize], positions[triangle[2] as usize]];
+        (q[2] - p[2]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[2] - p[2]) > 0.0
+    });
+    if upward { preferred } else { alternate }
 }
 
 /// Half a tile of lateral jitter on interior detail vertices, so a boundary
@@ -462,7 +586,7 @@ fn quad(a: u32, b: u32, c: u32, d: u32, parity: i32) -> [u32; 6] {
 /// tile: a vertex must not cross into the next tile.
 const JITTER: f32 = 0.30;
 
-pub fn build_terrain_mesh(seed: u32) -> Mesh {
+pub fn build_terrain_mesh(seed: u64) -> Mesh {
     let t0 = std::time::Instant::now();
     let n = WORLD_SIZE;
     let lo = -APRON;
@@ -492,7 +616,7 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
                 .to_num::<f32>()
             - 1.0 // centre the sum of two 0..1 fields
     };
-    let water_y = surface_height(Fx::ZERO, Fx::ONE).to_num::<f32>() * TERRAIN_SCALE;
+    let water_y = ocean_height(seed);
     for vy in lo..=hi {
         for vx in lo..=hi {
             // Far outside the playable map the continent mask guarantees open
@@ -547,7 +671,7 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
                 continue;
             }
             let (a, b, c, d) = (idx(tx, ty), idx(tx + 1, ty), idx(tx + 1, ty + 1), idx(tx, ty + 1));
-            indices.extend_from_slice(&quad(a, b, c, d, tx + ty));
+            indices.extend_from_slice(&quad(a, b, c, d, tx + ty, &positions));
         }
     }
 
@@ -561,7 +685,8 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
     // The edge ring stays exactly on the lattice: the forced-collinear apron
     // weld below is what keeps the seam from cracking.
     let jitter = |ix: usize, iy: usize| -> (f32, f32) {
-        if ix == 0 || iy == 0 || ix == m - 1 || iy == m - 1 {
+        if saladin_sim::worldgrid::world_grid(seed).surface().is_some() || ix == 0 || iy == 0 || ix == m - 1 || iy == m - 1
+            || saladin_sim::worldgrid::world_grid(seed).channels().is_some_and(|field|field.affected(saladin_sim::V2::new(Fx::from_num(ix)*saladin_sim::fx!("0.5"),Fx::from_num(iy)*saladin_sim::fx!("0.5")))) {
             return (0.0, 0.0);
         }
         let (a, b) = (ix as i32, iy as i32);
@@ -576,9 +701,7 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
             let (jx, jy) = jitter(ix, iy);
             let fx = Fx::from_num(ix as f32 * 0.5 + jx);
             let fy = Fx::from_num(iy as f32 * 0.5 + jy);
-            let s = sample_terrain(seed, fx, fy);
-            hgrid[iy * m + ix] =
-                surface_height(s.height, seed_bias(seed).elev_gain).to_num::<f32>();
+            hgrid[iy * m + ix] = sample_height(seed, fx, fy);
         }
     }
     // seam weld: edge half-verts sit exactly on the apron edge's interpolation
@@ -605,16 +728,21 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
             positions.push([x, h_raw * TERRAIN_SCALE, y]);
 
             let t = tap(x, y);
-            let land = smooth01((bl(&f.land, &t) - LAND_T) / LAND_W);
-            let c = lerp3(
-                water_color(
+            let land = channel_land(seed,x,y,smooth01((bl(&f.land, &t) - LAND_T) / LAND_W));
+            let mut c = lerp3(
+                channel_water(seed,x,y,water_color(
                     bl(&f.river, &t),
                     bl(&shore_dist, &t),
                     swell(x.floor() as i32, y.floor() as i32),
-                ),
+                )),
                 [bl(&f.pal[0], &t), bl(&f.pal[1], &t), bl(&f.pal[2], &t)],
                 land,
             );
+            let point=saladin_sim::V2::new(Fx::from_num(x),Fx::from_num(y));
+            let grid=saladin_sim::worldgrid::world_grid(seed);
+            if grid.channels().is_some_and(|field|field.affected(point)) {
+                c=[bl(&f.pal[0],&t),bl(&f.pal[1],&t),bl(&f.pal[2],&t)];
+            }
 
             // slope tint from grid neighbours (0.5-step gradient, scaled to
             // match the apron's 1-tile contrast)
@@ -631,13 +759,49 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
             uv1.push([bl(&f.arid, &t), bl(&f.hue, &t)]);
         }
     }
+    let mut shore_edges = std::collections::HashMap::new();
     for ty in 0..(m - 1) {
         for tx in 0..(m - 1) {
             let a = base + (ty * m + tx) as u32;
             let b = a + 1;
             let d = a + m as u32;
             let c = d + 1;
-            indices.extend_from_slice(&quad(a, b, c, d, (tx + ty) as i32));
+            let point=saladin_sim::V2::new((Fx::from_num(tx)+saladin_sim::fx!("0.5"))*saladin_sim::fx!("0.5"),(Fx::from_num(ty)+saladin_sim::fx!("0.5"))*saladin_sim::fx!("0.5"));
+            let grid=saladin_sim::worldgrid::world_grid(seed);
+            let parity=grid.surface().map_or_else(||grid.channels().filter(|field|field.affected(point)).map_or((tx+ty) as i32,|field|i32::from(!field.diagonal_at(point))),
+                |surface|i32::from(!surface.diagonal(tx,ty)));
+            if let Some(patch) = saladin_sim::worldgrid::world_grid(seed).channels().filter(|field|field.affected(point) && saladin_sim::worldgrid::world_grid(seed).surface().is_none())
+                .and_then(|field| shoreline::split(field, seed_bias(seed).elev_gain, [a,b,c,d].map(|i| Vec3::from(positions[i as usize])), parity == 0)) {
+                let originals = [a,b,c,d];
+                let mut mapped = originals.to_vec();
+                for &id in &originals {
+                    let p = positions[id as usize];
+                    shore_edges.entry((p[0].to_bits(),p[2].to_bits())).or_insert(id);
+                }
+                for vertex in &patch.vertices[4..] {
+                    let key = (vertex.position.x.to_bits(),vertex.position.z.to_bits());
+                    let id = *shore_edges.entry(key).or_insert_with(|| {
+                        let id = positions.len() as u32;
+                        positions.push(vertex.position.to_array());
+                        let mut color = Vec4::ZERO;
+                        let mut soil = Vec2::ZERO;
+                        let mut climate = Vec2::ZERO;
+                        for i in 0..4 {
+                            color += Vec4::from(colors[originals[i] as usize]) * vertex.weights[i];
+                            soil += Vec2::from(uv0[originals[i] as usize]) * vertex.weights[i];
+                            climate += Vec2::from(uv1[originals[i] as usize]) * vertex.weights[i];
+                        }
+                        colors.push(color.to_array());
+                        uv0.push(soil.to_array());
+                        uv1.push(climate.to_array());
+                        id
+                    });
+                    mapped.push(id);
+                }
+                indices.extend(patch.indices.iter().map(|&i| mapped[i as usize]));
+                continue;
+            }
+            indices.extend_from_slice(&quad(a, b, c, d, parity, &positions));
         }
     }
 
@@ -647,7 +811,8 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv0);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
     mesh.insert_indices(Indices::U32(indices));
-    mesh.compute_smooth_normals();
+    // Bevy's angle-weight epsilon discards small adaptive shore faces.
+    mesh.compute_area_weighted_normals();
     info!(
         "terrain mesh: {} verts, {} tris, {:.0} ms",
         mesh.count_vertices(),
@@ -655,4 +820,99 @@ pub fn build_terrain_mesh(seed: u32) -> Mesh {
         t0.elapsed().as_secs_f32() * 1000.0
     );
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn shore_ground_heights_follow_the_separated_riverbed_mesh() {
+        let seed = saladin_sim::compose_seed(1,1);
+        let field = build_height_field(seed);
+        let mut mesh = build_terrain_mesh(seed);
+        let surface = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().to_vec();
+        assert!(crate::render::channel_surface::separate_bed(seed,&mut mesh).is_some());
+        let ground = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        let mut tested = 0;
+        let mut lowered = 0;
+        for triangle in indices.chunks_exact(3).step_by(19) {
+            let p = triangle.iter().map(|&i| Vec3::from(surface[i])).sum::<Vec3>() / 3.0;
+            if p.x < 0.0 || p.z < 0.0 || p.x >= WORLD_SIZE as f32 || p.z >= WORLD_SIZE as f32 { continue; }
+            let cell = ((p.z*2.0).floor() as i32*(field.n-1)+(p.x*2.0).floor() as i32) as usize;
+            if !field.shores.contains_key(&cell) { continue; }
+            let [a,b,c] = [triangle[0],triangle[1],triangle[2]].map(|i| Vec3::from(surface[i]));
+            let cross = |a: Vec2,b: Vec2| a.x as f64*b.y as f64-a.y as f64*b.x as f64;
+            let area = cross(b.xz()-a.xz(),c.xz()-a.xz());
+            let u = cross(p.xz()-a.xz(),c.xz()-a.xz())/area;
+            let v = cross(b.xz()-a.xz(),p.xz()-a.xz())/area;
+            let on_face = |positions: &[[f32;3]]| {
+                let [a,b,c] = [triangle[0],triangle[1],triangle[2]].map(|i| positions[i][1] as f64);
+                (a+(b-a)*u+(c-a)*v) as f32
+            };
+            let bed = on_face(ground);
+            assert!((height_at(&field,p.x,p.z)-on_face(&surface)).abs() < 0.0001,
+                "surface at {p:?}: sample{} mesh{} bary({u},{v}) triangle{a:?}/{b:?}/{c:?}",height_at(&field,p.x,p.z),on_face(&surface));
+            assert!((bed_height_at(&field,p.x,p.z)-bed).abs() < 0.0001,
+                "ground sampler missed the drawn bed at {p:?}: sample{} mesh{bed}",bed_height_at(&field,p.x,p.z));
+            lowered += usize::from(p.y-bed > 0.001);
+            tested += 1;
+        }
+        assert!(tested > 1000 && lowered > 100);
+    }
+
+    #[test]
+    fn river_faces_stop_at_the_shore_instead_of_tilting_up_the_bank() {
+        let seed = saladin_sim::compose_seed(1, 1);
+        let mesh = build_terrain_mesh(seed);
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let field = saladin_sim::worldgrid::world_grid(seed).channels().unwrap();
+        let mut crossing = 0;
+        let mut river_faces = 0;
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        for triangle in indices.chunks_exact(3) {
+            let points = [positions[triangle[0]], positions[triangle[1]], positions[triangle[2]]];
+            if points.iter().any(|p| p[0] < 0.0 || p[2] < 0.0 || p[0] >= WORLD_SIZE as f32 || p[2] >= WORLD_SIZE as f32) { continue; }
+            let signed = points.map(|p| field.water_at(saladin_sim::V2::new(Fx::from_num(p[0]), Fx::from_num(p[2]))).to_num::<f32>());
+            if signed.iter().any(|d| *d < -0.001) {
+                river_faces += 1;
+                crossing += usize::from(signed.iter().any(|d| *d > 0.001));
+            }
+        }
+        assert!(river_faces > 1000);
+        assert_eq!(crossing, 0, "water and dry bank need separate triangles");
+    }
+
+    #[test]
+    fn the_terrain_has_no_inverted_faces_or_downward_water_normals() {
+        let seed = saladin_sim::compose_seed(8, 0);
+        let mesh = crate::terrain::build_terrain_mesh(seed);
+        let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("positions"); };
+        let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals"); };
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        let mut used = vec![false; positions.len()];
+        let mut inverted = 0;
+        let mut first = None;
+        for triangle in indices.chunks_exact(3) {
+            for &i in triangle { used[i] = true; }
+            let [a, b, c] = [positions[triangle[0]], positions[triangle[1]], positions[triangle[2]]].map(Vec3::from_array);
+            if (b - a).cross(c - a).y <= 0.0 {
+                inverted += 1;
+                first.get_or_insert((a, b, c));
+            }
+        }
+        let mut bad_water_normals = 0;
+        let mut water_vertices = 0;
+        for (i, position) in positions.iter().enumerate() {
+            if !used[i] || position[1].abs() > 0.00001 { continue; }
+            water_vertices += 1;
+            let normal = Vec3::from_array(normals[i]);
+            if !normal.is_finite() || normal.y <= 0.0 { bad_water_normals += 1; }
+        }
+        println!("inverted={inverted} bad_water_normals={bad_water_normals}/{water_vertices} first={first:?}");
+        assert_eq!(inverted, 0, "heightfield faces must wind upward");
+        assert_eq!(bad_water_normals, 0, "flat water must have upward finite normals");
+    }
 }

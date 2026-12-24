@@ -17,6 +17,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let count: u32 = args.first().and_then(|s| s.parse().ok()).unwrap_or(24);
     let per_seed = args.iter().any(|a| a == "--per-seed");
+    let legacy = args.iter().any(|a| a == "--legacy");
     let explicit: Option<Vec<u32>> = args
         .iter()
         .position(|a| a == "--seeds")
@@ -48,7 +49,8 @@ fn main() {
             bases.len()
         );
         for &b in &bases {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
+            let seed = if legacy { seed & 0x7fff_ffff } else { seed };
             let g = worldgrid::world_grid(seed);
             archetypes.insert(g.climate.label);
             let mut per: BTreeMap<&'static str, u64> = BTreeMap::new();

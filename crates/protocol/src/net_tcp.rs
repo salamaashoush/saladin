@@ -44,7 +44,7 @@ fn read_msg(s: &mut TcpStream) -> std::io::Result<Msg> {
     }
     let mut buf = vec![0u8; n];
     s.read_exact(&mut buf)?;
-    bincode::deserialize(&buf).map_err(|e| std::io::Error::other(e.to_string()))
+    crate::net_msg::decode(&buf).ok_or_else(|| std::io::Error::other("invalid message"))
 }
 
 // ── client transport ─────────────────────────────────────────────────────────
@@ -54,6 +54,16 @@ struct ClientState {
     lobby: LobbyState,
     batches: HashMap<u64, Vec<(u64, Vec<PlayerCommand>)>>,
     events: Vec<crate::net::NetEvent>,
+    failure: Option<crate::net::NetFailure>,
+}
+
+impl ClientState {
+    fn fail(&mut self, failure: crate::net::NetFailure) {
+        if self.failure.is_none() {
+            self.events.push(crate::net::NetEvent::Fatal(failure.clone()));
+            self.failure = Some(failure);
+        }
+    }
 }
 
 /// Client side: a writer handle plus a reader thread that fills lobby state and
@@ -98,11 +108,15 @@ impl TcpTransport {
                     Ok(Msg::PeerLeft { id }) => {
                         s2.lock().unwrap().events.push(crate::net::NetEvent::PeerLeft(id));
                     }
+                    Ok(Msg::SyncFailure { failure }) => {
+                        s2.lock().unwrap().fail(crate::net::NetFailure::Sync(failure));
+                    }
                     Ok(m) => s2.lock().unwrap().lobby.apply(&m),
                     Err(e) => {
                         let mut g = s2.lock().unwrap();
                         g.lobby.connected = false;
                         g.lobby.error.get_or_insert(e.to_string());
+                        g.fail(crate::net::NetFailure::Disconnected(e.to_string()));
                         return;
                     }
                 }
@@ -129,7 +143,7 @@ impl TcpTransport {
     pub fn remove_ai(&mut self, id: u64) {
         let _ = write_msg(&mut self.stream, &Msg::RemoveAi { id });
     }
-    pub fn set_map(&mut self, seed: u32, preset: u8) {
+    pub fn set_map(&mut self, seed: u64, preset: u8) {
         let _ = write_msg(&mut self.stream, &Msg::SetMap { seed, preset });
     }
 
@@ -150,10 +164,24 @@ impl Drop for TcpTransport {
 
 impl Transport for TcpTransport {
     fn submit(&mut self, tick: u64, player_id: u64, cmds: Vec<PlayerCommand>) {
-        let _ = write_msg(&mut self.stream, &Msg::Submit { tick, player_id, cmds });
+        if self.failure().is_some() { return; }
+        if let Err(error) = write_msg(&mut self.stream, &Msg::Submit { tick, player_id, cmds }) {
+            self.state.lock().unwrap().fail(crate::net::NetFailure::Disconnected(error.to_string()));
+        }
     }
     fn batch(&mut self, tick: u64) -> Option<Vec<(u64, Vec<PlayerCommand>)>> {
-        self.state.lock().unwrap().batches.get(&tick).cloned()
+        let mut state = self.state.lock().unwrap();
+        if state.failure.is_some() { return None; }
+        state.batches.remove(&tick)
+    }
+    fn report_state(&mut self, completed_tick: u64, hash: u64) {
+        if self.failure().is_some() { return; }
+        if let Err(error) = write_msg(&mut self.stream, &Msg::StateReport { completed_tick, hash }) {
+            self.state.lock().unwrap().fail(crate::net::NetFailure::Disconnected(error.to_string()));
+        }
+    }
+    fn failure(&mut self) -> Option<crate::net::NetFailure> {
+        self.state.lock().unwrap().failure.clone()
     }
     fn take_events(&mut self) -> Vec<crate::net::NetEvent> {
         std::mem::take(&mut self.state.lock().unwrap().events)

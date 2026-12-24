@@ -19,6 +19,7 @@ pub struct WsTransport {
     pub lobby: LobbyState,
     batches: HashMap<u64, Vec<(u64, Vec<PlayerCommand>)>>,
     events: Vec<crate::net::NetEvent>,
+    failure: Option<crate::net::NetFailure>,
 }
 
 impl WsTransport {
@@ -35,14 +36,23 @@ impl WsTransport {
             lobby: LobbyState::default(),
             batches: HashMap::new(),
             events: Vec::new(),
+            failure: None,
         })
     }
 
     fn send(&mut self, m: Msg) {
+        if self.failure.is_some() { return; }
         if self.open {
             self.tx.send(WsMessage::Binary(encode(&m)));
         } else {
             self.outbox.push(m);
+        }
+    }
+
+    fn fail(&mut self, failure: crate::net::NetFailure) {
+        if self.failure.is_none() {
+            self.events.push(crate::net::NetEvent::Fatal(failure.clone()));
+            self.failure = Some(failure);
         }
     }
 
@@ -62,13 +72,18 @@ impl WsTransport {
                         self.batches.insert(tick, entries);
                     }
                     Some(Msg::PeerLeft { id }) => self.events.push(crate::net::NetEvent::PeerLeft(id)),
+                    Some(Msg::SyncFailure { failure }) => self.fail(crate::net::NetFailure::Sync(failure)),
                     Some(m) => self.lobby.apply(&m),
                     None => {}
                 },
-                WsEvent::Error(e) => self.lobby.error = Some(e),
+                WsEvent::Error(e) => {
+                    self.lobby.error = Some(e.clone());
+                    self.fail(crate::net::NetFailure::Disconnected(e));
+                }
                 WsEvent::Closed => {
                     self.lobby.connected = false;
                     self.lobby.error.get_or_insert_with(|| "connection closed".into());
+                    self.fail(crate::net::NetFailure::Disconnected("connection closed".into()));
                 }
                 _ => {}
             }
@@ -87,7 +102,15 @@ impl Transport for WsTransport {
     }
     fn batch(&mut self, tick: u64) -> Option<Vec<(u64, Vec<PlayerCommand>)>> {
         self.poll();
-        self.batches.get(&tick).cloned()
+        if self.failure.is_some() { return None; }
+        self.batches.remove(&tick)
+    }
+    fn report_state(&mut self, completed_tick: u64, hash: u64) {
+        self.send(Msg::StateReport { completed_tick, hash });
+    }
+    fn failure(&mut self) -> Option<crate::net::NetFailure> {
+        self.poll();
+        self.failure.clone()
     }
     fn take_events(&mut self) -> Vec<crate::net::NetEvent> {
         std::mem::take(&mut self.events)

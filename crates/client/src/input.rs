@@ -8,11 +8,11 @@ use crate::terrain::{HeightField, height_at};
 use crate::ui::hud::HudRects;
 use crate::{LocalInput, LocalPlayer};
 use bevy::prelude::*;
-use saladin_protocol::{Building, GameId, Owner, Player, PlayerCommand, Pos, ResourceNode, Unit};
+use saladin_protocol::{Building, FieldOf, GameId, Owner, Player, PlayerCommand, Pos, ResourceNode, Unit};
 use saladin_sim::{
     BuildingKind, Fx, GatherState, LANDING_REACH, PlaceError, Stance, Stockpile, V2, building_def,
     can_garrison, can_host_garrison,
-    check_build, footprint_center, garrison_free_slots, occupancy_set, operational, tile_key,
+    footprint_center, garrison_free_slots, operational,
     unit_def,
 };
 use std::collections::{HashSet, VecDeque};
@@ -113,6 +113,20 @@ pub struct MarchLeg {
 #[derive(Resource, Default)]
 pub struct MarchQueue(pub VecDeque<MarchLeg>);
 
+impl MarchQueue {
+    pub fn cancel_units(&mut self, ids: &[u64]) {
+        let cancelled: HashSet<_> = ids.iter().copied().collect();
+        for leg in &mut self.0 {
+            leg.units.retain(|id| !cancelled.contains(id));
+        }
+        // Keep an empty front as the completion marker that dispatches the
+        // next surviving group; removing it would silently skip that leg.
+        if self.0.iter().all(|leg| leg.units.is_empty()) {
+            self.0.clear();
+        }
+    }
+}
+
 pub const MAX_MARCH_LEGS: usize = 8;
 /// Sim ticks a leg is given before its arrival is believed. A command issued
 /// this frame has not reached `SimSchedule` yet, so every man still reads
@@ -133,10 +147,6 @@ enum Picked {
     Ground(Vec3),
 }
 
-/// Resolve the cursor: nearest own/enemy unit blob on screen, else a building
-/// whose footprint contains the ground point, else a node within reach, else
-/// bare ground. (The TS client raycast meshes; screen-space + footprint tests
-/// give the same result without a picking BVH.)
 #[allow(clippy::too_many_arguments)]
 fn pick(
     cursor: Vec2,
@@ -145,8 +155,17 @@ fn pick(
     field: Option<&HeightField>,
     q_units: &Query<(&GameId, &Owner, &Pos, &Unit)>,
     q_buildings: &Query<(&GameId, &Owner, &Pos, &Building)>,
-    q_nodes: &Query<(&GameId, &Pos, &ResourceNode)>,
+    q_nodes: &Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>,
+    animals: &crate::render::animal_render::AnimalVisuals,
+    scene_picking: &crate::render::picking::ScenePicking,
 ) -> Option<Picked> {
+    if let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) {
+        let hit = q_units.iter().filter(|(_, _, _, unit)| unit.garrisoned_in == 0)
+            .filter_map(|(id, owner, _, _)| scene_picking.intersection(id.0,ray).map(|distance|(distance,id.0,owner.0)))
+            .min_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if let Some((_,id,owner))=hit {return Some(Picked::Unit(id,owner));}
+    }
+
     // units first — small targets beat big footprints
     let mut best: Option<(u64, u64)> = None;
     let mut bd = 18.0_f32;
@@ -167,6 +186,29 @@ fn pick(
     if let Some((id, o)) = best {
         return Some(Picked::Unit(id, o));
     }
+    if let Some(id) = crate::render::animal_render::pick_animal(cursor, camera, cam_tf, animals) {
+        return Some(Picked::Node(id));
+    }
+
+    let resource_target = |id: u64, field: Option<&FieldOf>| {
+        field.and_then(|field| q_buildings.iter().find(|(g, ..)| g.0 == field.0))
+            .map_or(Picked::Node(id), |(g, owner, ..)| Picked::Building(g.0, owner.0))
+    };
+    if let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) {
+        let buildings = q_buildings.iter().filter_map(|(id, owner, ..)| {
+            scene_picking.static_intersection(id.0, ray).map(|distance|
+                (distance, id.0, Picked::Building(id.0, owner.0)))
+        });
+        let resources = q_nodes.iter().filter(|(id, ..)| !animals.contains(id.0))
+            .filter_map(|(id, _, _, field)| {
+                scene_picking.static_intersection(id.0, ray).map(|distance|
+                    (distance, id.0, resource_target(id.0, field)))
+            });
+        if let Some((_, _, target)) = buildings.chain(resources)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))) {
+            return Some(target);
+        }
+    }
 
     let ground = pick_ground(camera, cam_tf, cursor, field)?;
     let (gx, gz) = (ground.x, ground.z);
@@ -179,12 +221,15 @@ fn pick(
             return Some(Picked::Building(g.0, o.0));
         }
     }
-    for (g, p, _) in q_nodes {
-        let nx = p.pos.x.to_num::<f32>();
-        let nz = p.pos.y.to_num::<f32>();
-        if (gx - nx).hypot(gz - nz) <= NODE_PICK_R {
-            return Some(Picked::Node(g.0));
-        }
+    let node = q_nodes.iter().filter_map(|(g, p, _, field)| {
+        if animals.contains(g.0) { return None; }
+        let dx = gx - p.pos.x.to_num::<f32>();
+        let dz = gz - p.pos.y.to_num::<f32>();
+        let distance = dx * dx + dz * dz;
+        (distance <= NODE_PICK_R * NODE_PICK_R).then_some((distance, g.0, resource_target(g.0, field)))
+    }).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    if let Some((_, _, target)) = node {
+        return Some(target);
     }
     Some(Picked::Ground(ground))
 }
@@ -226,102 +271,37 @@ fn selected_kind(
     q_units.iter().find(|(g, ..)| g.0 == *id).map(|(_, _, _, u)| u.kind)
 }
 
-/// Tiles the town flood may visit — the sim's `TOWN_REACH_BUDGET`. Generous
-/// enough that the cap never decides a placement.
-const TOWN_REACH_BUDGET: usize = 32768;
-
-/// Everything `check_build` needs, gathered once — the client's mirror of the
-/// sim's `BuildContext`. Built HERE and nowhere else so the ghost preview, the
-/// mode hint and the command that ships all answer from one gathering: a
-/// preview can never turn green on a placement the command will refuse.
-///
-/// A SITE counts toward the per-kind limit but satisfies no prereq, because an
-/// unfinished barracks trains nothing.
 pub struct BuildProbe {
-    occ: HashSet<i32>,
-    /// Open ground this player's builders can reach, flooded once from where
-    /// they stand. The approach rule reads this and never `occ` — the ghost
-    /// and the command must refuse the same sealed-off plot.
-    reach: HashSet<i32>,
-    has_hands: bool,
-    own: Vec<V2>,
-    owned_kinds: HashSet<BuildingKind>,
-    counts: [i32; BuildingKind::ALL.len()],
-    pub stock: Stockpile,
-    seed: u32,
+    placement: saladin_sim::PlacementContext,
 }
 
 impl BuildProbe {
-    pub fn check(&self, kind: BuildingKind, cx: f32, cy: f32) -> Result<(), PlaceError> {
-        let occupied = |tx: i32, ty: i32| self.occ.contains(&tile_key(tx, ty));
-        let reachable =
-            |tx: i32, ty: i32| !self.has_hands || self.reach.contains(&tile_key(tx, ty));
-        check_build(
-            self.seed,
-            kind,
-            Fx::from_num(cx),
-            Fx::from_num(cy),
-            occupied,
-            reachable,
-            &self.own,
-            &self.owned_kinds,
-            &self.counts,
-            &self.stock,
-        )
+    pub fn check(&mut self, kind: BuildingKind, cx: f32, cy: f32) -> Result<(), PlaceError> {
+        self.placement.plan(kind, V2::new(Fx::from_num(cx), Fx::from_num(cy)), 0).map(|_| ())
+    }
+
+    pub fn matches(&self, snapshot: &saladin_sim::PlacementSnapshot) -> bool {
+        self.placement.matches(snapshot)
+    }
+
+    pub fn refresh(&mut self, snapshot: saladin_sim::PlacementSnapshot) {
+        self.placement.refresh(snapshot);
+    }
+
+    pub fn plans(&mut self, kind: BuildingKind, cells: &[(f32, f32)], facing: u8)
+        -> Vec<Result<saladin_sim::PlacementPlan, PlaceError>> {
+        if kind == BuildingKind::Wall {
+            let tiles: Vec<_> = cells.iter().map(|&(x, y)| (x.floor() as i32, y.floor() as i32)).collect();
+            self.placement.wall_plan(&tiles)
+        } else {
+            cells.iter().map(|&(x, y)| self.placement.plan(kind,
+                V2::new(Fx::from_num(x), Fx::from_num(y)), facing)).collect()
+        }
     }
 }
 
-/// `buildings` yields (pos, kind, owner, state-is-operational); `nodes` yields
-/// node positions. Own wall tiles are transparent to a composing gate or tower
-/// — the sim absorbs the segment on build, so the preview must agree.
-pub fn build_probe(
-    kind: BuildingKind,
-    me: u64,
-    seed: u32,
-    stock: Stockpile,
-    buildings: impl Iterator<Item = (V2, BuildingKind, u64, bool)>,
-    nodes: impl Iterator<Item = V2>,
-    hands: impl Iterator<Item = V2>,
-) -> BuildProbe {
-    let composes = saladin_sim::composes_with_walls(kind);
-    let mut occ_list = Vec::new();
-    let mut own = Vec::new();
-    let mut owned_kinds = HashSet::new();
-    let mut counts = [0i32; BuildingKind::ALL.len()];
-    let mut own_walls = Vec::new();
-    for (pos, k, owner, live) in buildings {
-        occ_list.push(saladin_sim::Occupant { kind: k, pos });
-        if owner != me {
-            continue;
-        }
-        own.push(pos);
-        counts[k as usize] += 1;
-        if live {
-            owned_kinds.insert(k);
-        }
-        if k == BuildingKind::Wall {
-            own_walls.push(tile_key(pos.x.to_num::<i32>(), pos.y.to_num::<i32>()));
-        }
-    }
-    let walk_occ = occupancy_set(&occ_list, false);
-    let hands: Vec<V2> = hands.collect();
-    let reach = saladin_sim::town_reach(
-        |tx, ty| saladin_sim::is_passable(seed, tx, ty) && !walk_occ.contains(&tile_key(tx, ty)),
-        &hands,
-        &own,
-        TOWN_REACH_BUDGET,
-    );
-    let has_hands = !hands.is_empty();
-    let mut occ = occupancy_set(&occ_list, true);
-    for p in nodes {
-        occ.insert(tile_key(p.x.to_num::<i32>(), p.y.to_num::<i32>()));
-    }
-    if composes {
-        for k in own_walls {
-            occ.remove(&k);
-        }
-    }
-    BuildProbe { occ, reach, has_hands, own, owned_kinds, counts, stock, seed }
+pub fn build_probe(snapshot: saladin_sim::PlacementSnapshot) -> BuildProbe {
+    BuildProbe { placement: saladin_sim::PlacementContext::new(snapshot) }
 }
 
 /// Placement cells under the cursor: one footprint, or the dragged wall line.
@@ -339,40 +319,26 @@ pub fn build_cells(kind: BuildingKind, hx: f32, hz: f32, wall_drag: Option<(i32,
     vec![(c.x.to_num::<f32>(), c.y.to_num::<f32>())]
 }
 
-/// `build_probe` fed from the pointer system's own queries.
 fn probe_from_world(
-    kind: BuildingKind,
     me: u64,
-    seed: u32,
+    seed: u64,
     q_players: &Query<&Player>,
-    q_buildings: &Query<(&GameId, &Owner, &Pos, &Building)>,
-    q_nodes: &Query<(&GameId, &Pos, &ResourceNode)>,
+    q_buildings: &Query<(&GameId, &Pos, &Building, Option<&Owner>)>,
+    q_nodes: &Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>,
     q_units: &Query<(&GameId, &Owner, &Pos, &Unit)>,
 ) -> BuildProbe {
-    let stock = q_players.iter().find(|p| p.player_id == me).map(|p| p.stock).unwrap_or_default();
-    build_probe(
-        kind,
-        me,
-        seed,
-        stock,
-        q_buildings.iter().map(|(_, o, p, b)| (p.pos, b.kind, o.0, operational(b.state))),
-        q_nodes.iter().map(|(_, p, _)| p.pos),
-        builder_positions(me, q_units.iter().map(|(_, o, p, u)| (o.0, p.pos, u.kind, u.garrisoned_in))),
-    )
-}
-
-/// The owner's free hands — who the reachability flood starts from.
-pub fn builder_positions(
-    me: u64,
-    units: impl Iterator<Item = (u64, V2, saladin_sim::UnitKind, u64)>,
-) -> std::vec::IntoIter<V2> {
-    units
-        .filter(|(owner, _, kind, aboard)| {
-            *owner == me && *aboard == 0 && saladin_sim::unit_def(*kind).builds()
-        })
-        .map(|(_, pos, _, _)| pos)
-        .collect::<Vec<_>>()
-        .into_iter()
+    let player = q_players.iter().find(|p| p.player_id == me);
+    let stock: Stockpile = player.map(|p| p.stock).unwrap_or_default();
+    build_probe(saladin_sim::PlacementSnapshot {
+        seed, owner: me, keep_id: player.map_or(0, |p| p.keep), stock,
+        buildings: q_buildings.iter().map(|(id, p, b, o)| saladin_sim::PlacementBuilding {
+            id: id.0, owner: o.map_or(0, |o| o.0), kind: b.kind, pos: p.pos, state: b.state,
+        }).collect(),
+        units: q_units.iter().map(|(id, o, p, u)| saladin_sim::PlacementUnit {
+            id: id.0, owner: o.0, kind: u.kind, pos: p.pos, garrisoned: u.garrisoned_in != 0,
+        }).collect(),
+        nodes: q_nodes.iter().map(|(_, p, _, _)| p.pos).collect(),
+    })
 }
 
 // ── the main pointer system ──────────────────────────────────────────────────
@@ -395,10 +361,13 @@ pub fn pointer_input(
         ResMut<LastClick>,
     ),
     (shape, tick, mut march): (Res<FormationPick>, Res<saladin_protocol::Tick>, ResMut<MarchQueue>),
-    hud: Res<HudRects>,
-    q_units: Query<(&GameId, &Owner, &Pos, &Unit)>,
-    q_buildings: Query<(&GameId, &Owner, &Pos, &Building)>,
-    q_nodes: Query<(&GameId, &Pos, &ResourceNode)>,
+    (hud, animals, scene_picking): (Res<HudRects>, Res<crate::render::animal_render::AnimalVisuals>, crate::render::picking::ScenePicking),
+    (q_units, q_entries, q_pending): (Query<(&GameId, &Owner, &Pos, &Unit)>, Query<(&GameId, &saladin_protocol::EnterTarget)>, Query<&GameId, With<saladin_protocol::PendingRoute>>),
+    (q_buildings, planning_buildings): (
+        Query<(&GameId, &Owner, &Pos, &Building)>,
+        Query<(&GameId, &Pos, &Building, Option<&Owner>)>,
+    ),
+    q_nodes: Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>,
     q_players: Query<&Player>,
 ) {
     let me = local.0;
@@ -424,7 +393,7 @@ pub fn pointer_input(
         }
         if demolish.painting {
             if let Some(Picked::Building(id, owner)) =
-                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes)
+                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking)
             {
                 if owner == me && !demolish.done.contains(&id) {
                     demolish.done.insert(id);
@@ -450,9 +419,9 @@ pub fn pointer_input(
             if kind == BuildingKind::Wall {
                 wall_drag.0 = Some((g.x.floor() as i32, g.z.floor() as i32));
             } else {
-                let crew = selected_builders(&selection, &q_units, me, Vec2::new(g.x, g.z));
-                let probe = probe_from_world(kind, me, cfg.seed, &q_players, &q_buildings, &q_nodes, &q_units);
-                commit_build(kind, g.x, g.z, None, me, &probe, ghost_rot.0, &crew, &mut input);
+                let crew = selected_builders(&selection, &q_units, me, Vec2::new(g.x, g.z), Some(cfg.seed), &q_entries, &q_pending);
+                let mut probe = probe_from_world(me, cfg.seed, &q_players, &planning_buildings, &q_nodes, &q_units);
+                commit_build(kind, g.x, g.z, None, me, &mut probe, ghost_rot.0, &crew, &mut march, &mut input);
             }
         }
         if mouse.just_released(MouseButton::Left)
@@ -464,9 +433,12 @@ pub fn pointer_input(
                 &q_units,
                 me,
                 Vec2::new(start.0 as f32 + 0.5, start.1 as f32 + 0.5),
+                Some(cfg.seed),
+                &q_entries,
+                &q_pending,
             );
-            let probe = probe_from_world(kind, me, cfg.seed, &q_players, &q_buildings, &q_nodes, &q_units);
-            commit_build(kind, g.x, g.z, Some(start), me, &probe, ghost_rot.0, &crew, &mut input);
+            let mut probe = probe_from_world(me, cfg.seed, &q_players, &planning_buildings, &q_nodes, &q_units);
+            commit_build(kind, g.x, g.z, Some(start), me, &mut probe, ghost_rot.0, &crew, &mut march, &mut input);
         }
         return;
     }
@@ -482,14 +454,14 @@ pub fn pointer_input(
             *mode = InputMode::Normal;
             if mouse.just_pressed(MouseButton::Left)
                 && let Some(Picked::Unit(target, owner)) =
-                    pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes)
+                    pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking)
                 && owner != me
             {
-                command_attack(&selection, me, target, &mut input);
+                command_attack(&selection, me, target, &mut march, &mut input);
                 return;
             }
             if let Some(g) = pick_ground(camera, cam_tf, cursor, field_ref) {
-                march.0.clear();
+                march.cancel_units(selection.ids());
                 command_march(&selection, me, g.x, g.z, shape.0, true, &mut input);
                 if let Some(k) = selected_kind(&selection, &q_units) {
                     voice.0.push((k, crate::audio::Bark::Attack));
@@ -503,11 +475,17 @@ pub fn pointer_input(
     // right-click: rally (building selected) or context command
     if mouse.just_pressed(MouseButton::Right) && !on_hud {
         if let Some(bid) = selection.building {
-            if let Some(g) = pick_ground(camera, cam_tf, cursor, field_ref) {
+            let node = match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking) {
+                Some(Picked::Node(id)) => q_nodes.iter().find(|(g, _, _, _)| g.0 == id).map(|(_, p, _, _)| p.pos),
+                _ => None,
+            };
+            let target = node.or_else(|| pick_ground(camera, cam_tf, cursor, field_ref)
+                .map(|g| V2::new(Fx::from_num(g.x), Fx::from_num(g.z))));
+            if let Some(target) = target {
                 input.0.push(PlayerCommand::SetRally {
                     player_id: me,
                     building: bid,
-                    target: V2::new(Fx::from_num(g.x), Fx::from_num(g.z)),
+                    target,
                 });
             }
             return;
@@ -521,7 +499,7 @@ pub fn pointer_input(
         let queueing = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
         if queueing
             && let Some(Picked::Ground(g)) =
-                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes)
+                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking)
         {
             queue_leg(&selection, me, g.x, g.z, shape.0, tick.0, &mut march, &mut input);
             if let Some(k) = selected_kind(&selection, &q_units) {
@@ -529,10 +507,10 @@ pub fn pointer_input(
             }
             return;
         }
-        march.0.clear();
-        match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes) {
+        march.cancel_units(selection.ids());
+        match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking) {
             Some(Picked::Unit(target, owner)) if owner != me => {
-                command_attack(&selection, me, target, &mut input);
+                command_attack(&selection, me, target, &mut march, &mut input);
                 if let Some(k) = selected_kind(&selection, &q_units) {
                     voice.0.push((k, crate::audio::Bark::Attack));
                 }
@@ -585,7 +563,7 @@ pub fn pointer_input(
                     }
                 }
                 if any {
-                    let bark = match q_nodes.iter().find(|(g, ..)| g.0 == node).map(|(_, _, n)| n.res_type) {
+                    let bark = match q_nodes.iter().find(|(g, ..)| g.0 == node).map(|(_, _, n, _)| n.res_type) {
                         Some(saladin_sim::ResourceType::Wood) => crate::audio::Bark::Wood,
                         Some(saladin_sim::ResourceType::Food) => crate::audio::Bark::Food,
                         Some(saladin_sim::ResourceType::Stone) => crate::audio::Bark::Stone,
@@ -597,7 +575,7 @@ pub fn pointer_input(
             }
             Some(Picked::Building(target, owner)) => {
                 if owner != me {
-                    command_attack(&selection, me, target, &mut input);
+                    command_attack(&selection, me, target, &mut march, &mut input);
                     if let Some(k) = selected_kind(&selection, &q_units) {
                         voice.0.push((k, crate::audio::Bark::Attack));
                     }
@@ -625,8 +603,21 @@ pub fn pointer_input(
                     let free = (saladin_sim::MAX_BUILDERS - row.map(|b| b.builders).unwrap_or(0))
                         .max(0) as usize;
                     let mut crew: HashSet<u64> = HashSet::new();
-                    if want != Hands::None {
+                    let shelter = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+                    let returning: Vec<_> = if shelter || want != Hands::None { Vec::new() } else {
+                        selection.iter().filter_map(|id| q_units.iter().find(|(g, ..)| g.0 == *id)
+                            .filter(|(_, _, _, unit)| unit.carrying > 0 && unit.garrisoned_in == 0
+                                && row.is_some_and(|building| operational(building.state)
+                                    && saladin_sim::accepts(building_def(building.kind), unit.carry_type)))
+                            .map(|(id, ..)| id.0)).collect()
+                    };
+                    if !returning.is_empty() {
+                        input.0.push(PlayerCommand::ReturnCargo { player_id: me, units: returning.clone() });
+                        crew.extend(returning);
+                    }
+                    if want != Hands::None && !shelter {
                         for &id in selection.iter() {
+                            if crew.contains(&id) { continue; }
                             if crew.len() >= free {
                                 break;
                             }
@@ -646,11 +637,12 @@ pub fn pointer_input(
                             voice.0.push((saladin_sim::UnitKind::Peasant, bark));
                         }
                     }
-                    let host = row.map(|b| building_def(b.kind)).filter(|d| can_host_garrison(d));
+                    let host = row.filter(|b| operational(b.state)).map(|b| building_def(b.kind)).filter(|d| can_host_garrison(d));
                     if let Some(def) = host {
                         let occupants =
                             q_units.iter().filter(|(_, _, _, u)| u.garrisoned_in == target).count() as i32;
-                        let mut free = garrison_free_slots(def, occupants);
+                        let approaching = q_entries.iter().filter(|(_, entry)| entry.host == target).count() as i32;
+                        let mut free = garrison_free_slots(def, occupants + approaching);
                         let mut any = false;
                         for &id in selection.iter() {
                             if free <= 0 {
@@ -755,7 +747,7 @@ pub fn pointer_input(
             let double = now - last_click.at < 0.35 && last_click.pos.distance(cursor) < 8.0;
             last_click.at = now;
             last_click.pos = cursor;
-            match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes) {
+            match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking) {
                 Some(Picked::Unit(id, owner)) if owner == me => {
                     selection.building = None;
                     if double {
@@ -789,6 +781,11 @@ pub fn pointer_input(
                     selection.clear();
                     selection.building = Some(id);
                 }
+                Some(Picked::Node(id)) if !additive => {
+                    selection.clear();
+                    selection.building = None;
+                    selection.resource = Some(id);
+                }
                 _ => {
                     if !additive {
                         selection.clear();
@@ -805,10 +802,11 @@ pub fn pointer_input(
 /// forty men onto a keep put forty commands on the wire and ran forty pursuit
 /// searches; `GroupAttack` lays one path and shares it. The sim filters out
 /// whoever cannot fight, so the client no longer needs the unit query at all.
-fn command_attack(selection: &Selection, me: u64, target: u64, input: &mut LocalInput) {
+fn command_attack(selection: &Selection, me: u64, target: u64, march: &mut MarchQueue, input: &mut LocalInput) {
     if selection.is_empty() {
         return;
     }
+    march.cancel_units(selection.ids());
     input.0.push(PlayerCommand::GroupAttack {
         player_id: me,
         units: selection.ids().to_vec(),
@@ -905,13 +903,15 @@ pub fn advance_march_queue(
     }
     march.0.pop_front();
     let me = local.0;
+    let live: HashSet<_> = q_units.iter().filter(|(_, o, _)| o.0 == me).map(|(g, _, _)| g.0).collect();
+    while let Some(next) = march.0.front_mut() {
+        next.units.retain(|id| live.contains(id));
+        if !next.units.is_empty() { break; }
+        march.0.pop_front();
+    }
     let Some(next) = march.0.front_mut() else { return };
     next.issued = tick.0;
     let (units, target, attack) = (next.units.clone(), next.target, next.attack_move);
-    if alive == 0 {
-        march.0.clear();
-        return;
-    }
     let formation = shape.0 as u8;
     input.0.push(if attack {
         PlayerCommand::AttackMove { player_id: me, units, target, formation }
@@ -939,50 +939,172 @@ pub fn rotate_ghost(
 /// aimed at, so an unguarded click emitted it every time — and a hull at its own
 /// berth is one tile off the sand, which made "sail to the far island" unload
 /// the party onto the beach it had just boarded from.
-fn puts_ashore(seed: u32, kind: saladin_sim::UnitKind, hull: V2, target: V2) -> bool {
+fn puts_ashore(seed: u64, kind: saladin_sim::UnitKind, hull: V2, target: V2) -> bool {
     unit_def(kind).cargo_cap > 0
         && saladin_sim::is_passable(seed, target.x.to_num::<i32>(), target.y.to_num::<i32>())
         && saladin_sim::dist(hull, target) <= Fx::from_num(LANDING_REACH)
 }
 
-/// The crew a build order ships with: the peasants the player has selected, or
-/// — when none are — the nearest hands not already on a job.
-///
-/// The fallback is not a nicety. A site is paid for in FULL the tick it is
-/// founded and does nothing at all until a hammer reaches it, so an order sent
-/// with an empty crew spends the whole cost on a foundation that never rises
-/// and says so only if the player thinks to click it. The bot already staffs
-/// every site it pays for (`staff_jobs`) and the command card's Send Builders
-/// already picks by the same rule; this is the third caller of one policy, not
-/// a new one. Ids ride in the command, so every peer still agrees.
+pub struct CrewRequest<'a> {
+    pub position: V2,
+    pub site: Option<u64>,
+    pub capacity: usize,
+    pub automatic_limit: usize,
+    pub seed: Option<u64>,
+    pub entering: &'a [u64],
+}
+
+pub fn construction_crew(
+    selection: &Selection,
+    units: &Query<(&GameId, &Owner, &Pos, &Unit)>,
+    owner: u64,
+    request: CrewRequest<'_>,
+) -> Vec<u64> {
+    if request.capacity == 0 { return Vec::new(); }
+    let eligible = |row: &(&GameId, &Owner, &Pos, &Unit)| {
+        let (_, unit_owner, pos, unit) = row;
+        unit_owner.0 == owner && unit.hp > 0 && unit_def(unit.kind).builds()
+            && unit.garrisoned_in == 0 && !unit.routing
+            && request.site.is_none_or(|site| unit.job_site != site)
+            && request.seed.is_none_or(|seed| saladin_sim::node_reachable(seed, pos.pos, request.position))
+    };
+    let mut selected: Vec<_> = units.iter().filter(eligible)
+        .filter(|(id, ..)| selection.contains(&id.0)).map(|(id, ..)| id.0).collect();
+    if !selected.is_empty() {
+        selected.sort_unstable();
+        selected.truncate(request.capacity);
+        return selected;
+    }
+    let mut available: Vec<_> = units.iter().filter(eligible).filter_map(|(id, _, pos, unit)| {
+        if request.entering.contains(&id.0) || unit.job_site != 0 || unit.attack_target != 0
+            || matches!(unit.order, saladin_protocol::ORDER_ATTACK | saladin_protocol::ORDER_ATTACK_MOVE) {
+            return None;
+        }
+        let idle = match unit.gather_state {
+            GatherState::Idle if !unit.has_target && unit.path_idx >= unit.path.len() => true,
+            GatherState::ToResource | GatherState::Harvesting | GatherState::ToStockpile => false,
+            _ => return None,
+        };
+        let priority = if unit.carrying > 0 { 2 } else if idle { 0 } else { 1 };
+        Some((priority, saladin_sim::dist2(pos.pos, request.position), id.0))
+    }).collect();
+    available.sort_unstable();
+    available.truncate(request.capacity.min(request.automatic_limit));
+    available.into_iter().map(|(_, _, id)| id).collect()
+}
+
 fn selected_builders(
     selection: &Selection,
-    q_units: &Query<(&GameId, &Owner, &Pos, &Unit)>,
-    me: u64,
+    units: &Query<(&GameId, &Owner, &Pos, &Unit)>,
+    owner: u64,
     at: Vec2,
+    seed: Option<u64>,
+    entries: &Query<(&GameId, &saladin_protocol::EnterTarget)>,
+    pending: &Query<&GameId, With<saladin_protocol::PendingRoute>>,
 ) -> Vec<u64> {
-    let hands = || {
-        q_units.iter().filter(move |(_, o, _, u)| {
-            o.0 == me && u.garrisoned_in == 0 && unit_def(u.kind).hands()
-        })
-    };
-    let mut ids: Vec<u64> =
-        hands().filter(|(g, ..)| selection.contains(&g.0)).map(|(g, ..)| g.0).collect();
-    if !ids.is_empty() {
-        ids.sort_unstable();
-        ids.truncate(saladin_sim::MAX_BUILDERS as usize);
-        return ids;
+    let entering: Vec<_> = entries.iter().map(|(id, _)| id.0).chain(pending.iter().map(|id| id.0)).collect();
+    construction_crew(selection, units, owner, CrewRequest {
+        position: V2::new(Fx::from_num(at.x), Fx::from_num(at.y)), site: None,
+        capacity: saladin_sim::MAX_BUILDERS as usize, automatic_limit: DEFAULT_CREW, seed, entering: &entering,
+    })
+}
+
+#[cfg(test)]
+mod crew_tests {
+    use super::*;
+    use saladin_sim::UnitKind;
+
+    #[derive(Resource, Default)]
+    struct Crew(Vec<u64>);
+    #[derive(Resource)]
+    struct Target(Vec2, Option<u64>);
+
+    fn pick(rows: Vec<(u64, u64, V2, Unit)>, selected: &[u64]) -> Vec<u64> {
+        pick_at(rows, selected, Vec2::ZERO, None)
     }
-    let here = V2::new(Fx::from_num(at.x), Fx::from_num(at.y));
-    let mut idle: Vec<(Fx, u64)> = hands()
-        .filter(|(_, _, _, u)| {
-            matches!(u.gather_state, GatherState::Idle | GatherState::ToResource) && u.job_site == 0
-        })
-        .map(|(g, _, p, _)| (saladin_sim::dist2(p.pos, here), g.0))
-        .collect();
-    idle.sort_unstable();
-    idle.truncate(DEFAULT_CREW);
-    idle.into_iter().map(|(_, id)| id).collect()
+
+    fn pick_at(rows: Vec<(u64, u64, V2, Unit)>, selected: &[u64], at: Vec2, seed: Option<u64>) -> Vec<u64> {
+        let mut app = App::new();
+        let mut selection = Selection::default();
+        selection.set(selected.iter().copied());
+        app.insert_resource(selection).insert_resource(Target(at, seed)).init_resource::<Crew>().add_systems(Update,
+            |selection: Res<Selection>, target: Res<Target>, units: Query<(&GameId, &Owner, &Pos, &Unit)>, entries: Query<(&GameId, &saladin_protocol::EnterTarget)>, pending: Query<&GameId, With<saladin_protocol::PendingRoute>>, mut crew: ResMut<Crew>| {
+                crew.0 = selected_builders(&selection, &units, 1, target.0, target.1, &entries, &pending);
+            });
+        for (id, owner, pos, unit) in rows { app.world_mut().spawn((GameId(id), Owner(owner), Pos { pos, facing: Fx::ZERO }, unit)); }
+        app.update();
+        app.world().resource::<Crew>().0.clone()
+    }
+
+    fn worker(id: u64, x: i32, state: GatherState) -> (u64, u64, V2, Unit) {
+        let pos = V2::new(Fx::from_num(x), Fx::ZERO);
+        (id, 1, pos, Unit { gather_state: state, ..Unit::new(UnitKind::Peasant, pos) })
+    }
+
+    #[test]
+    fn construction_recruits_harvesters_in_every_gathering_phase() {
+        let mut returning = worker(4, 1, GatherState::ToStockpile);
+        returning.3.carrying = 8;
+        assert_eq!(pick(vec![worker(3, 8, GatherState::Harvesting), worker(2, 4, GatherState::ToResource), returning], &[]), [2, 3]);
+        assert_eq!(pick(vec![worker(5, 1, GatherState::Harvesting), worker(6, 2, GatherState::Harvesting)], &[]), [5, 6]);
+    }
+
+    #[test]
+    fn construction_respects_selected_workers_before_automatic_crew() {
+        let mut assigned = worker(20, 90, GatherState::Constructing);
+        assigned.3.job_site = 900;
+        let mut boat = worker(1, 0, GatherState::Idle);
+        boat.3.kind = UnitKind::FishingSkiff;
+        assert_eq!(pick(vec![worker(2, 1, GatherState::Idle), assigned, worker(10, 30, GatherState::Harvesting), boat], &[20, 1, 10]), [10, 20]);
+    }
+
+    #[test]
+    fn automatic_crew_protects_jobs_orders_combat_and_embarked_workers() {
+        let mut assigned = worker(1, 1, GatherState::ToResource); assigned.3.job_site = 900;
+        let mut moving = worker(2, 1, GatherState::Idle); moving.3.has_target = true;
+        let mut fighting = worker(3, 1, GatherState::Idle); fighting.3.attack_target = 99;
+        let mut routing = worker(4, 1, GatherState::Idle); routing.3.routing = true;
+        let mut embarked = worker(5, 1, GatherState::Idle); embarked.3.garrisoned_in = 99;
+        let mut attack_order = worker(6, 1, GatherState::Idle); attack_order.3.order = saladin_protocol::ORDER_ATTACK_MOVE;
+        let mut other = worker(7, 1, GatherState::Idle); other.1 = 2;
+        assert_eq!(pick(vec![assigned, moving, fighting, routing, embarked, attack_order, other, worker(8, 40, GatherState::Harvesting)], &[]), [8]);
+    }
+
+    #[test]
+    fn automatic_crew_prioritizes_idle_and_stable_ties_before_loaded_hands() {
+        let mut loaded = worker(1, 0, GatherState::ToStockpile); loaded.3.carrying = 8;
+        let rows = vec![loaded, worker(30, 100, GatherState::Idle), worker(20, 3, GatherState::Harvesting), worker(10, 3, GatherState::Harvesting)];
+        let mut reversed = rows.clone(); reversed.reverse();
+        assert_eq!(pick(rows, &[]), [30, 10]);
+        assert_eq!(pick(reversed, &[]), [30, 10]);
+    }
+
+    #[test]
+    fn loaded_hands_are_available_after_unladen_gatherers_and_explicit_crew_is_capped() {
+        let mut loaded = worker(1, 0, GatherState::ToStockpile); loaded.3.carrying = 8;
+        assert_eq!(pick(vec![loaded, worker(20, 10, GatherState::Harvesting)], &[]), [20, 1]);
+        let count = saladin_sim::MAX_BUILDERS as u64 + 3;
+        let selected: Vec<_> = (1..=count).rev().collect();
+        assert_eq!(pick(selected.iter().map(|id| worker(*id, 10, GatherState::Harvesting)).collect(), &selected),
+            (1..=saladin_sim::MAX_BUILDERS as u64).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn construction_crew_filters_islands_using_the_current_world_seed() {
+        let seed = saladin_sim::compose_seed(7, 3);
+        let site = saladin_sim::start_point(seed, 0);
+        let distant = saladin_sim::region_grid(seed).iter().enumerate().find_map(|(index, region)| {
+            if *region == u16::MAX { return None; }
+            let pos = V2::new(Fx::from_num(index as i32 % saladin_sim::WORLD_SIZE) + saladin_sim::fx!("0.5"),
+                Fx::from_num(index as i32 / saladin_sim::WORLD_SIZE) + saladin_sim::fx!("0.5"));
+            (!saladin_sim::node_reachable(seed, pos, site)).then_some(pos)
+        }).expect("archipelago has disconnected land");
+        let rows = vec![(1, 1, distant, Unit::new(UnitKind::Peasant, distant)),
+            (2, 1, site, Unit::new(UnitKind::Peasant, site))];
+        let at = Vec2::new(site.x.to_num(), site.y.to_num());
+        assert_eq!(pick_at(rows.clone(), &[], at, Some(seed)), [2]);
+        assert_eq!(pick_at(rows, &[1, 2], at, Some(seed)), [2]);
+    }
 }
 
 /// Hands pulled off the fields when a build order names none. Small on purpose:
@@ -996,9 +1118,10 @@ fn commit_build(
     hz: f32,
     wall_start: Option<(i32, i32)>,
     me: u64,
-    probe: &BuildProbe,
+    probe: &mut BuildProbe,
     facing: u8,
     builders: &[u64],
+    march: &mut MarchQueue,
     input: &mut LocalInput,
 ) {
     let cells = build_cells(kind, hx, hz, wall_start);
@@ -1008,6 +1131,7 @@ fn commit_build(
         let tiles: Vec<(i32, i32)> =
             cells.iter().map(|&(cx, cy)| (cx.floor() as i32, cy.floor() as i32)).collect();
         if !tiles.is_empty() {
+            march.cancel_units(builders);
             input.0.push(PlayerCommand::PlaceWall {
                 player_id: me,
                 tiles,
@@ -1018,6 +1142,7 @@ fn commit_build(
     }
     for (cx, cy) in cells {
         if probe.check(kind, cx, cy).is_ok() {
+            march.cancel_units(builders);
             input.0.push(PlayerCommand::Build {
                 player_id: me,
                 kind,
@@ -1072,7 +1197,7 @@ pub fn keyboard_input(
             *mode = InputMode::AttackMove;
         }
         if keys.just_pressed(STOP_KEY) {
-            march.0.clear();
+            march.cancel_units(selection.ids());
             command_stop(&selection, me, &mut input);
             if let Some(k) = selected_kind(&selection, &q_units) {
                 voice.0.push((k, crate::audio::Bark::Ack));
@@ -1299,15 +1424,23 @@ mod tests {
     fn a_site_previews_as_locked_until_it_is_finished() {
         let rich = Stockpile { wood: 999, stone: 999, food: 999, gold: 999 };
         let at = V2::new(Fx::from_num(10), Fx::from_num(10));
-        let unfinished =
-            build_probe(BuildingKind::Stable, 1, 1, rich, [(at, BuildingKind::Barracks, 1, false)].into_iter(), [].into_iter(), [].into_iter());
+        let mut unfinished = build_probe(saladin_sim::PlacementSnapshot {
+            seed: 1, owner: 1, keep_id: 0, stock: rich,
+            buildings: vec![saladin_sim::PlacementBuilding { id: 1, owner: 1, pos: at,
+                kind: BuildingKind::Barracks, state: saladin_sim::BuildState::Site }],
+            units: vec![], nodes: vec![],
+        });
         assert_eq!(
             unfinished.check(BuildingKind::Stable, 11.5, 10.5),
             Err(PlaceError::MissingPrereq(BuildingKind::Barracks)),
         );
         // and a finished one gets past the prereq gate (terrain may still say no)
-        let finished =
-            build_probe(BuildingKind::Stable, 1, 1, rich, [(at, BuildingKind::Barracks, 1, true)].into_iter(), [].into_iter(), [].into_iter());
+        let mut finished = build_probe(saladin_sim::PlacementSnapshot {
+            seed: 1, owner: 1, keep_id: 0, stock: rich,
+            buildings: vec![saladin_sim::PlacementBuilding { id: 1, owner: 1, pos: at,
+                kind: BuildingKind::Barracks, state: saladin_sim::BuildState::Complete }],
+            units: vec![], nodes: vec![],
+        });
         assert_ne!(
             finished.check(BuildingKind::Stable, 11.5, 10.5),
             Err(PlaceError::MissingPrereq(BuildingKind::Barracks)),
@@ -1319,7 +1452,254 @@ mod tests {
     #[test]
     fn the_watchtower_cannot_be_sited() {
         let rich = Stockpile { wood: 999, stone: 999, food: 999, gold: 999 };
-        let probe = build_probe(BuildingKind::Watchtower, 1, 1, rich, [].into_iter(), [].into_iter(), [].into_iter());
+        let mut probe = build_probe(saladin_sim::PlacementSnapshot {
+            seed: 1, owner: 1, keep_id: 0, stock: rich, buildings: vec![], units: vec![], nodes: vec![],
+        });
         assert_eq!(probe.check(BuildingKind::Watchtower, 10.5, 10.5), Err(PlaceError::NotBuildable));
+    }
+
+    #[test]
+    fn the_ghost_refuses_a_plot_that_would_trap_a_soldier() {
+        let at = |x, y| V2::new(Fx::from_num(x) + saladin_sim::fx!("0.5"), Fx::from_num(y) + saladin_sim::fx!("0.5"));
+        let mut buildings = vec![saladin_sim::PlacementBuilding {
+            id: 10, owner: 1, kind: BuildingKind::Keep, pos: at(353, 25), state: saladin_sim::BuildState::Complete,
+        }];
+        buildings.extend([(356, 29), (358, 29), (357, 28)].into_iter().enumerate().map(|(i, (x, y))| {
+            saladin_sim::PlacementBuilding { id: 20 + i as u64, owner: 1, kind: BuildingKind::Wall,
+                pos: at(x, y), state: saladin_sim::BuildState::Complete }
+        }));
+        let mut probe = build_probe(saladin_sim::PlacementSnapshot {
+            seed: 1, owner: 1, keep_id: 10,
+            stock: Stockpile { wood: 9000, stone: 9000, food: 9000, gold: 9000 }, buildings,
+            units: vec![saladin_sim::PlacementUnit { id: 30, owner: 1, kind: saladin_sim::UnitKind::Knight,
+                pos: at(357, 29), garrisoned: false }], nodes: vec![],
+        });
+        assert_eq!(probe.check(BuildingKind::Tower, 357.5, 30.5), Err(PlaceError::NoApproach));
+    }
+
+    #[test]
+    fn the_wall_ghost_preserves_an_exit_across_the_whole_drag() {
+        let at = |x, y| V2::new(Fx::from_num(x) + saladin_sim::fx!("0.5"), Fx::from_num(y) + saladin_sim::fx!("0.5"));
+        let mut buildings = vec![saladin_sim::PlacementBuilding {
+            id: 10, owner: 1, kind: BuildingKind::Keep, pos: at(353, 25), state: saladin_sim::BuildState::Complete,
+        }];
+        buildings.extend([(356, 28), (359, 28), (357, 27), (358, 27)].into_iter().enumerate().map(|(i, (x, y))| {
+            saladin_sim::PlacementBuilding { id: 20 + i as u64, owner: 1, kind: BuildingKind::Wall,
+                pos: at(x, y), state: saladin_sim::BuildState::Complete }
+        }));
+        let mut probe = build_probe(saladin_sim::PlacementSnapshot {
+            seed: 1, owner: 1, keep_id: 10,
+            stock: Stockpile { wood: 9000, stone: 9000, food: 9000, gold: 9000 }, buildings,
+            units: vec![saladin_sim::PlacementUnit { id: 30, owner: 1, kind: saladin_sim::UnitKind::Peasant,
+                pos: at(357, 28), garrisoned: false }], nodes: vec![],
+        });
+        let verdicts = probe.plans(BuildingKind::Wall, &[(357.5, 29.5), (358.5, 29.5)], 0);
+        assert!(verdicts[0].is_ok());
+        assert_eq!(verdicts[1].as_ref().err(), Some(&PlaceError::NoApproach));
+    }
+}
+
+#[cfg(test)]
+mod march_tests {
+    use super::*;
+
+    fn leg(units: &[u64], target: i32) -> MarchLeg {
+        MarchLeg { units: units.to_vec(), target: V2::new(Fx::from_num(target), Fx::ZERO), attack_move: false, issued: 0 }
+    }
+
+    fn marching() -> App {
+        let mut app = App::new();
+        app.insert_resource(LocalPlayer(1)).insert_resource(saladin_protocol::Tick(10))
+            .init_resource::<FormationPick>().init_resource::<MarchQueue>().init_resource::<LocalInput>()
+            .add_systems(Update, advance_march_queue);
+        for id in [10, 20] {
+            app.world_mut().spawn((GameId(id), Owner(1), Unit::new(saladin_sim::UnitKind::Peasant, V2::ZERO)));
+        }
+        app
+    }
+
+    #[test]
+    fn replacing_one_units_work_preserves_the_other_units_route() {
+        let mut app = marching();
+        let mut queue = app.world_mut().resource_mut::<MarchQueue>();
+        queue.0.extend([leg(&[10, 20], 10), leg(&[10, 20], 20)]);
+        queue.cancel_units(&[10]);
+        app.update();
+        let commands = &app.world().resource::<LocalInput>().0;
+        assert_eq!(commands.len(), 1);
+        assert!(matches!(&commands[0], PlayerCommand::GroupMove { units, target, .. }
+            if units == &[20] && target.x == Fx::from_num(20)));
+    }
+
+    #[test]
+    fn cancelling_the_front_group_still_dispatches_an_unrelated_later_group() {
+        let mut app = marching();
+        let mut queue = app.world_mut().resource_mut::<MarchQueue>();
+        queue.0.extend([leg(&[10], 10), leg(&[10], 15), leg(&[20], 20)]);
+        queue.cancel_units(&[10]);
+        app.update();
+        assert!(matches!(&app.world().resource::<LocalInput>().0[..],
+            [PlayerCommand::GroupMove { units, target, .. }] if units == &[20] && target.x == Fx::from_num(20)));
+    }
+
+    #[test]
+    fn attacking_replaces_only_the_selected_units_waypoints() {
+        let mut selection = Selection::default(); selection.insert(10);
+        let mut queue = MarchQueue(VecDeque::from([leg(&[10, 20], 10), leg(&[10, 20], 20)]));
+        let mut input = LocalInput::default();
+        command_attack(&selection, 1, 90, &mut queue, &mut input);
+        assert!(queue.0.iter().all(|leg| leg.units == [20]));
+        assert!(matches!(&input.0[..], [PlayerCommand::GroupAttack { units, target: 90, .. }] if units == &[10]));
+    }
+
+    #[test]
+    fn building_and_wall_orders_release_only_their_crews_waypoints() {
+        use saladin_sim::{PlacementSnapshot, PlacementBuilding, BuildState, Stockpile};
+        for kind in [BuildingKind::Barracks, BuildingKind::Wall] {
+            let source = PlacementSnapshot { seed: 1, owner: 1, keep_id: 10,
+                stock: Stockpile { wood: 9000, stone: 9000, food: 9000, gold: 9000 },
+                buildings: vec![PlacementBuilding { id: 10, owner: 1, pos: V2::new(Fx::from_num(353) + saladin_sim::fx!("0.5"), Fx::from_num(25) + saladin_sim::fx!("0.5")), kind: BuildingKind::Keep, state: BuildState::Complete }],
+                units: vec![], nodes: vec![] };
+            let mut probe = build_probe(source);
+            let mut site = None;
+            'scan: for y in 20..40 { for x in 345..365 {
+                if probe.check(kind, x as f32 + 0.5, y as f32 + 0.5).is_ok() { site = Some((x, y)); break 'scan; }
+            }}
+            let (x, y) = site.expect("a valid plot beside the fixture keep");
+            let mut queue = MarchQueue(VecDeque::from([leg(&[10, 20], 10), leg(&[10, 20], 20)]));
+            let mut input = LocalInput::default();
+            commit_build(kind, x as f32 + 0.5, y as f32 + 0.5, Some((x, y)), 1, &mut probe, 0, &[10], &mut queue, &mut input);
+            assert_eq!(input.0.len(), 1);
+            assert!(queue.0.iter().all(|leg| leg.units == [20]));
+        }
+    }
+}
+
+#[cfg(test)]
+mod rendered_scene_picking_tests {
+    use super::*;
+    use saladin_sim::UnitKind;
+    use bevy::camera::CameraProjection;
+    use bevy::ecs::system::SystemState;
+    use crate::render::animal_render::{AnimalVisuals, Bounds};
+    use crate::render::picking::{UnitPickBounds, ScenePicking};
+    use crate::render::sync::RenderMap;
+
+    #[test]
+    fn a_tall_riders_head_is_selectable_without_claiming_nearby_empty_ground() {
+        let field=crate::terrain::build_height_field(1);
+        let pos=V2::new(saladin_sim::Fx::from_num(30),saladin_sim::Fx::from_num(30));
+        let ground=height_at(&field,30.0,30.0);
+        let head=Vec3::new(30.0,ground+1.32,30.0);
+        let mut world=World::new();
+        world.spawn((GameId(91),Owner(1),Pos {pos,facing:saladin_sim::Fx::ZERO},Unit::new(UnitKind::Knight,pos)));
+        let part=world.spawn(GlobalTransform::from(Transform::from_translation(head))).id();
+        let root=world.spawn(UnitPickBounds(vec![(part,Bounds {min:Vec3::new(-0.075,-0.12,-0.075),max:Vec3::new(0.075,0.07,0.075)})])).id();
+        let mut map=RenderMap::default();map.0.insert(91,root);world.insert_resource(map);
+        let mut projection=PerspectiveProjection {fov:40.0_f32.to_radians(),..default()};
+        projection.update(1200.0,800.0);
+        let mut camera=Camera::default();
+        camera.computed.target_info=Some(bevy::camera::RenderTargetInfo {physical_size:UVec2::new(1200,800),scale_factor:1.0});
+        camera.computed.clip_from_view=projection.get_clip_from_view();
+        let camera_transform=GlobalTransform::from(Transform::from_translation(head+Vec3::new(3.0,6.0,7.0))
+            .looking_at(Vec3::new(30.0,ground,30.0),Vec3::Y));
+        let cursor=camera.world_to_viewport(&camera_transform,head).unwrap();
+        let old_anchor=camera.world_to_viewport(&camera_transform,unit_world(&field,pos)).unwrap();
+        assert!(cursor.distance(old_anchor)>18.0,"fixture must exceed the old point-picking radius");
+        let mut state:SystemState<(Query<(&GameId,&Owner,&Pos,&Unit)>,Query<(&GameId,&Owner,&Pos,&Building)>,
+            Query<(&GameId,&Pos,&ResourceNode,Option<&FieldOf>)>,ScenePicking)>=SystemState::new(&mut world);
+        let (units,buildings,nodes,picks)=state.get(&world).unwrap();
+        let animals=AnimalVisuals::default();
+        let selected=super::pick(cursor,&camera,&camera_transform,Some(&field),&units,&buildings,&nodes,&animals,&picks);
+        assert!(matches!(selected,Some(Picked::Unit(91,1))),"Salama must be able to select the visible rider");
+        let empty=Vec3::new(32.0,height_at(&field,32.0,30.0),30.0);
+        let cursor=camera.world_to_viewport(&camera_transform,empty).unwrap();
+        assert!(matches!(super::pick(cursor,&camera,&camera_transform,Some(&field),&units,&buildings,&nodes,&animals,&picks),Some(Picked::Ground(_))));
+    }
+}
+
+#[cfg(test)]
+mod static_picking_tests {
+    use super::*;
+    use bevy::camera::CameraProjection;
+    use bevy::ecs::system::SystemState;
+    use crate::render::animal_render::{AnimalVisuals, Bounds};
+    use crate::render::picking::{StaticPickBounds, ScenePicking};
+    use crate::render::sync::RenderMap;
+
+    #[test]
+    fn clicking_standing_crops_selects_their_farm_for_tending() {
+        let field = crate::terrain::build_height_field(1);
+        let mut world = World::new();
+        let pos = V2::new(Fx::from_num(30), Fx::from_num(30));
+        let ground = height_at(&field, 30.0, 30.0);
+        world.spawn((GameId(90), Owner(1), Pos { pos, facing: Fx::ZERO }, Building::new(BuildingKind::Farm, 100, pos)));
+        world.spawn((GameId(91), Pos { pos, facing: Fx::ZERO }, FieldOf(90),
+            ResourceNode::renewable(saladin_sim::ResourceType::Food, 70, 100, 1)));
+        let root = world.spawn((StaticPickBounds(Bounds { min: Vec3::new(-1.2, 0.0, -1.2), max: Vec3::new(1.2, 0.9, 1.2) }),
+            GlobalTransform::from(Transform::from_xyz(30.0, ground, 30.0)))).id();
+        let mut map = RenderMap::default();
+        map.0.insert(91, root);
+        world.insert_resource(map);
+        let top = Vec3::new(30.0, ground + 0.8, 30.0);
+        let mut projection = PerspectiveProjection { fov: 40.0_f32.to_radians(), ..default() };
+        projection.update(1200.0, 800.0);
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo { physical_size: UVec2::new(1200,800), scale_factor: 1.0 });
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        let camera_transform = GlobalTransform::from(Transform::from_translation(top + Vec3::new(3.0,6.0,7.0)).looking_at(top,Vec3::Y));
+        let cursor = camera.world_to_viewport(&camera_transform, top).unwrap();
+        let mut state: SystemState<(Query<(&GameId,&Owner,&Pos,&Unit)>, Query<(&GameId,&Owner,&Pos,&Building)>,
+            Query<(&GameId,&Pos,&ResourceNode,Option<&FieldOf>)>, ScenePicking)> = SystemState::new(&mut world);
+        let (units, buildings, nodes, picks) = state.get(&world).unwrap();
+        let selected = super::pick(cursor,&camera,&camera_transform,Some(&field),&units,&buildings,&nodes,&AnimalVisuals::default(),&picks);
+        assert!(matches!(selected,Some(Picked::Building(90,1))), "a crop click must retain the field's farming job");
+        assert_eq!(hands_wanted(BuildingKind::Farm,saladin_sim::BuildState::Complete,100,100),Hands::Field);
+    }
+
+    #[test]
+    fn tree_crowns_and_tower_roofs_are_targets_in_their_drawn_positions() {
+        let field = crate::terrain::build_height_field(1);
+        for building in [false, true] {
+            let mut world = World::new();
+            let pos = V2::new(Fx::from_num(30), Fx::from_num(30));
+            let ground = height_at(&field, 30.0, 30.0);
+            if building {
+                world.spawn((GameId(91), Owner(1), Pos { pos, facing: Fx::ZERO },
+                    Building::new(BuildingKind::Watchtower, 500, pos)));
+            } else {
+                world.spawn((GameId(91), Pos { pos, facing: Fx::ZERO },
+                    ResourceNode::deposit(saladin_sim::ResourceType::Wood, 100)));
+            }
+            let root = world.spawn((StaticPickBounds(Bounds {
+                min: Vec3::new(-0.6, 0.0, -0.6), max: Vec3::new(0.6, 3.4, 0.6),
+            }), GlobalTransform::from(Transform::from_xyz(30.0, ground, 30.0)))).id();
+            let mut map = RenderMap::default();
+            map.0.insert(91, root);
+            world.insert_resource(map);
+            let crown = Vec3::new(30.0, ground + 3.1, 30.0);
+            let mut projection = PerspectiveProjection { fov: 40.0_f32.to_radians(), ..default() };
+            projection.update(1200.0, 800.0);
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+                physical_size: UVec2::new(1200, 800), scale_factor: 1.0,
+            });
+            camera.computed.clip_from_view = projection.get_clip_from_view();
+            let camera_transform = GlobalTransform::from(Transform::from_translation(crown + Vec3::new(3.0, 6.0, 7.0))
+                .looking_at(Vec3::new(30.0, ground, 30.0), Vec3::Y));
+            let cursor = camera.world_to_viewport(&camera_transform, crown).unwrap();
+            let projected = pick_ground(&camera, &camera_transform, cursor, Some(&field)).unwrap();
+            assert!((projected.z - 30.0).abs() > 1.0, "fixture must miss both old ground-based hit regions");
+            let mut state: SystemState<(Query<(&GameId, &Owner, &Pos, &Unit)>, Query<(&GameId, &Owner, &Pos, &Building)>,
+                Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>, ScenePicking)> = SystemState::new(&mut world);
+            let (units, buildings, nodes, picks) = state.get(&world).unwrap();
+            let animals = AnimalVisuals::default();
+            let selected = super::pick(cursor, &camera, &camera_transform, Some(&field), &units, &buildings, &nodes, &animals, &picks);
+            assert!(matches!((building, selected), (true, Some(Picked::Building(91, 1))) | (false, Some(Picked::Node(91)))),
+                "the visible crown or roof must select its own object");
+            let empty = Vec3::new(34.0, height_at(&field, 34.0, 30.0), 30.0);
+            let cursor = camera.world_to_viewport(&camera_transform, empty).unwrap();
+            assert!(matches!(super::pick(cursor, &camera, &camera_transform, Some(&field), &units, &buildings, &nodes, &animals, &picks), Some(Picked::Ground(_))));
+        }
     }
 }

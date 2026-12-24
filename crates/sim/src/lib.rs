@@ -24,7 +24,15 @@ pub mod math;
 pub mod morale;
 pub mod noise;
 pub mod pathfinding;
+pub mod placement;
 pub mod plates;
+mod geography;
+pub mod channels;
+pub mod surface;
+mod basins;
+mod hydrology;
+mod geomorphology;
+pub use basins::WaterBalance;
 pub mod presets;
 pub mod research;
 pub mod rng;
@@ -56,6 +64,7 @@ pub use los::{
     parapet_overlook,
 };
 pub use match_state::{MatchStatus, match_simulates};
+pub use placement::{PlacementBuilding, PlacementContext, PlacementPlan, PlacementSnapshot, PlacementUnit};
 pub use biomes::{
     Biome, BiomeDef, WaterClass, biome_buildable, biome_def,
     biome_is_fresh_water, biome_is_water, biome_passable, biome_sailable, fish_density,
@@ -75,18 +84,20 @@ pub use terrain::{
     NodeSite, belt_at, fertility_at, is_passable, node_reachable, node_site, ore_at, passable_grid,
     region_at, slope_at,
     region_grid, surface_height, temp_at, world_climate, move_cost_at, move_cost_grid,
-    dominant_region, buildable_grid, domain_passable, find_keep_site, is_buildable_tile,
+    dominant_region, buildable_grid, domain_passable, domain_point_passable, domain_segment_clear, find_keep_site, is_buildable_tile,
     is_sailable, is_water_tile, main_water_body, sailable_grid, sample_terrain, scatter_nodes,
-    sea_reachable, seed_base, seed_bias, seed_preset, start_point, start_regions,
+    sea_reachable, seed_base, seed_bias, seed_generation, seed_preset, start_point, start_regions,
     water_region_at,
     water_region_grid,
+    water_surface_at,
+    ground_surface_at,
 };
 pub use buildings::{
     BUILD_SLOPE_MAX, FOUNDATION_RELIEF, Occupant, PlaceError, Tile, accepts, berth_is_seagoing,
     berth_of, build_rate,
     cancel_refund, check_build, check_place, composes_with_walls, demolish_refund, town_reach,
     find_buildable_near, footprint_relief, soil_quality, gate_blocks, hp_step, operational,
-    place_error_text, repair_charge, site_start_hp, work_step,
+    place_error_text, repair_charge, repair_installment, site_start_hp, work_step,
     footprint_center, footprint_tiles, has_passable_approach, occupancy_set,
     tile_key,
 };
@@ -107,7 +118,7 @@ pub use elevation::{
     ELEV_BONUS_MAX, ELEV_BONUS_SPAN, elevation, elevation_at, elevation_range_bonus, elevation_reach,
 };
 pub use enums::*;
-pub use farming::{field_cap, field_growth, harvest_standing, lodge_loss};
+pub use farming::{field_cap, field_growth, field_growth_exact, harvest_standing, lodge_loss};
 pub use formation::{
     FLANK_MULT, FRONT_COS, FormationShape, HEADINGS, HEADING_DIRS, MIN_PITCH, REAR_MULT,
     assign_slots, facing_multiplier, formation_pitch, heading_axes, heading_dir, heading_of,
@@ -133,7 +144,7 @@ pub use research::{
 };
 pub use supply::{
     CAMPAIGN_TICKS, DESERT_GRIT, DESERT_RATION, FAMINE_RATION, FIELD_RATION, FORAGE_PER_TICK,
-    FULL_RATION, MAX_STRAIN, SUPPLY_RADIUS, SUPPLY_SPAN, SupplyResult, apply_supply,
+    FULL_RATION, MAX_STRAIN, SUPPLY_RADIUS, SUPPLY_SPAN, SupplyResult, apply_supply, apply_supply_with_credit,
     campaign_reserve, deserts, draws_rations, fatigue_ticks, forage_yield, man_draw, morale_ceiling,
     ration, strain, supply_bill,
 };

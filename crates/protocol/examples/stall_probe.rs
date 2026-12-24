@@ -17,7 +17,7 @@ struct Patch {
 fn move_patch(
     astar: &mut AStar,
     flood: &mut Flood,
-    seed: u32,
+    seed: u64,
     occ: &std::collections::HashSet<i32>,
     from: V2,
     to: V2,
@@ -46,7 +46,7 @@ fn f(v: Fx) -> f32 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let secs: u32 = args.first().and_then(|s| s.parse().ok()).unwrap_or(500);
-    let base: u32 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
+    let base: u64 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
     let seed = compose_seed(base, 0);
 
     let mut app = App::new();

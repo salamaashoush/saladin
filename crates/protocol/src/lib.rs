@@ -32,7 +32,7 @@ pub use net_ws::WsTransport;
 
 pub use commands::{CommandQueue, PlayerCommand, apply_commands, scatter_world_nodes};
 pub use components::*;
-pub use net::{LockstepDriver, MemTransport, NetEvent, RelayState, SharedRelay, Transport, shared_relay};
+pub use net::{LockstepDriver, MemTransport, NetEvent, NetFailure, SyncFailure, RelayState, SharedRelay, Transport, shared_relay};
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
@@ -98,7 +98,7 @@ impl GameIndex {
 /// map preset in its top bits (`saladin_sim::compose_seed`).
 #[derive(Resource, Clone, Debug)]
 pub struct WorldConfig {
-    pub seed: u32,
+    pub seed: u64,
 }
 
 impl Default for WorldConfig {
@@ -112,6 +112,53 @@ impl Default for WorldConfig {
 #[derive(Resource, Default)]
 pub struct PathScratch(pub AStar, pub saladin_sim::Flood);
 
+impl PathScratch {
+    pub(crate) fn route<P: Fn(i32, i32) -> bool>(
+        &mut self,
+        seed: u64,
+        domain: saladin_sim::Domain,
+        passable: &P,
+        from: saladin_sim::V2,
+        to: saladin_sim::V2,
+        max_expansions: usize,
+    ) -> Vec<saladin_sim::V2> {
+        use saladin_sim::*;
+        let (regions, region) = match domain {
+            Domain::Land => (region_grid(seed), region_at(seed, from.x, from.y)),
+            Domain::Sea => (water_region_grid(seed), water_region_at(seed, from.x, from.y)),
+        };
+        let blocked_goal = !passable(to.x.to_num(), to.y.to_num());
+        let goal = if !blocked_goal {
+            Some(to)
+        } else {
+            approach_tile_in(regions, region, passable, from, to, 3)
+        };
+        let cost = |x, y| match domain {
+            Domain::Land => move_cost_at(seed, x, y),
+            Domain::Sea => Fx::ONE,
+        };
+        let continuous = worldgrid::world_grid(seed).channels().is_some();
+        let search = |astar: &mut AStar, target: V2| {
+            if continuous {
+                astar.find_path_validated_in(passable, &cost, from.x, from.y, target.x, target.y,
+                    max_expansions, Smoothing::Exact, &|a, b| domain_segment_clear(seed, domain, a, b))
+            } else {
+                astar.find_path_costed_in(passable, &cost, from.x, from.y, target.x, target.y,
+                    max_expansions, Smoothing::Exact)
+            }
+        };
+        let mut route = goal.map(|target| search(&mut self.0, target)).unwrap_or_default();
+        if route.is_empty() && blocked_goal
+            && let Some(approach) = nearest_reachable_passable_grid(
+                &mut self.1, passable, from, to, max_expansions)
+            && !approach.truncated
+        {
+            route = search(&mut self.0, approach.at);
+        }
+        route
+    }
+}
+
 /// The deterministic state checksum of the most recent tick (desync detection).
 #[derive(Resource, Clone, Copy, Default, Debug)]
 pub struct StateHash(pub u64);
@@ -119,6 +166,7 @@ pub struct StateHash(pub u64);
 /// One ranged strike this combat tick, for the client's arrow-arc visuals.
 #[derive(Clone, Copy, Debug)]
 pub struct Shot {
+    pub shooter: u64,
     pub from: saladin_sim::V2,
     pub to: saladin_sim::V2,
     /// Mangonel boulder (ballistic arc + impact dust) instead of an arrow.
@@ -153,7 +201,7 @@ impl Default for SimRng {
 /// Per-player running totals for the victory/defeat screen, maintained by the
 /// sim as it trains/kills/banks (deterministic — same on every client, but
 /// never part of the state hash).
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerStats {
     pub trained: u32,
     pub lost: u32,

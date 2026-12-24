@@ -226,7 +226,7 @@ pub fn nearest_reachable_passable_grid<P: Fn(i32, i32) -> bool>(
 /// still seal a pocket the terrain leaves open, so a caller that gets `Some`
 /// must still check that A* found a route.
 pub fn approach_tile<P: Fn(i32, i32) -> bool>(
-    seed: u32,
+    seed: u64,
     passable: &P,
     from: V2,
     to: V2,
@@ -301,46 +301,48 @@ pub fn line_of_sight<P: Fn(i32, i32) -> bool>(passable: &P, a: V2, b: V2) -> boo
 /// clear — invisible when a man shaves a wall, a boat on a hillside when a hull
 /// shaves a headland.
 pub fn clear_straight_line<P: Fn(i32, i32) -> bool>(passable: &P, a: V2, b: V2) -> bool {
+    trace_line(passable, a, b, |_, _, _, _| true)
+}
+
+pub(crate) fn trace_line<P, V>(passable: &P, a: V2, b: V2, mut visit: V) -> bool
+where
+    P: Fn(i32, i32) -> bool,
+    V: FnMut(i32, i32, Fx, Fx) -> bool,
+{
     let mut cx = floor_i(a.x);
     let mut cy = floor_i(a.y);
     let ex = floor_i(b.x);
     let ey = floor_i(b.y);
     let dx = b.x - a.x;
     let dy = b.y - a.y;
-    // An axis whose delta is below EPS is treated as never crossing a grid line
-    // (the segment is effectively aligned to the other axis). This also keeps the
-    // reciprocal `1/d` from overflowing fixed-point — a near-zero divisor would
-    // blow past Fx::MAX where f64 would merely go large.
-    const EPS: Fx = crate::fx!("0.0001");
-    let small_x = dx.abs() < EPS;
-    let small_y = dy.abs() < EPS;
-    if small_x && small_y {
-        return passable(cx, cy); // degenerate (same cell) — nothing to cross
-    }
     let step_x = if dx > Fx::ZERO { 1 } else { -1 };
     let step_y = if dy > Fx::ZERO { 1 } else { -1 };
     let inf = Fx::MAX;
-    let t_delta_x = if small_x { inf } else { (Fx::ONE / dx).abs() };
-    let t_delta_y = if small_y { inf } else { (Fx::ONE / dy).abs() };
-    let mut t_max_x = if small_x {
-        inf
-    } else {
+    let t_delta_x = if cx == ex { inf } else { Fx::ONE.checked_div(dx.abs()).unwrap_or(inf) };
+    let t_delta_y = if cy == ey { inf } else { Fx::ONE.checked_div(dy.abs()).unwrap_or(inf) };
+    // A subpixel delta can cross a boundary. Its first crossing fraction fits
+    // in 0..1 even when the distance between later crossings would overflow.
+    let mut t_max_x = if cx == ex { inf } else {
         let f = a.x.floor();
-        (if dx > Fx::ZERO { f + Fx::ONE - a.x } else { a.x - f }) * t_delta_x
+        (if dx > Fx::ZERO { f + Fx::ONE - a.x } else { a.x - f }) / dx.abs()
     };
-    let mut t_max_y = if small_y {
-        inf
-    } else {
+    let mut t_max_y = if cy == ey { inf } else {
         let f = a.y.floor();
-        (if dy > Fx::ZERO { f + Fx::ONE - a.y } else { a.y - f }) * t_delta_y
+        (if dy > Fx::ZERO { f + Fx::ONE - a.y } else { a.y - f }) / dy.abs()
     };
     if !passable(cx, cy) {
         return false;
     }
     let max_steps = (ex - cx).abs() + (ey - cy).abs() + 2;
     let mut guard = 0;
+    let mut entry = Fx::ZERO;
     while (cx != ex || cy != ey) && guard <= max_steps {
         guard += 1;
+        let exit = t_max_x.min(t_max_y).min(Fx::ONE);
+        if !visit(cx, cy, entry, exit) {
+            return false;
+        }
+        entry = exit;
         if t_max_x < t_max_y {
             cx += step_x;
             t_max_x = t_max_x.saturating_add(t_delta_x);
@@ -360,7 +362,22 @@ pub fn clear_straight_line<P: Fn(i32, i32) -> bool>(passable: &P, a: V2, b: V2) 
             return false;
         }
     }
-    true
+    visit(cx, cy, entry, Fx::ONE)
+}
+
+fn segment_cost<P, C>(passable: &P, step_cost: &C, a: V2, b: V2, limit: Fx) -> Option<Fx>
+where
+    P: Fn(i32, i32) -> bool,
+    C: Fn(i32, i32) -> Fx,
+{
+    let length = dist(a, b);
+    let mut cost = Fx::ZERO;
+    trace_line(passable, a, b, |x, y, entry, exit| {
+        if exit > entry {
+            cost += length * (exit - entry) * step_cost(x, y);
+        }
+        cost <= limit
+    }).then_some(cost)
 }
 
 /// How a smoothed leg is cleared, and therefore how much of a tile a mover is
@@ -386,6 +403,16 @@ impl Smoothing {
             Smoothing::Exact => clear_straight_line(passable, a, b),
         }
     }
+
+    fn affordable<P: Fn(i32, i32) -> bool, C: Fn(i32, i32) -> Fx>(
+        self, passable: &P, cost: &C, a: V2, b: V2, limit: Fx,
+    ) -> bool {
+        match self {
+            Self::Exact => segment_cost(passable, cost, a, b, limit).is_some(),
+            Self::Sampled => self.clears(passable, a, b)
+                && segment_cost(&|_, _| true, cost, a, b, limit).is_some(),
+        }
+    }
 }
 
 /// Reusable A* working buffers with generation stamps for O(1) reset between
@@ -397,6 +424,7 @@ pub struct AStar {
     touched: Vec<u32>,
     closed_gen: Vec<u32>,
     cur_gen: u32,
+    path_costs: Vec<Fx>,
 }
 
 impl Default for AStar {
@@ -407,6 +435,7 @@ impl Default for AStar {
             touched: vec![0; N_CELLS],
             closed_gen: vec![0; N_CELLS],
             cur_gen: 0,
+            path_costs: Vec::new(),
         }
     }
 }
@@ -476,8 +505,23 @@ impl AStar {
         max_expansions: usize,
         smoothing: Smoothing,
     ) -> Vec<V2> {
-        let s = nearest_passable_grid(passable, sx, sy);
-        let goal = nearest_passable_grid(passable, tx, ty);
+        self.find_path_impl(passable,step_cost,sx,sy,tx,ty,max_expansions,smoothing,&|_,_|true,false)
+    }
+
+    pub fn find_path_validated_in<P:Fn(i32,i32)->bool,C:Fn(i32,i32)->Fx,L:Fn(V2,V2)->bool>(
+        &mut self,passable:&P,step_cost:&C,sx:Fx,sy:Fx,tx:Fx,ty:Fx,max_expansions:usize,smoothing:Smoothing,clear:&L,
+    )->Vec<V2> {
+        self.find_path_impl(passable,step_cost,sx,sy,tx,ty,max_expansions,smoothing,clear,true)
+    }
+
+    fn find_path_impl<P:Fn(i32,i32)->bool,C:Fn(i32,i32)->Fx,L:Fn(V2,V2)->bool>(
+        &mut self,passable:&P,step_cost:&C,sx:Fx,sy:Fx,tx:Fx,ty:Fx,max_expansions:usize,smoothing:Smoothing,clear:&L,constrained:bool,
+    )->Vec<V2> {
+        let mut s = nearest_passable_grid(passable, sx, sy);
+        let mut goal = nearest_passable_grid(passable, tx, ty);
+        let center=|p:V2|V2::new(p.x.floor()+crate::fx!("0.5"),p.y.floor()+crate::fx!("0.5"));
+        if !clear(s,s){s=center(s)}
+        if !clear(goal,goal){goal=center(goal)}
         let sx_t = floor_i(s.x);
         let sy_t = floor_i(s.y);
         let gx_t = floor_i(goal.x);
@@ -490,25 +534,42 @@ impl AStar {
         // Sampled hands the raw target back unconditionally, exactly as it always
         // has: a land march that ends a tenth of a tile inside a wall is the
         // behaviour every existing path in the game is measured against.
-        let raw = V2::new(tx, ty);
+        let raw = if constrained {goal}else{V2::new(tx, ty)};
         let tail = |from: V2, snapped: V2| -> V2 {
             match smoothing {
-                Smoothing::Sampled => raw,
-                Smoothing::Exact if clear_straight_line(passable, from, raw) => raw,
+                Smoothing::Sampled if clear(from,raw)=>raw,
+                Smoothing::Sampled=>snapped,
+                Smoothing::Exact if clear(from,raw) && clear_straight_line(passable, from, raw) => raw,
                 Smoothing::Exact => snapped,
             }
         };
 
-        if sx_t == gx_t && sy_t == gy_t {
+        if sx_t == gx_t && sy_t == gy_t && (!constrained || clear(s,goal)) {
             return vec![tail(s, goal)];
         }
         if !passable(sx_t, sy_t) || !passable(gx_t, gy_t) {
             return Vec::new();
         }
-        if clear_straight_line(passable, s, goal) {
-            return vec![tail(s, goal)];
+        let cheapest = |x, y| passable(x, y) && step_cost(x, y) == Fx::ONE;
+        if clear(s,goal) && clear_straight_line(&cheapest, s, goal) {
+            let target = tail(s, goal);
+            if target == goal || (clear(s,target) && clear_straight_line(&cheapest, s, target)) {
+                return vec![target];
+            }
         }
 
+        let attachments=|raw:V2| {
+            let (x,y)=(floor_i(raw.x),floor_i(raw.y));let mut anchors=Vec::with_capacity(9);
+            for dy in -1..=1 {for dx in -1..=1 {
+                let (x,y)=(x+dx,y+dy);if x<0||y<0||x>=W||y>=W||!passable(x,y){continue}
+                let p=V2::new(Fx::from_num(x)+crate::fx!("0.5"),Fx::from_num(y)+crate::fx!("0.5"));
+                if clear(raw,p) {if let Some(cost)=segment_cost(passable,step_cost,raw,p,Fx::MAX){anchors.push((idx(x,y),cost));}}
+            }}
+            anchors
+        };
+        let starts=if constrained {attachments(s)}else{vec![(idx(sx_t,sy_t),Fx::ZERO)]};
+        let goals=if constrained {attachments(goal)}else{vec![(idx(gx_t,gy_t),Fx::ZERO)]};
+        if starts.is_empty()||goals.is_empty(){return Vec::new()}
         self.cur_gen = self.cur_gen.wrapping_add(1);
         if self.cur_gen == 0 {
             // wrapped: clear stamps so stale (gen==0) cells don't read as fresh
@@ -521,7 +582,8 @@ impl AStar {
         let h = |x: i32, y: i32| -> Fx {
             let dx = Fx::from_num((x - gx_t).abs());
             let dy = Fx::from_num((y - gy_t).abs());
-            dx + dy + (s2 - Fx::from_num(2)) * dx.min(dy)
+            let lower=dx + dy + (s2 - Fx::from_num(2)) * dx.min(dy);
+            if constrained {(lower-s2).max(Fx::ZERO)}else{lower}
         };
         let neighbors: [(i32, i32, Fx); 8] = [
             (1, 0, Fx::ONE),
@@ -536,18 +598,25 @@ impl AStar {
 
         let start = idx(sx_t, sy_t);
         let goal_i = idx(gx_t, gy_t);
-        self.touch(start, Fx::ZERO, -1);
         let mut open: BinaryHeap<Reverse<(Fx, u32)>> = BinaryHeap::new();
-        open.push(Reverse((h(sx_t, sy_t), start as u32)));
-
+        for (anchor,cost) in starts {
+            self.touch(anchor,cost,-1);
+            open.push(Reverse((cost+h(anchor as i32%W,anchor as i32/W),anchor as u32)));
+        }
+        let mut finish:Option<(Fx,usize)>=None;
         let mut expansions = 0usize;
-        while let Some(Reverse((_, cur_u))) = open.pop() {
+        while let Some(Reverse((estimate, cur_u))) = open.pop() {
             if expansions >= max_expansions {
                 break;
             }
             let cur = cur_u as usize;
-            if cur == goal_i {
-                break;
+            if !constrained && cur == goal_i { break; }
+            if constrained {
+                if finish.is_some_and(|(best,_)|estimate>=best){break}
+                if let Some(&(_,suffix))=goals.iter().find(|&&(i,_)|i==cur) {
+                    let candidate=(self.g_at(cur)+suffix,cur);
+                    if finish.is_none_or(|best|candidate<best){finish=Some(candidate)}
+                }
             }
             if self.is_closed(cur) {
                 continue;
@@ -566,6 +635,9 @@ impl AStar {
                 if dx != 0 && dy != 0 && (!passable(cx + dx, cy) || !passable(cx, cy + dy)) {
                     continue;
                 }
+                let from=if !constrained && cur==start {s}else{V2::new(Fx::from_num(cx)+crate::fx!("0.5"),Fx::from_num(cy)+crate::fx!("0.5"))};
+                let to=V2::new(Fx::from_num(nx)+crate::fx!("0.5"),Fx::from_num(ny)+crate::fx!("0.5"));
+                if !clear(from,to){continue}
                 let ni = idx(nx, ny);
                 if self.is_closed(ni) {
                     continue;
@@ -578,7 +650,8 @@ impl AStar {
             }
         }
 
-        if self.touched[goal_i] != self.cur_gen || self.came[goal_i] == -1 {
+        let goal_i=if constrained {let Some((_,i))=finish else{return Vec::new()};i}else{goal_i};
+        if self.touched[goal_i] != self.cur_gen || (!constrained && self.came[goal_i] == -1) {
             return Vec::new();
         }
 
@@ -590,27 +663,53 @@ impl AStar {
             let cx = c % W;
             let cy = c / W;
             tiles.push(V2::new(Fx::from_num(cx) + half, Fx::from_num(cy) + half));
-            if c as usize == start {
-                break;
-            }
+            if (!constrained && c as usize == start)||self.came[c as usize]==-1 {break}
             c = self.came[c as usize];
         }
         tiles.reverse();
+        if constrained && tiles.first().copied()!=Some(s){tiles.insert(0,s)}
+
+        let last = *tiles.last().unwrap();
+        let endpoint = tail(last, last);
+        if endpoint != last {
+            tiles.push(endpoint);
+        }
+        self.path_costs.clear();
+        let mut prev = s;
+        let mut total = Fx::ZERO;
+        for &tile in &tiles {
+            total += segment_cost(&|_, _| true, step_cost, prev, tile, Fx::MAX).unwrap();
+            self.path_costs.push(total);
+            prev = tile;
+        }
 
         // string-pull. `a` always keeps a cleared line to `tiles[i]`, so after
         // the loop it clears the goal tile's own centre — which is what the tail
         // falls back to when the raw target itself cannot be reached straight.
         let mut out: Vec<V2> = Vec::new();
         let mut a = s;
+        let mut spent = Fx::ZERO;
         for i in 1..tiles.len() {
-            if !smoothing.clears(passable, a, tiles[i]) {
+            let prev = tiles[i - 1];
+            let next = tiles[i];
+            let ax = i128::from(prev.x.to_bits()) - i128::from(a.x.to_bits());
+            let ay = i128::from(prev.y.to_bits()) - i128::from(a.y.to_bits());
+            let bx = i128::from(next.x.to_bits()) - i128::from(prev.x.to_bits());
+            let by = i128::from(next.y.to_bits()) - i128::from(prev.y.to_bits());
+            // Joining collinear legs changes no terrain traversal. Comparing
+            // separately rounded lengths would retain spurious grid waypoints.
+            let same_line = ax * by == ay * bx && ax * bx + ay * by >= 0;
+            if !same_line
+                && (!clear(a,next) || !smoothing.affordable(passable, step_cost, a, next, self.path_costs[i] - spent))
+            {
                 out.push(tiles[i - 1]);
                 a = tiles[i - 1];
+                spent = self.path_costs[i - 1];
             }
         }
         // `out` only ever holds `tiles[..len-1]`, so the goal centre is never
         // already on it and this can never duplicate a waypoint.
-        out.push(tail(a, tiles[tiles.len() - 1]));
+        out.push(tiles[tiles.len() - 1]);
         out
     }
 }
@@ -626,6 +725,22 @@ pub fn find_path_grid<P: Fn(i32, i32) -> bool>(passable: &P, sx: Fx, sy: Fx, tx:
 
 #[cfg(test)]
 mod tests {
+    fn sampled_cost(cost: &impl Fn(i32, i32) -> Fx, mut from: V2, path: &[V2]) -> Fx {
+        let mut total = Fx::ZERO;
+        for &to in path {
+            let length = dist(from, to);
+            let samples = (length * Fx::from_num(64)).ceil().to_num::<i32>().max(1);
+            let spacing = length / Fx::from_num(samples);
+            for i in 0..samples {
+                let t = (Fx::from_num(i) + crate::fx!("0.5")) / Fx::from_num(samples);
+                let p = V2::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+                total += spacing * cost(floor_i(p.x), floor_i(p.y));
+            }
+            from = to;
+        }
+        total
+    }
+
     #[test]
     fn a_costed_path_goes_around_the_bog() {
         // open field with a wide expensive strip down the middle: the walker
@@ -650,6 +765,51 @@ mod tests {
             (10..14).contains(&x) && (2..16).contains(&y)
         });
         assert!(!waded, "the walker ploughed straight through the bog: {path:?}");
+        let cost = sampled_cost(&bog, V2::new(crate::fx!("5.5"), crate::fx!("9.5")), &path);
+        assert!(cost < crate::fx!("27"), "the path's legs still cross the bog: {cost}, {path:?}");
+    }
+
+    #[test]
+    fn string_pulling_preserves_a_cheaper_terrain_detour() {
+        let pass = |x, y| (0..25).contains(&x) && (0..25).contains(&y) && (x, y) != (7, 9);
+        let cost = |x, y| if (10..14).contains(&x) && (0..18).contains(&y) {
+            crate::fx!("6")
+        } else {
+            Fx::ONE
+        };
+        let from = V2::new(crate::fx!("5.5"), crate::fx!("9.5"));
+        let to = V2::new(crate::fx!("18.5"), crate::fx!("9.5"));
+        for smoothing in [Smoothing::Sampled, Smoothing::Exact] {
+            let mut scratch = AStar::new();
+            let path = scratch.find_path_costed_in(&pass, &cost, from.x, from.y, to.x, to.y, MAX_EXPANSIONS, smoothing);
+            assert_eq!(path.last(), Some(&to));
+            assert!(sampled_cost(&cost, from, &path) < crate::fx!("27"), "expensive smoothed route: {path:?}");
+            assert_eq!(path, scratch.find_path_costed_in(&pass, &cost, from.x, from.y, to.x, to.y, MAX_EXPANSIONS, smoothing));
+        }
+    }
+
+    #[test]
+    fn flat_cost_paths_keep_the_heap_free_shortcut() {
+        let mut scratch = AStar::new();
+        let path = scratch.find_path_costed_in(
+            &|x, y| (0..WORLD_SIZE).contains(&x) && (0..WORLD_SIZE).contains(&y),
+            &|_, _| Fx::ONE,
+            crate::fx!("20.5"), crate::fx!("20.5"), crate::fx!("300.5"), crate::fx!("280.5"),
+            0, Smoothing::Exact,
+        );
+        assert_eq!(path, [V2::new(crate::fx!("300.5"), crate::fx!("280.5"))]);
+        assert_eq!(scratch.cur_gen, 0, "flat terrain should never start an A* search");
+    }
+
+    #[test]
+    fn uniform_diagonal_cost_does_not_leave_rounding_waypoints() {
+        let mut scratch = AStar::new();
+        let path = scratch.find_path_costed_in(
+            &|x, y| (0..40).contains(&x) && (0..40).contains(&y), &|_, _| crate::fx!("2"),
+            crate::fx!("2.5"), crate::fx!("2.5"), crate::fx!("30.5"), crate::fx!("30.5"),
+            MAX_EXPANSIONS, Smoothing::Exact,
+        );
+        assert_eq!(path, [V2::new(crate::fx!("30.5"), crate::fx!("30.5"))]);
     }
 
     use super::*;

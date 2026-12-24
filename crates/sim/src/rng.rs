@@ -19,6 +19,8 @@ impl Rng {
         Rng { a: seed }
     }
 
+    pub const fn state(&self) -> u32 { self.a }
+
     pub fn next_u32(&mut self) -> u32 {
         self.a = self.a.wrapping_add(0x6d2b79f5);
         let a = self.a;
@@ -55,8 +57,8 @@ pub fn hash2_u32(x: i32, y: i32, seed: u32) -> u32 {
 }
 
 /// Spatial hash as exact fixed-point in [0, 1).
-pub fn hash2(x: i32, y: i32, seed: u32) -> Fx {
-    Fx::from_bits(hash2_u32(x, y, seed) as i64)
+pub fn hash2(x: i32, y: i32, seed: u64) -> Fx {
+    Fx::from_bits(hash2_u32(x, y, seed as u32) as i64)
 }
 
 /// Fold a salt into a seed to derive an independent, uncorrelated stream.

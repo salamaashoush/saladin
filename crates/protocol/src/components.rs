@@ -97,6 +97,8 @@ pub struct Unit {
     /// Fraction of this unit's ration actually issued last supply tick.
     #[serde(default)]
     pub ration: Fx,
+    /// Uneaten forage travels with this soldier, never through the shared stockpile.
+    pub foraged_food: Fx,
 }
 
 impl Unit {
@@ -135,6 +137,7 @@ impl Unit {
             rally_cd: 0,
             setup_timer: Fx::ZERO,
             ration: Fx::ONE,
+            foraged_food: Fx::ZERO,
         }
     }
 }
@@ -144,6 +147,23 @@ impl Default for Unit {
         Unit::new(UnitKind::Peasant, V2::ZERO)
     }
 }
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnterTarget {
+    pub host: u64,
+    pub retry_at: u64,
+    pub attempt: u32,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingRoute {
+    pub goal: V2,
+    pub retry_at: u64,
+    pub attempt: u32,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrowthCredit(pub Fx);
 
 /// Where a structure is in its life. `Damaged` is derived (`Complete` with
 /// `hp < max_hp`), not a variant: construction and repair are the same loop.
@@ -171,6 +191,8 @@ pub struct Building {
     pub queue_len: u8,
     /// Work banked toward the unit at the head of the queue.
     pub train_work: Fx,
+    /// Prepaid timber, stone, food and gold survive separate repair orders.
+    pub repair_credit: [Fx; 4],
 }
 
 impl Building {
@@ -188,6 +210,7 @@ impl Building {
             queue: [0; QUEUE_CAP],
             queue_len: 0,
             train_work: Fx::ZERO,
+            repair_credit: [Fx::ZERO; 4],
         }
     }
 
@@ -274,6 +297,8 @@ pub struct Player {
     /// Consecutive starving economy ticks — drives the grace/ramp escalation.
     #[serde(default)]
     pub hunger: i32,
+    /// Bread already withdrawn from stock but not yet consumed; always less than one.
+    pub food_credit: Fx,
 }
 
 /// AI driver state attached to a bot player entity.
@@ -325,7 +350,7 @@ pub struct MatchInfo {
     pub name: String,
     pub host: u64,
     pub status: MatchStatus,
-    pub seed: u32,
+    pub seed: u64,
 }
 
 #[cfg(test)]

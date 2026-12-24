@@ -115,11 +115,6 @@ fn xyz(v: Vec3) -> Value {
 /// frames, and a unit at full speed covers well under a tile in that time.
 const DRIFT_MAX: f32 = 3.0;
 
-/// The highest the drawn water ever reaches (`WATERLINE_Y`). Anything afloat is
-/// clamped to it; a hull below it is under the sea and a hull well above it is
-/// standing on the beach.
-const WATERLINE_Y: f32 = -0.015;
-
 fn inventory(world: &mut World) -> Value {
     let ids: Vec<u64> = world.resource::<RenderMap>().0.keys().copied().collect();
     let sim: std::collections::HashSet<u64> = {
@@ -191,6 +186,7 @@ fn inventory(world: &mut World) -> Value {
                 "kind": format!("{:?}", a.kind),
                 "moving": a.moving,
                 "combat": a.combat,
+                "attack_cd": a.attack_cd,
                 "routing": a.routing,
                 "harvest": a.harvest,
             })
@@ -198,15 +194,30 @@ fn inventory(world: &mut World) -> Value {
         // rig parts are children; a unit with none is an invisible unit
         let mut parts: Vec<String> = Vec::new();
         let mut meshes = 0usize;
+        let mut rig_pose=Vec::new();
+        let mut deformations=Vec::new();
         if let Some(kids) = world.get::<Children>(e).map(|c| c.iter().collect::<Vec<_>>()) {
             for k in kids {
                 if let Some(b) = world.get::<UnitBody>(k) {
                     parts.push(format!("{:?}", b.group));
+                    if let Some(transform)=world.get::<Transform>(k) {
+                        rig_pose.push(json!({"group":format!("{:?}",b.group),"pos":xyz(transform.translation),
+                            "rotation":transform.rotation.to_array()}));
+                    }
+                }
+                if let Some(part) = world.get::<super::animal_render::AnimalPart>(k) {
+                    parts.push(part.name().to_owned());
+                }
+                if let Some(bevy::mesh::morph::MeshMorphWeights::Value { weights })=world.get::<bevy::mesh::morph::MeshMorphWeights>(k) {
+                    deformations.push(json!({"group":world.get::<UnitBody>(k).map(|b|format!("{:?}",b.group)),"weights":weights}));
                 }
                 if world.get::<Mesh3d>(k).is_some() {
                     meshes += 1;
                 }
             }
+        }
+        if let Some(bevy::mesh::morph::MeshMorphWeights::Value { weights })=world.get::<bevy::mesh::morph::MeshMorphWeights>(e) {
+            deformations.push(json!({"group":"root","weights":weights}));
         }
         if world.get::<Mesh3d>(e).is_some() {
             meshes += 1;
@@ -220,11 +231,18 @@ fn inventory(world: &mut World) -> Value {
                     format!("{drift:.1} tiles from the sim at {at:?}"),
                 );
             }
-            if afloat && (pos.y - WATERLINE_Y).abs() > 0.35 {
-                note(id, "hull off the waterline", format!("y {:.3}", pos.y));
-            }
-            if is_unit && !afloat && pos.y < WATERLINE_Y - 0.25 {
-                note(id, "unit drawn under the sea", format!("y {:.3}", pos.y));
+            if let Some(field) = world.get_resource::<crate::terrain::HeightField>() {
+                let expected = if afloat {
+                    crate::render::sync::float_y(field, seed, pos.x, pos.z)
+                } else {
+                    crate::terrain::height_at(field, pos.x, pos.z)
+                };
+                if afloat && (pos.y - expected).abs() > 0.35 {
+                    note(id, "hull off the waterline", format!("y {:.3}, water {:.3}", pos.y, expected));
+                }
+                if is_unit && !afloat && pos.y < expected - 0.35 {
+                    note(id, "unit drawn below its ground", format!("y {:.3}, ground {:.3}", pos.y, expected));
+                }
             }
         }
         if meshes == 0 {
@@ -243,7 +261,18 @@ fn inventory(world: &mut World) -> Value {
                 "visibility": vis,
                 "meshes": meshes,
                 "parts": parts,
+                "rig_pose":rig_pose,
+                "deformations":deformations,
                 "anim": anim,
+                "animal": world.get::<AnimalNode>(e).map(|animal| json!({
+                    "species": format!("{:?}", animal.species),
+                    "anchor": xyz(animal.anchor),
+                    "carcass": animal.carcass,
+                    "remaining": animal.remaining,
+                    "gait": animal.gait,
+                    "feeding": animal.feeding,
+                    "phase": animal.phase,
+                })),
                 "in_sim": sim.contains(&id),
             }),
         ));
@@ -283,6 +312,9 @@ fn inventory(world: &mut World) -> Value {
             "rally_flags" => world.query::<&RallyFlag>().iter(world).count(),
             "fish" => world.query::<&FishNode>().iter(world).count(),
             "animals" => world.query::<&AnimalNode>().iter(world).count(),
+            "terrain_chunks" => world.query::<&super::terrain_chunks::TerrainChunk>().iter(world).count(),
+            "visible_terrain_chunks" => world.query_filtered::<&ViewVisibility, With<super::terrain_chunks::TerrainChunk>>()
+                .iter(world).filter(|visible| visible.get()).count(),
             _ => 0,
         }
     };
@@ -296,17 +328,39 @@ fn inventory(world: &mut World) -> Value {
         "rally_flags": count(world, "rally_flags"),
         "fish": count(world, "fish"),
         "animals": count(world, "animals"),
+        "terrain_chunks": count(world, "terrain_chunks"),
+        "visible_terrain_chunks": count(world, "visible_terrain_chunks"),
         "meshes_loaded": world.resource::<Assets<Mesh>>().len(),
         "materials_loaded": world.resource::<Assets<StandardMaterial>>().len(),
         "render_roots_total": world.query::<&RenderRoot>().iter(world).count(),
     });
 
+    let main_terrain_chunks = world.query_filtered::<&bevy::camera::visibility::VisibleEntities, With<crate::camera::GameCamera>>()
+        .single(world).map_or(0, |visible| visible.get(std::any::TypeId::of::<Mesh3d>()).iter()
+            .filter(|entity| world.get::<super::terrain_chunks::TerrainChunk>(**entity).is_some()).count());
+    for (entity, node, text, visibility) in world.query_filtered::<(Entity, Ref<ComputedNode>, &Text, &InheritedVisibility), With<crate::ui::command_center::CommandHeading>>().iter(world) {
+        if !node.is_added() && visibility.get() && !text.0.is_empty() && node.size().x <= 0.0 && ui_displayed(world, entity) {
+            problems.push(json!({ "rule": "ui_zero_width_heading", "detail": text.0 }));
+        }
+    }
     json!({
         "tally": tallies,
+        "main_terrain_chunks": main_terrain_chunks,
+        "trails": super::trails::inspection(world),
         "clean": problems.is_empty(),
         "problems": problems,
+        "audio": crate::audio::music::inspect(world),
         "orphans": orphans,
         "invisible": invisible,
         "roots": roots.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
     })
+}
+
+fn ui_displayed(world: &World, entity: Entity) -> bool {
+    let mut current = Some(entity);
+    while let Some(entity) = current {
+        if world.get::<Node>(entity).is_some_and(|node| node.display == Display::None) { return false; }
+        current = world.get::<ChildOf>(entity).map(ChildOf::parent);
+    }
+    true
 }

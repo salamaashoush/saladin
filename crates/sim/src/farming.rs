@@ -32,10 +32,12 @@ pub fn field_cap(soil: Fx) -> i32 {
 /// aura. Hands ride `BUILDER_RATE`, so three hands on three fields beat three on
 /// one and the allocation is a real decision.
 pub fn field_growth(hands: i32, cap: i32, aura_regen: i32) -> i32 {
-    let labour = (Fx::from_num(cap.max(0)) * work_step(hands, ECONOMY_DT, FARM_TEND_TIME))
-        .floor()
-        .to_num::<i32>();
-    (FARM_REGEN_IDLE + labour + aura_regen.max(0)).max(1)
+    field_growth_exact(hands, cap, aura_regen).floor().to_num::<i32>()
+}
+
+pub fn field_growth_exact(hands: i32, cap: i32, aura_regen: i32) -> Fx {
+    let labour = Fx::from_num(cap.max(0)) * work_step(hands, ECONOMY_DT, FARM_TEND_TIME);
+    (Fx::from_num(FARM_REGEN_IDLE) + labour + Fx::from_num(aura_regen.max(0))).max(Fx::ONE)
 }
 
 /// Whether a ripe field still carries a harvest worth PLANNING around.
@@ -127,6 +129,17 @@ mod tests {
             for h in 0..crate::constants::MAX_BUILDERS + 2 {
                 assert!(field_growth(h + 1, cap, 0) >= field_growth(h, cap, 0));
             }
+        }
+    }
+
+    #[test]
+    fn marginal_tending_rates_diminish_at_every_soil_capacity() {
+        for cap in FARM_CAP_MIN..=FARM_CAP_MAX {
+            let idle = field_growth_exact(0, cap, 0);
+            let one = field_growth_exact(1, cap, 0);
+            let two = field_growth_exact(2, cap, 0);
+            assert!(one > idle && two > one);
+            assert!(two - one < one - idle, "capacity {cap} lost diminishing returns");
         }
     }
 

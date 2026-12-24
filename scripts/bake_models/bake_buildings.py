@@ -49,7 +49,7 @@ def main():
     for name in names:
         obj = BUILDERS[name]()
         if ao:
-            common.bake_ao(obj)
+            common.bake_ao(obj, protect_white=True)
         common.export_glb(obj, OUT / f"{name}.glb")
         # park finished models away from the origin so the next AO bake
         # doesn't pick up their occlusion; render_sheet repositions them

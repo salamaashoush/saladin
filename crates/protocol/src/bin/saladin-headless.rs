@@ -29,7 +29,7 @@ Time is scripted by default: nothing moves until a step request grants ticks.";
 
 struct Args {
     port: u16,
-    seed: u32,
+    seed: u64,
     preset: u8,
     ais: usize,
     difficulty: AiDifficulty,

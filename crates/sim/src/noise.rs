@@ -8,7 +8,7 @@ fn smooth(t: Fx) -> Fx {
 }
 
 /// Bilinear value noise in [0, 1].
-pub fn value_noise(x: Fx, y: Fx, seed: u32) -> Fx {
+pub fn value_noise(x: Fx, y: Fx, seed: u64) -> Fx {
     let x0 = x.floor();
     let y0 = y.floor();
     let ix0 = x0.to_num::<i32>();
@@ -25,14 +25,14 @@ pub fn value_noise(x: Fx, y: Fx, seed: u32) -> Fx {
 }
 
 /// Fractal Brownian motion in [0, 1].
-pub fn fbm(x: Fx, y: Fx, seed: u32, octaves: u32) -> Fx {
+pub fn fbm(x: Fx, y: Fx, seed: u64, octaves: u32) -> Fx {
     let mut amp = crate::fx!("0.5");
     let mut freq = 1i32;
     let mut sum = ZERO;
     let mut norm = ZERO;
     for o in 0..octaves {
         let f = Fx::from_num(freq);
-        sum += amp * value_noise(x * f, y * f, seed.wrapping_add(o.wrapping_mul(1013)));
+        sum += amp * value_noise(x * f, y * f, seed.wrapping_add(u64::from(o.wrapping_mul(1013))));
         norm += amp;
         amp >>= 1; // exact halving
         freq *= 2;

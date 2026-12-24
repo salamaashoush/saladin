@@ -1,7 +1,7 @@
 use crate::commands::{
-    assign_builders, assign_idle_gatherers, build_context, build_with, disembark, embark,
+    assign_builders, assign_idle_gatherers_in, build_context, build_with, disembark, embark,
     garrison, group_attack, group_move, market_buy_cmd, market_trade, move_unit, repair,
-    start_research, train, ungarrison, upgrade_building,
+    start_research, stop, train, ungarrison, upgrade_building,
 };
 use crate::components::*;
 use bevy_ecs::prelude::*;
@@ -107,10 +107,14 @@ struct USnap {
     gather_state: GatherState,
     target_node: u64,
     garrisoned_in: u64,
+    entry_host: Option<u64>,
     job_site: u64,
     /// Nothing to walk to and nothing to hit — the state a wave that has won
     /// its road fight sits in until somebody points it at the objective again.
     idle: bool,
+    order: u8,
+    order_target: V2,
+    attack_target: u64,
 }
 
 /// Strategic skirmish AI. Under lockstep every client runs this identically (the
@@ -121,7 +125,7 @@ struct USnap {
 /// raider carve-off, and scouting on Hard.
 pub fn ai_brain(world: &mut World) {
     // ── snapshots ────────────────────────────────────────────────────────────
-    let bots: Vec<BotSnap> = {
+    let mut bots: Vec<BotSnap> = {
         let mut q = world.query::<(Entity, &Player, &Bot, &MatchId)>();
         q.iter(world)
             .map(|(e, p, b, m)| BotSnap {
@@ -141,6 +145,7 @@ pub fn ai_brain(world: &mut World) {
             })
             .collect()
     };
+    bots.sort_unstable_by_key(|b| b.player_id);
     if bots.is_empty() {
         return;
     }
@@ -149,10 +154,10 @@ pub fn ai_brain(world: &mut World) {
         let mut q = world.query::<&Player>();
         q.iter(world).map(|p| (p.player_id, p.faction)).collect()
     };
-    let units: Vec<USnap> = {
-        let mut q = world.query::<(Entity, &GameId, &Pos, &Owner, &MatchId, &Unit)>();
+    let mut units: Vec<USnap> = {
+        let mut q = world.query::<(Entity, &GameId, &Pos, &Owner, &MatchId, &Unit, Option<&EnterTarget>, Has<PendingRoute>)>();
         q.iter(world)
-            .map(|(e, g, p, o, m, u)| USnap {
+            .map(|(e, g, p, o, m, u, entry, pending)| USnap {
                 id: g.0,
                 entity: e,
                 pos: p.pos,
@@ -163,15 +168,21 @@ pub fn ai_brain(world: &mut World) {
                 gather_state: u.gather_state,
                 target_node: u.target_node,
                 garrisoned_in: u.garrisoned_in,
+                entry_host: entry.map(|entry| entry.host),
                 job_site: u.job_site,
-                idle: !u.has_target && u.attack_target == 0,
+                idle: !u.has_target && u.attack_target == 0 && !pending,
+                order: u.order,
+                order_target: u.order_target,
+                attack_target: u.attack_target,
             })
             .collect()
     };
-    let buildings: Vec<(u64, V2, u64, BuildingKind, u64)> = {
+    units.sort_unstable_by_key(|u|u.id);
+    let mut buildings: Vec<(u64, V2, u64, BuildingKind, u64)> = {
         let mut q = world.query::<(&GameId, &Pos, &Owner, &Building, &MatchId)>();
         q.iter(world).map(|(g, p, o, b, m)| (g.0, p.pos, o.0, b.kind, m.0)).collect()
     };
+    buildings.sort_unstable_by_key(|b|b.0);
     // Hulls paid for and still in a hall's queue. A skiff takes ten seconds to
     // build and a Hard bot decides every 0.6 — without this the fleet rung
     // re-orders the same boat until the first one splashes, and a three-boat
@@ -223,9 +234,15 @@ pub fn ai_brain(world: &mut World) {
         let mut q = world.query::<(&GameId, &ResourceNode)>();
         q.iter(world).map(|(g, n)| (g.0, n.res_type)).collect()
     };
+    let mut fish_nodes = Vec::new();
     let node_pos: Vec<(u64, V2)> = {
-        let mut q = world.query::<(&GameId, &Pos, &ResourceNode)>();
-        q.iter(world).map(|(g, p, _)| (g.0, p.pos)).collect()
+        let mut q = world.query::<(&GameId, &Pos, &ResourceNode, &MatchId)>();
+        q.iter(world).map(|(g, p, n, m)| {
+            if n.res_type == ResourceType::Food && (n.remaining > 0 || n.regen > 0) {
+                fish_nodes.push((p.pos, m.0));
+            }
+            (g.0, p.pos)
+        }).collect()
     };
     let node_at: HashMap<u64, V2> = node_pos.iter().copied().collect();
     // The farms that actually carry a standing field, and whether a harvest
@@ -253,7 +270,7 @@ pub fn ai_brain(world: &mut World) {
         }
         let owner = bot.player_id;
         let prof = ai_profile(bot.difficulty);
-        let tune = planner_tuning(prof);
+        let mut tune = planner_tuning(prof);
         let tac = tactical_tuning(prof);
 
         // keep
@@ -263,10 +280,11 @@ pub fn ai_brain(world: &mut World) {
             continue;
         };
 
-        // Positions of every owned building — threat is measured against ALL of
-        // them, so the bot reacts to a base raid even away from its keep.
+        let seed = world.resource::<crate::WorldConfig>().seed;
         let owned_b_pos: Vec<V2> =
             buildings.iter().filter(|(_, _, o, _, _)| *o == owner).map(|(_, p, _, _, _)| *p).collect();
+        let home_b_pos: Vec<_> = owned_b_pos.iter().copied()
+            .filter(|p| node_reachable(seed, keep_pos, *p)).collect();
 
         // my census
         let mut army_comp: Census = saladin_sim::EMPTY_CENSUS;
@@ -311,7 +329,7 @@ pub fn ai_brain(world: &mut World) {
                 continue;
             }
             owned.insert(l.kind);
-            if l.kind == BuildingKind::Tower {
+            if matches!(l.kind, BuildingKind::Tower | BuildingKind::Watchtower) {
                 towers += 1;
             }
             cap += building_def(l.kind).pop;
@@ -332,7 +350,7 @@ pub fn ai_brain(world: &mut World) {
                 continue;
             }
             enemy[u.kind as usize] += 1;
-            if owned_b_pos.iter().any(|b| dist(u.pos, *b) <= HOME_THREAT_RADIUS) {
+            if home_b_pos.iter().any(|b| dist(u.pos, *b) <= HOME_THREAT_RADIUS) {
                 threat += 1;
             }
         }
@@ -358,8 +376,6 @@ pub fn ai_brain(world: &mut World) {
             })
             .count() as i32;
 
-        let seed = world.resource::<crate::WorldConfig>().seed;
-
         // The fish a hut on this coast could actually put a boat on. "Any water
         // tile in the box" was the old gate: it bought a 40-wood drop-off beside
         // a puddle with nothing in it, and it could not tell a bot how many
@@ -369,18 +385,23 @@ pub fn ai_brain(world: &mut World) {
         // whatever the count is, and this is a per-bot per-brain-tick scan.
         let counts_fish = tune.wants_fishing
             && (!owned.contains(&BuildingKind::FishingHut) || boats < tune.skiff_target);
-        let home_water = counts_fish.then(|| nearest_water(seed, keep_pos, SHORE_SCAN)).flatten();
         let mut fish_near: Vec<V2> = Vec::new();
-        if let Some(water) = home_water {
+        if counts_fish {
+            let home_body = lifecycles.iter()
+                .find(|b| b.owner == owner && b.kind == BuildingKind::FishingHut && operational(b.state))
+                .and_then(|b| berth_of(seed, building_def(b.kind).footprint, b.pos))
+                .map(|b| water_region_at(seed, b.x, b.y));
             let far2 = FISHERY_RANGE * FISHERY_RANGE;
-            for (id, npos) in &node_pos {
-                if node_type.get(id) != Some(&ResourceType::Food) {
+            for (npos, match_id) in &fish_nodes {
+                if *match_id != bot.match_id {
                     continue;
                 }
                 if !is_sailable(seed, npos.x.to_num::<i32>(), npos.y.to_num::<i32>()) {
                     continue;
                 }
-                if dist2(*npos, keep_pos) > far2 || !sea_reachable(seed, water, *npos) {
+                if dist2(*npos, keep_pos) > far2
+                    || home_body.is_some_and(|body| water_region_at(seed, npos.x, npos.y) != body)
+                {
                     continue;
                 }
                 fish_near.push(*npos);
@@ -413,6 +434,80 @@ pub fn ai_brain(world: &mut World) {
             .map(|(_, p, _, _, _)| *p);
         let enemy_by_land =
             enemy_keep.is_none_or(|p| saladin_sim::node_reachable(seed, keep_pos, p));
+
+        let enemy_region = enemy_keep.map(|p| region_at(seed, p.x, p.y));
+        let in_enemy_region = |p: V2| {
+            let region = region_at(seed,p.x,p.y);
+            region == u16::MAX || enemy_region.is_none_or(|r|r == region)
+        };
+        let mut regional_enemy = EMPTY_CENSUS;
+        let mut staged_force = EMPTY_CENSUS;
+        for u in &units {
+            if u.match_id != bot.match_id || !in_enemy_region(u.pos) {
+                continue;
+            }
+            if faction_of.get(&u.owner).copied() == Some(enemy_faction(bot.faction)) {
+                regional_enemy[u.kind as usize] += 1;
+            } else if u.owner == owner && !u.routing && u.garrisoned_in == 0 && u.entry_host.is_none()
+                && (is_combat(u.kind) || is_support(u.kind)) {
+                staged_force[u.kind as usize] += 1;
+            }
+        }
+        let regional_towers = buildings.iter().filter(|(_,p,o,k,m)| *m == bot.match_id
+            && faction_of.get(o).copied() == Some(enemy_faction(bot.faction))
+            && matches!(k, BuildingKind::Tower | BuildingKind::Watchtower)
+            && in_enemy_region(*p)).count() as i32;
+        let assault_gate = AssaultGate { enemy: regional_enemy, towers: regional_towers,
+            wave_size: prof.wave_size, margin_pct: tac.advantage_margin_pct };
+        let quay = lifecycles.iter()
+            .find(|l| l.owner == owner && l.kind == BuildingKind::Harbour && operational(l.state))
+            .and_then(|h| berth_of(seed, building_def(BuildingKind::Harbour).footprint, h.pos));
+        let muster = quay.and_then(|b| quay_spot(seed, &occupancy_set(&occupants,false), b, keep_pos));
+        let needs_camp = !enemy_by_land && enemy_keep.is_some_and(|target| {
+            !lifecycles.iter().any(|b| b.owner == owner && operational(b.state)
+                && building_def(b.kind).accepts & res_bit(ResourceType::Food) != 0
+                && dist2(b.pos, target) <= SUPPLY_RADIUS * SUPPLY_RADIUS)
+        });
+        let pioneer = needs_camp.then(|| {
+            units.iter().filter(|u| u.owner == owner && unit_def(u.kind).builds()
+                && u.id != bot.scout_id
+                && ((u.garrisoned_in != 0 && units.iter().any(|boat| boat.id == u.garrisoned_in && unit_def(boat.kind).cargo_cap > 0))
+                    || (u.garrisoned_in == 0 && enemy_region == Some(region_at(seed, u.pos.x, u.pos.y)))
+                    || (ferries > 0 && mustered(soldiers, prof.wave_size) && u.job_site == 0)))
+                .min_by_key(|u| (u.garrisoned_in == 0 && enemy_region != Some(region_at(seed, u.pos.x, u.pos.y)), u.id))
+                .map(|u| u.id)
+        }).flatten();
+        if !enemy_by_land && tune.barge_target > 0 {
+            let hull_ids: StdSet<_> = units.iter().filter(|u|u.owner == owner && unit_def(u.kind).cargo_cap > 0)
+                .map(|u|u.id).collect();
+            let mut force = staged_force;
+            let mut booked: usize = 0;
+            let mut committed_siege = 0;
+            let mut candidates = Vec::new();
+            for u in units.iter().filter(|u|u.owner == owner && !u.routing) {
+                if hull_ids.contains(&u.garrisoned_in) || u.entry_host.is_some_and(|host|hull_ids.contains(&host)) {
+                    force[u.kind as usize] += 1;
+                    booked += 1;
+                    committed_siege += usize::from(is_siege(u.kind));
+                } else if u.garrisoned_in == 0 && u.entry_host.is_none() && node_reachable(seed,keep_pos,u.pos)
+                    && (is_combat(u.kind) || is_support(u.kind) || Some(u.id) == pioneer) {
+                    candidates.push((u.id,u.kind,u.pos));
+                }
+            }
+            let ranked = fleet_manifest(&candidates, muster.unwrap_or(keep_pos), candidates.len(),
+                (tune.siege_target.max(0) as usize).saturating_sub(committed_siege), pioneer);
+            let mut slots = booked;
+            for id in ranked {
+                if assault_gate.ready(&force) { break; }
+                let (_,kind,_) = candidates.iter().find(|(uid,_,_)|*uid == id).unwrap();
+                force[*kind as usize] += 1;
+                slots += 1;
+            }
+            let capacity = unit_def(UnitKind::Barge).cargo_cap as usize;
+            tune.barge_target = tune.barge_target.max(slots.div_ceil(capacity) as i32);
+        }
+        let economy_units: Vec<_> = units.iter().copied().filter(|u| Some(u.id) != pioneer && u.entry_host.is_none()).collect();
+        let economy_ids: Vec<_> = economy_units.iter().filter(|u| u.owner == owner).map(|u| u.id).collect();
 
         // A cluster on the bot's water but off its land. `remote_cluster` cannot
         // see one — everything past the beach fails `node_reachable`, so nothing
@@ -681,7 +776,9 @@ pub fn ai_brain(world: &mut World) {
                 if u.owner != owner
                     || u.kind != UnitKind::Peasant
                     || u.id == bot.scout_id
+                    || Some(u.id) == pioneer
                     || u.garrisoned_in != 0
+                    || u.entry_host.is_some()
                     || u.gather_state == GatherState::Idle
                     || u.gather_state == GatherState::ToStockpile
                     || moved.contains(&u.id)
@@ -695,7 +792,7 @@ pub fn ai_brain(world: &mut World) {
                 // left its `job_site` booked at a site nobody was raising and a
                 // field nobody was working, and the gather loop walked it back
                 // the moment it dropped its load.
-                if u.gather_state == GatherState::Constructing {
+                if u.job_site != 0 || u.gather_state == GatherState::Constructing {
                     continue;
                 }
                 let nt = if u.target_node == 0 { None } else { node_type.get(&u.target_node).copied() };
@@ -712,28 +809,25 @@ pub fn ai_brain(world: &mut World) {
                         _ => continue, // only pull off the named glut resource(s)
                     }
                 }
-                if let Some(mut unit) = world.get_mut::<Unit>(u.entity) {
-                    unit.gather_state = GatherState::Idle;
-                    unit.target_node = 0;
-                    moved.insert(u.id);
-                    n += 1;
-                }
+                stop(world, owner, &[u.id]);
+                moved.insert(u.id);
+                n += 1;
             }
             n > 0
         };
         if food_emergency && on_food < want_food {
             if steer_to(world, &mut moved, ResourceType::Food, None, want_food - on_food) {
-                assign_idle_gatherers(world, owner, Some(ResourceType::Food));
+                assign_idle_gatherers_in(world, owner, Some(ResourceType::Food), Some(&economy_ids));
             }
         } else if food_surplus
             && steer_to(world, &mut moved, scarce_build, Some(&[ResourceType::Food]), 3)
         {
-            assign_idle_gatherers(world, owner, Some(scarce_build));
+            assign_idle_gatherers_in(world, owner, Some(scarce_build), Some(&economy_ids));
         }
         if !food_surplus && (stock.wood - stock.stone).abs() > 80 {
             let glut = if stock.wood > stock.stone { ResourceType::Wood } else { ResourceType::Stone };
             if steer_to(world, &mut moved, scarce_build, Some(&[glut]), 3) {
-                assign_idle_gatherers(world, owner, Some(scarce_build));
+                assign_idle_gatherers_in(world, owner, Some(scarce_build), Some(&economy_ids));
             }
         }
         // Whoever is still idle — new peasants, and anyone whose node ran out —
@@ -752,13 +846,24 @@ pub fn ai_brain(world: &mut World) {
         staff_jobs(
             world,
             owner,
-            &units,
+            &economy_units,
             &lifecycles,
             &field_of,
             tune.builders_per_site,
             field_labour(&state, &tune),
         );
-        assign_idle_gatherers(world, owner, idle_bias);
+        assign_idle_gatherers_in(world, owner, idle_bias, Some(&economy_ids));
+
+        if let Some(p) = units.iter().find(|u| Some(u.id) == pioneer && u.garrisoned_in == 0
+            && enemy_region == Some(region_at(seed, u.pos.x, u.pos.y))) {
+            if let Some(site) = lifecycles.iter().find(|b| b.owner == owner
+                && b.kind == BuildingKind::Storehouse && !operational(b.state)
+                && node_reachable(seed, p.pos, b.pos)) {
+                if p.job_site != site.id { repair(world, owner, p.id, site.id); }
+            } else if stock.can_afford(&building_def(BuildingKind::Storehouse).cost) {
+                establish_camp(world, owner, p, enemy_keep.unwrap(), &lifecycles, &faction_of, bot.faction);
+            }
+        }
 
         // ── phase + one macro decision per profile-paced window ───────────────
         let phase = next_phase(&state, &tune);
@@ -806,20 +911,6 @@ pub fn ai_brain(world: &mut World) {
                                 BuildingKind::Storehouse => {
                                     state.remote_cluster.unwrap_or(keep_pos)
                                 }
-                                // A hut is sited on the SCHOOLS it can reach,
-                                // not on the average position of every fish in
-                                // forty tiles: scattered fisheries average out
-                                // to open water with nothing in it.
-                                BuildingKind::FishingHut => {
-                                    shore_anchor(seed, keep_pos, SHORE_SCAN, false, |c| {
-                                        let n = fish_near
-                                            .iter()
-                                            .filter(|f| dist(**f, c) <= FISHING_HUT_RANGE)
-                                            .count() as i32;
-                                        (-n, dist2(c, keep_pos))
-                                    })
-                                    .unwrap_or(keep_pos)
-                                }
                                 BuildingKind::Harbour => {
                                     let aim = offshore_cluster
                                         .or(enemy_keep)
@@ -834,7 +925,11 @@ pub fn ai_brain(world: &mut World) {
                                 _ => keep_pos,
                             };
                             if reserve_ok {
-                                let placed = place_near(world, owner, kind, anchor);
+                                let placed = if kind == BuildingKind::FishingHut {
+                                    place_fishing_hut(world, owner, keep_pos, &fish_near)
+                                } else {
+                                    place_near(world, owner, kind, anchor)
+                                };
                                 if placed.is_none() && stock.can_afford(&building_def(kind).cost) {
                                     blocked = Some(kind);
                                     if building_def(kind).requires_water {
@@ -858,7 +953,7 @@ pub fn ai_brain(world: &mut World) {
                             let mut taken: StdSet<u64> =
                                 units.iter().filter(|u| u.job_site != 0).map(|u| u.id).collect();
                             let crew =
-                                spare_hands(&units, owner, pos, tune.builders_per_site, &mut taken);
+                                spare_hands(seed, &economy_units, owner, pos, tune.builders_per_site, &mut taken);
                             assign_builders(world, owner, id, &crew);
                         }
                     }
@@ -903,6 +998,9 @@ pub fn ai_brain(world: &mut World) {
             role: SquadRole,
             at_home: bool,
             idle: bool,
+            attack_target: u64,
+            order: u8,
+            order_target: V2,
             /// The landmass the man is standing on. An order across water is not
             /// a slow order, it is an A* that walks its whole expansion budget
             /// and then hands back nothing — so who can reach what is asked HERE,
@@ -922,6 +1020,7 @@ pub fn ai_brain(world: &mut World) {
                     && (is_combat(u.kind) || is_support(u.kind))
                     && !u.routing
                     && u.garrisoned_in == 0
+                    && u.entry_host.is_none()
             })
             .map(|u| FieldUnit {
                 entity: u.entity,
@@ -929,8 +1028,12 @@ pub fn ai_brain(world: &mut World) {
                 pos: u.pos,
                 kind: u.kind,
                 role: squad_role(u.kind),
-                at_home: owned_b_pos.iter().any(|b| dist(u.pos, *b) <= HOME_RADIUS),
+                at_home: returns(region_at(seed, u.pos.x, u.pos.y))
+                    && owned_b_pos.iter().any(|b| dist(u.pos, *b) <= HOME_RADIUS),
                 idle: u.idle,
+                attack_target: u.attack_target,
+                order: u.order,
+                order_target: u.order_target,
                 region: region_at(seed, u.pos.x, u.pos.y),
             })
             .collect();
@@ -939,14 +1042,15 @@ pub fn ai_brain(world: &mut World) {
 
         // ── defensive recall: pull part of the field army home under sustained
         //    attack. Closest field units come back first. Units at home stay.
-        let field_count = army.iter().filter(|a| !a.at_home).count() as i32;
+        let field_count = army.iter().filter(|a| returns(a.region) && !a.at_home).count() as i32;
         let th = ThreatState {
             attackers: threat,
             field_army: field_count,
-            home_army: army.len() as i32 - field_count,
+            home_army: army.iter().filter(|a| returns(a.region)).count() as i32 - field_count,
         };
         let defending = threat_timer >= tac.defend_react_delay && threat >= tac.defend_threat;
         let under_attack = threat_timer >= tac.defend_react_delay && should_recall(&th, &tac);
+        let mut posting = StdSet::new();
 
         // ── garrison: while defending, shooters man the keep/towers (volleys
         //    stack and the garrison survives the host); all-clear empties them.
@@ -961,7 +1065,7 @@ pub fn ai_brain(world: &mut World) {
             let mut free: Vec<(u64, V2, i32)> = hosts
                 .iter()
                 .map(|(id, p, cap)| {
-                    let occ = units.iter().filter(|u| u.garrisoned_in == *id).count() as i32;
+                    let occ = units.iter().filter(|u| u.garrisoned_in == *id || u.entry_host == Some(*id)).count() as i32;
                     (*id, *p, cap - occ)
                 })
                 .filter(|(_, _, f)| *f > 0)
@@ -985,6 +1089,7 @@ pub fn ai_brain(world: &mut World) {
                 let host_id = h.0;
                 h.2 -= 1;
                 garrison(world, owner, uid, host_id);
+                posting.insert(uid);
             }
         } else if threat == 0 {
             let occupied: Vec<u64> = hosts
@@ -997,9 +1102,44 @@ pub fn ai_brain(world: &mut World) {
             }
         }
 
+        if defending && !under_attack {
+            let threats: Vec<_> = units.iter().filter(|u| u.match_id == bot.match_id
+                && faction_of.get(&u.owner).copied() == Some(enemy_faction(bot.faction))
+                && u.garrisoned_in == 0 && is_combat(u.kind)
+                && node_reachable(seed,keep_pos,u.pos)
+                && home_b_pos.iter().any(|b| dist2(*b,u.pos) <= HOME_THREAT_RADIUS * HOME_THREAT_RADIUS))
+                .collect();
+            let defenders: Vec<_> = army.iter().filter(|a| returns(a.region)
+                && is_combat(a.kind) && !is_siege(a.kind) && !posting.contains(&a.id)
+                && world.get::<EnterTarget>(a.entity).is_none()
+                && world.get::<Unit>(a.entity).is_some_and(|u| u.garrisoned_in == 0))
+                .collect();
+            let mut defense = EMPTY_CENSUS;
+            let mut danger = EMPTY_CENSUS;
+            for a in &defenders { defense[a.kind as usize] += 1; }
+            for u in &threats { danger[u.kind as usize] += 1; }
+            if !defenders.is_empty() && should_assault(&defense,&danger,0,tac.advantage_margin_pct)
+                && let Some(target) = threats.iter().min_by_key(|u| (dist2(u.pos,keep_pos),u.id)) {
+                let threat_ids: StdSet<_> = threats.iter().map(|u|u.id).collect();
+                let responders: Vec<_> = defenders.iter().copied().filter(|a| {
+                    let range = unit_def(a.kind).range;
+                    !threat_ids.contains(&a.attack_target)
+                        && (a.order != ORDER_MOVE || dist2(a.order_target,target.pos) > range * range
+                            || (a.idle && dist2(a.pos,target.pos) > range * range))
+                }).collect();
+                if !responders.is_empty() {
+                    let ids: Vec<_> = responders.iter().map(|a|a.id).collect();
+                    group_move(world,owner,&ids,target.pos,FORMATION_LOOSE,&mut army_paths);
+                    for a in responders {
+                        if let Some(mut u) = world.get_mut::<Unit>(a.entity) { u.stance = Stance::Defensive; }
+                    }
+                }
+            }
+        }
+
         if under_attack {
             let n = recall_count(&th, &tac);
-            let mut by_closest: Vec<&FieldUnit> = army.iter().filter(|a| !a.at_home).collect();
+            let mut by_closest: Vec<&FieldUnit> = army.iter().filter(|a| !a.at_home && returns(a.region)).collect();
             by_closest.sort_by_key(|a| (dist(a.pos, keep_pos), a.id));
             let recalls: Vec<(Entity, u64)> =
                 by_closest.iter().take(n.max(0) as usize).map(|a| (a.entity, a.id)).collect();
@@ -1014,6 +1154,12 @@ pub fn ai_brain(world: &mut World) {
             }
         }
 
+        let expedition_camp = (!enemy_by_land).then(|| lifecycles.iter()
+            .filter(|b| b.owner == owner && b.kind == BuildingKind::Storehouse
+                && enemy_region == Some(region_at(seed, b.pos.x, b.pos.y)))
+            .min_by_key(|b| (enemy_keep.map_or(Fx::ZERO, |e| dist2(b.pos,e)),b.id))
+            .map(|b|b.pos)).flatten();
+        let mut assembly = expedition_camp;
         let mut wave_timer = bot.wave_timer - AI_BRAIN_DT;
         let mut wave_launched = bot.wave_launched;
         // Power gate: only commit a wave with a real strength edge over the
@@ -1024,12 +1170,6 @@ pub fn ai_brain(world: &mut World) {
             overwhelming || should_assault(&army_comp, &enemy, enemy_towers, tac.advantage_margin_pct);
 
         // ── the crossing: an army that cannot walk to the enemy sails at him ──
-        // Crude by design: muster on the quay, fill the hold, cross, put the
-        // party on the nearest legal enemy shore and hand STRAIGHT OFF to the
-        // land assault below. No escort, no beach selection, no withdrawal by
-        // sea. It will lose to a competent human every time — and it is the
-        // difference between an island match resolving and two bots staring at
-        // each other across the water until the clock runs out.
         let crossing = !enemy_by_land
             && ferries > 0
             && phase != AiPhase::Defend
@@ -1046,10 +1186,6 @@ pub fn ai_brain(world: &mut World) {
             .collect();
         let laden = !afloat.is_empty()
             && units.iter().any(|u| u.garrisoned_in != 0 && afloat.contains(&u.garrisoned_in));
-        let quay = lifecycles
-            .iter()
-            .find(|l| l.owner == owner && l.kind == BuildingKind::Harbour && operational(l.state))
-            .and_then(|h| berth_of(seed, building_def(BuildingKind::Harbour).footprint, h.pos));
 
         let mut hulls: Vec<(u64, V2, i32, bool)> = units
             .iter()
@@ -1065,13 +1201,32 @@ pub fn ai_brain(world: &mut World) {
         // deleted from the match. So a razed harbour falls back to the hull's own
         // water, lowest id first so every peer picks the same body.
         let anchor = quay.or_else(|| hulls.first().map(|(_, p, _, _)| *p));
-        if (crossing || laden)
-            && let Some(ekeep) = enemy_keep
-            && let Some(anchor) = anchor
-        {
+        let field_present = army.iter().any(|a| marches(a.region));
+        let mut landing = None;
+        let mut landing_goal = enemy_keep;
+        let mut landing_shore = None;
+        if !enemy_by_land && (crossing || laden || field_present)
+            && let Some(ekeep) = enemy_keep && let Some(anchor) = anchor {
             let body = water_region_at(seed, anchor.x, anchor.y);
-            let landing = landing_water(seed, ekeep, body, LANDING_SCAN);
-            let occ = occupancy_set(&occupants, false);
+            if let Some(camp) = expedition_camp {
+                if let Some((water, shore)) = landing_water(seed, camp, body, None, &occupancy_set(&occupants, true)) {
+                    landing = Some(water);
+                    landing_goal = Some(shore);
+                    landing_shore = Some(shore);
+                }
+            } else if let Some((water, camp)) = campaign_landing(seed, ekeep, body, &lifecycles, &faction_of, bot.faction) {
+                landing = Some(water);
+                landing_goal = Some(camp);
+                assembly = Some(camp);
+            } else {
+                if let Some((water, shore)) = landing_water(seed, ekeep, body, Some(LANDING_SCAN), &occupancy_set(&occupants, true)) {
+                    landing = Some(water);
+                    landing_goal = Some(shore);
+                    landing_shore = Some(shore);
+                }
+            }
+        }
+        if (crossing || laden) && let Some(anchor) = anchor {
             // The men and the hull are sent to the SAME point. A hull at its
             // berth and a column at the quay beside it end up four tiles apart
             // across a corner, which is outside a gangplank, and the barge then
@@ -1084,62 +1239,62 @@ pub fn ai_brain(world: &mut World) {
             // marched to it, arrived, and stood in the sea for the rest of the
             // match. A quay with no standing room beside it cannot be loaded
             // from, and pretending otherwise deletes the men who try.
-            let muster = quay.and_then(|b| quay_spot(seed, &occ, b, keep_pos));
-
-            // The men still on the wrong side of the water, nearest the muster
-            // first — the same order on every peer, because it decides who
-            // boards.
             let rally = muster.unwrap_or(anchor);
-            let mut party: Vec<(Fx, u64, bool, V2)> = army
-                .iter()
-                .filter(|a| !marches(a.region))
-                .map(|a| (dist2(a.pos, rally), a.id, a.idle, a.pos))
-                .collect();
-            party.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-
-            // Call up exactly the boarding party — the hold that is standing
-            // empty, no more. The rest of the army holds the island; dragging it
-            // all onto one quay is how a bot loses its home while it is away.
-            //
-            // ONE ORDER PER MAN, not a group march: `lay_march` routes from the
-            // GROUP CENTROID, and a knot of men whose centroid falls on a
-            // building footprint gets an empty route and NOBODY moves. Measured,
-            // that was six men re-issued the same doomed order every second for
-            // the rest of the match while a seventh walked in alone.
-            let berths_free: i32 = hulls
-                .iter()
-                .map(|(bid, _, cap, _)| {
-                    (*cap - units.iter().filter(|u| u.garrisoned_in == *bid).count() as i32).max(0)
-                })
-                .sum();
-            let called: Vec<u64> = match muster {
-                Some(_) if crossing => party
-                    .iter()
-                    .filter(|(d2, _, idle, _)| *idle && *d2 > EMBARK_RANGE * EMBARK_RANGE)
-                    .take(berths_free.max(0) as usize)
-                    .map(|(_, id, _, _)| *id)
-                    .collect(),
-                _ => Vec::new(),
-            };
-            for id in called {
-                move_unit(world, owner, id, rally);
+            let mut landing_force = staged_force;
+            for u in units.iter().filter(|u|hulls.iter().any(|(id,..)|*id == u.garrisoned_in)) {
+                landing_force[u.kind as usize] += 1;
+            }
+            let lift_ready = assault_gate.ready(&landing_force);
+            let berths_free: usize = hulls.iter().map(|(bid, _, cap, _)| {
+                (*cap - units.iter().filter(|u| u.garrisoned_in == *bid || u.entry_host == Some(*bid)).count() as i32).max(0) as usize
+            }).sum();
+            let committed_siege = units.iter().filter(|u| is_siege(u.kind)
+                && hulls.iter().any(|(id, ..)| *id == u.garrisoned_in || u.entry_host == Some(*id))).count();
+            let mut candidates: Vec<_> = army.iter().filter(|a| returns(a.region) && !marches(a.region))
+                .map(|a| (a.id, a.kind, a.pos)).collect();
+            if let Some(p) = units.iter().find(|u| Some(u.id) == pioneer && u.garrisoned_in == 0
+                && u.entry_host.is_none()
+                && returns(region_at(seed, u.pos.x, u.pos.y))) {
+                candidates.push((p.id, p.kind, p.pos));
+            }
+            let manifest = fleet_manifest(&candidates, rally, berths_free,
+                (tune.siege_target.max(0) as usize).saturating_sub(committed_siege), pioneer);
+            let critical_pending = candidates.iter().any(|(id,kind,_)| manifest.contains(id)
+                && (Some(*id) == pioneer || is_siege(*kind)))
+                || units.iter().any(|u| (Some(u.id) == pioneer || is_siege(u.kind))
+                    && u.entry_host.is_some_and(|host| hulls.iter().any(|(id, ..)| *id == host)));
+            let mut party: Vec<_> = manifest.iter().filter_map(|id| {
+                candidates.iter().find(|(uid,_,_)| uid == id).map(|(_,_,pos)| (*id,*pos))
+            }).collect();
+            if crossing && muster.is_some() {
+                for &(id,pos) in &party {
+                    let already_called = units.iter().find(|u| u.id == id)
+                        .is_some_and(|u| u.order == ORDER_MOVE && u.order_target == rally && !u.idle);
+                    if dist2(pos,rally) > EMBARK_RANGE * EMBARK_RANGE && !already_called {
+                        move_unit(world, owner, id, rally);
+                    }
+                }
             }
 
             for (bid, bpos, cap, bidle) in &hulls {
                 let aboard = units.iter().filter(|u| u.garrisoned_in == *bid).count() as i32;
+                let booked = units.iter().filter(|u| u.garrisoned_in == *bid || u.entry_host == Some(*bid)).count() as i32;
                 // A hold that waits to be full waits forever on a bot with five
                 // soldiers; a hold that sails with one shuttles all match.
                 // A hold that waits for the quay that no longer exists waits
                 // forever: with no muster left, whatever is aboard IS the party.
-                let want = if muster.is_some() { (*cap).min(soldiers).max(1) } else { 1 };
-                if aboard >= want {
+                let want = if muster.is_some() { (*cap).min(booked + party.len() as i32).max(1) } else { 1 };
+                let underway = units.iter().find(|u| u.id == *bid).is_some_and(|u| {
+                    u.order == ORDER_MOVE && dist(u.order_target, rally) > Fx::from_num(LANDING_REACH)
+                });
+                let must_finish = aboard > 0 && (!crossing || muster.is_none() || underway);
+                if must_finish || (aboard >= want && !critical_pending && lift_ready) {
                     let Some(l) = landing else { continue };
-                    if dist(*bpos, l) <= BERTH_NEAR {
-                        disembark(world, owner, *bid, ekeep);
-                        // A landing IS a launch: without this the party stands
-                        // on the beach until the next muster interval, because
-                        // `recommit` only moves men from a wave that went out.
-                        wave_launched = wave_launched.max(soldiers);
+                    if dist(*bpos, l) <= BERTH_NEAR
+                        && landing_shore.is_none_or(|shore| dist(*bpos, shore) <= Fx::from_num(LANDING_REACH)) {
+                        disembark(world, owner, *bid, landing_goal.unwrap_or(l));
+                        // A coast with no camp plot still needs the existing landing fallback.
+                        if assembly.is_none() { wave_launched = wave_launched.max(soldiers); }
                     } else if *bidle {
                         move_unit(world, owner, *bid, l);
                     }
@@ -1153,52 +1308,80 @@ pub fn ai_brain(world: &mut World) {
                     // whoever is within a gangplank of THIS hull, closest first
                     let mut reach: Vec<(Fx, u64)> = party
                         .iter()
-                        .map(|(_, id, _, p)| (dist2(*p, *bpos), *id))
+                        .map(|(id, p)| (dist2(*p, *bpos), *id))
                         .filter(|(d2, _)| *d2 <= EMBARK_RANGE * EMBARK_RANGE)
                         .collect();
-                    reach.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+                    reach.sort_unstable_by_key(|a| (manifest.iter().position(|id| *id == a.1).unwrap_or(usize::MAX), a.0, a.1));
                     let take: Vec<u64> = reach
                         .into_iter()
-                        .take((want - aboard).max(0) as usize)
+                        .take((want - booked).max(0) as usize)
                         .map(|(_, id)| id)
                         .collect();
-                    party.retain(|(_, id, _, _)| !take.contains(id));
+                    party.retain(|(id, _)| !take.contains(id));
                     embark(world, owner, &take, *bid);
                 }
             }
         }
 
         // ── assault: muster to wave_size, then march squads onto role targets ──
-        // Hold while Defending or recalling; commit a full wave at once. Siege
-        // leads onto fortifications, the main body besieges the keep, and the
-        // fastest raider-class units peel off to harass the enemy economy.
-        let wants_assault = phase != AiPhase::Defend
-            && !under_attack
-            && mustered(soldiers, prof.wave_size)
-            && strong_enough
-            && wave_timer <= Fx::ZERO;
-        // A wave in the field that has run out of things to hit is a wave that
-        // has FORGOTTEN its objective: it killed what it met on the road, the
-        // named target went with `attack_target = 0`, and it stands there until
-        // the next muster interval. Re-pointing only the idle men keeps a siege
-        // pressed without re-pathing the whole army every second.
-        let recommit = !wants_assault
-            && wave_launched > 0
-            && !under_attack
-            && army.iter().any(|a| !a.at_home && a.idle && marches(a.region));
+        // One fortification keeps the engines and their escort in the same fight.
+        let regional: Vec<_> = army.iter().filter(|a| marches(a.region)).collect();
+        let regional_count = regional.iter().filter(|a| is_combat(a.kind)).count() as i32;
+        let mut regional_comp = EMPTY_CENSUS;
+        for a in &regional { regional_comp[a.kind as usize] += 1; }
+        let staging = !enemy_by_land && assembly.is_some();
+        let ready = assault_gate.ready(&regional_comp);
+        let falling_back = staging && wave_launched > 0
+            && should_retreat(wave_launched, regional_count, tac.retreat_pct);
+        if falling_back { wave_launched = 0; wave_timer = prof.wave_interval; }
+        let holding = staging && wave_launched == 0 && (!ready || wave_timer > Fx::ZERO);
+        if holding && let Some(camp) = assembly {
+            let waiting: Vec<_> = regional.iter().filter(|a| a.idle || falling_back).map(|a|a.id).collect();
+            if !waiting.is_empty() { group_move(world, owner, &waiting, camp, FORMATION_LOOSE, &mut army_paths); }
+        }
+        let wants_assault = !holding && !falling_back && ready && wave_timer <= Fx::ZERO
+            && (staging || (phase != AiPhase::Defend && !under_attack));
+        let recommittable = |a: &FieldUnit| !a.at_home && a.idle && marches(a.region)
+            && !holding && !falling_back
+            && ((wave_launched > 0 && (staging || !under_attack)) || (!returns(a.region) && !staging));
+        let recommit = !wants_assault && army.iter().any(recommittable);
+        let mut intel = assault_intel(&units, &buildings, &faction_of, owner, bot.faction, bot.match_id);
+        let worker_targets: StdSet<_> = intel.gatherers.iter().map(|w|w.id).collect();
+        let origin = assembly.or_else(|| regional.iter().min_by_key(|a| a.id).map(|a|a.pos)).unwrap_or(keep_pos);
+        intel.defenses.retain(|t| node_reachable(seed,origin,t.pos));
+        intel.buildings.retain(|t| node_reachable(seed,origin,t.pos));
+        intel.gatherers.retain(|t| node_reachable(seed,origin,t.pos));
+        let objective = if regional.iter().any(|a| a.role == SquadRole::Siege) {
+            target_for_role(SquadRole::Siege, origin, &intel)
+        } else { target_for_role(SquadRole::Main, origin, &intel) };
+        let repair_target = objective.and_then(|target| {
+            let fort = lifecycles.iter().find(|b| b.id == target.id)?;
+            let def = effective_building_def(fort.kind, tech_of.get(&fort.owner).copied().unwrap_or(0));
+            if fort.state != BuildState::Complete || fort.hp >= def.max_hp { return None; }
+            let reach = BUILD_RANGE + Fx::from_num(def.footprint) / Fx::from_num(2);
+            units.iter().filter(|u| u.owner == fort.owner && u.garrisoned_in == 0
+                && unit_def(u.kind).builds() && u.job_site == fort.id
+                && u.gather_state == GatherState::Constructing
+                && dist2(u.pos, fort.pos) <= reach * reach && node_reachable(seed, origin, u.pos))
+                .min_by_key(|u| (dist2(u.pos,origin),u.id))
+                .map(|u| TacticalTarget {id:u.id,pos:u.pos})
+        });
+        let mut raiders: Vec<&FieldUnit> = regional.iter().copied().filter(|a| a.role == SquadRole::Raider).collect();
+        raiders.sort_by(|a,b| unit_def(b.kind).speed.cmp(&unit_def(a.kind).speed).then(a.id.cmp(&b.id)));
+        let raids = raid_quota(raiders.len() as i32,tac.raid_fraction);
+        let raid_set: StdSet<u64> = raiders.iter().take(raids.max(0) as usize).map(|a|a.id).collect();
+        let needs_tactical_order = |a: &FieldUnit| {
+            if wave_launched == 0 || holding || falling_back || !marches(a.region)
+                || !is_combat(a.kind) || raid_set.contains(&a.id) {return false;}
+            if a.attack_target == 0 && a.order == ORDER_ATTACK {return true;}
+            a.role != SquadRole::Siege && match repair_target {
+                Some(worker) => a.attack_target != worker.id,
+                None => worker_targets.contains(&a.attack_target),
+            }
+        };
         let mut launched = false;
-        if wants_assault || recommit {
-            let intel = assault_intel(&units, &buildings, &faction_of, owner, bot.faction, bot.match_id);
+        if wants_assault || recommit || army.iter().any(needs_tactical_order) {
             if intel.keep.is_some() || !intel.buildings.is_empty() {
-                let mut raiders: Vec<&FieldUnit> =
-                    army.iter().filter(|a| a.role == SquadRole::Raider).collect();
-                raiders.sort_by(|a, b| {
-                    unit_def(b.kind).speed.cmp(&unit_def(a.kind).speed).then(a.id.cmp(&b.id))
-                });
-                let raids = raid_quota(raiders.len() as i32, tac.raid_fraction);
-                let raid_set: StdSet<u64> =
-                    raiders.iter().take(raids.max(0) as usize).map(|a| a.id).collect();
-
                 // Squads, not a crowd of singletons. Men sharing an objective
                 // march as ONE group order: one path instead of N, formation
                 // slots so they do not stack on a single tile, and the column
@@ -1209,7 +1392,7 @@ pub fn ai_brain(world: &mut World) {
                 let mut stances: Vec<Entity> = Vec::new();
                 for a in &army {
                     // a re-commit moves the men who have stopped, and nobody else
-                    if !wants_assault && (a.at_home || !a.idle) {
+                    if !wants_assault && !recommittable(a) && !needs_tactical_order(a) {
                         continue;
                     }
                     // A march order across water is an A* that spends its whole
@@ -1227,7 +1410,12 @@ pub fn ai_brain(world: &mut World) {
                     } else {
                         a.role
                     };
-                    let Some(t) = target_for_role(eff_role, a.pos, &intel).or(intel.keep) else {
+                    let target = if eff_role == SquadRole::Raider {
+                        target_for_role(eff_role,a.pos,&intel).or(objective)
+                    } else if eff_role != SquadRole::Siege && is_combat(a.kind) {
+                        repair_target.or(objective)
+                    } else { objective };
+                    let Some(t) = target else {
                         continue;
                     };
                     stances.push(a.entity);
@@ -1238,7 +1426,7 @@ pub fn ai_brain(world: &mut World) {
                 }
                 squads.sort_unstable_by_key(|(id, _)| *id);
                 for (target, members) in &squads {
-                    group_attack(world, owner, members, *target, &mut army_paths);
+                    group_attack(world, owner, members, *target, &mut army_paths, true);
                 }
                 for e in stances {
                     if let Some(mut u) = world.get_mut::<Unit>(e) {
@@ -1247,7 +1435,7 @@ pub fn ai_brain(world: &mut World) {
                 }
                 if wants_assault {
                     wave_timer = prof.wave_interval;
-                    wave_launched = soldiers;
+                    wave_launched = regional_count;
                     launched = true;
                 }
             }
@@ -1262,9 +1450,11 @@ pub fn ai_brain(world: &mut World) {
             .filter(|a| !a.at_home && returns(a.region))
             .map(|a| (a.entity, a.id))
             .collect();
-        if !launched && wave_launched > 0 {
+        if !staging && !launched && wave_launched > 0 {
             if field_units.is_empty() {
-                wave_launched = 0; // wave resolved (won, died, or walked home)
+                // Overseas survivors keep their objective through their region,
+                // independently of the returning wave's retreat counter.
+                wave_launched = 0;
             } else if should_retreat(wave_launched, soldiers, tac.retreat_pct) {
                 let ids: Vec<u64> = field_units.iter().map(|(_, id)| *id).collect();
                 group_move(world, owner, &ids, keep_pos, FORMATION_LOOSE, &mut army_paths);
@@ -1323,6 +1513,102 @@ pub fn ai_brain(world: &mut World) {
     }
 }
 
+struct AssaultGate {
+    enemy: Census,
+    towers: i32,
+    wave_size: i32,
+    margin_pct: i32,
+}
+
+impl AssaultGate {
+    fn ready(&self, force: &Census) -> bool {
+        let soldiers: i32 = UnitKind::ALL.iter().filter(|kind|is_combat(**kind))
+            .map(|kind|force[*kind as usize]).sum();
+        mustered(soldiers,self.wave_size) && (soldiers >= self.wave_size * 2
+            || should_assault(force,&self.enemy,self.towers,self.margin_pct))
+    }
+}
+
+fn fleet_manifest(candidates: &[(u64, UnitKind, V2)], rally: V2, slots: usize,
+    siege_needed: usize, pioneer: Option<u64>) -> Vec<u64> {
+    let mut ranked = candidates.to_vec();
+    ranked.sort_unstable_by_key(|(id,_,p)| (dist2(*p,rally), *id));
+    let mut selected = Vec::with_capacity(slots);
+    if slots > 0 && let Some(id) = pioneer.filter(|id| ranked.iter().any(|(uid,_,_)| uid == id)) {
+        selected.push(id);
+    }
+    for &(id,_,_) in ranked.iter().filter(|(_,kind,_)| is_siege(*kind)).take(siege_needed) {
+        if selected.len() == slots { break; }
+        selected.push(id);
+    }
+    for siege in [false,true] {
+        for &(id,kind,_) in &ranked {
+            if selected.len() == slots { return selected; }
+            if is_siege(kind) == siege && !selected.contains(&id) { selected.push(id); }
+        }
+    }
+    selected
+}
+
+fn place_fishing_hut(world: &mut World, owner: u64, keep: V2, fish: &[V2]) -> Option<u64> {
+    let seed = world.resource::<crate::WorldConfig>().seed;
+    let kind = BuildingKind::FishingHut;
+    let fp = building_def(kind).footprint;
+    let mut ctx = build_context(world, owner)?;
+    let mut bodies: Vec<_> = fish.iter().map(|p| water_region_at(seed, p.x, p.y)).collect();
+    bodies.sort_unstable();
+    bodies.dedup();
+    let mut visited = StdSet::new();
+    let mut candidates = Vec::new();
+    let mut consider = |tx: i32, ty: i32| {
+        if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE
+            || !visited.insert(tile_key(tx, ty)) || !is_buildable_tile(seed, tx, ty)
+        {
+            return;
+        }
+        let pos = footprint_center(fp, Fx::from_num(tx), Fx::from_num(ty));
+        let Some(berth) = berth_of(seed, fp, pos) else { return };
+        let body = water_region_at(seed, berth.x, berth.y);
+        let mut covered = 0;
+        let mut haul = None;
+        for school in fish {
+            if water_region_at(seed, school.x, school.y) != body { continue; }
+            let distance = dist2(*school, pos);
+            if distance <= FISHING_HUT_RANGE * FISHING_HUT_RANGE { covered += 1; }
+            let sailing = dist2(*school, berth);
+            haul = Some(haul.map_or(sailing, |old: Fx| old.min(sailing)));
+        }
+        if let Some(haul) = haul {
+            candidates.push((-covered, haul, dist2(pos, keep), tile_key(tx, ty), pos));
+        }
+    };
+    COASTS.with(|cached| {
+        let mut coasts = cached.borrow_mut();
+        coasts.prepare(seed);
+        let reachable = ctx.reach_set();
+        for (&(body, _), shores) in &coasts.shores {
+            if bodies.binary_search(&body).is_err() { continue; }
+            for &(_, shore) in shores {
+                let (x, y) = (shore.x.floor().to_num::<i32>(), shore.y.floor().to_num::<i32>());
+                if !reachable.contains(&tile_key(x, y)) { continue; }
+                for dy in 0..fp {
+                    for dx in 0..fp { consider(x + fp / 2 - dx, y + fp / 2 - dy); }
+                }
+            }
+        }
+    });
+    if candidates.is_empty() { return None; }
+    candidates.sort_unstable_by_key(|&(covered, haul, distance, tile, _)| (covered, haul, distance, tile));
+    // Rejected plots retain their ranking through fallback. Moving outward
+    // from an ideal but occupied shore can leave every school behind.
+    for (_, _, _, _, pos) in candidates {
+        if let Ok(id) = build_with(world, &mut ctx, owner, kind, pos, 0) {
+            return Some(id);
+        }
+    }
+    None
+}
+
 /// Try to place `kind` on a clear spot spiralling out from the keep. Eight
 /// rays cover ordinary structures; a shoreline building needs the FULL ring
 /// perimeter — its one valid waterside tile is rarely on a ray.
@@ -1368,15 +1654,17 @@ fn place_near(world: &mut World, owner: u64, kind: BuildingKind, keep: V2) -> Op
 /// The `n` peasants nearest `at` that are not already on a job — ties on the
 /// lowest GameId, never on iteration order. `taken` stops one pass handing the
 /// same hand to two sites off a stale snapshot.
-fn spare_hands(units: &[USnap], owner: u64, at: V2, n: i32, taken: &mut StdSet<u64>) -> Vec<u64> {
+fn spare_hands(seed: u64, units: &[USnap], owner: u64, at: V2, n: i32, taken: &mut StdSet<u64>) -> Vec<u64> {
     let mut cand: Vec<(Fx, u64)> = units
         .iter()
         .filter(|u| {
             u.owner == owner
                 && u.kind == UnitKind::Peasant
                 && u.garrisoned_in == 0
+                && u.entry_host.is_none()
                 && u.gather_state != GatherState::Constructing
                 && !taken.contains(&u.id)
+                && node_reachable(seed, u.pos, at)
         })
         .map(|u| (dist2(u.pos, at), u.id))
         .collect();
@@ -1386,6 +1674,60 @@ fn spare_hands(units: &[USnap], owner: u64, at: V2, n: i32, taken: &mut StdSet<u
         taken.insert(*id);
     }
     picked
+}
+
+fn camp_ground(seed: u64, at: V2, occupied: &StdSet<i32>, jobs: &[Lifecycle], factions: &HashMap<u64, Faction>, faction: Faction) -> bool {
+    let footprint = building_def(BuildingKind::Storehouse).footprint;
+    if jobs.iter().any(|b| factions.get(&b.owner).copied() == Some(enemy_faction(faction))
+        && building_def(b.kind).attack > 0
+        && dist(at, b.pos) <= building_def(b.kind).range * (Fx::ONE + ELEV_BONUS_MAX)
+            + Fx::from_num(footprint)) {
+        return false;
+    }
+    check_place(seed, BuildingKind::Storehouse, at.x, at.y,
+        |x,y| occupied.contains(&tile_key(x,y)), |_,_| true, &[at]).is_ok()
+}
+
+fn campaign_landing(seed: u64, enemy: V2, body: u16, jobs: &[Lifecycle],
+    factions: &HashMap<u64, Faction>, faction: Faction) -> Option<(V2,V2)> {
+    let occupied = occupancy_set(&jobs.iter().map(|b| Occupant { kind: b.kind, pos: b.pos }).collect::<Vec<_>>(), true);
+    let fp = building_def(BuildingKind::Storehouse).footprint;
+    let mut best = None;
+    for dy in -LANDING_SCAN..=LANDING_SCAN { for dx in -LANDING_SCAN..=LANDING_SCAN {
+        let plot = footprint_center(fp, enemy.x+Fx::from_num(dx),enemy.y+Fx::from_num(dy));
+        if dist2(plot,enemy)>SUPPLY_RADIUS*SUPPLY_RADIUS || !node_reachable(seed,enemy,plot) {continue;}
+        let Some(berth)=berth_of(seed,fp,plot) else {continue};
+        if water_region_at(seed,berth.x,berth.y)!=body || !camp_ground(seed,plot,&occupied,jobs,factions,faction) {continue;}
+        let score=(dist2(plot,enemy),tile_key(plot.x.to_num(),plot.y.to_num()));
+        if best.as_ref().is_none_or(|(old,_,_)|score<*old) {best=Some((score,berth,plot));}
+    }}
+    best.map(|(_,water,plot)|(water,plot))
+}
+
+fn establish_camp(world: &mut World, owner: u64, pioneer: &USnap, target: V2, jobs: &[Lifecycle],
+    factions: &HashMap<u64, Faction>, faction: Faction) {
+    let seed = world.resource::<crate::WorldConfig>().seed;
+    let Some(mut context) = build_context(world, owner) else { return };
+    let occupied = occupancy_set(&jobs.iter().map(|b| Occupant { kind: b.kind, pos: b.pos }).collect::<Vec<_>>(), true);
+    let fp = building_def(BuildingKind::Storehouse).footprint;
+    let mut candidates = Vec::new();
+    for dy in -QUAY_SCAN..=QUAY_SCAN { for dx in -QUAY_SCAN..=QUAY_SCAN {
+        let pos = footprint_center(fp, pioneer.pos.x + Fx::from_num(dx), pioneer.pos.y + Fx::from_num(dy));
+        if dist2(pos, target) <= SUPPLY_RADIUS * SUPPLY_RADIUS
+            && camp_ground(seed, pos, &occupied, jobs, factions, faction) && node_reachable(seed, pioneer.pos, pos) {
+            candidates.push(pos);
+        }
+    }}
+    candidates.sort_unstable_by_key(|p| (dist2(*p, pioneer.pos), p.x, p.y));
+    for pos in &candidates {
+        if let Ok(id) = build_with(world, &mut context, owner, BuildingKind::Storehouse, *pos, 0) {
+            assign_builders(world, owner, id, &[pioneer.id]);
+            return;
+        }
+    }
+    if pioneer.idle && let Some(pos) = candidates.first() {
+        move_unit(world, owner, pioneer.id, *pos);
+    }
 }
 
 /// Keep every paid-for site manned and every standing field worked — one loop,
@@ -1408,6 +1750,7 @@ fn staff_jobs(
     want: i32,
     lab: FieldLabour,
 ) {
+    let seed = world.resource::<crate::WorldConfig>().seed;
     let hands = units.iter().filter(|u| u.owner == owner && u.kind == UnitKind::Peasant).count();
     if hands <= 2 {
         return; // never strip the economy bare to raise a wall
@@ -1425,7 +1768,7 @@ fn staff_jobs(
         if short <= 0 {
             continue;
         }
-        for u in spare_hands(units, owner, j.pos, short, &mut taken) {
+        for u in spare_hands(seed, units, owner, j.pos, short, &mut taken) {
             repair(world, owner, u, j.id);
         }
     }
@@ -1510,7 +1853,7 @@ fn staff_jobs(
             if *crew >= layer {
                 continue;
             }
-            for u in spare_hands(units, owner, *pos, 1, &mut taken) {
+            for u in spare_hands(seed, units, owner, *pos, 1, &mut taken) {
                 repair(world, owner, u, *id);
                 *crew += 1;
                 committed += 1;
@@ -1556,15 +1899,10 @@ fn ring_pick<A: Fn(i32, i32) -> bool, S: Fn(V2) -> Fx>(
     None
 }
 
-/// The water this coast opens onto: nearest sailable tile to `at`.
-fn nearest_water(seed: u32, at: V2, scan: i32) -> Option<V2> {
-    ring_pick(at, scan, |tx, ty| is_sailable(seed, tx, ty), |c| dist2(c, at))
-}
-
 /// Open sea on the map's MAIN body within `r` of `at` — whether a barge could
 /// ever put men on this ground. An inland pocket behind a cliff reads exactly
 /// like an island until you ask.
-fn sea_touches(seed: u32, at: V2, r: i32) -> bool {
+fn sea_touches(seed: u64, at: V2, r: i32) -> bool {
     let ocean = main_water_body(seed);
     let (cx, cy) = (at.x.to_num::<i32>(), at.y.to_num::<i32>());
     let half = saladin_sim::fx!("0.5");
@@ -1586,11 +1924,8 @@ fn sea_touches(seed: u32, at: V2, r: i32) -> bool {
 
 /// Where a waterside building belongs: buildable ground inside `scan` of the
 /// keep with water against it, ranked by `score` (lower wins, ties on tile key).
-/// This is the whole fix for a Fishing Hut planted beside the Keep — a hut's
-/// only working function is being a drop-off near the fish, and the Keep already
-/// accepts food.
 fn shore_anchor<S: Fn(V2) -> (i32, Fx)>(
-    seed: u32,
+    seed: u64,
     keep: V2,
     scan: i32,
     sea_only: bool,
@@ -1630,25 +1965,90 @@ fn shore_anchor<S: Fn(V2) -> (i32, Fx)>(
     best.map(|(_, _, p)| p)
 }
 
-/// Water beside the enemy, on the body the hull is already floating in: where a
-/// crossing ends. `disembark` finds the beach from there.
-fn landing_water(seed: u32, target: V2, body: u16, scan: i32) -> Option<V2> {
-    ring_pick(
-        target,
-        scan,
-        |tx, ty| {
-            let half = saladin_sim::fx!("0.5");
-            is_sailable(seed, tx, ty)
-                && water_region_at(seed, Fx::from_num(tx) + half, Fx::from_num(ty) + half) == body
-        },
-        |c| dist2(c, target),
-    )
+#[derive(Default)]
+struct LandingCoasts {
+    seed: Option<u64>,
+    shores: std::collections::BTreeMap<(u16, u16), Vec<(V2, V2)>>,
+}
+
+thread_local! {
+    static COASTS: std::cell::RefCell<LandingCoasts> = std::cell::RefCell::new(LandingCoasts::default());
+}
+
+impl LandingCoasts {
+    fn prepare(&mut self, seed: u64) {
+        if self.seed == Some(seed) { return; }
+        self.shores.clear();
+        let land = region_grid(seed);
+        let water = water_region_grid(seed);
+        let centre = |x, y| V2::new(Fx::from_num(x) + fx!("0.5"), Fx::from_num(y) + fx!("0.5"));
+        for y in 0..WORLD_SIZE { for x in 0..WORLD_SIZE {
+            let region = land[(y * WORLD_SIZE + x) as usize];
+            if region == u16::MAX { continue; }
+            for (dx, dy) in [(0,-1),(-1,0),(1,0),(0,1)] {
+                let (wx, wy) = (x + dx, y + dy);
+                if wx < 0 || wy < 0 || wx >= WORLD_SIZE || wy >= WORLD_SIZE { continue; }
+                let body = water[(wy * WORLD_SIZE + wx) as usize];
+                if body != u16::MAX {
+                    self.shores.entry((body, region)).or_default().push((centre(wx, wy), centre(x, y)));
+                }
+            }
+        }}
+        self.seed = Some(seed);
+    }
+}
+
+fn landing_water(seed: u64, target: V2, body: u16, scan: Option<i32>, occupied: &StdSet<i32>) -> Option<(V2, V2)> {
+    COASTS.with(|cached| {
+        let mut coasts = cached.borrow_mut();
+        coasts.prepare(seed);
+        coasts.shores.get(&(body, region_at(seed, target.x, target.y)))?.iter().copied()
+            .filter(|(water, shore)| !occupied.contains(&tile_key(shore.x.to_num(), shore.y.to_num()))
+                && !occupied.contains(&tile_key(water.x.to_num(), water.y.to_num()))
+                && scan.is_none_or(|r| (water.x.to_num::<i32>() - target.x.to_num::<i32>()).abs() <= r
+                    && (water.y.to_num::<i32>() - target.y.to_num::<i32>()).abs() <= r))
+            .min_by_key(|(water, shore)| (dist2(*shore, target), tile_key(shore.x.to_num(), shore.y.to_num()),
+                tile_key(water.x.to_num(), water.y.to_num())))
+    })
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+
+    #[test]
+    fn inland_camps_land_on_their_own_unoccupied_coast() {
+        let seed = (compose_seed(4, 3) & u32::MAX as u64) | (3u64 << 32);
+        let camp = V2::new(Fx::from_num(280), Fx::from_num(217));
+        let body = main_water_body(seed);
+        let mut occupied = StdSet::new();
+        assert!(landing_water(seed, camp, body, Some(LANDING_SCAN), &occupied).is_none());
+        let (water, shore) = landing_water(seed, camp, body, None, &occupied).unwrap();
+        assert_eq!(water_region_at(seed, water.x, water.y), body);
+        assert!(node_reachable(seed, shore, camp));
+        assert_eq!(dist(water, shore), Fx::ONE);
+        occupied.insert(tile_key(shore.x.to_num(), shore.y.to_num()));
+        let (_, other) = landing_water(seed, camp, body, None, &occupied).unwrap();
+        assert_ne!(other, shore);
+        assert!(node_reachable(seed, other, camp));
+
+        let mut coasts = LandingCoasts::default();
+        coasts.prepare(seed);
+        for (_, shore) in &coasts.shores[&(body, region_at(seed, camp.x, camp.y))] {
+            occupied.insert(tile_key(shore.x.to_num(), shore.y.to_num()));
+        }
+        assert!(landing_water(seed, camp, body, None, &occupied).is_none(),
+            "a blocked destination island must not divert passengers onto another island");
+        let other_island = find_keep_site(seed, 0, 2);
+        assert_ne!(region_at(seed, other_island.x, other_island.y), region_at(seed, camp.x, camp.y));
+        assert!(landing_water(seed, other_island, body, None, &occupied).is_some());
+    }
 }
 
 /// Dry ground beside a berth for a column to wait on, ties toward `toward` (the
 /// town) so the muster forms on the landward side of the quay.
 fn quay_spot(
-    seed: u32,
+    seed: u64,
     occ: &std::collections::HashSet<i32>,
     berth: V2,
     toward: V2,

@@ -11,9 +11,8 @@ use crate::rng::{Rng, hash2, mix_seed};
 /// (authority: where land/resources are) and render. No per-tile rows — both
 /// sides recompute from the seed. Fixed-point throughout so every client agrees.
 ///
-/// The MAP PRESET travels inside the seed's top 3 bits (`compose_seed`), so
-/// every per-seed cache (`passable_grid`, `region_grid`, `elevation_at`) and
-/// the lockstep wire stay plain-u32 and preset-aware for free.
+/// The lower word retains the original seed and preset; the upper word versions
+/// new geography. Caches key on the complete value so saved worlds stay distinct.
 #[derive(Clone, Copy, Debug)]
 pub struct TerrainSample {
     pub height: Fx,
@@ -46,26 +45,34 @@ const SOFT_CAP: Fx = crate::fx!("0.88");
 const TERRACE_LEVELS: Fx = crate::fx!("9");
 const TERRACE_MIX: Fx = crate::fx!("0.30");
 
-const BASE_MASK: u32 = 0x1FFF_FFFF;
+const BASE_MASK: u64 = 0x1FFF_FFFF;
+const GENERATION_BIT: u64 = 1 << 31;
 
-/// Pack a preset index into the top 3 bits of a world seed. Base seeds stay
-/// below 2^29 (the menu rolls < 100 000), so old plain seeds decode as
-/// preset 0 (Continental) — fully backward compatible.
-pub fn compose_seed(base: u32, preset: u8) -> u32 {
-    (base & BASE_MASK) | (((preset as u32) & 0x7) << 29)
+/// Original 32-bit seeds retain their generation bit, preset and base verbatim.
+pub fn compose_seed(base: u64, preset: u8) -> u64 {
+    let preset = preset as u64 & 0x3;
+    (base & BASE_MASK) | (preset << 29) | GENERATION_BIT | (4u64 << 32)
 }
 
-pub fn seed_preset(seed: u32) -> u8 {
-    (seed >> 29) as u8
+pub fn seed_generation(seed: u64) -> u8 {
+    if seed >> 32 != 0 { (seed >> 32) as u8 } else { (seed >> 31) as u8 }
 }
 
-pub fn seed_base(seed: u32) -> u32 {
+pub fn seed_preset(seed: u64) -> u8 {
+    ((seed >> 29) & 0x3) as u8
+}
+
+pub fn seed_base(seed: u64) -> u64 {
     seed & BASE_MASK
 }
 
 /// The preset bias a composed seed carries (render reads `elev_gain` from it).
-pub fn seed_bias(seed: u32) -> MapBias {
-    map_preset_by_index(seed_preset(seed) as i32).bias
+pub fn seed_bias(seed: u64) -> MapBias {
+    let mut bias = map_preset_by_index(seed_preset(seed) as i32).bias;
+    if seed_generation(seed) == 0 {
+        bias.mainland_gain = Fx::ZERO;
+    }
+    bias
 }
 
 /// Continentalness at a point: the tectonic crust elevation (the plate field is
@@ -79,7 +86,7 @@ fn smooth01(t: Fx) -> Fx {
     t * t * (crate::fx!("3") - crate::fx!("2") * t)
 }
 
-fn continent(plates: &Plates, base: u32, x: Fx, y: Fx) -> (Fx, PlateSample) {
+fn continent(plates: &Plates, geography: Option<&crate::geography::Geography>, base: u64, bias: MapBias, x: Fx, y: Fx) -> (Fx, PlateSample) {
     let p = plates.sample(x, y);
     let n = fbm(
         x * CONT_SCALE + Fx::from_num(53),
@@ -87,6 +94,9 @@ fn continent(plates: &Plates, base: u32, x: Fx, y: Fx) -> (Fx, PlateSample) {
         base ^ 0xc047,
         3,
     );
+    if let Some(geography) = geography {
+        return (geography.continentalness(V2::new(x, y), p.base, n), p);
+    }
     // crust rides the plate, noise decides the shoreline's fingers and bays
     let c = p.base + (n - crate::fx!("0.5")) * crate::fx!("0.30");
     let cc = Fx::from_num(WORLD_SIZE) / Fx::from_num(2);
@@ -94,11 +104,25 @@ fn continent(plates: &Plates, base: u32, x: Fx, y: Fx) -> (Fx, PlateSample) {
     let dy = y - cc;
     let d2 = (dx * dx + dy * dy) / (cc * cc);
     // a weak central dome anchors a mainland so no seed rolls all-ocean
-    let dome = (crate::fx!("0.9") - d2 * crate::fx!("1.3")).max(Fx::ZERO) * crate::fx!("0.30");
+    let mut dome = (crate::fx!("0.9") - d2 * crate::fx!("1.3")).max(Fx::ZERO) * crate::fx!("0.30");
+    if bias.mainland_gain > Fx::ZERO {
+        let stretch = crate::fx!("0.82") + Fx::from_num(base % 7) * crate::fx!("0.06");
+        let basin = (dx * dx * stretch + dy * dy / stretch) / (cc * cc);
+        let shelf = (crate::fx!("0.9") - basin * crate::fx!("0.7")
+            + (n - crate::fx!("0.5")) * crate::fx!("0.28"))
+        .max(Fx::ZERO)
+            * bias.mainland_gain;
+        dome = dome.max(shelf);
+    }
     let m = Fx::from_num(WORLD_SIZE);
     // the border fade is a min() of four ramps, which clips corner land into
     // rectangles; a noise offset and a smoothstep hide the frame
-    let jag = (fbm(x * crate::fx!("0.05"), y * crate::fx!("0.05"), base ^ 0x3f19, 2) - crate::fx!("0.5"))
+    let jag = (fbm(
+        x * crate::fx!("0.05"),
+        y * crate::fx!("0.05"),
+        base ^ 0x3f19,
+        2,
+    ) - crate::fx!("0.5"))
         * crate::fx!("18");
     let e = ((x.min(y).min(m - x).min(m - y) + jag) / crate::fx!("34")).clamp(Fx::ZERO, Fx::ONE);
     let edge = e * e * (crate::fx!("3") - crate::fx!("2") * e);
@@ -136,37 +160,79 @@ const ERO_SCALE: Fx = crate::fx!("0.012");
 /// Domain warp distorts everything organically; terraces stylize the mesa
 /// country outside the massifs. The worldgrid pipeline then erodes, floods and
 /// carves this shape.
-pub(crate) fn height_at(plates: &Plates, base: u32, bias: MapBias, x: Fx, y: Fx) -> Fx {
+pub(crate) fn height_at(
+    plates: &Plates,
+    geography: Option<&crate::geography::Geography>,
+    base: u64,
+    bias: MapBias,
+    modern: bool,
+    x: Fx,
+    y: Fx,
+) -> Fx {
     let island_gain = bias.island_gain;
     let half = crate::fx!("0.5");
     let two = crate::fx!("2");
     let wx = (fbm(x * WARP_SCALE, y * WARP_SCALE, base ^ 0x1b56, 3) - half) * two * WARP_AMP;
-    let wy = (fbm(x * WARP_SCALE + Fx::from_num(31), y * WARP_SCALE + Fx::from_num(17), base ^ 0x77c1, 3)
-        - half)
+    let wy = (fbm(
+        x * WARP_SCALE + Fx::from_num(31),
+        y * WARP_SCALE + Fx::from_num(17),
+        base ^ 0x77c1,
+        3,
+    ) - half)
         * two
         * WARP_AMP;
 
-    let (c, plate) = continent(plates, base, x + wx * crate::fx!("0.4"), y + wy * crate::fx!("0.4"));
-    let ero = fbm((x + wx) * ERO_SCALE + Fx::from_num(211), (y + wy) * ERO_SCALE + Fx::from_num(97), base ^ 0xe705, 3);
+    let (c, plate) = continent(
+        plates,
+        geography,
+        base,
+        bias,
+        x + wx * crate::fx!("0.4"),
+        y + wy * crate::fx!("0.4"),
+    );
+    let ero = fbm(
+        (x + wx) * ERO_SCALE + Fx::from_num(211),
+        (y + wy) * ERO_SCALE + Fx::from_num(97),
+        base ^ 0xe705,
+        3,
+    );
     let detail = fbm((x + wx) * H_SCALE, (y + wy) * H_SCALE, base, 5) - half;
-    let rn = fbm((x + wx) * RIDGE_SCALE, (y + wy) * RIDGE_SCALE, base ^ 0x71d6, 4);
+    let rn = fbm(
+        (x + wx) * RIDGE_SCALE,
+        (y + wy) * RIDGE_SCALE,
+        base ^ 0x71d6,
+        4,
+    );
     let folded = Fx::ONE - (rn * two - Fx::ONE).abs();
     let pv = folded * folded;
 
     let shelf_h = spline(SPL_CONT, c);
+    let sea = SEA + bias.sea_shift;
+    let shelf_h = if modern && shelf_h > sea {
+        sea + (shelf_h - sea) * bias.relief_gain
+    } else {
+        shelf_h
+    };
     // A range has to have MASS before it can have a crest: a broad dome along
     // the orogenic seam, faded out over water so the ocean ring survives.
-    let mn = fbm((x + wx) * MASSIF_SCALE, (y + wy) * MASSIF_SCALE, base ^ 0x4d55, 3);
+    let mn = fbm(
+        (x + wx) * MASSIF_SCALE,
+        (y + wy) * MASSIF_SCALE,
+        base ^ 0x4d55,
+        3,
+    );
     let land_gate = ((shelf_h - crate::fx!("0.34")) * crate::fx!("6")).clamp(Fx::ZERO, Fx::ONE);
     let massif = smooth01((mn - crate::fx!("0.44")) * crate::fx!("3.2"))
         * (crate::fx!("0.35") + smooth01(plate.belt * crate::fx!("2.5")) * crate::fx!("0.65"))
         * land_gate;
-    let base_h = shelf_h + massif * MASSIF_GAIN * bias.relief_gain;
+    let upland = geography.map_or(Fx::ZERO, |geography| geography.uplift(V2::new(x+wx,y+wy),c,base,bias.relief_gain));
+    let base_h = shelf_h + upland * (Fx::ONE-island_gain) + massif * MASSIF_GAIN * bias.relief_gain;
     // young crust carries alpine relief, shield interiors are worn flat
     let amp = (spline(SPL_ERO, ero) + plate.belt * crate::fx!("0.55")) * bias.relief_gain;
     // land carries the full relief budget; the sea floor stays calm so the
     // coast contour comes from continentalness, not detail noise
-    let landness = ((base_h - crate::fx!("0.3")) * crate::fx!("7")).clamp(crate::fx!("0.25"), Fx::ONE);
+    let landness =
+        ((base_h - crate::fx!("0.3")) * crate::fx!("7")).clamp(crate::fx!("0.25"), Fx::ONE);
     // ridges belong to the orogenic seam; away from it they fade to gentle swell
     let ridge_w = crate::fx!("0.35") + plate.belt * crate::fx!("1.6");
     let mut h = base_h
@@ -197,10 +263,23 @@ pub(crate) fn height_at(plates: &Plates, base: u32, bias: MapBias, x: Fx, y: Fx)
     h = h.min(Fx::ONE);
 
     if island_gain > Fx::ZERO {
-        let mask = fbm(x * ISLAND_SCALE + Fx::from_num(7), y * ISLAND_SCALE + Fx::from_num(13), base ^ 0x15a7, 3);
+        let mask = fbm(
+            x * ISLAND_SCALE + Fx::from_num(7),
+            y * ISLAND_SCALE + Fx::from_num(13),
+            base ^ 0x15a7,
+            3,
+        );
         // blobs keep their height; the straits between them sink to sea floor
         let blob = ((mask - crate::fx!("0.12")) * crate::fx!("1.9")).clamp(Fx::ZERO, Fx::ONE);
         h *= Fx::ONE - island_gain + island_gain * blob;
+        if upland > Fx::ZERO {
+            let emerged = smooth01((h-sea)/crate::fx!("0.08"));
+            h += upland * emerged * island_gain;
+            if h > SOFT_CAP {
+                let over = h-SOFT_CAP;
+                h = SOFT_CAP + over/(Fx::ONE+over*crate::fx!("8"));
+            }
+        }
     }
     h
 }
@@ -210,22 +289,32 @@ pub(crate) fn height_at(plates: &Plates, base: u32, bias: MapBias, x: Fx, y: Fx)
 /// biome and moisture are per-tile lookups. All the heavy lifting
 /// (erosion, depression filling, drainage rivers, moisture BFS, Whittaker
 /// classification) happened once in `worldgrid::build` — this is O(1).
-pub fn sample_terrain(seed: u32, x: Fx, y: Fx) -> TerrainSample {
+pub fn sample_terrain(seed: u64, x: Fx, y: Fx) -> TerrainSample {
     let grid = crate::worldgrid::world_grid(seed);
     let height = crate::worldgrid::height_bilinear(grid, x, y);
     let (biome, moisture) = crate::worldgrid::tile_lookup(grid, x, y);
-    TerrainSample { height, moisture, biome }
+    TerrainSample {
+        height,
+        moisture,
+        biome,
+    }
 }
 
-pub fn is_land(seed: u32, x: Fx, y: Fx) -> bool {
-    biome_passable(sample_terrain(seed, x, y).biome)
+pub fn is_land(seed: u64, x: Fx, y: Fx) -> bool {
+    let grid=crate::worldgrid::world_grid(seed);
+    if let Some(surface)=grid.surface() {
+        return biome_passable(grid.biome[crate::worldgrid::tile_index(x,y)])
+            && surface.sample(V2::new(x,y)).depth() < crate::fx!("0.3");
+    }
+    biome_passable(grid.biome[crate::worldgrid::tile_index(x,y)])
+        && grid.channels().is_none_or(|field|!field.deep_at(V2::new(x,y)))
 }
 
 const ADJ4: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
 /// Walkable land with the OPEN SEA on at least one orthogonal neighbour — the
 /// seacoast, not any waterside (a lakeshore is not a coast).
-pub fn is_coastal(seed: u32, x: Fx, y: Fx) -> bool {
+pub fn is_coastal(seed: u64, x: Fx, y: Fx) -> bool {
     if !is_land(seed, x, y) {
         return false;
     }
@@ -261,15 +350,40 @@ impl Domain {
 
 /// Tile-space passability for one domain — the single place a closure-building
 /// call site should go to decide what its mover may enter.
-pub fn domain_passable(seed: u32, domain: Domain, tx: i32, ty: i32) -> bool {
+pub fn domain_passable(seed: u64, domain: Domain, tx: i32, ty: i32) -> bool {
     match domain {
         Domain::Land => is_passable(seed, tx, ty),
         Domain::Sea => is_sailable(seed, tx, ty),
     }
 }
 
+pub fn domain_point_passable(seed: u64, domain: Domain, point: V2) -> bool {
+    if !domain_passable(seed, domain, point.x.floor().to_num(), point.y.floor().to_num()) {
+        return false;
+    }
+    let grid=crate::worldgrid::world_grid(seed);
+    if let Some(surface)=grid.surface() {
+        return surface.point_passable(domain, point);
+    }
+    grid.channels().is_none_or(|field|
+        !field.affected(point) || field.deep_at(point) == (domain == Domain::Sea))
+}
+
+pub fn domain_segment_clear(seed: u64, domain: Domain, from: V2, to: V2) -> bool {
+    if !domain_point_passable(seed, domain, from) || !domain_point_passable(seed, domain, to) {
+        return false;
+    }
+    if let Some(surface)=crate::worldgrid::world_grid(seed).surface() {
+        return crate::pathfinding::clear_straight_line(&|x,y|domain_passable(seed,domain,x,y),from,to)
+            && surface.segment_passable(domain, from, to);
+    }
+    crate::pathfinding::clear_straight_line(&|x, y| domain_passable(seed, domain, x, y), from, to)
+        && crate::worldgrid::world_grid(seed).channels()
+            .is_none_or(|field| field.segment_clear(from, to, domain == Domain::Sea))
+}
+
 /// Tile-space passability for the pathfinder: in-bounds land at the tile centre.
-pub fn is_passable(seed: u32, tx: i32, ty: i32) -> bool {
+pub fn is_passable(seed: u64, tx: i32, ty: i32) -> bool {
     if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE {
         return false;
     }
@@ -280,21 +394,21 @@ pub fn is_passable(seed: u32, tx: i32, ty: i32) -> bool {
 /// handful of seeds at most). Terrain sampling is fbm noise — pricey enough
 /// that the old compute-per-call `is_passable` dominated A*-heavy profiles.
 /// A thread-local memo of the last seed keeps the hot path lock-free.
-pub fn passable_grid(seed: u32) -> &'static [bool] {
+pub fn passable_grid(seed: u64) -> &'static [bool] {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     const EMPTY: &[bool] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [bool])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [bool])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     if last_seed == seed && !last_grid.is_empty() {
         return last_grid;
     }
 
-    static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [bool]>>> = OnceLock::new();
+    static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [bool]>>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = grids.lock().unwrap();
     let grid: &'static [bool] = match g.get(&seed) {
@@ -303,8 +417,11 @@ pub fn passable_grid(seed: u32) -> &'static [bool] {
             let mut v = vec![false; (WORLD_SIZE * WORLD_SIZE) as usize];
             for ty in 0..WORLD_SIZE {
                 for tx in 0..WORLD_SIZE {
-                    v[(ty * WORLD_SIZE + tx) as usize] =
-                        is_land(seed, Fx::from_num(tx) + crate::fx!("0.5"), Fx::from_num(ty) + crate::fx!("0.5"));
+                    v[(ty * WORLD_SIZE + tx) as usize] = is_land(
+                        seed,
+                        Fx::from_num(tx) + crate::fx!("0.5"),
+                        Fx::from_num(ty) + crate::fx!("0.5"),
+                    );
                 }
             }
             let leaked: &'static [bool] = Box::leak(v.into_boxed_slice());
@@ -319,21 +436,21 @@ pub fn passable_grid(seed: u32) -> &'static [bool] {
 /// Per-seed BUILDABLE bitmap (biome_buildable: excludes water, mountains,
 /// cliffs AND fords — fords stay walkable chokepoints, never tower platforms),
 /// cached+leaked like `passable_grid`.
-pub fn buildable_grid(seed: u32) -> &'static [bool] {
+pub fn buildable_grid(seed: u64) -> &'static [bool] {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     const EMPTY: &[bool] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [bool])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [bool])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     if last_seed == seed && !last_grid.is_empty() {
         return last_grid;
     }
 
-    static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [bool]>>> = OnceLock::new();
+    static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [bool]>>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = grids.lock().unwrap();
     let grid: &'static [bool] = match g.get(&seed) {
@@ -343,8 +460,18 @@ pub fn buildable_grid(seed: u32) -> &'static [bool] {
             let mut v = vec![false; (WORLD_SIZE * WORLD_SIZE) as usize];
             for ty in 0..WORLD_SIZE {
                 for tx in 0..WORLD_SIZE {
-                    let b = sample_terrain(seed, Fx::from_num(tx) + half, Fx::from_num(ty) + half).biome;
-                    v[(ty * WORLD_SIZE + tx) as usize] = crate::biomes::biome_buildable(b);
+                    let b = sample_terrain(seed, Fx::from_num(tx) + half, Fx::from_num(ty) + half)
+                        .biome;
+                    v[(ty * WORLD_SIZE + tx) as usize] = crate::biomes::biome_buildable(b)
+                        && crate::worldgrid::world_grid(seed).channels().is_none_or(|field| {
+                            (0..=2).all(|y| (0..=2).all(|x| {
+                                let point = V2::new(Fx::from_num(tx) + Fx::from_num(x) * half,
+                                    Fx::from_num(ty) + Fx::from_num(y) * half);
+                                let grid=crate::worldgrid::world_grid(seed);
+                                grid.surface().map_or_else(|| !field.affected(point) || field.water_at(point) > Fx::ZERO,
+                                    |surface|surface.sample(point).water.is_none())
+                            }))
+                        });
                 }
             }
             let leaked: &'static [bool] = Box::leak(v.into_boxed_slice());
@@ -360,21 +487,21 @@ pub fn buildable_grid(seed: u32) -> &'static [bool] {
 /// Clamped at 1 so the pathfinder's octile heuristic stays admissible — the
 /// "fast" biomes (a dry wadi bed, a salt pan) are fast because everything
 /// around them drags, not because they cost less than open ground.
-pub fn move_cost_grid(seed: u32) -> &'static [Fx] {
+pub fn move_cost_grid(seed: u64) -> &'static [Fx] {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     const EMPTY: &[Fx] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [Fx])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [Fx])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     if last_seed == seed && !last_grid.is_empty() {
         return last_grid;
     }
 
-    static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [Fx]>>> = OnceLock::new();
+    static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [Fx]>>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = grids.lock().unwrap();
     let grid: &'static [Fx] = match g.get(&seed) {
@@ -403,7 +530,7 @@ pub fn move_cost_grid(seed: u32) -> &'static [Fx] {
 }
 
 /// What entering tile (tx, ty) costs a walker, 1 = open ground.
-pub fn move_cost_at(seed: u32, tx: i32, ty: i32) -> Fx {
+pub fn move_cost_at(seed: u64, tx: i32, ty: i32) -> Fx {
     if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE {
         return Fx::ONE;
     }
@@ -411,7 +538,7 @@ pub fn move_cost_at(seed: u32, tx: i32, ty: i32) -> Fx {
 }
 
 /// Tile-space buildability (in-bounds + buildable biome).
-pub fn is_buildable_tile(seed: u32, tx: i32, ty: i32) -> bool {
+pub fn is_buildable_tile(seed: u64, tx: i32, ty: i32) -> bool {
     if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE {
         return false;
     }
@@ -424,29 +551,35 @@ pub fn is_buildable_tile(seed: u32, tx: i32, ty: i32) -> bool {
 /// ford severs a river for a hull exactly as a river severs a road for a walker.
 /// Cached and leaked like `passable_grid`, with its OWN last-seed cell — one
 /// cell shared between domains would thrash on every A* expansion.
-pub fn sailable_grid(seed: u32) -> &'static [bool] {
+pub fn sailable_grid(seed: u64) -> &'static [bool] {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     const EMPTY: &[bool] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [bool])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [bool])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     if last_seed == seed && !last_grid.is_empty() {
         return last_grid;
     }
 
-    static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [bool]>>> = OnceLock::new();
+    static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [bool]>>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = grids.lock().unwrap();
     let grid: &'static [bool] = match g.get(&seed) {
         Some(&grid) => grid,
         None => {
             let world = crate::worldgrid::world_grid(seed);
-            let v: Vec<bool> =
-                world.biome.iter().map(|&b| crate::biomes::biome_is_water(b)).collect();
+            let v: Vec<bool> = world
+                .biome
+                .iter()
+                .enumerate()
+                .map(|(i,&b)| crate::biomes::biome_is_water(b) && world.surface().is_none_or(|surface|
+                    surface.point_passable(Domain::Sea, V2::new(Fx::from_num(i%WORLD_SIZE as usize)+crate::fx!("0.5"),
+                        Fx::from_num(i/WORLD_SIZE as usize)+crate::fx!("0.5")))))
+                .collect();
             let leaked: &'static [bool] = Box::leak(v.into_boxed_slice());
             g.insert(seed, leaked);
             leaked
@@ -457,7 +590,7 @@ pub fn sailable_grid(seed: u32) -> &'static [bool] {
 }
 
 /// Tile-space passability for a hull: in-bounds water of any kind.
-pub fn is_sailable(seed: u32, tx: i32, ty: i32) -> bool {
+pub fn is_sailable(seed: u64, tx: i32, ty: i32) -> bool {
     if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE {
         return false;
     }
@@ -466,34 +599,35 @@ pub fn is_sailable(seed: u32, tx: i32, ty: i32) -> bool {
 
 /// True open water — the Fishing Hut's shoreline test. NOT the same as
 /// "impassable" (cliffs and mountains are impassable but dry).
-pub fn is_water_tile(seed: u32, tx: i32, ty: i32) -> bool {
+pub fn is_water_tile(seed: u64, tx: i32, ty: i32) -> bool {
     is_sailable(seed, tx, ty)
 }
 
 /// Connected-water-body id per tile (flood over `sailable_grid`), the naval twin
 /// of `region_grid`. `u16::MAX` = dry. A lake gets its own id, so a lake skiff is
 /// trapped in its lake with no special case anywhere.
-pub fn water_region_grid(seed: u32) -> &'static [u16] {
+pub fn water_region_grid(seed: u64) -> &'static [u16] {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     const EMPTY: &[u16] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [u16])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [u16])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     if last_seed == seed && !last_grid.is_empty() {
         return last_grid;
     }
 
-    static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [u16]>>> = OnceLock::new();
+    static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [u16]>>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = grids.lock().unwrap();
     let grid: &'static [u16] = match g.get(&seed) {
         Some(&grid) => grid,
         None => {
-            let leaked: &'static [u16] = Box::leak(flood_regions(sailable_grid(seed)).into_boxed_slice());
+            let leaked: &'static [u16] =
+                Box::leak(flood_regions(seed, Domain::Sea, sailable_grid(seed)).into_boxed_slice());
             g.insert(seed, leaked);
             leaked
         }
@@ -503,7 +637,7 @@ pub fn water_region_grid(seed: u32) -> &'static [u16] {
 }
 
 /// Water-body id at a world position (`u16::MAX` = dry tile).
-pub fn water_region_at(seed: u32, x: Fx, y: Fx) -> u16 {
+pub fn water_region_at(seed: u64, x: Fx, y: Fx) -> u16 {
     let tx = x.to_num::<i32>().clamp(0, WORLD_SIZE - 1);
     let ty = y.to_num::<i32>().clamp(0, WORLD_SIZE - 1);
     water_region_grid(seed)[(ty * WORLD_SIZE + tx) as usize]
@@ -512,19 +646,20 @@ pub fn water_region_at(seed: u32, x: Fx, y: Fx) -> u16 {
 /// The map's biggest connected body of water — the ocean every coast shares.
 /// Measured to hold 97-100% of all salt water on every preset, so "the sea" is
 /// one place and a harbour on it can reach every other harbour on it.
-pub fn main_water_body(seed: u32) -> u16 {
+pub fn main_water_body(seed: u64) -> u16 {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static BODIES: OnceLock<Mutex<HashMap<u32, u16>>> = OnceLock::new();
+    static BODIES: OnceLock<Mutex<HashMap<u64, u16>>> = OnceLock::new();
     let m = BODIES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut m = m.lock().unwrap();
-    *m.entry(seed).or_insert_with(|| largest_region(water_region_grid(seed)))
+    *m.entry(seed)
+        .or_insert_with(|| largest_region(water_region_grid(seed)))
 }
 
 /// Can a hull floating at `from` ever work at `to`? The naval twin of
 /// `node_reachable`, and MANDATORY rather than nice-to-have: without it an
 /// unreachable naval order floods the whole ocean looking for a route.
-pub fn sea_reachable(seed: u32, from: V2, to: V2) -> bool {
+pub fn sea_reachable(seed: u64, from: V2, to: V2) -> bool {
     let body = water_region_at(seed, from.x, from.y);
     if body == u16::MAX {
         return true; // hull on a weird tile: do not over-filter
@@ -549,7 +684,11 @@ pub fn sea_reachable(seed: u32, from: V2, to: V2) -> bool {
 /// 4-connected component labelling over a tile mask. `u16::MAX` = not in the
 /// mask. Ids are assigned in raster order of each component's first tile, so
 /// the labelling is a pure function of the mask.
-fn flood_regions(mask: &[bool]) -> Vec<u16> {
+fn flood_regions(seed: u64,domain:Domain,mask: &[bool]) -> Vec<u16> {
+    let field=crate::worldgrid::world_grid(seed).channels();
+    let surface=crate::worldgrid::world_grid(seed).surface();
+    let directions:&[(i32,i32)]=if field.is_some(){&[(1,0),(-1,0),(0,1),(0,-1),(-1,-1),(-1,1),(1,-1),(1,1)]}else{&ADJ4};
+    let center=|x:i32,y:i32|V2::new(Fx::from_num(x)+crate::fx!("0.5"),Fx::from_num(y)+crate::fx!("0.5"));
     let n = (WORLD_SIZE * WORLD_SIZE) as usize;
     let mut v = vec![u16::MAX; n];
     let mut next_region: u16 = 0;
@@ -564,13 +703,17 @@ fn flood_regions(mask: &[bool]) -> Vec<u16> {
         stack.push(start as i32);
         while let Some(idx) = stack.pop() {
             let (tx, ty) = (idx % WORLD_SIZE, idx / WORLD_SIZE);
-            for (dx, dy) in ADJ4 {
+            for &(dx, dy) in directions {
                 let (nx, ny) = (tx + dx, ty + dy);
                 if nx < 0 || ny < 0 || nx >= WORLD_SIZE || ny >= WORLD_SIZE {
                     continue;
                 }
                 let ni = (ny * WORLD_SIZE + nx) as usize;
                 if mask[ni] && v[ni] == u16::MAX {
+                    if dx!=0&&dy!=0&&(!mask[(ty*WORLD_SIZE+nx)as usize]||!mask[(ny*WORLD_SIZE+tx)as usize]) {continue}
+                    if let Some(surface)=surface {
+                        if !surface.segment_passable(domain, center(tx,ty), center(nx,ny)) {continue}
+                    } else if field.is_some_and(|field|!field.segment_clear(center(tx,ty),center(nx,ny),domain==Domain::Sea)){continue}
                     v[ni] = region;
                     stack.push(ni as i32);
                 }
@@ -612,28 +755,28 @@ fn largest_region(grid: &[u16]) -> u16 {
 /// seed like the grids above. `u16::MAX` = impassable. Lets gameplay ask
 /// "can this unit ever walk there?" in O(1) — the cure for gatherers
 /// ping-ponging between nodes on islands they can never reach.
-pub fn region_grid(seed: u32) -> &'static [u16] {
+pub fn region_grid(seed: u64) -> &'static [u16] {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
     const EMPTY: &[u16] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [u16])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [u16])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     if last_seed == seed && !last_grid.is_empty() {
         return last_grid;
     }
 
-    static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [u16]>>> = OnceLock::new();
+    static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [u16]>>> = OnceLock::new();
     let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = grids.lock().unwrap();
     let grid: &'static [u16] = match g.get(&seed) {
         Some(&grid) => grid,
         None => {
             let leaked: &'static [u16] =
-                Box::leak(flood_regions(passable_grid(seed)).into_boxed_slice());
+                Box::leak(flood_regions(seed, Domain::Land, passable_grid(seed)).into_boxed_slice());
             g.insert(seed, leaked);
             leaked
         }
@@ -643,7 +786,7 @@ pub fn region_grid(seed: u32) -> &'static [u16] {
 }
 
 /// Region id at a world position (`u16::MAX` = impassable tile).
-pub fn region_at(seed: u32, x: Fx, y: Fx) -> u16 {
+pub fn region_at(seed: u64, x: Fx, y: Fx) -> u16 {
     let tx = x.to_num::<i32>().clamp(0, WORLD_SIZE - 1);
     let ty = y.to_num::<i32>().clamp(0, WORLD_SIZE - 1);
     region_grid(seed)[(ty * WORLD_SIZE + tx) as usize]
@@ -652,7 +795,7 @@ pub fn region_at(seed: u32, x: Fx, y: Fx) -> u16 {
 /// Can a walker standing at `from` ever harvest a node at `node`? True when the
 /// node's tile — or any neighbouring tile (coastal fish sit on water, harvested
 /// from the adjacent shore) — shares the walker's connected region.
-pub fn node_reachable(seed: u32, from: V2, node: V2) -> bool {
+pub fn node_reachable(seed: u64, from: V2, node: V2) -> bool {
     let region = region_at(seed, from.x, from.y);
     if region == u16::MAX {
         return true; // walker on a weird tile: do not over-filter
@@ -699,6 +842,26 @@ pub fn surface_height(h: Fx, elev_gain: Fx) -> Fx {
     (u * SURF_A + u2 * SURF_B + u2 * u * SURF_C) * elev_gain
 }
 
+pub fn water_surface_at(seed: u64, x: Fx, y: Fx) -> Option<Fx> {
+    let grid = crate::worldgrid::world_grid(seed);
+    if let Some(surface)=grid.surface() { return surface.sample(V2::new(x,y)).water; }
+    let i = crate::worldgrid::tile_index(x, y);
+    if !crate::biomes::biome_is_water(grid.biome[i]) {
+        return None;
+    }
+    Some(if seed_generation(seed) == 0 {
+        crate::fx!("-0.015")
+    } else {
+        surface_height(if grid.biome[i]==Biome::River {grid.channels().map_or(grid.water_level[i],|f|f.water_height(V2::new(x,y)))}else{grid.water_level[i]}, seed_bias(seed).elev_gain)
+    })
+}
+
+pub fn ground_surface_at(seed: u64, x: Fx, y: Fx) -> Fx {
+    let grid=crate::worldgrid::world_grid(seed);
+    grid.surface().map_or_else(|| surface_height(crate::worldgrid::height_bilinear(grid,x,y),seed_bias(seed).elev_gain),
+        |surface| surface.sample(V2::new(x,y)).ground)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ScatteredNode {
     pub pos: V2,
@@ -711,38 +874,38 @@ pub struct ScatteredNode {
 }
 
 /// Soil fertility (0..1) at a world position — what a farm yields there.
-pub fn fertility_at(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn fertility_at(seed: u64, x: Fx, y: Fx) -> Fx {
     let g = crate::worldgrid::world_grid(seed);
     g.fertility[crate::worldgrid::tile_index(x, y)]
 }
 
 /// Ore potential (0..1) — how mineralized the rock under a position is.
-pub fn ore_at(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn ore_at(seed: u64, x: Fx, y: Fx) -> Fx {
     let g = crate::worldgrid::world_grid(seed);
     g.ore[crate::worldgrid::tile_index(x, y)]
 }
 
 /// World-space rise per tile of the meshed surface — what the camera shows as
 /// steepness IS this number, and it is what decides the Cliff/Mountain label.
-pub fn slope_at(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn slope_at(seed: u64, x: Fx, y: Fx) -> Fx {
     let g = crate::worldgrid::world_grid(seed);
     g.slope[crate::worldgrid::tile_index(x, y)]
 }
 
 /// Orogenic belt weight (0..1) — the rock's identity under a position.
-pub fn belt_at(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn belt_at(seed: u64, x: Fx, y: Fx) -> Fx {
     let g = crate::worldgrid::world_grid(seed);
     g.belt[crate::worldgrid::tile_index(x, y)]
 }
 
 /// Mean annual temperature (0 cold .. 1 hot) at a world position.
-pub fn temp_at(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn temp_at(seed: u64, x: Fx, y: Fx) -> Fx {
     let g = crate::worldgrid::world_grid(seed);
     g.temp[crate::worldgrid::tile_index(x, y)]
 }
 
 /// The climate regime this seed's world belongs to.
-pub fn world_climate(seed: u32) -> &'static crate::climate::ClimateArchetype {
+pub fn world_climate(seed: u64) -> &'static crate::climate::ClimateArchetype {
     crate::worldgrid::world_grid(seed).climate
 }
 
@@ -751,6 +914,7 @@ pub fn world_climate(seed: u32) -> &'static crate::climate::ClimateArchetype {
 /// the mineralized belts, herds follow the grazing, timber follows the rain.
 #[derive(Clone, Copy, Debug)]
 pub struct NodeSite {
+    pub generation: u8,
     pub biome: Biome,
     pub ore: Fx,
     pub fertility: Fx,
@@ -766,7 +930,7 @@ pub struct NodeSite {
     pub adjacent_water: Option<Biome>,
 }
 
-pub fn node_site(seed: u32, x: Fx, y: Fx) -> NodeSite {
+pub fn node_site(seed: u64, x: Fx, y: Fx) -> NodeSite {
     let s = sample_terrain(seed, x, y);
     let mut adjacent_water = None;
     for (dx, dy) in ADJ4 {
@@ -775,12 +939,18 @@ pub fn node_site(seed: u32, x: Fx, y: Fx) -> NodeSite {
             // a lake or river beside the tile beats the open sea behind it
             adjacent_water = match adjacent_water {
                 Some(Biome::Lake) => Some(Biome::Lake),
-                Some(prev) if crate::biomes::biome_is_fresh_water(prev) && !crate::biomes::biome_is_fresh_water(b) => Some(prev),
+                Some(prev)
+                    if crate::biomes::biome_is_fresh_water(prev)
+                        && !crate::biomes::biome_is_fresh_water(b) =>
+                {
+                    Some(prev)
+                }
                 _ => Some(b),
             };
         }
     }
     NodeSite {
+        generation: seed_generation(seed),
         biome: s.biome,
         ore: ore_at(seed, x, y),
         fertility: fertility_at(seed, x, y),
@@ -802,8 +972,8 @@ pub enum ScatterDomain {
     Water,
 }
 
-/// One scatter rule: count, yield, per-biome accept-probability, which surface.
-/// `clustered` modulates acceptance with a grove-mask noise so the kind lands
+/// One scatter rule: node budget, yield, terrain fitness, and movement domain.
+/// `clustered` modulates fitness with a grove-mask noise so the kind lands
 /// in clumps (forests as woods, not uniform confetti). `patch` places each
 /// accepted site as a tight cluster of min..=max nodes (AoE-style mines —
 /// gold/stone read as one deposit, not strewn singles).
@@ -817,6 +987,7 @@ pub struct ScatterRule {
     /// Per economy tick, for a stock that grows back. 0 on every land rule.
     pub regen: i32,
     pub clustered: bool,
+    pub settle_on_flat_ground: bool,
     pub patch: (i32, i32),
 }
 
@@ -825,21 +996,301 @@ const GROVE_T: Fx = crate::fx!("0.55");
 const GROVE_BOOST: Fx = crate::fx!("2.2");
 const GROVE_CUT: Fx = crate::fx!("0.12");
 
-/// Deterministically place all resource nodes for a seed. Each rule draws from
-/// its own RNG stream (via `mix_seed`) so adding/removing a kind never shifts
-/// the others.
-pub fn scatter_nodes(seed: u32, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
+struct ScatterMass {
+    tree: Vec<u128>,
+    weight: Vec<u64>,
+    total: u128,
+}
+
+impl ScatterMass {
+    fn new(weight: Vec<u64>) -> Self {
+        let mut tree = vec![0; weight.len() + 1];
+        for (i, &value) in weight.iter().enumerate() {
+            tree[i + 1] = u128::from(value);
+        }
+        for i in 1..tree.len() {
+            let parent = i + (i & i.wrapping_neg());
+            if parent < tree.len() {
+                tree[parent] += tree[i];
+            }
+        }
+        let total = weight.iter().map(|&value| u128::from(value)).sum();
+        Self {
+            tree,
+            weight,
+            total,
+        }
+    }
+
+    fn pick(&self, random: &mut Rng) -> usize {
+        self.index(scatter_ticket(random, self.total))
+    }
+
+    fn index(&self, mut target: u128) -> usize {
+        let mut index = 0;
+        let mut step = self.weight.len().next_power_of_two();
+        while step != 0 {
+            let next = index + step;
+            if next < self.tree.len() && self.tree[next] <= target {
+                target -= self.tree[next];
+                index = next;
+            }
+            step >>= 1;
+        }
+        index
+    }
+
+    fn remove(&mut self, index: usize) {
+        let value = std::mem::take(&mut self.weight[index]);
+        self.total -= u128::from(value);
+        let mut i = index + 1;
+        while i < self.tree.len() {
+            self.tree[i] -= u128::from(value);
+            i += i & i.wrapping_neg();
+        }
+    }
+}
+
+fn scatter_ticket(random: &mut Rng, total: u128) -> u128 {
+    // Even maximum positive Fx weights over the whole grid, multiplied by
+    // a 32-bit draw, fit in u128; their sum need not fit in u64.
+    (u128::from(random.next_u32()) * total) >> 32
+}
+
+fn scatter_emit(
+    seed: u64,
+    index: usize,
+    rule: &ScatterRule,
+    mass: &mut ScatterMass,
+    random: &mut Rng,
+    out: &mut Vec<ScatteredNode>,
+) {
+    mass.remove(index);
+    let mut x = Fx::from_num(index % WORLD_SIZE as usize) + random.next_fx();
+    let mut y = Fx::from_num(index / WORLD_SIZE as usize) + random.next_fx();
+    let domain=match rule.domain {ScatterDomain::Land=>Domain::Land,ScatterDomain::Water=>Domain::Sea};
+    if !domain_point_passable(seed,domain,V2::new(x,y)) {
+        x=Fx::from_num(index % WORLD_SIZE as usize)+crate::fx!("0.5");
+        y=Fx::from_num(index / WORLD_SIZE as usize)+crate::fx!("0.5");
+    }
+    out.push(ScatteredNode {
+        pos: V2::new(x, y),
+        res_type: rule.res_type,
+        yield_: rule.yield_,
+        regen: rule.regen,
+    });
+}
+
+fn scatter_weighted(seed: u64, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
+    let n = WORLD_SIZE as usize;
+    let grid = crate::worldgrid::world_grid(seed);
+    let water = sailable_grid(seed);
+    let sites: Vec<_> = (0..n * n)
+        .map(|i| {
+            node_site(
+                seed,
+                Fx::from_num(i % n) + crate::fx!("0.5"),
+                Fx::from_num(i / n) + crate::fx!("0.5"),
+            )
+        })
+        .collect();
+    let mut covered = vec![false; n * n];
+    let keep = crate::building_def(crate::BuildingKind::Keep).footprint;
+    for slot in 0..crate::constants::MAX_PLAYERS {
+        let pos = find_keep_site(seed, slot, keep);
+        for tile in crate::buildings::footprint_tiles(keep, pos.x, pos.y) {
+            if tile.tx >= 0 && tile.ty >= 0 && tile.tx < WORLD_SIZE && tile.ty < WORLD_SIZE {
+                covered[(tile.ty * WORLD_SIZE + tile.tx) as usize] = true;
+            }
+        }
+    }
+    let grove: Vec<_> = if rules.iter().any(|r| r.clustered && r.count > 0) {
+        (0..n * n)
+            .map(|i| {
+                let x = Fx::from_num(i % n) + crate::fx!("0.5");
+                let y = Fx::from_num(i / n) + crate::fx!("0.5");
+                if fbm(
+                    x * GROVE_SCALE,
+                    y * GROVE_SCALE,
+                    seed_base(seed) ^ 0x6701,
+                    3,
+                ) > GROVE_T
+                {
+                    GROVE_BOOST
+                } else {
+                    GROVE_CUT
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    let mut settlement = Vec::new();
+    for (ri, rule) in rules.iter().enumerate() {
+        if rule.count <= 0 {
+            continue;
+        }
+        let roll_seed = mix_seed(seed as u32, ri as u32 + 1) as u64;
+        let habitat = rule.res_type == ResourceType::Food && rule.domain == ScatterDomain::Land;
+        let weights = sites
+            .iter()
+            .enumerate()
+            .map(|(i, site)| {
+                let (x, y) = (i % n, i / n);
+                if x < 3 || y < 3 || x >= n - 3 || y >= n - 3 || covered[i] {
+                    return 0;
+                }
+                let valid = match rule.domain {
+                    ScatterDomain::Land => biome_passable(site.biome),
+                    ScatterDomain::Water => water[i],
+                };
+                if !valid {
+                    return 0;
+                }
+                let fitness = (rule.density)(site);
+                if fitness <= Fx::ZERO {
+                    return 0;
+                }
+                if habitat {
+                    // The habitat mask already encodes relative density; weighting
+                    // accepted pasture cells again would square that preference.
+                    return u64::from(hash2(x as i32, y as i32, roll_seed) < fitness);
+                }
+                let fitness = if rule.clustered {
+                    fitness * grove[i]
+                } else {
+                    fitness
+                };
+                fitness.max(Fx::ZERO).to_bits() as u64
+            })
+            .collect();
+        let mut mass = ScatterMass::new(weights);
+        let mut random = Rng::new(mix_seed(seed as u32, 1013u32.wrapping_mul(ri as u32 + 1)));
+        let begin = out.len();
+        while out.len() - begin < rule.count as usize && mass.total > 0 {
+            let anchor = mass.pick(&mut random);
+            let count = random.range_i32(rule.patch.0, rule.patch.1).max(1) as usize;
+            scatter_emit(seed, anchor, rule, &mut mass, &mut random, &mut out);
+            let (x, y) = ((anchor % n) as i32, (anchor / n) as i32);
+            for _ in 1..count {
+                if out.len() - begin >= rule.count as usize {
+                    break;
+                }
+                let mut neighbors = [(0usize, 0u64); 24];
+                let mut length = 0;
+                let mut total = 0u128;
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        let (nx, ny) = (x + dx, y + dy);
+                        if nx < 0 || ny < 0 || nx >= WORLD_SIZE || ny >= WORLD_SIZE {
+                            continue;
+                        }
+                        let index = (ny * WORLD_SIZE + nx) as usize;
+                        let weight = mass.weight[index];
+                        if weight != 0 {
+                            neighbors[length] = (index, weight);
+                            length += 1;
+                            total += u128::from(weight);
+                        }
+                    }
+                }
+                if total == 0 {
+                    break;
+                }
+                let mut ticket = scatter_ticket(&mut random, total);
+                let mut picked = None;
+                for &(index, weight) in &neighbors[..length] {
+                    if ticket < u128::from(weight) {
+                        picked = Some(index);
+                        break;
+                    }
+                    ticket -= u128::from(weight);
+                }
+                scatter_emit(seed, picked.unwrap(), rule, &mut mass, &mut random, &mut out);
+            }
+        }
+        if rule.settle_on_flat_ground {
+            settlement.push((begin..out.len(), ri));
+        }
+    }
+    // Relocating herds cannot consume the RNG stream or anchors of another layer.
+    for (range, ri) in settlement {
+        let rule = &rules[ri];
+        let roll_seed = mix_seed(seed as u32, ri as u32 + 1) as u64;
+        let mut occupied: std::collections::BTreeSet<_> = out[range.clone()]
+            .iter()
+            .map(|node| {
+                (
+                    node.pos.x.floor().to_num::<i32>(),
+                    node.pos.y.floor().to_num::<i32>(),
+                )
+            })
+            .collect();
+        for index in range {
+            let origin = out[index].pos;
+            let site = node_site(seed, origin.x, origin.y);
+            let region = region_at(seed, origin.x, origin.y);
+            let mut best = (site.slope, origin);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let pos = origin.add(V2::new(Fx::from_num(dx), Fx::from_num(dy)));
+                    let (x, y) = (pos.x.floor().to_num::<i32>(), pos.y.floor().to_num::<i32>());
+                    if x < 3 || y < 3 || x >= WORLD_SIZE - 3 || y >= WORLD_SIZE - 3 {
+                        continue;
+                    }
+                    let cell = (y * WORLD_SIZE + x) as usize;
+                    if !domain_point_passable(seed, Domain::Land, pos) || covered[cell]
+                        || occupied.contains(&(x, y))
+                        || grid.biome[cell] != site.biome
+                        || region_at(seed, pos.x, pos.y) != region
+                    {
+                        continue;
+                    }
+                    let candidate = node_site(seed, pos.x, pos.y);
+                    if hash2(x, y, roll_seed) >= (rule.density)(&candidate) {
+                        continue;
+                    }
+                    if candidate.slope < best.0 {
+                        best = (candidate.slope, pos);
+                    }
+                }
+            }
+            if best.1 != origin {
+                occupied.remove(&(
+                    origin.x.floor().to_num::<i32>(),
+                    origin.y.floor().to_num::<i32>(),
+                ));
+                occupied.insert((
+                    best.1.x.floor().to_num::<i32>(),
+                    best.1.y.floor().to_num::<i32>(),
+                ));
+                out[index].pos = best.1;
+            }
+        }
+    }
+    out
+}
+
+/// Each resource layer has its own RNG stream, so allocating more nodes in one
+/// layer does not move another. Legacy seeds retain probability rejection;
+/// modern seeds allocate the budget among eligible cells by relative fitness.
+pub fn scatter_nodes(seed: u64, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
+    if seed_generation(seed) > 0 {
+        return scatter_weighted(seed, rules);
+    }
     let mut out = Vec::new();
     let span = Fx::from_num(WORLD_SIZE - 6);
     let three = crate::fx!("3");
     let base = seed_base(seed);
+    let local_patch_density = seed_generation(seed) > 0;
     for (ri, rule) in rules.iter().enumerate() {
         let ri = ri as u32;
-        let mut rand = Rng::new(mix_seed(seed, 1013u32.wrapping_mul(ri + 1)));
+        let mut rand = Rng::new(mix_seed(seed as u32, 1013u32.wrapping_mul(ri + 1)));
         let mut placed = 0;
         let mut attempts = 0;
         let budget = rule.count.max(60) * 80;
-        let roll_seed = mix_seed(seed, ri + 1);
+        let roll_seed = mix_seed(seed as u32, ri + 1) as u64;
         let on_surface = |x: Fx, y: Fx| match rule.domain {
             ScatterDomain::Land => is_land(seed, x, y),
             ScatterDomain::Water => {
@@ -853,7 +1304,11 @@ pub fn scatter_nodes(seed: u32, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
             if !on_surface(x, y) {
                 continue;
             }
-            let roll = hash2(x.floor().to_num::<i32>(), y.floor().to_num::<i32>(), roll_seed);
+            let roll = hash2(
+                x.floor().to_num::<i32>(),
+                y.floor().to_num::<i32>(),
+                roll_seed,
+            );
             let mut density = (rule.density)(&node_site(seed, x, y));
             if rule.clustered {
                 let gv = fbm(x * GROVE_SCALE, y * GROVE_SCALE, base ^ 0x6701, 3);
@@ -868,6 +1323,44 @@ pub fn scatter_nodes(seed: u32, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
                         .min(pmax - pmin)
                 } else {
                     pmin
+                };
+                let (x, y) = if local_patch_density && rule.settle_on_flat_ground {
+                    let origin = node_site(seed, x, y);
+                    let region = region_at(seed, x, y);
+                    let occupied = |px: Fx, py: Fx| {
+                        out.iter().any(|n: &ScatteredNode| {
+                            n.pos.x.floor() == px.floor() && n.pos.y.floor() == py.floor()
+                        })
+                    };
+                    let mut best = (!occupied(x, y)).then_some((origin.slope, x, y));
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let (px, py) = (x + Fx::from_num(dx), y + Fx::from_num(dy));
+                            if !on_surface(px, py)
+                                || region_at(seed, px, py) != region
+                                || occupied(px, py)
+                            {
+                                continue;
+                            }
+                            let site = node_site(seed, px, py);
+                            if site.biome != origin.biome
+                                || hash2(
+                                    px.floor().to_num::<i32>(),
+                                    py.floor().to_num::<i32>(),
+                                    roll_seed,
+                                ) >= (rule.density)(&site)
+                            {
+                                continue;
+                            }
+                            if best.is_none_or(|(slope, _, _)| site.slope < slope) {
+                                best = Some((site.slope, px, py));
+                            }
+                        }
+                    }
+                    let Some((_, px, py)) = best else { continue };
+                    (px, py)
+                } else {
+                    (x, y)
                 };
                 // first node on the accepted tile, the rest packed around it
                 out.push(ScatteredNode {
@@ -890,9 +1383,15 @@ pub fn scatter_nodes(seed: u32, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
                     // one node per tile inside the patch
                     let (ptx, pty) = (px.floor().to_num::<i32>(), py.floor().to_num::<i32>());
                     let dup = out.iter().rev().take(want as usize).any(|n| {
-                        n.pos.x.floor().to_num::<i32>() == ptx && n.pos.y.floor().to_num::<i32>() == pty
+                        n.pos.x.floor().to_num::<i32>() == ptx
+                            && n.pos.y.floor().to_num::<i32>() == pty
                     });
                     if dup {
+                        continue;
+                    }
+                    if local_patch_density
+                        && hash2(ptx, pty, roll_seed) >= (rule.density)(&node_site(seed, px, py))
+                    {
                         continue;
                     }
                     out.push(ScatteredNode {
@@ -918,13 +1417,14 @@ pub const FAIR_MIN_STONE: usize = 2;
 pub const FAIR_MIN_FOOD: usize = 2;
 
 /// The map's biggest connected region — the "mainland".
-pub fn dominant_region(seed: u32) -> u16 {
+pub fn dominant_region(seed: u64) -> u16 {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static DOM: OnceLock<Mutex<HashMap<u32, u16>>> = OnceLock::new();
+    static DOM: OnceLock<Mutex<HashMap<u64, u16>>> = OnceLock::new();
     let m = DOM.get_or_init(|| Mutex::new(HashMap::new()));
     let mut m = m.lock().unwrap();
-    *m.entry(seed).or_insert_with(|| largest_region(region_grid(seed)))
+    *m.entry(seed)
+        .or_insert_with(|| largest_region(region_grid(seed)))
 }
 
 /// Every landmass a player may be seated on, biggest first (ties by region id).
@@ -936,11 +1436,11 @@ pub fn dominant_region(seed: u32) -> u16 {
 /// `START_REGION_MIN` tiles that touches the main water body: big enough to hold
 /// a start's guaranteed resources, and connected to every other start by sea, so
 /// a match on it can still be won.
-pub fn start_regions(seed: u32) -> &'static [u16] {
+pub fn start_regions(seed: u64) -> &'static [u16] {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    static SETS: OnceLock<Mutex<HashMap<u32, &'static [u16]>>> = OnceLock::new();
+    static SETS: OnceLock<Mutex<HashMap<u64, &'static [u16]>>> = OnceLock::new();
     let sets = SETS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut s = sets.lock().unwrap();
     if let Some(&v) = s.get(&seed) {
@@ -987,7 +1487,7 @@ pub fn start_regions(seed: u32) -> &'static [u16] {
 /// How many of the eight slots each qualifying island may take, proportional to
 /// its area. Rounded UP, so the caps always cover all eight and a two-island map
 /// never leaves a slot homeless.
-fn start_quota(seed: u32) -> Vec<u32> {
+fn start_quota(seed: u64) -> Vec<u32> {
     let regions = start_regions(seed);
     if regions.len() < 2 {
         return vec![crate::constants::MAX_PLAYERS as u32];
@@ -1006,7 +1506,7 @@ fn start_quota(seed: u32) -> Vec<u32> {
 
 /// Nearest tile to `from` belonging to any region in `want`, by the same
 /// deterministic ring scan the dominant-region snap has always used.
-fn nearest_region_tile(seed: u32, from: V2, want: &dyn Fn(u16) -> bool) -> Option<V2> {
+fn nearest_region_tile(seed: u64, from: V2, want: &dyn Fn(u16) -> bool) -> Option<V2> {
     let grid = region_grid(seed);
     let sx = from.x.to_num::<i32>().clamp(0, WORLD_SIZE - 1);
     let sy = from.y.to_num::<i32>().clamp(0, WORLD_SIZE - 1);
@@ -1030,15 +1530,64 @@ fn nearest_region_tile(seed: u32, from: V2, want: &dyn Fn(u16) -> bool) -> Optio
     None
 }
 
+fn town_candidates(seed: u64) -> Vec<(V2, u16, i64)> {
+    let n = WORLD_SIZE as usize;
+    let stride = n + 1;
+    let world = crate::worldgrid::world_grid(seed);
+    let regions = region_grid(seed);
+    let mut prefix = vec![0i32; stride * stride];
+    for y in 0..n {
+        let mut row = 0;
+        for x in 0..n {
+            let i = y * n + x;
+            row += i32::from(
+                is_buildable_tile(seed, x as i32, y as i32)
+                    && world.slope[i] <= crate::buildings::BUILD_SLOPE_MAX,
+            );
+            prefix[(y + 1) * stride + x + 1] = prefix[y * stride + x + 1] + row;
+        }
+    }
+    let area = |x: usize, y: usize, r: usize| {
+        let (x0, y0, x1, y1) = (x - r, y - r, x + r + 1, y + r + 1);
+        prefix[y1 * stride + x1] + prefix[y0 * stride + x0]
+            - prefix[y0 * stride + x1]
+            - prefix[y1 * stride + x0]
+    };
+    let mut sites = Vec::new();
+    for y in (18..n - 18).step_by(2) {
+        for x in (18..n - 18).step_by(2) {
+            let i = y * n + x;
+            if regions[i] == u16::MAX || area(x, y, 3) != 49 {
+                continue;
+            }
+            let pos = V2::new(
+                Fx::from_num(x) + crate::fx!("0.5"),
+                Fx::from_num(y) + crate::fx!("0.5"),
+            );
+            let footprint =
+                crate::buildings_defs::building_def(crate::enums::BuildingKind::Keep).footprint;
+            if crate::buildings::footprint_relief(seed, footprint, pos.x, pos.y)
+                > crate::buildings::FOUNDATION_RELIEF
+            {
+                continue;
+            }
+            let room = area(x, y, 16) as i64;
+            let soil = (world.fertility[i] * Fx::from_num(600)).to_num::<i64>();
+            sites.push((pos, regions[i], room * 24 + soil));
+        }
+    }
+    sites
+}
+
 /// All eight seats at once. Slots are filled in order, each taking the nearest
 /// tile of any island that still has room, so the seating is a pure function of
 /// the seed and reads the same on every client. Cached because `start_point` is
 /// called per slot by the fair-start top-up and the keep siting.
-fn start_seats(seed: u32) -> &'static [V2] {
+fn start_seats(seed: u64) -> &'static [V2] {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    static SEATS: OnceLock<Mutex<HashMap<u32, &'static [V2]>>> = OnceLock::new();
+    static SEATS: OnceLock<Mutex<HashMap<u64, &'static [V2]>>> = OnceLock::new();
     let seats = SEATS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut s = seats.lock().unwrap();
     if let Some(&v) = s.get(&seed) {
@@ -1049,6 +1598,11 @@ fn start_seats(seed: u32) -> &'static [V2] {
     let main = dominant_region(seed);
     let mut used = vec![0u32; regions.len()];
     let mut out: Vec<V2> = Vec::with_capacity(crate::constants::MAX_PLAYERS);
+    let towns = if seed_generation(seed) > 0 {
+        town_candidates(seed)
+    } else {
+        Vec::new()
+    };
     for slot in 0..crate::constants::MAX_PLAYERS {
         let c = crate::content::spawn_corner(slot);
         let open = |r: u16| {
@@ -1057,7 +1611,24 @@ fn start_seats(seed: u32) -> &'static [V2] {
                 .position(|&q| q == r)
                 .is_some_and(|i| used[i] < quota[i])
         };
-        let p = nearest_region_tile(seed, c, &open)
+        let town = towns
+            .iter()
+            .filter(|(p, region, _)| {
+                open(*region)
+                    && out
+                        .iter()
+                        .all(|other| crate::math::dist2(*p, *other) >= crate::fx!("3600"))
+            })
+            .max_by_key(|(p, _, room)| {
+                (
+                    *room - (crate::math::dist2(*p, c) / crate::fx!("8")).to_num::<i64>(),
+                    std::cmp::Reverse(p.y),
+                    std::cmp::Reverse(p.x),
+                )
+            })
+            .map(|(p, _, _)| *p);
+        let p = town
+            .or_else(|| nearest_region_tile(seed, c, &open))
             // every island full: fall back to the mainland, i.e. exactly the
             // rule this replaced, so the change adds no way to fail
             .or_else(|| nearest_region_tile(seed, c, &|r| r == main))
@@ -1077,7 +1648,7 @@ fn start_seats(seed: u32) -> &'static [V2] {
 /// that is the dominant region and nothing else, so every player shares one
 /// landmass; on an archipelago the eight seats spread over the islands the sea
 /// connects, in proportion to how much land each one has.
-pub fn start_point(seed: u32, slot: usize) -> V2 {
+pub fn start_point(seed: u64, slot: usize) -> V2 {
     start_seats(seed)[slot % crate::constants::MAX_PLAYERS]
 }
 
@@ -1090,7 +1661,7 @@ const KEEP_SCAN_R: i32 = 70;
 /// against cliffs/water strands its economy). Of the candidates on the
 /// nearest ring that qualifies, the FLATTEST wins, so a keep never ends up
 /// perched on a crest just because the scan reached it first.
-pub fn find_keep_site(seed: u32, slot: usize, footprint: i32) -> V2 {
+pub fn find_keep_site(seed: u64, slot: usize, footprint: i32) -> V2 {
     let start = start_point(seed, slot);
     // the start's OWN landmass, which on a mainland preset IS the dominant one
     let main = region_at(seed, start.x, start.y);
@@ -1105,10 +1676,17 @@ pub fn find_keep_site(seed: u32, slot: usize, footprint: i32) -> V2 {
         let mut worst = Fx::ZERO;
         for dy in fp_lo..fp_hi {
             for dx in fp_lo..fp_hi {
-                worst = worst.max(slope_at(seed, c.x + Fx::from_num(dx), c.y + Fx::from_num(dy)));
+                worst = worst.max(slope_at(
+                    seed,
+                    c.x + Fx::from_num(dx),
+                    c.y + Fx::from_num(dy),
+                ));
             }
         }
-        (worst, crate::buildings::footprint_relief(seed, footprint, c.x, c.y))
+        (
+            worst,
+            crate::buildings::footprint_relief(seed, footprint, c.x, c.y),
+        )
     };
     let ok = |cx: i32, cy: i32| -> bool {
         // footprint entirely on the mainland
@@ -1121,8 +1699,7 @@ pub fn find_keep_site(seed: u32, slot: usize, footprint: i32) -> V2 {
                 if grid[(ty * WORLD_SIZE + tx) as usize] != main {
                     return false;
                 }
-                let b = sample_terrain(seed, Fx::from_num(tx) + half, Fx::from_num(ty) + half).biome;
-                if !crate::biomes::biome_buildable(b) {
+                if !is_buildable_tile(seed, tx, ty) {
                     return false;
                 }
             }
@@ -1147,7 +1724,11 @@ pub fn find_keep_site(seed: u32, slot: usize, footprint: i32) -> V2 {
     // two relaxation steps of the flatness cap, then the terrain-only rules
     // over the whole map — the fall-through must never be an unchecked tile
     let caps = [
-        (crate::buildings::BUILD_SLOPE_MAX, crate::buildings::FOUNDATION_RELIEF, KEEP_SCAN_R),
+        (
+            crate::buildings::BUILD_SLOPE_MAX,
+            crate::buildings::FOUNDATION_RELIEF,
+            KEEP_SCAN_R,
+        ),
         (
             crate::buildings::BUILD_SLOPE_MAX * crate::fx!("1.7"),
             crate::buildings::FOUNDATION_RELIEF * crate::fx!("1.7"),
@@ -1190,7 +1771,7 @@ pub fn find_keep_site(seed: u32, slot: usize, footprint: i32) -> V2 {
 /// tiles ringing the start, in the start's own connected region. Mirrored
 /// fairness by construction: all slots get the same minima.
 pub fn fair_start_nodes(
-    seed: u32,
+    seed: u64,
     existing: &[ScatteredNode],
     slots: usize,
     tree_yield: i32,
@@ -1199,15 +1780,32 @@ pub fn fair_start_nodes(
 ) -> Vec<ScatteredNode> {
     let mut extra: Vec<ScatteredNode> = Vec::new();
     let r2 = FAIR_RADIUS * FAIR_RADIUS;
-    for slot in 0..slots {
-        let start = start_point(seed, slot);
+    let footprint = crate::building_def(crate::BuildingKind::Keep).footprint;
+    let keeps: Vec<_> = if seed_generation(seed) > 0 {
+        (0..slots)
+            .map(|slot| find_keep_site(seed, slot, footprint))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let covered: std::collections::BTreeSet<_> = keeps
+        .iter()
+        .flat_map(|p| crate::buildings::footprint_tiles(footprint, p.x, p.y))
+        .map(|t| (t.tx, t.ty))
+        .collect();
+    let starts = (0..slots)
+        .map(|slot| (slot, start_point(seed, slot)))
+        .chain(keeps.iter().copied().enumerate());
+    for (slot, start) in starts {
         let region = region_at(seed, start.x, start.y);
         let mut have = [0usize; 3]; // wood, stone, food
         let count = |nodes: &[ScatteredNode], have: &mut [usize; 3]| {
             for n in nodes {
                 let dx = n.pos.x - start.x;
                 let dy = n.pos.y - start.y;
-                if dx * dx + dy * dy > r2 {
+                if dx * dx + dy * dy > r2
+                    || covered.contains(&(n.pos.x.to_num::<i32>(), n.pos.y.to_num::<i32>()))
+                {
                     continue;
                 }
                 // A grove on the far side of a cliff is not a grove this start
@@ -1231,9 +1829,21 @@ pub fn fair_start_nodes(
         count(&extra, &mut have);
 
         let wants = [
-            (FAIR_MIN_WOOD.saturating_sub(have[0]), ResourceType::Wood, tree_yield),
-            (FAIR_MIN_STONE.saturating_sub(have[1]), ResourceType::Stone, stone_yield),
-            (FAIR_MIN_FOOD.saturating_sub(have[2]), ResourceType::Food, food_yield),
+            (
+                FAIR_MIN_WOOD.saturating_sub(have[0]),
+                ResourceType::Wood,
+                tree_yield,
+            ),
+            (
+                FAIR_MIN_STONE.saturating_sub(have[1]),
+                ResourceType::Stone,
+                stone_yield,
+            ),
+            (
+                FAIR_MIN_FOOD.saturating_sub(have[2]),
+                ResourceType::Food,
+                food_yield,
+            ),
         ];
         for (missing, res_type, yield_) in wants {
             let mut left = missing;
@@ -1298,7 +1908,7 @@ pub fn fair_start_nodes(
                             if fdx * fdx + fdy * fdy > r2 {
                                 continue;
                             }
-                            if !is_passable(seed, tx, ty) {
+                            if !is_passable(seed, tx, ty) || covered.contains(&(tx, ty)) {
                                 continue;
                             }
                             let p = V2::new(
@@ -1310,25 +1920,30 @@ pub fn fair_start_nodes(
                             }
                             if rocky_only
                                 && slope_at(seed, p.x, p.y) < crate::content::SCREE_T
-                                && crate::biomes::rock_density(
-                                    sample_terrain(seed, p.x, p.y).biome,
-                                ) == Fx::ZERO
+                                && crate::biomes::rock_density(sample_terrain(seed, p.x, p.y).biome)
+                                    == Fx::ZERO
                             {
                                 continue;
                             }
                             // thin out: accept ~1 tile in 3, hashed per kind
-                            if hash2(tx, ty, mix_seed(seed, res_type as u32 + 77)) > crate::fx!("0.34") {
+                            if hash2(tx, ty, mix_seed(seed as u32, res_type as u32 + 77) as u64)
+                                > crate::fx!("0.34")
+                            {
                                 continue;
                             }
                             // keep clear of already-placed nodes on the same tile
-                            let occupied = existing
-                                .iter()
-                                .chain(extra.iter())
-                                .any(|n| n.pos.x.to_num::<i32>() == tx && n.pos.y.to_num::<i32>() == ty);
+                            let occupied = existing.iter().chain(extra.iter()).any(|n| {
+                                n.pos.x.to_num::<i32>() == tx && n.pos.y.to_num::<i32>() == ty
+                            });
                             if occupied {
                                 continue;
                             }
-                            extra.push(ScatteredNode { pos: p, res_type, yield_, regen: 0 });
+                            extra.push(ScatteredNode {
+                                pos: p,
+                                res_type,
+                                yield_,
+                                regen: 0,
+                            });
                             left -= 1;
                             if left == 0 {
                                 break 'ring;
@@ -1343,7 +1958,7 @@ pub fn fair_start_nodes(
 }
 
 /// Nearest buildable land near (x, y), via deterministic integer ring scan.
-pub fn find_land_near(seed: u32, x: Fx, y: Fx) -> V2 {
+pub fn find_land_near(seed: u64, x: Fx, y: Fx) -> V2 {
     if is_land(seed, x, y) {
         return V2::new(x, y);
     }
@@ -1369,6 +1984,28 @@ pub fn find_land_near(seed: u32, x: Fx, y: Fx) -> V2 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shallow_marine_water_remains_sailable_under_the_canonical_surface() {
+        use super::*;
+        let seed = (compose_seed(1, 1) & u32::MAX as u64) | (5u64 << 32);
+        let grid = crate::worldgrid::world_grid(seed);
+        let surface = grid.surface().unwrap();
+        let mut shallow = 0;
+        for (i, biome) in grid.biome.iter().enumerate() {
+            if !matches!(biome, Biome::DeepWater | Biome::ShallowWater) { continue; }
+            let (x, y) = ((i % WORLD_SIZE as usize) as i32, (i / WORLD_SIZE as usize) as i32);
+            let point = V2::new(Fx::from_num(x) + crate::fx!("0.5"), Fx::from_num(y) + crate::fx!("0.5"));
+            let depth = surface.sample(point).depth();
+            if depth <= Fx::ZERO || depth >= crate::fx!("0.3") { continue; }
+            assert!(is_sailable(seed, x, y), "marine shoal at {point:?}, depth {depth}");
+            assert!(domain_point_passable(seed, Domain::Sea, point));
+            assert!(domain_segment_clear(seed, Domain::Sea, point, point));
+            assert_ne!(water_region_at(seed, point.x, point.y), u16::MAX);
+            shallow += 1;
+        }
+        assert!(shallow > 100, "the fixture did not exercise a marine shelf");
+    }
+
     use super::*;
 
     #[test]
@@ -1387,12 +2024,19 @@ mod tests {
         while y < WORLD_SIZE - 4 {
             let mut x = 4;
             while x < WORLD_SIZE - 4 {
-                if is_passable(11, x, y) { land += 1 } else { water += 1 }
+                if is_passable(11, x, y) {
+                    land += 1
+                } else {
+                    water += 1
+                }
                 x += 4;
             }
             y += 4;
         }
-        assert!(land > 0 && water > 0, "expected mixed land/water, got {land}/{water}");
+        assert!(
+            land > 0 && water > 0,
+            "expected mixed land/water, got {land}/{water}"
+        );
     }
 
     #[test]
@@ -1405,6 +2049,7 @@ mod tests {
             domain: ScatterDomain::Land,
             regen: 0,
             clustered: true,
+            settle_on_flat_ground: false,
             patch: (1, 1),
         }];
         let a = scatter_nodes(3, &rules);
@@ -1417,5 +2062,44 @@ mod tests {
         for n in &a {
             assert!(is_land(3, n.pos.x, n.pos.y));
         }
+    }
+}
+
+#[cfg(test)]
+mod scatter_mass_tests {
+    use super::*;
+
+    #[test]
+    fn maximum_fixed_point_fitness_fits_for_every_world_cell() {
+        let count = (WORLD_SIZE * WORLD_SIZE) as usize;
+        let fitness = Fx::MAX.to_bits() as u64;
+        let mut mass = ScatterMass::new(vec![fitness; count]);
+        assert!(mass.total > u128::from(u64::MAX));
+        assert_eq!(mass.index(mass.total - 1), count - 1);
+        let mut random = Rng::new(91);
+        let picked = mass.pick(&mut random);
+        assert!(picked < count);
+        mass.remove(picked);
+        assert_eq!(mass.total, (count as u128 - 1) * u128::from(fitness));
+        assert_eq!(mass.weight[picked], 0);
+    }
+
+    #[test]
+    fn each_integer_ticket_selects_exactly_its_weight_and_removed_cells_never_return() {
+        let mut mass = ScatterMass::new(vec![0, 4, 0, 1, 9]);
+        let counts = |mass: &ScatterMass| {
+            let mut count = vec![0; mass.weight.len()];
+            for ticket in 0..mass.total {
+                count[mass.index(ticket)] += 1;
+            }
+            count
+        };
+        assert_eq!(counts(&mass), [0, 4, 0, 1, 9]);
+        mass.remove(3);
+        assert_eq!(counts(&mass), [0, 4, 0, 0, 9]);
+        mass.remove(4);
+        assert_eq!(counts(&mass), [0, 4, 0, 0, 0]);
+        mass.remove(1);
+        assert_eq!(mass.total, 0);
     }
 }

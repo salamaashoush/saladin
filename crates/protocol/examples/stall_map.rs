@@ -9,7 +9,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let want: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(3058);
     let secs: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(500);
-    let base: u32 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
+    let base: u64 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
     let seed = compose_seed(base, 0);
 
     let mut app = App::new();

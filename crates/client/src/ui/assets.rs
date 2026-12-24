@@ -1,8 +1,4 @@
-//! Procedurally baked UI art, generated once at startup (client-only, so f32
-//! is fine here): aged-parchment panels and bronze buttons as 9-slice images,
-//! a pixel-art icon set (resources, units, buildings, techs, stances), bar
-//! frames, the menu emblem, selection-ring + rally-flag textures. Everything
-//! ships as code — no binary assets, always cohesive, scales cleanly.
+//! Portrait loading, fallback icons, notification backgrounds and world selection markers.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
@@ -10,16 +6,11 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::sprite::{BorderRect, SliceScaleMode, TextureSlicer};
-use saladin_sim::{BuildingKind, Stance, UnitKind};
+use saladin_sim::{BuildingKind, UnitKind};
 
 #[derive(Resource)]
 pub struct UiAssets {
-    pub panel: Handle<Image>,
     pub panel_dark: Handle<Image>,
-    pub button: Handle<Image>,
-    pub bar_frame: Handle<Image>,
-    pub emblem: Handle<Image>,
-    pub backdrop: Handle<Image>,
     pub ring: Handle<Image>,
     pub flag: Handle<Image>,
     icons: HashMap<String, Handle<Image>>,
@@ -29,14 +20,13 @@ impl UiAssets {
     pub fn icon(&self, key: &str) -> Option<Handle<Image>> {
         self.icons.get(key).cloned()
     }
-    pub fn unit_icon(&self, k: UnitKind) -> Option<Handle<Image>> {
-        self.icon(&format!("unit:{}", k as u8))
+    pub fn unit_icon(&self, k: UnitKind, faction: saladin_sim::Faction) -> Option<Handle<Image>> {
+        self.icon(&format!("unit:{}:{}", k as u8, faction as u8))
+            .or_else(|| self.icon(&format!("unit:{}", k as u8)))
     }
-    pub fn building_icon(&self, k: BuildingKind) -> Option<Handle<Image>> {
-        self.icon(&format!("bld:{}", k as u8))
-    }
-    pub fn stance_icon(&self, s: Stance) -> Option<Handle<Image>> {
-        self.icon(&format!("stance:{}", s as u8))
+    pub fn building_icon(&self, k: BuildingKind, faction: saladin_sim::Faction) -> Option<Handle<Image>> {
+        self.icon(&format!("bld:{}:{}", k as u8, faction as u8))
+            .or_else(|| self.icon(&format!("bld:{}", k as u8)))
     }
     /// 9-slice for panels (12px baked frame).
     pub fn panel_slicer() -> TextureSlicer {
@@ -47,14 +37,7 @@ impl UiAssets {
             ..default()
         }
     }
-    /// 9-slice for buttons (4px frame).
-    pub fn button_slicer() -> TextureSlicer {
-        TextureSlicer { border: BorderRect::all(2.0), ..default() }
-    }
-    /// 9-slice for thin bar frames (2px).
-    pub fn bar_slicer() -> TextureSlicer {
-        TextureSlicer { border: BorderRect::all(2.0), ..default() }
-    }
+
 }
 
 fn image(w: u32, h: u32, data: Vec<u8>) -> Image {
@@ -90,10 +73,8 @@ fn shade(c: [u8; 4], f: f32) -> [u8; 4] {
     ]
 }
 
-const BRONZE: [u8; 4] = [138, 105, 58, 255];
-const BRONZE_DARK: [u8; 4] = [74, 56, 32, 255];
-const PARCH: [u8; 4] = [52, 42, 28, 255];
-const PARCH_DARK: [u8; 4] = [33, 27, 19, 255];
+const BRONZE: [u8; 4] = [156, 132, 87, 255];
+const PARCH_DARK: [u8; 4] = [23, 29, 31, 255];
 
 /// Aged dark parchment with a bronze frame baked into the 12px border.
 fn bake_panel(size: u32, base: [u8; 4], seed: u32) -> Image {
@@ -101,81 +82,17 @@ fn bake_panel(size: u32, base: [u8; 4], seed: u32) -> Image {
     for y in 0..size {
         for x in 0..size {
             let edge = x.min(y).min(size - 1 - x).min(size - 1 - y);
-            let g = grain(x, y, seed) * 0.22 + grain(x / 3, y / 3, seed ^ 7) * 0.18;
+            let g = grain(x, y, seed) * 0.035 + grain(x / 3, y / 3, seed ^ 7) * 0.025;
             let c = if edge == 0 {
-                [12, 9, 6, 255]
-            } else if edge <= 2 {
-                shade(BRONZE, 0.75 + g)
-            } else if edge <= 4 {
-                shade(BRONZE_DARK, 0.8 + g)
-            } else if edge <= 6 {
-                [16, 12, 8, 255]
+                [79, 89, 87, 240]
+            } else if y == 1 {
+                shade(BRONZE, 0.9)
             } else {
-                // mottled parchment fill, slightly darker toward the frame
-                let depth = ((edge - 6) as f32 / 10.0).min(1.0);
-                shade(base, 0.72 + 0.22 * depth + g)
+                let mut color = shade(base, 0.94 + g * 0.25);
+                color[3] = 242;
+                color
             };
             put(&mut data, size, x, y, c);
-        }
-    }
-    image(size, size, data)
-}
-
-/// Flat bronze button plate: subtle vertical gradient + thin dark outline.
-/// Deliberately NOT beveled — flat panels, crisp borders.
-fn bake_button(w: u32, h: u32, top: [u8; 4], bottom: [u8; 4], seed: u32) -> Image {
-    let mut data = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        let t = y as f32 / (h - 1) as f32;
-        for x in 0..w {
-            let g = grain(x, y, seed) * 0.06;
-            let c = if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
-                [16, 12, 8, 255] // thin dark outline
-            } else {
-                let c = [
-                    (top[0] as f32 * (1.0 - t) + bottom[0] as f32 * t) as u8,
-                    (top[1] as f32 * (1.0 - t) + bottom[1] as f32 * t) as u8,
-                    (top[2] as f32 * (1.0 - t) + bottom[2] as f32 * t) as u8,
-                    255,
-                ];
-                shade(c, 0.97 + g)
-            };
-            put(&mut data, w, x, y, c);
-        }
-    }
-    image(w, h, data)
-}
-
-/// Thin dark inset with a bronze rim — frames HP/morale/progress bars.
-fn bake_bar_frame() -> Image {
-    let (w, h) = (12u32, 12u32);
-    let mut data = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let edge = x.min(y).min(w - 1 - x).min(h - 1 - y);
-            let c = match edge {
-                0 => shade(BRONZE_DARK, 1.1),
-                1 => [10, 8, 6, 255],
-                _ => [0, 0, 0, 160],
-            };
-            put(&mut data, w, x, y, c);
-        }
-    }
-    image(w, h, data)
-}
-
-/// Fullscreen menu backdrop: deep leather vignette with faint parchment veins.
-fn bake_backdrop(size: u32) -> Image {
-    let mut data = vec![0u8; (size * size * 4) as usize];
-    let c = size as f32 / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = (x as f32 - c) / c;
-            let dy = (y as f32 - c) / c;
-            let d = (dx * dx + dy * dy).sqrt().min(1.0);
-            let g = grain(x, y, 0xBACD) * 0.10 + grain(x / 5, y / 5, 0x77) * 0.12;
-            let f = (1.0 - d * 0.65) * (0.65 + g);
-            put(&mut data, size, x, y, shade([38, 30, 20, 255], f));
         }
     }
     image(size, size, data)
@@ -980,18 +897,34 @@ const ICONS: &[(&str, [&str; 14])] = &[
     ]),
 ];
 
-pub fn build(images: &mut Assets<Image>) -> UiAssets {
+pub fn build(images: &mut Assets<Image>, server: &AssetServer) -> UiAssets {
     let mut icons = HashMap::new();
     for (key, art) in ICONS {
         icons.insert(key.to_string(), images.add(bake_icon(art)));
     }
+    for (faction, suffix) in [(0, "ayyubid"), (1, "crusader")] {
+        for &kind in BuildingKind::ALL {
+            let name = crate::render::models::baked::building_kind_name(kind);
+            let path = format!("models/buildings/{name}_{suffix}.png");
+            if crate::asset_root().join(&path).is_file() {
+                icons.insert(format!("bld:{}:{faction}", kind as u8), server.load(path));
+            }
+        }
+        for &kind in UnitKind::ALL {
+            let name = crate::render::models::baked::unit_kind_name(kind);
+            let path = format!("models/units/{name}_{suffix}.png");
+            let path = if crate::asset_root().join(&path).is_file() {
+                path
+            } else {
+                format!("models/units/{name}.png")
+            };
+            if crate::asset_root().join(&path).is_file() {
+                icons.insert(format!("unit:{}:{faction}", kind as u8), server.load(path));
+            }
+        }
+    }
     UiAssets {
-        panel: images.add(bake_panel(64, PARCH, 0x51AD)),
         panel_dark: images.add(bake_panel(64, PARCH_DARK, 0x77E1)),
-        button: images.add(bake_button(48, 32, [128, 99, 58, 255], [96, 72, 42, 255], 0xB7)),
-        bar_frame: images.add(bake_bar_frame()),
-        emblem: images.add(bake_flag(48, 48)),
-        backdrop: images.add(bake_backdrop(256)),
         ring: images.add(bake_ring(64)),
         flag: images.add(bake_flag(20, 14)),
         icons,

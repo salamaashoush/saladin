@@ -25,7 +25,7 @@ fn half() -> Fx {
 
 /// Tiles a farm could actually be sown on ignoring soil: buildable biome +
 /// under the foundation slope cap over the whole 2x2 footprint.
-fn farmable_mask(seed: u32) -> Vec<bool> {
+fn farmable_mask(seed: u64) -> Vec<bool> {
     let mut m = vec![false; (N * N) as usize];
     for ty in 1..N - 1 {
         for tx in 1..N - 1 {
@@ -48,7 +48,7 @@ fn farmable_mask(seed: u32) -> Vec<bool> {
 
 /// Chebyshev BFS distance in tiles from every tile to the nearest fresh water
 /// (river/lake), and separately to any water at all.
-fn dist_to(seed: u32, pred: impl Fn(Biome) -> bool) -> Vec<i32> {
+fn dist_to(seed: u64, pred: impl Fn(Biome) -> bool) -> Vec<i32> {
     let g = saladin_sim::worldgrid::world_grid(seed);
     let mut d = vec![i32::MAX; (N * N) as usize];
     let mut q: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
@@ -115,7 +115,7 @@ struct Acc {
 /// Roughly "soil good enough for regen 3+" — 2/7.
 const BELT_T: f64 = 0.2858;
 
-fn probe(seed: u32, acc: &mut Acc, spatial: bool) {
+fn probe(seed: u64, acc: &mut Acc, spatial: bool) {
     let g = saladin_sim::worldgrid::world_grid(seed);
     let farm = farmable_mask(seed);
     let fresh = dist_to(seed, biome_is_fresh_water);
@@ -384,7 +384,7 @@ fn report(name: &str, acc: &mut Acc) {
 /// Three panels side by side: what the client's soil overlay paints (the exact
 /// wgsl ramp), the integer regen the farm command would store, and the biome
 /// context (water + unbuildable). PPM so there is no image dependency.
-fn dump(seed: u32, path: &str) {
+fn dump(seed: u64, path: &str) {
     let g = saladin_sim::worldgrid::world_grid(seed);
     let farm = farmable_mask(seed);
     let w = (N * 3 + 8) as usize;
@@ -498,12 +498,12 @@ fn main() {
     if args.iter().any(|a| a == "--dump") {
         let base = seeds;
         let preset: u8 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-        dump(compose_seed(base, preset), &format!("/tmp/soil_{base}_{preset}.ppm"));
+        dump(compose_seed(base as u64, preset), &format!("/tmp/soil_{base}_{preset}.ppm"));
         return;
     }
     if args.iter().any(|a| a == "--list") {
         for base in 1..=seeds {
-            println!("seed {base}: {}", world_climate(compose_seed(base, 0)).label);
+            println!("seed {base}: {}", world_climate(compose_seed(base as u64, 0)).label);
         }
         return;
     }
@@ -515,7 +515,7 @@ fn main() {
     for p in presets {
         let mut acc = Acc::default();
         for base in 1..=seeds {
-            let seed = compose_seed(base, p);
+            let seed = compose_seed(base as u64, p);
             probe(seed, &mut acc, spatial);
             if by_climate {
                 let c = world_climate(seed);

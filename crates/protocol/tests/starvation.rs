@@ -25,7 +25,7 @@ use saladin_sim::{
     unit_def,
 };
 
-const SEED: u32 = 1;
+const SEED: u64 = 1;
 /// Economy runs every 40 ticks; one tick past it is the sampling point.
 const ECON: u32 = 40;
 
@@ -59,6 +59,7 @@ fn spawn_player(app: &mut App, id: u64, food: i32) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -494,6 +495,14 @@ fn a_column_in_the_field_lives_off_a_wild_herd() {
     // player 1's column camps ON the herd, player 2's a long way from anything
     spawn_company(&mut app, 100, 1, UnitKind::Spearman, herd, 4);
     spawn_company(&mut app, 200, 2, UnitKind::Spearman, V2::new(fx("100"), fx("100")), 4);
+    let draws: Vec<Fx> = {
+        let world = app.world_mut();
+        let mut q = world.query::<(&Owner, &Pos, &Unit)>();
+        q.iter(world).filter(|(o, _, _)| o.0 == 1)
+            .map(|(_, p, _)| saladin_sim::man_draw(strain(saladin_sim::dist(home(), p.pos))))
+            .collect()
+    };
+    let bill = draws.iter().copied().sum::<Fx>();
 
     run(&mut app, 3 * ECON);
     for u in units_of(&mut app, 1) {
@@ -511,8 +520,25 @@ fn a_column_in_the_field_lives_off_a_wild_herd() {
     assert!(left < 120, "the herd was not touched");
     assert!(left > 0);
 
-    // and it runs out: forage buys a march, not a war
     run(&mut app, 60 * ECON);
+    let withdrawn: i32 = draws.iter().map(|draw| (*draw * Fx::from_num(63)).ceil().to_num::<i32>()).sum();
+    {
+        let world = app.world_mut();
+        let mut q = world.query::<&ResourceNode>();
+        let remaining = q.iter(world).next().unwrap().remaining;
+        assert_eq!(remaining, 120 - withdrawn,
+            "forage rounded each man's fractional meal into a whole food unit");
+        let mut q = world.query::<&Player>();
+        let p = q.iter(world).find(|p| p.player_id == 1).unwrap();
+        assert_eq!(p.stock.food, 0);
+        assert_eq!(p.food_credit, Fx::ZERO);
+        let mut q = world.query::<(&Owner, &Unit)>();
+        let carried = q.iter(world).filter(|(o, _)| o.0 == 1).map(|(_, u)| u.foraged_food).sum::<Fx>();
+        assert_eq!(Fx::from_num(remaining) + carried + bill * Fx::from_num(63), Fx::from_num(120));
+    }
+    // Exhaustion follows the column's actual draw, including prepaid fractions.
+    let exhaustion = (Fx::from_num(120) / bill).ceil().to_num::<u32>() + 1;
+    run(&mut app, exhaustion.saturating_sub(63) * ECON);
     let end = {
         let world = app.world_mut();
         let mut q = world.query::<&ResourceNode>();

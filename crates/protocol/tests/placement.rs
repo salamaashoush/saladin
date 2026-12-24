@@ -10,7 +10,7 @@ use saladin_sim::{
     is_buildable_tile, is_passable, is_water_tile, sample_terrain, slope_at, unit_def,
 };
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -39,6 +39,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -65,7 +66,7 @@ fn center(tx: i32, ty: i32) -> V2 {
 }
 
 /// A 6x6 buildable block far from water (inland).
-fn inland_block(seed: u32) -> (i32, i32) {
+fn inland_block(seed: u64) -> (i32, i32) {
     for cy in 16..WORLD_SIZE - 24 {
         for cx in 16..WORLD_SIZE - 24 {
             let all_buildable =
@@ -84,7 +85,7 @@ fn inland_block(seed: u32) -> (i32, i32) {
 }
 
 /// A buildable tile with open water on an orthogonal neighbour (shoreline).
-fn shore_tile(seed: u32) -> (i32, i32) {
+fn shore_tile(seed: u64) -> (i32, i32) {
     for ty in 8..WORLD_SIZE - 8 {
         for tx in 8..WORLD_SIZE - 8 {
             if !is_buildable_tile(seed, tx, ty) {
@@ -612,6 +613,79 @@ fn founding_never_walls_your_own_people_in() {
     assert_eq!(building_count(&mut app, BuildingKind::Tower), 1, "an empty alcove may be closed");
 }
 
+#[test]
+fn a_wall_drag_keeps_an_exit_when_its_segments_together_would_seal_a_pocket() {
+    let seed = 1;
+    let (cx, cy) = inland_block(seed);
+    let (px, py) = (cx + 5, cy + 4);
+    let man = center(px, py);
+    let mouth = vec![(px, py + 1), (px + 1, py + 1)];
+    let walls = [(px - 1, py), (px + 2, py), (px, py - 1), (px + 1, py - 1)];
+    let (mut a, mut b) = (build_app(seed), build_app(seed));
+    for (peer, app) in [&mut a, &mut b].into_iter().enumerate() {
+        spawn_player(app, 1);
+        spawn_building(app, 10, 1, BuildingKind::Keep, center(cx + 1, cy + 1));
+        let mut initial: Vec<_> = walls.iter().copied().enumerate().collect();
+        if peer == 1 {
+            initial.reverse();
+        }
+        for (i, (x, y)) in initial {
+            spawn_building(app, 20 + i as u64, 1, BuildingKind::Wall, center(x, y));
+        }
+        app.world_mut().spawn((
+            GameId(30),
+            Owner(1),
+            MatchId(1),
+            Pos { pos: man, facing: ZERO },
+            Unit::new(UnitKind::Peasant, man),
+        ));
+        cmd(app, PlayerCommand::PlaceWall {
+            player_id: 1,
+            tiles: mouth.clone(),
+            builders: vec![],
+        });
+    }
+
+    step(a.world_mut());
+    step(b.world_mut());
+    assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+    for app in [&mut a, &mut b] {
+        assert_eq!(building_count(app, BuildingKind::Wall), 5, "the drag must leave one opening");
+        let world = app.world_mut();
+        let mut q = world.query::<(&Building, &Pos)>();
+        let positions: Vec<_> = q.iter(world)
+            .filter(|(row, _)| row.kind == BuildingKind::Wall)
+            .map(|(_, p)| p.pos).collect();
+        assert!(positions.contains(&center(px, py + 1)), "the first segment does not seal the pocket");
+        assert!(!positions.contains(&center(px + 1, py + 1)), "the second segment would trap the man");
+        let cost = building_def(BuildingKind::Wall).cost;
+        let mut q = world.query::<&Player>();
+        let player = q.iter(world).find(|p| p.player_id == 1).unwrap();
+        assert_eq!(player.stock.wood, 9000 - cost.wood);
+        assert_eq!(player.stock.stone, 9000 - cost.stone);
+    }
+
+    let outside = center(cx + 3, cy + 5);
+    for app in [&mut a, &mut b] {
+        cmd(app, PlayerCommand::Move { player_id: 1, unit: 30, target: outside });
+    }
+    for tick in 1..=240 {
+        step(a.world_mut());
+        step(b.world_mut());
+        assert_eq!(
+            a.world().resource::<StateHash>().0,
+            b.world().resource::<StateHash>().0,
+            "wall placement or escape diverged at tick {tick}"
+        );
+    }
+    for app in [&mut a, &mut b] {
+        let world = app.world_mut();
+        let mut q = world.query::<(&GameId, &Pos)>();
+        let pos = q.iter(world).find(|(g, _)| g.0 == 30).map(|(_, p)| p.pos).unwrap();
+        assert!(saladin_sim::dist(pos, outside) < fx!("0.5"), "the man cannot leave through the gap");
+    }
+}
+
 /// A hall displaces the villagers standing in it — it does not entomb them.
 #[test]
 fn a_foundation_shoves_the_men_standing_on_it_clear() {
@@ -653,4 +727,272 @@ fn a_foundation_shoves_the_men_standing_on_it_clear() {
         is_passable(seed, moved.x.to_num::<i32>(), moved.y.to_num::<i32>()),
         "he was shoved onto ground he cannot stand on"
     );
+}
+
+#[test]
+fn a_keep_side_pocket_is_not_an_independent_exit() {
+    let seed = 1;
+    let (cx, cy) = inland_block(seed);
+    let mut app = build_app(seed);
+    spawn_player(&mut app, 1);
+    spawn_building(&mut app, 10, 1, BuildingKind::Keep, center(cx + 1, cy + 1));
+    let (px, py) = (cx + 4, cy + 1);
+    for (i, (dx, dy)) in [(-1, 0), (1, 0), (0, -1)].into_iter().enumerate() {
+        spawn_building(&mut app, 20 + i as u64, 1, BuildingKind::Wall, center(px + dx, py + dy));
+    }
+    let at = center(px, py);
+    app.world_mut().spawn((GameId(30), Owner(1), MatchId(1), Pos { pos: at, facing: ZERO }, Unit::new(UnitKind::Peasant, at)));
+    cmd(&mut app, PlayerCommand::Build { player_id: 1, kind: BuildingKind::Tower, pos: center(px, py + 1), facing: 0, builders: vec![] });
+    step(app.world_mut());
+    assert_eq!(building_count(&mut app, BuildingKind::Tower), 0, "the keep's seeded flood treated a sealed pocket as an exit");
+    assert_eq!(app.world().resource::<CommandFeedback>().0.last().map(|(_, e)| *e), Some(PlaceError::NoApproach));
+}
+
+#[test]
+fn new_workers_spawn_on_the_connected_side_of_a_crowded_keep() {
+    let seed = 1;
+    let (cx, cy) = inland_block(seed);
+    let mut app = build_app(seed);
+    spawn_player(&mut app, 1);
+    spawn_building(&mut app, 10, 1, BuildingKind::Keep, center(cx + 1, cy + 1));
+    let walls = [(-1, 3), (-1, 4), (3, 3), (3, 4), (0, 5), (1, 5), (2, 5)];
+    for (i, (dx, dy)) in walls.into_iter().enumerate() {
+        spawn_building(&mut app, 20 + i as u64, 1, BuildingKind::Wall, center(cx + dx, cy + dy));
+    }
+    cmd(&mut app, PlayerCommand::Train { player_id: 1, kind: UnitKind::Peasant });
+    for _ in 0..400 { step(app.world_mut()); }
+    let (id, start) = {
+        let w = app.world_mut();
+        let mut q = w.query::<(&GameId, &Pos, &Unit)>();
+        q.iter(w).find(|(_, _, u)| u.kind == UnitKind::Peasant)
+            .map(|(g, p, _)| (g.0, p.pos)).expect("the keep trained a worker")
+    };
+    let tx = start.x.to_num::<i32>() - cx;
+    let ty = start.y.to_num::<i32>() - cy;
+    assert!(!(0..=2).contains(&tx) || !(3..=4).contains(&ty), "a new worker appeared inside the sealed yard");
+    let exit = center(cx + 5, cy + 1);
+    cmd(&mut app, PlayerCommand::Move { player_id: 1, unit: id, target: exit });
+    for _ in 0..300 { step(app.world_mut()); }
+    let w = app.world_mut();
+    let mut q = w.query::<(&GameId, &Pos)>();
+    let pos = q.iter(w).find(|(g, _)| g.0 == id).unwrap().1.pos;
+    assert!(saladin_sim::dist(pos, exit) < fx!("0.5"), "the trained worker cannot leave town");
+}
+
+#[test]
+fn new_foundations_preserve_the_approach_to_existing_work() {
+    let seed = saladin_sim::compose_seed(12345, 0);
+    let grid = saladin_sim::worldgrid::world_grid(seed);
+    let (cx, cy) = (20..WORLD_SIZE - 20).flat_map(|y| (20..WORLD_SIZE - 20).map(move |x| (x, y)))
+        .find(|&(x, y)| (-5..=10).all(|dx| (-5..=5).all(|dy| {
+            let i = ((y + dy) * WORLD_SIZE + x + dx) as usize;
+            saladin_sim::biome_buildable(grid.biome[i]) && grid.slope[i] < fx!("0.1")
+        }))).expect("a clear town-sized patch");
+    let mut app = build_app(seed);
+    spawn_player(&mut app, 1);
+    spawn_building(&mut app, 10, 1, BuildingKind::Keep, center(cx + 8, cy));
+    let mut wall_id = 100;
+    for dy in -3i32..=3 {
+        for dx in -3i32..=3 {
+            if dx.abs().max(dy.abs()) == 3 && (dx, dy) != (3, 0) {
+                spawn_building(&mut app, wall_id, 1, BuildingKind::Wall, center(cx + dx, cy + dy));
+                wall_id += 1;
+            }
+        }
+    }
+    let at = center(cx, cy);
+    app.world_mut().spawn((GameId(40), Owner(1), MatchId(1), Pos { pos: at, facing: ZERO },
+        Building::site(BuildingKind::Farm, building_def(BuildingKind::Farm).max_hp, at)));
+    let hand = center(cx + 5, cy);
+    app.world_mut().spawn((GameId(50), Owner(1), MatchId(1), Pos { pos: hand, facing: ZERO },
+        Unit { job_site: 40, gather_state: saladin_sim::GatherState::Constructing, ..Unit::new(UnitKind::Peasant, hand) }));
+    cmd(&mut app, PlayerCommand::Build { player_id: 1, kind: BuildingKind::Tower,
+        pos: center(cx + 3, cy), facing: 0, builders: vec![] });
+    step(app.world_mut());
+    assert_eq!(building_count(&mut app, BuildingKind::Farm), 1, "the new plot cut builders off from their existing job");
+    assert_eq!(building_count(&mut app, BuildingKind::Tower), 0, "the last entrance was built over");
+    assert_eq!(app.world().resource::<CommandFeedback>().0.last().map(|(_, e)| *e), Some(PlaceError::NoApproach));
+    for _ in 0..1800 { step(app.world_mut()); }
+    let w = app.world_mut();
+    let mut q = w.query::<(&GameId, &Building)>();
+    let farm = q.iter(w).find(|(g, _)| g.0 == 40).unwrap().1;
+    assert!(saladin_sim::operational(farm.state), "preserved approach did not let the original farm finish");
+}
+
+#[test]
+fn a_march_replans_around_a_foundation_built_across_its_path() {
+    let seed = 1;
+    let (cx, cy) = inland_block(seed);
+    let mut peers = [build_app(seed), build_app(seed)];
+    let start = center(cx, cy + 4);
+    let target = center(cx + 6, cy + 4);
+    let site = center(cx + 3, cy + 4);
+    for app in &mut peers {
+        spawn_player(app, 1);
+        spawn_building(app, 10, 1, BuildingKind::Keep, center(cx + 1, cy + 1));
+        app.world_mut().spawn((GameId(50), Owner(1), MatchId(1), Pos { pos: start, facing: ZERO },
+            Unit::new(UnitKind::Spearman, start)));
+        cmd(app, PlayerCommand::Move { player_id: 1, unit: 50, target });
+        step(app.world_mut());
+        cmd(app, PlayerCommand::Build { player_id: 1, kind: BuildingKind::Tower, pos: site, facing: 0, builders: vec![] });
+    }
+    for tick in 0..400 {
+        for app in &mut peers {
+            step(app.world_mut());
+            let w = app.world_mut();
+            let mut q = w.query::<(&GameId, &Pos)>();
+            let pos = q.iter(w).find(|(g, _)| g.0 == 50).unwrap().1.pos;
+            assert!(pos.x.to_num::<i32>() != cx + 3 || pos.y.to_num::<i32>() != cy + 4,
+                "stale march entered the new foundation at tick {tick}");
+        }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0);
+    }
+    for app in &mut peers {
+        assert_eq!(building_count(app, BuildingKind::Tower), 1);
+        let w = app.world_mut();
+        let mut q = w.query::<(&GameId, &Pos)>();
+        let pos = q.iter(w).find(|(g, _)| g.0 == 50).unwrap().1.pos;
+        assert!(saladin_sim::dist(pos, target) < fx!("0.5"), "march did not resume around the obstruction");
+    }
+}
+
+#[test]
+fn walkers_cannot_cut_between_diagonally_touching_walls() {
+    let seed = 1;
+    let (cx, cy) = inland_block(seed);
+    let mut app = build_app(seed);
+    spawn_player(&mut app, 1);
+    spawn_building(&mut app, 10, 1, BuildingKind::Wall, center(cx + 1, cy));
+    spawn_building(&mut app, 11, 1, BuildingKind::Wall, center(cx, cy + 1));
+    let start = V2::new(Fx::from_num(cx) + fx!("0.9"), Fx::from_num(cy) + fx!("0.9"));
+    let target = center(cx + 1, cy + 1);
+    app.world_mut().spawn((GameId(50), Owner(1), MatchId(1), Pos { pos: start, facing: ZERO },
+        Unit { target, has_target: true, path: vec![target], ..Unit::new(UnitKind::Spearman, start) }));
+    let mut previous = (cx, cy);
+    for _ in 0..400 {
+        step(app.world_mut());
+        let w = app.world_mut();
+        let mut q = w.query::<(&GameId, &Pos)>();
+        let p = q.iter(w).find(|(g, _)| g.0 == 50).unwrap().1.pos;
+        let next = (p.x.to_num::<i32>(), p.y.to_num::<i32>());
+        assert!(!(previous == (cx, cy) && next == (cx + 1, cy + 1)), "walker crossed the sealed diagonal");
+        assert_ne!(next, (cx + 1, cy));
+        assert_ne!(next, (cx, cy + 1));
+        previous = next;
+    }
+    assert_eq!(previous, (cx + 1, cy + 1), "walker failed to go around the outside");
+}
+
+#[test]
+fn founding_workers_stay_on_land_for_every_seat_on_coastal_maps() {
+    for seed in [saladin_sim::compose_seed(48514, 0), saladin_sim::compose_seed(1, 3)] {
+        let mut peers = [build_app(seed), build_app(seed)];
+        for owner in 1..=8 {
+            for app in &mut peers {
+                cmd(app, PlayerCommand::Join { player_id: owner, name: "Salama".into(),
+                    faction: saladin_sim::Faction::Ayyubid, match_id: 1 });
+                step(app.world_mut());
+                let w = app.world_mut();
+                let mut units = w.query::<(&Pos, &Unit)>();
+                let positions: Vec<_> = units.iter(w).map(|(p, _)| p.pos).collect();
+                let mut buildings = w.query::<(&Pos, &Building)>();
+                let occupied = saladin_sim::occupancy_set(&buildings.iter(w).map(|(p, b)|
+                    saladin_sim::Occupant { kind: b.kind, pos: p.pos }).collect::<Vec<_>>(), false);
+                assert_eq!(positions.len(), owner as usize * saladin_sim::START_PEASANTS as usize);
+                for pos in positions {
+                    let (x, y) = (pos.x.to_num::<i32>(), pos.y.to_num::<i32>());
+                    assert!(saladin_sim::is_passable(seed, x, y), "seat {owner}: founding worker on water at {pos:?}");
+                    assert!(!occupied.contains(&saladin_sim::tile_key(x, y)), "founding worker inside a keep");
+                }
+            }
+            assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0);
+        }
+    }
+}
+
+#[test]
+fn group_orders_choose_a_reachable_side_of_an_occupied_destination() {
+    let seed = 1;
+    let (cx, cy) = inland_block(seed);
+    let start = center(cx, cy + 5);
+    let goal = center(cx + 5, cy + 5);
+    let mut peers = [build_app(seed), build_app(seed)];
+    for app in &mut peers {
+        spawn_player(app, 1);
+        spawn_building(app, 10, 1, BuildingKind::Keep, goal);
+        for (i, (x, y)) in [(2,3), (3,2), (4,3), (3,4)].into_iter().enumerate() {
+            spawn_building(app, 20+i as u64, 1, BuildingKind::Wall, center(cx+x, cy+y));
+        }
+        app.world_mut().spawn((GameId(50), Owner(1), MatchId(1), Pos { pos: start, facing: ZERO },
+            Unit::new(UnitKind::Peasant, start)));
+        cmd(app, PlayerCommand::GroupMove { player_id: 1, units: vec![50], target: goal, formation: 0 });
+    }
+    for _ in 0..300 {
+        for app in &mut peers { step(app.world_mut()); }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0);
+    }
+    for app in &mut peers {
+        let w = app.world_mut();
+        let mut q = w.query::<(&GameId, &Pos)>();
+        let at = q.iter(w).find(|(g, _)| g.0 == 50).unwrap().1.pos;
+        assert!(saladin_sim::dist(at, goal) <= fx!("2.5"), "march chose a sealed pocket instead of the reachable entrance: {at:?}");
+    }
+}
+
+#[test]
+fn an_attack_march_resumes_across_the_map_after_contact() {
+    // The recorded contact positions belong to the original generation-one map.
+    let seed = 0x8000_0004;
+    let from = V2::new(fx!("93.7486"), fx!("101.3266"));
+    let goal = V2::new(fx!("344.5"), fx!("344.5"));
+    let mut peers = [build_app(seed), build_app(seed)];
+    for app in &mut peers {
+        spawn_player(app, 1);
+        spawn_player(app, 2);
+        spawn_building(app, 10, 2, BuildingKind::Keep, goal);
+        let guard = V2::new(fx!("342.5"), fx!("344.5"));
+        app.world_mut().spawn((GameId(51), Owner(2), MatchId(1), Pos { pos: guard, facing: ZERO },
+            Unit::new(UnitKind::Spearman, guard)));
+        app.world_mut().spawn((GameId(50), Owner(1), MatchId(1), Pos { pos: from, facing: ZERO },
+            Unit { order: saladin_protocol::components::ORDER_ATTACK_MOVE, order_target: goal,
+                ..Unit::new(UnitKind::Spearman, from) }));
+    }
+    let mut contact = false;
+    for tick in 0..6000 {
+        for app in &mut peers { step(app.world_mut()); }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0, "march resumed differently at tick {tick}");
+        let world = peers[0].world_mut();
+        let mut units = world.query::<(&GameId, &Unit)>();
+        if units.iter(world).any(|(id, unit)| id.0 == 50 && unit.attack_target == 51) {
+            contact = true;
+            break;
+        }
+    }
+    let world = peers[0].world_mut();
+    let mut units = world.query::<(&GameId, &Pos, &Unit)>();
+    let end = units.iter(world).find(|(id, _, _)| id.0 == 50)
+        .map(|(_, p, u)| (p.pos, u.has_target, u.order_target, u.morale, u.hp, u.path.len()));
+    assert!(contact, "the strategic march stalled at a local pursuit boundary: {end:?}");
+}
+
+#[test]
+fn building_on_another_players_unit_is_refused_without_paying_or_moving_them() {
+    let seed=1;let (x,y)=inland_block(seed);let plot=center(x+5,y+5);
+    let mut peers=[build_app(seed),build_app(seed)];
+    for app in &mut peers {
+        spawn_player(app,1);
+        spawn_building(app,10,1,BuildingKind::Keep,center(x+1,y+1));
+        app.world_mut().spawn((GameId(20),Owner(2),MatchId(1),Pos{pos:plot,facing:ZERO},Unit::new(UnitKind::Peasant,plot)));
+        cmd(app,PlayerCommand::Build{player_id:1,kind:BuildingKind::Tower,pos:plot,facing:0,builders:vec![]});
+    }
+    for tick in 0..20 {
+        for app in &mut peers {step(app.world_mut());}
+        assert_eq!(peers[0].world().resource::<StateHash>().0,peers[1].world().resource::<StateHash>().0);
+        if tick==0 {assert_eq!(peers[0].world().resource::<CommandFeedback>().0,vec![(1,PlaceError::Occupied)]);}
+    }
+    assert_eq!(building_count(&mut peers[0],BuildingKind::Tower),0);
+    let w=peers[0].world_mut();let mut q=w.query::<&Player>();
+    assert_eq!(q.iter(w).next().unwrap().stock.wood,9000);
+    let mut q=w.query::<(&GameId,&Pos)>();
+    assert_eq!(q.iter(w).find(|(id,_)|id.0==20).unwrap().1.pos,plot);
 }

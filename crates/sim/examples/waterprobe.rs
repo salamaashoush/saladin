@@ -47,7 +47,7 @@ fn main() {
     println!("\npreset  fish  land   (point sample, 5 seeds each)");
     for preset in 0..4u8 {
         let (mut tf, mut tl) = (0, 0);
-        for base in [11u32, 48514, 1000, 7, 99] {
+        for base in [11u64, 48514, 1000, 7, 99] {
             let s = compose_seed(base, preset);
             let gain = seed_bias(s).elev_gain;
             let r: Vec<_> = content::node_kinds().into_iter().filter(|r| r.domain == ScatterDomain::Water).collect();

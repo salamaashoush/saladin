@@ -17,6 +17,7 @@ pub struct UserConfig {
     pub edge_scroll: bool,
     pub ui_scale: f32,
     pub master_volume: f32,
+    pub temporal_antialiasing: bool,
 }
 
 impl Default for UserConfig {
@@ -27,6 +28,7 @@ impl Default for UserConfig {
             edge_scroll: true,
             ui_scale: 1.0,
             master_volume: 1.0,
+            temporal_antialiasing: !cfg!(target_arch = "wasm32"),
         }
     }
 }
@@ -119,6 +121,7 @@ mod tests {
             edge_scroll: false,
             ui_scale: 1.25,
             master_volume: 0.4,
+            temporal_antialiasing: false,
         };
         let s = toml::to_string_pretty(&cfg).unwrap();
         let back: UserConfig = toml::from_str(&s).unwrap();
@@ -127,6 +130,7 @@ mod tests {
         assert!(!back.edge_scroll);
         assert_eq!(back.ui_scale, 1.25);
         assert_eq!(back.master_volume, 0.4);
+        assert!(!back.temporal_antialiasing);
     }
 
     #[test]

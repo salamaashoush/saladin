@@ -14,7 +14,7 @@ fn center(tx: i32, ty: i32) -> V2 {
     V2::new(Fx::from_num(tx) + fx!("0.5"), Fx::from_num(ty) + fx!("0.5"))
 }
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -39,6 +39,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -78,7 +79,7 @@ fn food(app: &mut App) -> i32 {
     q.iter(w).find(|p| p.player_id == 1).unwrap().stock.food
 }
 
-fn block(seed: u32, lo: Fx, hi: Fx) -> Option<(i32, i32, Fx)> {
+fn block(seed: u64, lo: Fx, hi: Fx) -> Option<(i32, i32, Fx)> {
     for cy in 20..WORLD_SIZE - 24 {
         for cx in 20..WORLD_SIZE - 24 {
             if !(-9..4).all(|dx| (-9..4).all(|dy| is_buildable_tile(seed, cx + dx, cy + dy))) {
@@ -113,7 +114,7 @@ fn sow(app: &mut App, building: u64, pos: V2, cap: i32) {
 
 /// One farm, `hands` peasants ordered onto its field, `secs` of game time.
 /// Returns food banked.
-fn run_farm(seed: u32, bx: i32, by: i32, hands: u64, granary: bool, secs: u32) -> i32 {
+fn run_farm(seed: u64, bx: i32, by: i32, hands: u64, granary: bool, secs: u32) -> i32 {
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);
     let farm_at = center(bx, by);
@@ -183,7 +184,7 @@ fn run_farm(seed: u32, bx: i32, by: i32, hands: u64, granary: bool, secs: u32) -
 /// The same peasants hunting wild herds. `herds` deposits of FOOD_YIELD each,
 /// laid beside the keep. Returns (food banked, seconds until every herd was
 /// stripped, or None if food was still coming in at the end).
-fn run_wild(seed: u32, bx: i32, by: i32, hands: u64, herds: i32, secs: u32) -> (i32, Option<u32>) {
+fn run_wild(seed: u64, bx: i32, by: i32, hands: u64, herds: i32, secs: u32) -> (i32, Option<u32>) {
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);
     let at = center(bx, by);
@@ -234,7 +235,7 @@ fn run_wild(seed: u32, bx: i32, by: i32, hands: u64, herds: i32, secs: u32) -> (
 }
 
 fn main() {
-    let seed: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(48514);
+    let seed: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(48514);
     let secs: u32 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(600);
     let per = |banked: i32| banked as f32 / secs as f32;
 

@@ -10,7 +10,7 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn arena(seed: u32) -> App {
+fn arena(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -20,7 +20,7 @@ fn arena(seed: u32) -> App {
 }
 
 /// A passable, flat-enough block, so terrain never explains a result.
-fn flat_block(seed: u32, w: i32, h: i32) -> (i32, i32) {
+fn flat_block(seed: u64, w: i32, h: i32) -> (i32, i32) {
     for cy in 24..(WORLD_SIZE - h - 8) {
         for cx in 24..(WORLD_SIZE - w - 8) {
             if (0..w).all(|dx| (0..h).all(|dy| is_passable(seed, cx + dx, cy + dy))) {

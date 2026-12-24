@@ -22,7 +22,7 @@ use saladin_sim::{
     WORLD_SIZE, ZERO, building_def, compose_seed, fx, is_buildable_tile, unit_def,
 };
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -55,6 +55,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -94,7 +95,7 @@ fn crew(app: &mut App, owner: u64, at: V2, n: u64, first: u64) -> Vec<u64> {
 }
 
 /// A 2x2 farm block on soil worth sowing, with clear buildable room around it.
-fn block(seed: u32) -> (i32, i32) {
+fn block(seed: u64) -> (i32, i32) {
     for cy in 12..WORLD_SIZE - 16 {
         for cx in 12..WORLD_SIZE - 16 {
             if !(-8..3).all(|dx| (-8..3).all(|dy| is_buildable_tile(seed, cx + dx, cy + dy))) {
@@ -114,7 +115,7 @@ fn block(seed: u32) -> (i32, i32) {
 /// A standing farm on good soil, a drop-off at its edge, and the crew that
 /// raised it still in the furrows. FARMING IS THE SHORT HAUL: this is the layout
 /// the whole design is pitched at.
-fn farmstead(seed: u32, hands: u64) -> (App, (i32, i32), Vec<u64>) {
+fn farmstead(seed: u64, hands: u64) -> (App, (i32, i32), Vec<u64>) {
     let (bx, by) = block(seed);
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);
@@ -186,6 +187,38 @@ fn unit_of(app: &mut App, id: u64) -> Unit {
     let world = app.world_mut();
     let mut q = world.query::<(&GameId, &Unit)>();
     q.iter(world).find(|(g, _)| g.0 == id).map(|(_, u)| u.clone()).unwrap()
+}
+
+#[test]
+fn returning_a_harvest_keeps_the_farm_assignment_across_a_save() {
+    let seed = compose_seed(4, 0);
+    let (mut original, _, crew) = farmstead(seed, 1);
+    let worker = crew[0];
+    let farm = farm_id(&mut original);
+    assert!(run_until(&mut original, 4000, |app| unit_of(app, worker).carrying > 0).is_some(),
+        "the completed farm must produce an actual harvest");
+    let load = unit_of(&mut original, worker).carrying;
+    let food = stock_food(&mut original);
+    let bytes = save::to_bytes(&save::snapshot(original.world_mut()));
+    let mut restored = build_app(seed);
+    save::restore(restored.world_mut(), save::from_bytes(&bytes).unwrap());
+    for app in [&mut original, &mut restored] {
+        cmd(app, PlayerCommand::ReturnCargo { player_id: 1, units: vec![worker] });
+    }
+    let mut banked = false;
+    let mut resumed = false;
+    for _ in 0..2000 {
+        step(original.world_mut());
+        step(restored.world_mut());
+        assert_eq!(original.world().resource::<StateHash>().0, restored.world().resource::<StateHash>().0);
+        assert_eq!(unit_of(&mut original, worker).job_site, farm,
+            "returning a load dismissed the farmhand");
+        banked |= stock_food(&mut original) >= food + load;
+        resumed |= banked && tending(&mut original) == 1;
+        if resumed { break; }
+    }
+    assert!(banked, "the carried harvest never reached storage");
+    assert!(resumed, "the farmhand did not resume work after banking");
 }
 
 fn idle_hands(app: &mut App, ids: &[u64]) -> Vec<u64> {
@@ -572,7 +605,7 @@ fn a_farm_whose_crew_walked_away_does_not_grow_on_phantom_hands() {
 
 /// A wide clear window with room for a ROW of plots on soil worth sowing, kept
 /// apart from `block` so the layout of every other test in this file stays put.
-fn wide_block(seed: u32) -> (i32, i32) {
+fn wide_block(seed: u64) -> (i32, i32) {
     for cy in 16..WORLD_SIZE - 20 {
         for cx in 16..WORLD_SIZE - 20 {
             if !(-13..3).all(|dx: i32| {
@@ -594,7 +627,7 @@ fn wide_block(seed: u32) -> (i32, i32) {
 
 /// `plots` farms in a row west of `bx`, `each` hands on every one of them, one
 /// drop-off serving the lot.
-fn farmrow(seed: u32, plots: i32, each: u64) -> (App, Vec<u64>) {
+fn farmrow(seed: u64, plots: i32, each: u64) -> (App, Vec<u64>) {
     let (bx, by) = wide_block(seed);
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);

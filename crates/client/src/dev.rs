@@ -15,9 +15,69 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use saladin_protocol::*;
 
+#[derive(Resource)]
+pub struct PreviewCursor(pub Vec2);
+
+#[derive(Resource)]
+pub struct CaptureTarget(pub Handle<Image>, pub UVec2);
+
+#[derive(Resource)]
+struct CaptureCameraPosition(Vec2);
+
+pub const CAPTURE_SIZE: UVec2 = UVec2::new(1920, 1080);
+
 /// Wire every env-gated harness hook. Called once from `main` right before
 /// `app.run()`; with no SALADIN_* vars set this is a no-op.
 pub fn setup(app: &mut App) {
+    if std::env::var_os("SALADIN_CAPTURE").is_some() {
+        let world = app.world_mut();
+        let size = std::env::var("SALADIN_CAPTURE_SIZE").ok().and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(UVec2::new(w.parse::<u32>().ok()?.clamp(640, 7680), h.parse::<u32>().ok()?.clamp(480, 7680)))
+        }).unwrap_or(CAPTURE_SIZE);
+        let mut image = Image::new_target_texture(size.x, size.y,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb, None);
+        image.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
+        let handle = world.resource_mut::<Assets<Image>>().add(image);
+        let mut cameras = world.query_filtered::<Entity, With<camera::GameCamera>>();
+        let entities: Vec<_> = cameras.iter(world).collect();
+        for entity in entities {
+            world.entity_mut(entity).insert(bevy::camera::RenderTarget::Image(handle.clone().into()));
+        }
+        world.insert_resource(CaptureTarget(handle, size));
+        world.insert_resource(bevy::winit::WinitSettings::game());
+        world.resource_mut::<config::UserConfig>().edge_scroll = false;
+        let mut windows = world.query::<&mut Window>();
+        for mut window in windows.iter_mut(world) {
+            window.visible = false;
+        }
+    }
+    if std::env::var_os("SALADIN_UNCAPPED").is_some() {
+        let world = app.world_mut();
+        let mut windows = world.query::<&mut Window>();
+        for mut window in windows.iter_mut(world) {
+            window.present_mode = bevy::window::PresentMode::AutoNoVsync;
+        }
+    }
+    if let Ok(value) = std::env::var("SALADIN_CURSOR")
+        && let Some((x, y)) = value.split_once(',')
+        && let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>())
+    {
+        app.insert_resource(PreviewCursor(Vec2::new(x, y)));
+    }
+    if let Ok(value) = std::env::var("SALADIN_CAMERA")
+        && let Some(position) = parse_camera_position(&value)
+    {
+        app.insert_resource(CaptureCameraPosition(position));
+        app.add_systems(Update, auto_frame_camera
+            .after(camera::frame_keep)
+            .after(camera::smooth_camera)
+            .before(auto_screenshot)
+            .run_if(in_state(GameState::Playing)));
+    }
+    if std::env::var_os("SALADIN_HUD").is_some() {
+        app.add_systems(Update, auto_command_view.after(selection::publish_selection));
+    }
     // SALADIN_AUTO: headless render verification for CI / agent runs — save a
     // framebuffer screenshot to /tmp/saladin_shot.png at ~6s. Values:
     //   1     skip the menu, shoot in-game
@@ -48,12 +108,6 @@ pub fn setup(app: &mut App) {
             st.view_size = v;
             st.target_view = v;
         }
-        let mut q = world.query_filtered::<&mut Projection, bevy::prelude::With<camera::GameCamera>>();
-        for mut proj in q.iter_mut(world) {
-            if let Projection::Orthographic(o) = &mut *proj {
-                o.scaling_mode = bevy::camera::ScalingMode::FixedVertical { viewport_height: v * 2.0 };
-            }
-        }
     }
     // SALADIN_YAW=<quarter turns> pre-rotates the camera (rotation screenshots)
     if let Ok(s) = std::env::var("SALADIN_YAW")
@@ -66,7 +120,7 @@ pub fn setup(app: &mut App) {
     }
     // SALADIN_SEED / SALADIN_PRESET override the menu defaults (screenshot runs)
     if let Ok(s) = std::env::var("SALADIN_SEED")
-        && let Ok(seed) = s.parse::<u32>()
+        && let Ok(seed) = s.parse::<u64>()
     {
         app.world_mut().resource_mut::<MenuConfig>().seed = seed;
     }
@@ -93,6 +147,13 @@ pub fn setup(app: &mut App) {
         }
         Ok("menu") => {
             app.add_systems(Update, auto_screenshot);
+        }
+        Ok("startup") => {
+            app.add_systems(Update, (auto_start_from_menu.before(ui::menu::menu_actions), auto_screenshot));
+        }
+        Ok("economy") => {
+            app.insert_state(GameState::Playing);
+            app.add_systems(Update, (auto_open_economy.before(ui::command_center::handle_client_actions), auto_screenshot));
         }
         Ok("mp") => {
             app.insert_resource(ui::menu::MenuScreen::Multiplayer);
@@ -136,6 +197,10 @@ pub fn setup(app: &mut App) {
             // conjure one of every unit kind beside the keep (model verification)
             app.insert_state(GameState::Playing);
             app.add_systems(Update, (auto_screenshot, auto_spawn_units));
+        }
+        Ok("resource") => {
+            app.insert_state(GameState::Playing);
+            app.add_systems(Update, (auto_screenshot, auto_select_resource));
         }
         Ok("ferry") => {
             // the whole naval loop in one frame: a laden barge at the beach, a
@@ -185,6 +250,85 @@ pub fn setup(app: &mut App) {
             (console_type, console_render, console_exec).chain().run_if(in_state(GameState::Playing)),
         );
     }
+}
+
+fn parse_camera_position(value: &str) -> Option<Vec2> {
+    let (x, z) = value.split_once(',')?;
+    let position = Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?);
+    position.is_finite().then_some(position)
+}
+
+fn auto_frame_camera(
+    mut done: Local<bool>,
+    position: Res<CaptureCameraPosition>,
+    field: Option<Res<crate::terrain::HeightField>>,
+    mut state: ResMut<camera::CameraState>,
+    mut cameras: Query<(&mut Transform, &mut Projection, Option<&mut bevy::anti_alias::taa::TemporalAntiAliasing>), With<camera::GameCamera>>,
+) {
+    if *done || !state.framed { return; }
+    let Some(field) = field else { return };
+    let Ok((mut transform, mut projection, temporal)) = cameras.single_mut() else { return };
+    let Vec2 { x, y: z } = position.0;
+    state.target_center = Vec3::new(x, crate::terrain::height_at(&field, x, z), z);
+    camera::snap_to_targets(&mut state, &mut transform, &mut projection);
+    if let Some(mut temporal) = temporal { temporal.reset = true; }
+    *done = true;
+}
+
+fn auto_select_resource(
+    mut done: Local<bool>,
+    local: Res<LocalPlayer>,
+    mut selection: ResMut<selection::Selection>,
+    mut camera: ResMut<camera::CameraState>,
+    field: Option<Res<crate::terrain::HeightField>>,
+    keeps: Query<(&Owner, &Pos, &Building)>,
+    nodes: Query<(&GameId, &Pos, &ResourceNode)>,
+    config: Res<WorldConfig>,
+) {
+    if *done { return; }
+    let Some(field) = field else { return };
+    let Some((_, keep, _)) = keeps.iter().find(|(owner, _, b)| owner.0 == local.0 && b.kind == saladin_sim::BuildingKind::Keep) else { return };
+    let kind = match std::env::var("SALADIN_RESOURCE").as_deref() {
+        Ok("food" | "fish") => saladin_sim::ResourceType::Food,
+        Ok("wood") => saladin_sim::ResourceType::Wood,
+        Ok("gold") => saladin_sim::ResourceType::Gold,
+        _ => saladin_sim::ResourceType::Stone,
+    };
+    let fish=std::env::var("SALADIN_RESOURCE").as_deref()==Ok("fish");
+    let Some((id, pos, _)) = nodes.iter().filter(|(_,pos,node)| node.res_type == kind && (!fish || saladin_sim::is_sailable(config.seed,pos.pos.x.to_num(),pos.pos.y.to_num())))
+        .min_by_key(|(id, pos, _)| (saladin_sim::dist2(pos.pos, keep.pos), id.0)) else { return };
+    selection.clear();
+    selection.building = None;
+    selection.resource = Some(id.0);
+    let (x, z) = (pos.pos.x.to_num::<f32>(), pos.pos.y.to_num::<f32>());
+    camera.target_center = Vec3::new(x, crate::terrain::height_at(&field, x, z), z);
+    camera.target_view = 9.0;
+    camera.framed = true;
+    *done = true;
+}
+
+fn auto_command_view(
+    mut done: Local<bool>,
+    time: Res<Time>,
+    state: Option<ResMut<ui::command_center::CommandCenter>>,
+    local: Res<LocalPlayer>,
+    mut selection: ResMut<selection::Selection>,
+    units: Query<(&GameId, &Owner, &Unit)>,
+) {
+    if *done || time.elapsed_secs() < 1.0 { return; }
+    let Some(mut state) = state else { return };
+    match std::env::var("SALADIN_HUD").as_deref() {
+        Ok("construction") => state.panel = ui::command_center::Panel::Construction,
+        Ok("worker") => {
+            let Some(id) = units.iter().filter(|(_, owner, unit)| owner.0 == local.0 && unit.kind == saladin_sim::UnitKind::Peasant)
+                .map(|(id, _, _)| id.0).min() else { return };
+            selection.clear();
+            selection.building = None;
+            selection.insert(id);
+        }
+        _ => return,
+    }
+    *done = true;
 }
 
 // ── dev console (SALADIN_DEV=1, single-player only) ─────────────────────────
@@ -297,7 +441,6 @@ fn console_render(
                 TextFont {
                     font: font.0.clone().into(),
                     font_size: bevy::text::FontSize::Px(13.0),
-                    font_smoothing: bevy::text::FontSmoothing::None,
                     ..default()
                 },
                 TextColor(Color::srgb(0.92, 0.88, 0.75)),
@@ -1199,7 +1342,7 @@ pub fn auto_farm_demo(world: &mut World, mut stage: Local<u8>) {
                     let roll = (saladin_sim::hash2(
                         x as i32,
                         z as i32,
-                        saladin_sim::rng::mix_seed(seed, 0x3b17),
+                        saladin_sim::rng::mix_seed(seed as u32, 0x3b17) as u64,
                     )
                     .to_num::<f32>()
                         * 997.0) as usize;
@@ -1245,7 +1388,7 @@ pub fn auto_farm_demo(world: &mut World, mut stage: Local<u8>) {
             let roll = (saladin_sim::hash2(
                 x as i32,
                 z as i32,
-                saladin_sim::rng::mix_seed(seed, 0x3b17),
+                saladin_sim::rng::mix_seed(seed as u32, 0x3b17) as u64,
             )
             .to_num::<f32>()
                 * 997.0) as usize;
@@ -1319,6 +1462,7 @@ pub fn auto_battle(world: &mut World, mut done: Local<bool>) {
                     slot: 1,
                     tech_mask: 0,
                     hunger: 0,
+                    food_credit: saladin_sim::ZERO,
                 },
             ));
         }
@@ -1330,6 +1474,7 @@ pub fn auto_battle(world: &mut World, mut done: Local<bool>) {
         UnitKind::Archer,
         UnitKind::Archer,
         UnitKind::Mamluk,
+        UnitKind::HorseArcher,
     ];
     let theirs = [
         UnitKind::Spearman,
@@ -1367,6 +1512,16 @@ pub fn auto_battle(world: &mut World, mut done: Local<bool>) {
             place(world, 2, *k, x, y);
         }
     }
+    place(world, 1, UnitKind::Mangonel, kp.x + Fx::from_num(5), kp.y + Fx::from_num(2));
+    let ram_pos=V2::new(kp.x-Fx::from_num(6),kp.y+Fx::from_num(5));
+    let wall_pos=V2::new(kp.x-Fx::from_num(6),kp.y+Fx::from_num(8));
+    let ram=world.resource_mut::<NextEntityId>().alloc();
+    let wall=world.resource_mut::<NextEntityId>().alloc();
+    world.spawn((GameId(ram),Owner(1),MatchId(1),Pos {pos:ram_pos,facing:Fx::ZERO},Unit::new(UnitKind::Ram,ram_pos)));
+    world.spawn((GameId(wall),Owner(2),MatchId(1),Pos {pos:wall_pos,facing:Fx::ZERO},
+        Building::new(saladin_sim::BuildingKind::Wall,saladin_sim::building_def(saladin_sim::BuildingKind::Wall).max_hp,wall_pos)));
+    world.resource_mut::<crate::LocalInput>().0.push(PlayerCommand::Attack { player_id:1,unit:ram,target:wall });
+
 }
 
 /// Supply harness: march a column PAST the supply radius and frame it. A
@@ -1487,8 +1642,31 @@ pub fn auto_select_building(world: &mut World) {
                 return;
             }
             let Some(kp) = keep else { return };
-            let pos = saladin_sim::V2::new(kp.x + saladin_sim::fx!("4"), kp.y + saladin_sim::fx!("2"));
             let def = building_def(kind);
+            let seed = world.resource::<WorldConfig>().seed;
+            let pos = if def.requires_water {
+                let mut found = None;
+                let (kx, ky) = (kp.x.to_num::<i32>(), kp.y.to_num::<i32>());
+                'shore: for r in 3..80i32 {
+                    for dy in -r..=r {
+                        for dx in -r..=r {
+                            if dx.abs().max(dy.abs()) != r {
+                                continue;
+                            }
+                            let at = saladin_sim::footprint_center(def.footprint,
+                                saladin_sim::Fx::from_num(kx + dx), saladin_sim::Fx::from_num(ky + dy));
+                            if saladin_sim::check_place(seed, kind, at.x, at.y, |_, _| false, |_, _| true, &[]).is_ok() {
+                                found = Some(at);
+                                break 'shore;
+                            }
+                        }
+                    }
+                }
+                let Some(at) = found else { return };
+                at
+            } else {
+                saladin_sim::V2::new(kp.x + saladin_sim::fx!("4"), kp.y + saladin_sim::fx!("2"))
+            };
             let mut b = if as_site {
                 Building::site(kind, def.max_hp, pos)
             } else {
@@ -1521,8 +1699,8 @@ pub fn debug_layout(
     time: Res<Time>,
     hud_rects: Res<ui::hud::HudRects>,
     mut done: Local<bool>,
-    q_bar: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform), With<ui::hud::BottomCenter>>,
-    q_card: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform), With<ui::hud::BottomLeft>>,
+    q_bar: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform), With<ui::command_center::CommandCatalogue>>,
+    q_card: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform), With<ui::command_center::CommandDeck>>,
     q_text: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform, &Text)>,
     q_btn: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform, &Children), With<Button>>,
     q_txt_of: Query<&Text>,
@@ -1558,14 +1736,15 @@ pub fn debug_layout(
     }
 }
 
-pub fn auto_screenshot(time: Res<Time>, mut done: Local<bool>, mut commands: Commands) {
+pub fn auto_screenshot(time: Res<Time>, mut done: Local<bool>, mut commands: Commands, capture: Option<Res<CaptureTarget>>, readiness: Res<crate::render::readiness::RenderReadiness>, presentation: Res<crate::render::readiness::MatchPresentation>) {
     use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
     let at = std::env::var("SALADIN_SHOT_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(6.0);
-    if *done || time.elapsed_secs() < at {
+    if *done || time.elapsed_secs() < at || !readiness.ready() || !presentation.ready {
         return;
     }
     *done = true;
-    commands.spawn(Screenshot::primary_window()).observe(save_to_disk("/tmp/saladin_shot.png"));
+    let shot = capture.map_or_else(Screenshot::primary_window, |c| Screenshot::image(c.0.clone()));
+    commands.spawn(shot).observe(save_to_disk("/tmp/saladin_shot.png"));
 }
 
 /// Naval harness: put a hull at the nearest berth to the keep, a party on the
@@ -1765,4 +1944,77 @@ pub fn auto_ferry(world: &mut World, mut done: Local<bool>) {
     // and `framed` beats `frame_keep` to the punch
     cam.target_center = bevy::prelude::Vec3::new(cx, y, cz);
     cam.framed = true;
+}
+
+fn auto_start_from_menu(
+    time: Res<Time>,
+    mut stage: Local<u8>,
+    mut buttons: Query<(&ui::menu::MenuAction, &mut Interaction)>,
+) {
+    if time.elapsed_secs() < 1.0 || *stage >= 2 { return; }
+    let wanted = if *stage == 0 {
+        ui::menu::MenuAction::Goto(ui::menu::MenuScreen::Singleplayer)
+    } else { ui::menu::MenuAction::Start };
+    for (action, mut interaction) in &mut buttons {
+        if *action == wanted {
+            *interaction = Interaction::Pressed;
+            *stage += 1;
+            break;
+        }
+    }
+}
+
+fn auto_open_economy(
+    time: Res<Time>, mut done: Local<bool>,
+    mut buttons: Query<(&ui::command_center::ClientAction, &mut Interaction)>,
+) {
+    if *done || time.elapsed_secs() < 2.0 { return; }
+    for (action, mut interaction) in &mut buttons {
+        if matches!(action, ui::command_center::ClientAction::Economy(saladin_sim::ResourceType::Food)) {
+            *interaction = Interaction::Pressed;
+            *done = true;
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn absolute_camera_positions_require_two_finite_coordinates() {
+        assert_eq!(parse_camera_position(" 241.5,139 "), Some(Vec2::new(241.5, 139.0)));
+        for invalid in ["241", "1,2,3", "NaN,2", "1,inf", "a,2"] {
+            assert_eq!(parse_camera_position(invalid), None);
+        }
+    }
+
+    #[test]
+    fn camera_override_waits_for_terrain_and_initial_framing_then_applies_once() {
+        let mut app = App::new();
+        app.insert_resource(camera::CameraState::default())
+            .insert_resource(CaptureCameraPosition(Vec2::new(241.5, 139.0)))
+            .add_systems(Update, auto_frame_camera);
+        let entity = app.world_mut().spawn((camera::GameCamera, Transform::IDENTITY,
+            Projection::Perspective(PerspectiveProjection::default()))).id();
+        let initial = app.world().resource::<camera::CameraState>().center;
+        app.update();
+        assert_eq!(app.world().resource::<camera::CameraState>().center, initial);
+        let field = crate::terrain::build_height_field(1);
+        let target = Vec3::new(241.5, crate::terrain::height_at(&field, 241.5, 139.0), 139.0);
+        app.insert_resource(field);
+        app.update();
+        assert_eq!(app.world().resource::<camera::CameraState>().center, initial);
+        app.world_mut().resource_mut::<camera::CameraState>().framed = true;
+        app.update();
+        let state = app.world().resource::<camera::CameraState>();
+        assert_eq!(state.center, target);
+        assert_eq!(state.target_center, target);
+        let transform = app.world().get::<Transform>(entity).unwrap();
+        assert!(transform.forward().as_vec3().dot((target - transform.translation).normalize()) > 0.9999);
+        app.world_mut().resource_mut::<camera::CameraState>().target_center = Vec3::ZERO;
+        app.update();
+        assert_eq!(app.world().resource::<camera::CameraState>().target_center, Vec3::ZERO);
+    }
 }

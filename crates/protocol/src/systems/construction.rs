@@ -118,7 +118,7 @@ fn crew_up(world: &mut World, mut jobs: Vec<Job>, hands: &[Hand]) -> Vec<Job> {
     // construction tick for the rest of the match. Only a hand that needs a NEW
     // path needs it, so the walkers are collected first and the set is built at
     // most once, only if there are any.
-    let mut walkers: Vec<(&Hand, V2)> = Vec::new();
+    let mut walkers: Vec<(&Hand, V2, Fx)> = Vec::new();
     for h in hands {
         let Some(&ji) = index.get(&h.site) else {
             reassign(world, h, &jobs);
@@ -143,12 +143,12 @@ fn crew_up(world: &mut World, mut jobs: Vec<Job>, hands: &[Hand]) -> Vec<Job> {
         if world.get::<Unit>(h.entity).is_some_and(|u| u.has_target) {
             continue; // already walking there
         }
-        walkers.push((h, j.pos));
+        walkers.push((h, j.pos, BUILD_RANGE + half));
     }
     if !walkers.is_empty() {
         let (occ, gates) = occupancy_and_gates(world, false);
-        for (h, to) in walkers {
-            walk_to(world, h, to, seed, &occ, &gates);
+        for (h, to, reach) in walkers {
+            walk_to(world, h, to, reach, seed, &occ, &gates);
         }
     }
     jobs
@@ -212,7 +212,8 @@ fn walk_to(
     world: &mut World,
     h: &Hand,
     to: V2,
-    seed: u32,
+    reach: Fx,
+    seed: u64,
     occ: &HashSet<i32>,
     gates: &[(i32, u64)],
 ) {
@@ -225,10 +226,18 @@ fn walk_to(
     // to the nearest passable tile alone puts a crew on the far side of the
     // very wall it is raising
     let cost = |tx: i32, ty: i32| move_cost_at(seed, tx, ty);
+    let continuous = saladin_sim::worldgrid::world_grid(seed).channels().is_some();
     let path = {
         let mut scratch = world.resource_mut::<PathScratch>();
         let route = |scratch: &mut PathScratch, s: V2| {
-            scratch.0.find_path_costed(&passable, &cost, h.pos.x, h.pos.y, s.x, s.y, MAX_EXPANSIONS)
+            if continuous {
+                scratch.0.find_path_validated_in(
+                    &passable, &cost, h.pos.x, h.pos.y, s.x, s.y, MAX_EXPANSIONS,
+                    Smoothing::Exact, &|a, b| domain_segment_clear(seed, Domain::Land, a, b),
+                )
+            } else {
+                scratch.0.find_path_costed(&passable, &cost, h.pos.x, h.pos.y, s.x, s.y, MAX_EXPANSIONS)
+            }
         };
         // `approach_tile` answers "a passable tile beside the job", which is not
         // the same question as "one this hand can get to". A farm founded on a
@@ -237,8 +246,8 @@ fn walk_to(
         // the A* comes back empty, the hand is dropped, and the foundation
         // stands at zero work forever with its cost paid. Measured on seed 4.
         let mut path = match approach_tile(seed, &passable, h.pos, to, 3) {
-            Some(s) => route(&mut scratch, s),
-            None => Vec::new(),
+            Some(s) if dist(s, to) <= reach => route(&mut scratch, s),
+            _ => Vec::new(),
         };
         if path.is_empty()
             && let Some(r) = nearest_reachable_passable_grid(
@@ -249,7 +258,11 @@ fn walk_to(
                 reach_budget(dist(h.pos, to)),
             )
         {
-            path = route(&mut scratch, r.at);
+            if dist(r.at, to) <= reach
+                || (r.truncated && dist(r.at, to) + fx!("0.1") < dist(h.pos, to))
+            {
+                path = route(&mut scratch, r.at);
+            }
         }
         path
     };
@@ -332,9 +345,6 @@ fn labour(world: &mut World, j: &Job) {
     finish_building(world, j.id);
 }
 
-/// Repair rides the same builder curve as construction, charged against the
-/// CUMULATIVE cost curve so a hundred small floors cannot add up to a free
-/// rebuild.
 fn mend(world: &mut World, j: &Job) {
     let reference = if j.build_time > Fx::ZERO { j.build_time } else { MEND_REFERENCE };
     let step = work_step(j.crew, DT, reference);
@@ -343,15 +353,7 @@ fn mend(world: &mut World, j: &Job) {
         return;
     }
     let def = building_def(j.row.kind);
-    let done = j.max_hp - j.row.hp;
-    let before = repair_charge(&def.cost, done, j.max_hp);
-    let after = repair_charge(&def.cost, done - gain, j.max_hp);
-    let charge = ResourceCost::new(
-        before.wood - after.wood,
-        before.stone - after.stone,
-        before.food - after.food,
-        before.gold - after.gold,
-    );
+    let (charge, credit) = repair_installment(&def.cost, gain, j.max_hp, j.row.repair_credit);
     {
         let mut q = world.query::<&mut Player>();
         let Some(mut p) = q.iter_mut(world).find(|p| p.player_id == j.owner) else { return };
@@ -362,6 +364,7 @@ fn mend(world: &mut World, j: &Job) {
     }
     if let Some(mut b) = world.get_mut::<Building>(j.entity) {
         b.hp = (b.hp + gain).min(j.max_hp);
+        b.repair_credit = credit;
     }
 }
 

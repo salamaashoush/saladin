@@ -11,7 +11,7 @@ use saladin_sim::{
     start_regions, unit_def, water_region_at,
 };
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -40,6 +40,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -67,7 +68,7 @@ fn units_of(app: &mut App, kind: UnitKind) -> Vec<V2> {
 
 /// A tile a Fishing Hut can legally stand on whose berth is on the MAIN ocean,
 /// with room for an anchor keep behind it.
-fn sea_shore_tile(seed: u32) -> (i32, i32) {
+fn sea_shore_tile(seed: u64) -> (i32, i32) {
     let free = |_: i32, _: i32| false;
     let ocean = main_water_body(seed);
     for ty in 10..WORLD_SIZE - 10 {
@@ -97,7 +98,7 @@ fn sea_shore_tile(seed: u32) -> (i32, i32) {
 
 /// Found a player with a keep and a finished Fishing Hut on the open coast.
 /// Returns (hut id, hut position).
-fn found_coastal_town(app: &mut App, seed: u32) -> (u64, V2) {
+fn found_coastal_town(app: &mut App, seed: u64) -> (u64, V2) {
     let (sx, sy) = sea_shore_tile(seed);
     spawn_player(app, 1);
     spawn_building(app, 10, 1, BuildingKind::Keep, center(sx - 3, sy - 3));
@@ -313,7 +314,7 @@ fn unit_of(app: &mut App, id: u64) -> Option<Unit> {
 
 /// Sailable tiles of the main ocean that touch `region`, sparsely sampled — the
 /// dense list is thousands of tiles and every pair of them gets measured below.
-fn coast_of(seed: u32, region: u16) -> Vec<V2> {
+fn coast_of(seed: u64, region: u16) -> Vec<V2> {
     let land = saladin_sim::region_grid(seed);
     let sea = saladin_sim::water_region_grid(seed);
     let ocean = main_water_body(seed);
@@ -336,7 +337,7 @@ fn coast_of(seed: u32, region: u16) -> Vec<V2> {
 
 /// The shortest open-water hop between two seatable islands: where the barge
 /// starts, where it ends, and the two landmasses it joins.
-fn strait(seed: u32) -> (V2, V2, u16, u16) {
+fn strait(seed: u64) -> (V2, V2, u16, u16) {
     let starts = start_regions(seed);
     assert!(starts.len() >= 2, "seed {seed} has one island, so nothing to ferry between");
     let (a, b) = (starts[0], starts[1]);
@@ -361,8 +362,8 @@ fn strait(seed: u32) -> (V2, V2, u16, u16) {
 }
 
 /// An Archipelago seed whose first two seatable islands are a short hop apart.
-fn ferry_seed() -> u32 {
-    saladin_sim::compose_seed(7, 3)
+fn ferry_seed() -> u64 {
+    saladin_sim::compose_seed(1, 3)
 }
 
 /// The whole point of the barge: men who could never walk there stand there.
@@ -526,7 +527,7 @@ fn no_boat_ever_stands_on_land() {
 }
 
 /// A spit of land with open water on both sides: the leg no hull may walk.
-fn spit(seed: u32) -> (V2, V2) {
+fn spit(seed: u64) -> (V2, V2) {
     for ty in 4..WORLD_SIZE - 4 {
         for tx in 4..WORLD_SIZE - 4 {
             if is_sailable(seed, tx, ty) {
@@ -783,4 +784,154 @@ fn a_party_is_never_put_over_the_side_into_open_water() {
             );
         }
     }
+}
+
+#[test]
+fn waterfront_build_orders_face_their_authoritative_berth() {
+    use saladin_sim::{BuildState, PlacementBuilding, PlacementContext, PlacementSnapshot, TOWN_RADIUS};
+    let mut covered = [[false; 4]; 2];
+    for seed in 1..=12 {
+        let (sx, sy) = sea_shore_tile(seed);
+        let keep = center(sx - 3, sy - 3);
+        let hut = center(sx, sy);
+        let source = PlacementSnapshot {
+            seed, owner: 1, keep_id: 0,
+            stock: Stockpile { wood: 9000, stone: 9000, food: 9000, gold: 9000 },
+            buildings: vec![
+                PlacementBuilding { id: 10, owner: 1, pos: keep, kind: BuildingKind::Keep, state: BuildState::Complete },
+                PlacementBuilding { id: 20, owner: 1, pos: hut, kind: BuildingKind::FishingHut, state: BuildState::Complete },
+            ], units: vec![], nodes: vec![],
+        };
+        let mut planner = PlacementContext::new(source);
+        let radius = TOWN_RADIUS.to_num::<i32>();
+        for (index, kind) in [BuildingKind::FishingHut, BuildingKind::Harbour].into_iter().enumerate() {
+            let fp = building_def(kind).footprint;
+            for y in sy - radius..=sy + radius {
+                for x in sx - radius..=sx + radius {
+                    let pos = saladin_sim::footprint_center(fp, Fx::from_num(x), Fx::from_num(y));
+                    let Some(berth) = berth_of(seed, fp, pos) else { continue };
+                    let delta = V2::new(berth.x - pos.x, berth.y - pos.y);
+                    let axis = if delta.x.abs() > delta.y.abs() {
+                        if delta.x > ZERO { 1 } else { 3 }
+                    } else if delta.y > ZERO { 0 } else { 2 };
+                    if covered[index][axis] { continue; }
+                    // Deliberately request the opposite facing: shore alignment
+                    // must survive the actual command rather than only preview.
+                    if planner.plan(kind, pos, (axis as u8 + 2) % 4).is_err() { continue; }
+                    let (mut a, mut b) = (build_app(seed), build_app(seed));
+                    for app in [&mut a, &mut b] {
+                        found_coastal_town(app, seed);
+                        cmd(app, PlayerCommand::Build {
+                            player_id: 1, kind, pos, facing: (axis as u8 + 2) % 4, builders: vec![],
+                        });
+                    }
+                    for _ in 0..20 {
+                        step(a.world_mut()); step(b.world_mut());
+                        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+                    }
+                    let world = a.world_mut();
+                    let mut q = world.query::<(&Pos, &Building)>();
+                    let facing = q.iter(world).find(|(p, building)| p.pos == pos && building.kind == kind)
+                        .expect("the planned waterfront site was refused").0.facing;
+                    let quarter = (facing / fx!("1.5707963")).round().to_num::<usize>() % 4;
+                    let forward = [(ZERO, Fx::ONE), (Fx::ONE, ZERO), (ZERO, -Fx::ONE), (-Fx::ONE, ZERO)][quarter];
+                    assert_eq!(forward.0 * delta.x + forward.1 * delta.y, delta.x.abs().max(delta.y.abs()),
+                        "{kind:?} seed {seed} points its pier away from its berth");
+                    covered[index][axis] = true;
+                }
+            }
+        }
+        if covered.iter().flatten().all(|side| *side) { break; }
+    }
+    assert!(covered.iter().flatten().all(|side| *side), "both waterfront models need coverage on all four shores: {covered:?}");
+}
+
+#[test]
+fn a_loaded_pioneer_ferries_across_and_builds_the_first_supply_depot() {
+    use saladin_sim::{ResourceType, dist2, footprint_center, region_at, SUPPLY_RADIUS};
+    fn twins_step(a: &mut App, b: &mut App) {
+        step(a.world_mut());
+        step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0,
+            "peer divergence at tick {}", a.world().resource::<Tick>().0);
+    }
+    fn twins_cmd(a: &mut App, b: &mut App, command: PlayerCommand) {
+        cmd(a, command.clone()); cmd(b, command);
+    }
+    let seed = ferry_seed();
+    let (from, to, near, far) = strait(seed);
+    let beach = saladin_sim::nearest_passable_grid(&|x, y| is_passable(seed, x, y), from.x, from.y);
+    let plot = |kind, region, target, away: Option<V2>| {
+        (2..WORLD_SIZE - 2).flat_map(|y| (2..WORLD_SIZE - 2).map(move |x| (x, y)))
+            .filter_map(|(x,y)| {
+                let pos = footprint_center(building_def(kind).footprint, Fx::from_num(x), Fx::from_num(y));
+                (region_at(seed, pos.x, pos.y) == region
+                    && away.is_none_or(|p| dist2(p, pos) > SUPPLY_RADIUS * SUPPLY_RADIUS)
+                    && check_place(seed, kind, pos.x, pos.y, |_,_| false, |_,_| true, &[]).is_ok())
+                    .then_some(pos)
+            }).min_by_key(|p| dist2(*p, target)).expect("legal plot on the island")
+    };
+    let keep = plot(BuildingKind::Keep, near, beach, Some(beach));
+    let camp = plot(BuildingKind::Storehouse, far, to, Some(keep));
+    let (mut a, mut b) = (build_app(seed), build_app(seed));
+    for app in [&mut a, &mut b] {
+        spawn_player(app, 1);
+        spawn_building(app, 100, 1, BuildingKind::Keep, keep);
+        put_unit(app, 10, 1, from, Unit::new(UnitKind::Barge, from));
+        put_unit(app, 11, 1, beach, Unit::new(UnitKind::Peasant, beach));
+        app.world_mut().spawn((GameId(12), MatchId(1), Pos { pos: beach, facing: ZERO },
+            ResourceNode::deposit(ResourceType::Wood, 7)));
+        app.world_mut().resource_mut::<NextEntityId>().0 = 1000;
+    }
+    twins_cmd(&mut a, &mut b, PlayerCommand::Gather { player_id: 1, unit: 11, node: 12 });
+    for _ in 0..500 {
+        twins_step(&mut a, &mut b);
+        if unit_of(&mut a, 11).unwrap().carrying == 7 { break; }
+    }
+    assert_eq!(unit_of(&mut a, 11).unwrap().carrying, 7);
+    twins_cmd(&mut a, &mut b, PlayerCommand::Embark { player_id: 1, units: vec![11], boat: 10 });
+    twins_step(&mut a, &mut b);
+    assert_eq!(unit_of(&mut a, 11).unwrap().garrisoned_in, 10);
+    twins_cmd(&mut a, &mut b, PlayerCommand::Move { player_id: 1, unit: 10, target: to });
+    for _ in 0..4000 {
+        twins_step(&mut a, &mut b);
+        if dist2(pos_of(&mut a, 10).unwrap(), to) <= fx!("2.25") { break; }
+    }
+    assert!(dist2(pos_of(&mut a, 10).unwrap(), to) <= fx!("2.25"));
+    let shore = saladin_sim::nearest_passable_grid(&|x,y| is_passable(seed,x,y), to.x, to.y);
+    twins_cmd(&mut a, &mut b, PlayerCommand::Disembark { player_id: 1, boat: 10, target: shore });
+    twins_step(&mut a, &mut b);
+    assert_eq!(unit_of(&mut a, 11).unwrap().garrisoned_in, 0);
+    assert_eq!(region_at(seed, pos_of(&mut a, 11).unwrap().x, pos_of(&mut a, 11).unwrap().y), far);
+    twins_cmd(&mut a, &mut b, PlayerCommand::Move { player_id: 1, unit: 11, target: camp });
+    for _ in 0..4000 {
+        twins_step(&mut a, &mut b);
+        if dist2(pos_of(&mut a, 11).unwrap(), camp) < Fx::ONE { break; }
+    }
+    assert!(dist2(pos_of(&mut a, 11).unwrap(), camp) < Fx::ONE);
+    assert_eq!(unit_of(&mut a, 11).unwrap().carrying, 7);
+    twins_cmd(&mut a, &mut b, PlayerCommand::Build {
+        player_id: 1, kind: BuildingKind::Storehouse, pos: camp, facing: 0, builders: vec![11],
+    });
+    twins_step(&mut a, &mut b);
+    let feedback = &a.world().resource::<CommandFeedback>().0;
+    assert!(feedback.is_empty(), "a landed pioneer must be able to establish supply: {feedback:?}");
+    let mut completed = false;
+    for elapsed in 0..3000 {
+        twins_step(&mut a, &mut b);
+        let world = a.world_mut();
+        let mut q = world.query::<(&Building, &Pos)>();
+        completed = q.iter(world).any(|(b,p)| p.pos == camp && b.kind == BuildingKind::Storehouse && saladin_sim::operational(b.state));
+        if completed && unit_of(&mut a, 11).unwrap().carrying == 0 { break; }
+        if !completed && elapsed > 8 {
+            let pioneer = unit_of(&mut a, 11).unwrap();
+            assert_eq!(pioneer.carrying, 7);
+            assert_eq!(pioneer.gather_state, saladin_sim::GatherState::Constructing, "a missing depot must not interrupt the builder establishing it");
+        }
+    }
+    assert!(completed, "the pioneer must construct the depot while preserving its unbanked load");
+    assert_eq!(unit_of(&mut a, 11).unwrap().carrying, 0);
+    let world = a.world_mut();
+    let mut q = world.query::<&Player>();
+    assert_eq!(q.iter(world).next().unwrap().stock.wood, 9000 - building_def(BuildingKind::Storehouse).cost.wood + 7);
 }

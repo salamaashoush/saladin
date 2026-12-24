@@ -1,0 +1,10 @@
+{
+  "name": "saladin",
+  "private": true,
+  "dependencies": {
+    "@tsllvm/math": "file:../tsllvm/lib/@tsllvm/math"
+  },
+  "scripts": {
+    "build:math": "node ../tsllvm/node_modules/typescript/bin/tsc -p ../tsllvm/lib/@tsllvm/math/tsconfig.json"
+  }
+}

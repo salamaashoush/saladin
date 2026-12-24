@@ -52,6 +52,7 @@ SCENES: dict[str, dict] = {
     "menu": {"auto": "menu", "tick": 0, "wait": 4.0, "camera": None},
     "town": {"auto": "1", "tick": 120, "subject": ("buildings", "Keep"), "zoom": 22},
     "keep": {"auto": "1", "tick": 120, "subject": ("buildings", "Keep"), "zoom": 7},
+    "resource": {"auto": "resource", "tick": 120, "camera": None},
     "units": {"auto": "units", "tick": 140, "subject": ("buildings", "Keep"), "zoom": 12},
     "farm": {"auto": "farm", "tick": 200, "subject": ("buildings", "Farm"), "zoom": 9},
     "harbour": {"auto": "harbour", "tick": 140, "subject": ("buildings", "Harbour"), "zoom": 9},
@@ -73,6 +74,7 @@ def shoot(scene: str, spec: dict, out: str, port: int, keep_log: str) -> tuple[s
         SALADIN_AUTO=spec["auto"],
         SALADIN_SHOT_AT="999",  # the harness owns the shutter, not the timer
         SALADIN_FIXED_DT=str(FRAME_DT),
+        SALADIN_CAPTURE="1",
     )
     if "seed" in spec:
         env["SALADIN_SEED"] = str(spec["seed"])
@@ -111,6 +113,10 @@ def shoot(scene: str, spec: dict, out: str, port: int, keep_log: str) -> tuple[s
         elif spec.get("camera"):
             camera = spec["camera"]
         g.screenshot(png, camera=camera)
+        with open(keep_log) as log:
+            errors = [line.strip() for line in log if " ERROR " in line or "panicked at" in line]
+        if errors:
+            raise DevctlError(f"renderer reported an error: {errors[0]}")
         render = g.request({"query": "render"})
         g.request({"query": "clock", "pause": False})
         return png, render

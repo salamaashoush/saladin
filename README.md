@@ -12,6 +12,7 @@ The repo root is the cargo workspace:
 - `crates/client` — the game: rendering, camera, input, UI
 
 ```bash
+python3 scripts/prepare_audio.py  # requires FFmpeg and bsdtar; downloads verified CC0 sources
 cargo test --workspace
 cargo run -p saladin-client --bin saladin-client            # play vs AI
 cargo run -p saladin-client --bin saladin-client connect <ip>  # join a LAN game
@@ -19,6 +20,125 @@ cargo run -p saladin-client --bin saladin-client connect <ip>  # join a LAN game
 
 To host a multiplayer game, click **Host Game (LAN)** in the menu; friends
 join with `connect <your-ip>`. See `CLAUDE.md` for architecture notes.
+
+The Settlement overview shows idle workers, construction sites and training
+orders. Select a worker to inspect their job, or select a building to manage its
+production, repairs and upgrades. **Build** opens the construction catalogue;
+choosing a structure switches to its placement preview. Research and trade open
+from the building that provides them. Escape closes the current panel before
+opening the pause menu.
+
+## Procedural assets
+
+Generate the faction models and their UI portraits with Blender:
+
+```bash
+blender --background --factory-startup --python-exit-code 1 \
+  --python scripts/bake_models/bake.py -- --set all --icons --blend
+```
+
+The sources live in `scripts/bake_models`. The bake writes GLB models, transparent
+portraits, editable Blender catalogues, and triangle/bounds reports under
+`assets/models`. These generated files stay local. `--set buildings`, `--set
+units`, and `--set props` select a catalogue; `--only keep_ayyubid,keep_crusader`
+limits a bake to named models. `--output` selects a separate output directory.
+
+Buildings use faction-specific masonry and roof forms. Units retain separate
+animated limbs, equipment and wheels. Foot soldiers use elbow joints and independent
+weapon grips; an archer’s bowstring follows the drawing hand. Mounted rigs
+articulate knees and hocks, seat the rider on the saddle, and follow terrain
+with their hooves. Unit picking follows the posed model bounds. Stone, timber,
+metal, cloth, skin, leather and mail have distinct procedural surface shading;
+ownership colors stay on cloth and banners. Shared
+meshes and materials keep the models eligible for GPU instancing. A checkout
+without baked models uses the built-in procedural fallback meshes.
+The title uses [Cinzel](https://github.com/NDISCOVER/Cinzel), distributed with its
+[SIL Open Font License](crates/client/assets/fonts/Cinzel-OFL.txt). Interface text
+uses Fira Sans.
+
+Asset discovery supports launching outside the repository; `SALADIN_ASSETS_DIR`
+selects an explicit asset directory.
+
+The recorded score uses RandomMind's [The Old Tower Inn](https://opengameart.org/content/medieval-the-old-tower-inn)
+and Indieteur's [Eye of the Storm](https://opengameart.org/content/eye-of-the-storm-0).
+Bow, crossbow, timber and sword sounds use recordings by Ben Jaszczak and Brian
+Nelson: [weapon textures](https://opengameart.org/content/medieval-sound-effects-weapon-textures)
+and [weapon impacts](https://opengameart.org/content/medieval-sound-effects-weapon-impacts).
+These sources are released under CC0. `scripts/audio_sources.json` records their
+URLs and checksums. `prepare_audio.py` verifies the originals, balances music
+loudness and cuts individual recorded performances into embedded game assets.
+The score crossfades when nearby combat begins and holds through brief pauses.
+
+The Blender surface contract uses `UV1.x`: 0 stone, 1 timber, 2 metal, 3 cloth,
+4 skin, 5 leather, and 6 mail. Mail’s `UV0` holds circumference and height in
+body-height units; the shader filters the ring pattern as its screen size falls.
+Pure white vertex colors remain the ownership tint slot throughout AO baking.
+Siege wheels advance with travelled distance; ram and mangonel strokes follow
+attack cooldowns. Boats keep a single hull mesh with native morph targets for
+rowing, sail billow and fishing nets. The GLB loader preserves position and normal
+deltas, while each app owns its GPU meshes and morph weights. Conservative bounds
+include the animated extremes; picking excludes moving oars outside the hull.
+`Launch` child markers locate projectile origins on posed weapons, and
+`LaunchSite` markers locate tower and keep firing positions. Fish schools use
+surfacing fish and tail motion; an explicit ring appears when selected.
+
+Fortifications have open courtyards, recessed entrances, pierced firing loops,
+and distinct tower plans. Ayyubid forms draw on the
+[Aga Khan Trust’s Aleppo conservation survey](https://d1zah1nkiby91r.cloudfront.net/s3fs-public/Publications/2008_aktc_aleppo.pdf);
+Crusader forms draw on the
+[French Ministry of Culture’s Krak archaeological survey](https://archeologie.culture.gouv.fr/crac-chevaliers/en/about-castle).
+These are compact game buildings rather than scale replicas. Gate leaves open
+for friendly traffic, and knights lower lances through the passage without
+changing their movement or combat statistics. `test_fortifications.py` checks
+openings, footprints, uncovered courtyards and ram clearance.
+
+The shared Blender geometry tests run with:
+
+```bash
+blender --background --factory-startup --python-exit-code 1 \
+  --python scripts/bake_models/test_geometry.py
+```
+
+During placement, the preview shows the footprint, work or defense coverage,
+supply reach, and launch berth. Farm previews report soil quality and harvest
+capacity; wall previews report the affordable part of the planned line.
+
+Click a resource in the top bar to inspect its workforce and carried supplies.
+Select a gathering crew, field tenders, fishing boats or returning haulers from
+that panel, then issue orders directly in the world. Moving and fighting workers
+are excluded from the idle-worker shortcut.
+Workers can shelter in houses and other garrisonable buildings without dropping
+their loads. Hold Ctrl while right-clicking a friendly building to choose shelter
+instead of repair. Distant shelter and boarding orders walk to the host first;
+their reserved places and approaching passengers appear in the command panel.
+Select loaded workers and choose Return goods to bank their cargo and resume
+their resource or farm assignment. Right-clicking a healthy, compatible store
+issues the same order; Ctrl still chooses shelter.
+
+The perspective camera uses ambient occlusion with temporal antialiasing or
+SMAA High. Deterministic screenshot runs use SMAA because temporal jitter continues
+between rendered frames even when
+the simulation clock is frozen. The screenshot tools render into a fixed
+1920 by 1080 target, independent of desktop window tiling. Set
+`SALADIN_CAPTURE_SIZE=1500x1650` to check a tall window layout.
+Build before running `shot.sh`; it executes the existing binary without rebuilding.
+Prefix the command with `SALADIN_NATIVE=1` to capture the native window and its
+configured antialiasing, or `SALADIN_BIN=target/release/saladin-client` to use a release build.
+
+New worlds arrange connected land regions, coastlines and gulfs from the seed,
+with varied orientations, widths and bends. Tectonics supply the relief; rivers
+and lakes have local elevations. Resources follow habitat and exposed geology,
+including mineralized bedrock beneath woodland.
+Regional uplands feed the erosion and drainage pipeline. Shoreline meshes
+separate the riverbed from refracting water; walkers and vegetation follow the
+bed while hulls follow the water surface.
+Starter resources are placed around actual keep sites. Saved seeds retain their
+original terrain, and existing version 4 through 11 saves remain readable. Version 12 saves preserve match totals,
+fractional repair and crop growth, boarding approaches, waiting movement orders and versioned world seeds. Older builds refuse state they cannot reconstruct. Multiplayer
+requires matching protocol versions, including the revised placement rules.
+Starting towns favour connected, buildable ground with room to expand. Nearby
+grass, reeds and understory follow the biome and soil; foundations clear that
+cover as construction begins.
 
 ## The world
 
@@ -68,6 +188,7 @@ echoed back so a client can multiplex.
 | `{"query": "tick"}` | tick, hash, seed, paused, and what this host allows |
 | `{"query": "state", "kinds": ["units"], "player": 1, "near": {"pos": [120, 80], "radius": 30}}` | the match as JSON |
 | `{"query": "probe", "player": 1, "kind": "Farm", "near": [120, 80], "radius": 6}` | would this placement be accepted, and if not why — a dry run, no tick and no cost |
+| `{"query": "probe", "player": 1, "kind": "Wall", "tiles": [[120, 80], [121, 80]]}` | preview an ordered wall line, including spending and access changes from each accepted segment |
 | `{"query": "path", "unit": 7, "to": [120, 80]}` | can this unit walk there, by the closure `movement` itself builds |
 | `{"query": "terrain", "near": [120, 80], "radius": 14, "player": 1}` | the ground as the sim sees it, drawn, with that player's builder reach overlaid |
 | `{"query": "invariants"}` | everything that must never be true, checked in one pass |
@@ -90,12 +211,11 @@ on every peer exactly like a click.
 peers in one match, one of them driven over the socket, and compares the state
 hash on every one of 1200+ ticks. That test is the whole design.
 
-If a debug action has no `PlayerCommand` — "spawn ten knights" — the way to add
-one is a NEW variant **appended** to the enum (bincode encodes the variant
-index, so inserting renumbers every later variant), `PROTOCOL_VERSION` bumped,
-and the cheat gated on a flag that lives in sim state, not in an env var: a
-peer without the flag would refuse what the devctl peer applied, and that is a
-desync. No such variant exists today.
+If a debug action has no `PlayerCommand`, such as "spawn ten knights", append a
+new enum variant and bump `PROTOCOL_VERSION`. Bincode encodes variant indices,
+so inserting a variant renumbers every later one. Gate the cheat on a flag in
+simulation state. An environment variable would let peers disagree about
+whether to apply the command and cause a desync. No such variant exists today.
 
 **Reads never mutate.** Every query is a projection taken through
 `World::try_query`, which takes `&World` — a read that can mutate is a read

@@ -5,7 +5,7 @@ use crate::terrain::sample_terrain;
 /// a ranged attacker reach and see farther. All pure + deterministic.
 
 /// Normalized 0..1 elevation at (seed, x, y).
-pub fn elevation(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn elevation(seed: u64, x: Fx, y: Fx) -> Fx {
     sample_terrain(seed, x, y).height.clamp(Fx::ZERO, Fx::ONE)
 }
 
@@ -14,7 +14,7 @@ pub fn elevation(seed: u32, x: Fx, y: Fx) -> Fx {
 /// Combat reads elevation per attacker/target pair; sampling fbm there
 /// dominated profiles. Tile granularity is the gameplay-correct reading
 /// anyway ("this unit stands on that hill").
-pub fn elevation_at(seed: u32, x: Fx, y: Fx) -> Fx {
+pub fn elevation_at(seed: u64, x: Fx, y: Fx) -> Fx {
     use crate::constants::WORLD_SIZE;
     use std::cell::Cell;
     use std::collections::HashMap;
@@ -22,13 +22,13 @@ pub fn elevation_at(seed: u32, x: Fx, y: Fx) -> Fx {
 
     const EMPTY: &[Fx] = &[];
     thread_local! {
-        static LAST: Cell<(u32, &'static [Fx])> = const { Cell::new((u32::MAX, EMPTY)) };
+        static LAST: Cell<(u64, &'static [Fx])> = const { Cell::new((u64::MAX, EMPTY)) };
     }
     let (last_seed, last_grid) = LAST.with(|c| c.get());
     let grid = if last_seed == seed && !last_grid.is_empty() {
         last_grid
     } else {
-        static GRIDS: OnceLock<Mutex<HashMap<u32, &'static [Fx]>>> = OnceLock::new();
+        static GRIDS: OnceLock<Mutex<HashMap<u64, &'static [Fx]>>> = OnceLock::new();
         let grids = GRIDS.get_or_init(|| Mutex::new(HashMap::new()));
         let mut g = grids.lock().unwrap();
         let grid: &'static [Fx] = match g.get(&seed) {

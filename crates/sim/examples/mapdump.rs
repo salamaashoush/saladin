@@ -7,10 +7,15 @@ use saladin_sim::*;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let base: u32 = args.first().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let base: u64 = args.first().and_then(|s| s.parse().ok()).unwrap_or(1);
     let preset: u8 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     let out = args.get(2).cloned().unwrap_or_else(|| "/tmp/map.ppm".into());
-    let seed = compose_seed(base, preset);
+    let mut seed = compose_seed(base, preset);
+    match args.get(3).map(String::as_str) {
+        Some("0") => seed &= 0x7fff_ffff,
+        Some("1") => seed &= u32::MAX as u64,
+        _ => {}
+    }
 
     let main = dominant_region(seed);
     let legal = start_regions(seed);

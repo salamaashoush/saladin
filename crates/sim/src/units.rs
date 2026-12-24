@@ -142,6 +142,7 @@ const UNIT_DEFS: [UnitDef; 15] = [
         attack_ticks: 0,
         aggro_range: crate::fx!("0"),
         cost: ResourceCost::new(20, 0, 0, 0),
+        garrisonable: true,
         morale_resolve: crate::fx!("0.7"),
         train_time: crate::fx!("6"),
         ..DEFAULT

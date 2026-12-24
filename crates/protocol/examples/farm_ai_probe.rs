@@ -17,7 +17,7 @@ fn main() {
     };
     let secs: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(900);
     let ticks = secs * 20;
-    let base: u32 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
+    let base: u64 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
     let seed = compose_seed(base, 0);
 
     let mut app = App::new();

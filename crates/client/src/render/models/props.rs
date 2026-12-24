@@ -356,26 +356,21 @@ fn fish(parts: &mut Vec<Mesh>, c: [f32; 4], dx: f32, dz: f32, yaw: f32, s: f32) 
     let body = Transform::from_xyz(dx, 0.1 * s, dz)
         * Transform::from_rotation(Quat::from_rotation_y(yaw))
         * Transform::from_scale(Vec3::new(0.32 * s, 0.5 * s, 1.05 * s));
-    parts.push(part(octahedron(0.22), c, body));
-    let tail = Transform::from_xyz(dx, 0.08 * s, dz)
-        * Transform::from_rotation(Quat::from_rotation_y(yaw))
-        * Transform::from_xyz(0.0, 0.06, -0.26 * s)
-        * Transform::from_rotation(Quat::from_rotation_x(0.9))
-        * Transform::from_scale(Vec3::new(0.5, 1.0, 0.35));
-    parts.push(part(cone(0.12 * s, 0.18 * s, 4), c, tail));
+    parts.push(part(sphere_uv(0.22), c, body));
+    for side in [-1.0f32,1.0] {
+        let tail = Transform::from_xyz(dx, 0.07*s, dz)
+            * Transform::from_rotation(Quat::from_rotation_y(yaw))
+            * Transform::from_xyz(side*0.05*s,0.0,-0.27*s)
+            * Transform::from_rotation(Quat::from_rotation_y(side*0.65))
+            * Transform::from_scale(Vec3::new(0.45*s,0.16*s,1.1*s));
+        parts.push(part(octahedron(0.10), c, tail));
+    }
 }
 
-/// The inshore fishery: a small school breaking the surface inside two ripple
-/// rings. Backs are near-black against turquoise water — at gameplay zoom the
-/// silver-on-blue version read as a smudge you could not name.
 pub fn fish_node_mesh() -> Mesh {
     let silver = lin(0x93b3bd);
     let dark = lin(0x2f4956);
-    let ripple = lin(0xdff4f8);
-    let mut parts = vec![
-        part(torus_ring(0.42, 0.03), ripple, Transform::from_xyz(0.0, 0.05, 0.0)),
-        part(torus_ring(0.65, 0.024), ripple, Transform::from_xyz(0.0, 0.04, 0.0)),
-    ];
+    let mut parts = Vec::new();
     for (i, &(dx, dz, yaw, s)) in [
         (0.0f32, 0.0f32, 0.4f32, 1.0f32),
         (0.35, 0.2, 2.6, 0.8),
@@ -390,21 +385,11 @@ pub fn fish_node_mesh() -> Mesh {
     merge(parts)
 }
 
-/// The offshore shoal: the deep-water fishery, worth two and a half times the
-/// inshore one and drawn like it — a wider boil of fish under three rings, with
-/// gulls working over it. A player has to be able to tell the deep prize from
-/// the shelf school at a glance, from the same camera height.
 pub fn fish_shoal_mesh() -> Mesh {
     let silver = lin(0x93b3bd);
     let dark = lin(0x2f4956);
     let pale = lin(0x8fb0ba);
-    let ripple = lin(0xdff4f8);
-    let gull = lin(0xf2f4ee);
-    let mut parts = vec![
-        part(torus_ring(0.62, 0.034), ripple, Transform::from_xyz(0.0, 0.05, 0.0)),
-        part(torus_ring(0.95, 0.028), ripple, Transform::from_xyz(0.0, 0.04, 0.0)),
-        part(torus_ring(1.3, 0.022), ripple, Transform::from_xyz(0.0, 0.03, 0.0)),
-    ];
+    let mut parts = Vec::new();
     for (i, &(dx, dz, yaw, s)) in [
         (0.0f32, 0.1f32, 0.4f32, 1.25f32),
         (0.52, 0.34, 2.6, 1.0),
@@ -425,65 +410,45 @@ pub fn fish_shoal_mesh() -> Mesh {
         };
         fish(&mut parts, c, dx, dz, yaw, s);
     }
-    // Gulls working the boil — the thing that shows you a shoal from a mile off.
-    for &(gx, gz, gy, yaw) in &[(0.55f32, 0.6f32, 0.62f32, 0.7f32), (-0.6, -0.5, 0.78, 3.6)] {
-        for wing in [-1.0f32, 1.0] {
-            parts.push(part(
-                boxy(0.26, 0.02, 0.07),
-                gull,
-                Transform::from_xyz(gx, gy, gz)
-                    * Transform::from_rotation(Quat::from_rotation_y(yaw))
-                    * Transform::from_xyz(wing * 0.12, 0.0, 0.0)
-                    * Transform::from_rotation(Quat::from_rotation_z(wing * 0.5)),
-            ));
-        }
-    }
     merge(parts)
 }
 
-/// The churn a hull drags behind it: one flat trapezoid astern, brightest at
-/// the transom and fading to nothing at the tail, with a lighter centre lane.
-/// Authored for a unit hull (beam 1, four lengths of wake) and scaled per kind
-/// by the child transform, so BOTH hulls share this one mesh and one material —
-/// a per-entity wake would cost a draw call per boat.
 pub fn wake_mesh() -> Mesh {
-    // (x, z, alpha) — three columns so the centre lane can be brighter than
-    // the shoulders without a texture.
-    let rows: [(f32, f32, f32); 3] = [(0.5, 0.05, 0.85), (0.85, -1.1, 0.32), (1.15, -2.4, 0.0)];
-    let mut pos: Vec<[f32; 3]> = Vec::new();
-    let mut col: Vec<[f32; 4]> = Vec::new();
-    for &(half, z, a) in &rows {
-        for (i, sx) in [-1.0f32, 0.0, 1.0].into_iter().enumerate() {
-            pos.push([sx * half, 0.0, z]);
-            // shoulders are the breaking crest, the lane between them is flatter
-            let edge = if i == 1 { 0.72 } else { 1.0 };
-            col.push([1.0, 1.0, 1.0, a * edge]);
+    let mut positions=Vec::new();
+    let mut colors=Vec::new();
+    let mut indices=Vec::new();
+    for side in [-1.0f32,1.0] {
+        for strip in 0..3 {
+            let start=positions.len() as u32;
+            for row in 0..17 {
+                let t=row as f32/16.0;
+                let z=-0.1-t*2.6;
+                let centre=side*(0.25+t*0.7+strip as f32*0.045+(t*19.0+strip as f32*2.0).sin()*0.025);
+                let width=0.015+t*0.055;
+                let crest=(t*27.0+strip as f32).sin()*0.3+0.7;
+                let alpha=(1.0-t/0.72).max(0.0).powf(1.5)*crest*0.85;
+                for (offset,weight) in [(-1.0,0.0),(0.0,1.0),(1.0,0.0)] {
+                    positions.push([centre+offset*width,0.0,z]);
+                    colors.push([1.0,1.0,1.0,alpha*weight]);
+                }
+                if row<16 {
+                    for col in 0..2 {
+                        let i=start+row*3+col;
+                        indices.extend_from_slice(&[i,i+1,i+3,i+1,i+4,i+3]);
+                    }
+                }
+            }
         }
     }
-    let mut idx: Vec<u32> = Vec::new();
-    for r in 0..2u32 {
-        for c in 0..2u32 {
-            let a = r * 3 + c;
-            idx.extend_from_slice(&[a, a + 3, a + 1, a + 1, a + 3, a + 4]);
-        }
-    }
-    let n = pos.len();
-    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; n]);
-    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; n]);
-    m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
-    m.insert_indices(Indices::U32(idx));
-    m
+    let n=positions.len();
+    Mesh::new(PrimitiveTopology::TriangleList,RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION,positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL,vec![[0.0,1.0,0.0];n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0,vec![[0.0,0.0];n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR,colors)
+        .with_inserted_indices(Indices::U32(indices))
 }
 
-fn torus_ring(major: f32, minor: f32) -> Mesh {
-    Torus { minor_radius: minor, major_radius: major }
-        .mesh()
-        .minor_resolution(4)
-        .major_resolution(18)
-        .build()
-}
 
 // ── trees (Wood nodes) ───────────────────────────────────────────────────────
 

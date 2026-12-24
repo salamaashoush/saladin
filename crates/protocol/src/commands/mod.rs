@@ -17,8 +17,9 @@ pub(crate) use build_cmds::{
     upgrade_building,
 };
 pub(crate) use economy_cmds::{market_buy_cmd, market_trade, start_research};
-pub(crate) use garrison_cmds::{disembark, embark, garrison, ungarrison};
-pub(crate) use unit_cmds::{assign_idle_gatherers, group_attack, group_move, move_unit};
+pub(crate) use garrison_cmds::{advance_entries, disembark, embark, garrison, ungarrison};
+pub(crate) use unit_cmds::{assign_idle_gatherers_in, group_attack, group_move, move_unit, stop};
+pub(crate) use unit_cmds::GROUP_PATHS_PER_TICK;
 pub use unit_cmds::path_to;
 
 /// Player intents. Under lockstep these are the ONLY thing shipped over the wire;
@@ -74,6 +75,30 @@ pub enum PlayerCommand {
     /// Put the party ashore on the legal land nearest `target`. No harbour is
     /// needed at the far end — that is the whole point of a beach landing.
     Disembark { player_id: u64, boat: u64, target: V2 },
+    ReturnCargo { player_id: u64, units: Vec<u64> },
+}
+
+impl PlayerCommand {
+    pub fn issuer(&self) -> u64 {
+        match self {
+            Self::AddAi { host, .. } => *host,
+            Self::Join { player_id, .. } | Self::Move { player_id, .. }
+            | Self::SetStance { player_id, .. } | Self::Train { player_id, .. }
+            | Self::Build { player_id, .. } | Self::Gather { player_id, .. }
+            | Self::Attack { player_id, .. } | Self::SetRally { player_id, .. }
+            | Self::Garrison { player_id, .. } | Self::Ungarrison { player_id, .. }
+            | Self::Demolish { player_id, .. } | Self::PlaceWall { player_id, .. }
+            | Self::MarketTrade { player_id, .. } | Self::MarketBuy { player_id, .. }
+            | Self::StartResearch { player_id, .. } | Self::AutoGather { player_id }
+            | Self::Pause { player_id } | Self::Resume { player_id }
+            | Self::Repair { player_id, .. } | Self::CancelSite { player_id, .. }
+            | Self::UpgradeBuilding { player_id, .. } | Self::TrainAt { player_id, .. }
+            | Self::CancelTrain { player_id, .. } | Self::GroupMove { player_id, .. }
+            | Self::AttackMove { player_id, .. } | Self::GroupAttack { player_id, .. }
+            | Self::Stop { player_id, .. } | Self::Embark { player_id, .. }
+            | Self::Disembark { player_id, .. } | Self::ReturnCargo { player_id, .. } => *player_id,
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -167,7 +192,7 @@ pub fn apply_commands(world: &mut World) {
                 unit_cmds::attack_move(world, player_id, &units, target, formation, &mut paths)
             }
             PlayerCommand::GroupAttack { player_id, units, target } => {
-                unit_cmds::group_attack(world, player_id, &units, target, &mut paths)
+                unit_cmds::group_attack(world, player_id, &units, target, &mut paths, false)
             }
             PlayerCommand::Stop { player_id, units } => {
                 unit_cmds::stop(world, player_id, &units)
@@ -177,6 +202,9 @@ pub fn apply_commands(world: &mut World) {
             }
             PlayerCommand::Disembark { player_id, boat, target } => {
                 garrison_cmds::disembark(world, player_id, boat, target)
+            }
+            PlayerCommand::ReturnCargo { player_id, units } => {
+                unit_cmds::return_cargo(world, player_id, &units)
             }
         }
     }

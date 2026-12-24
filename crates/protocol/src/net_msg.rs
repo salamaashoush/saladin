@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// Harbour appended to the rosters, fisheries that regrow, and a berth spawn —
 /// not one byte of `Msg` moved, but a v8 peer decodes UnitKind 13 as nothing
 /// and would simulate a different tick.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// Room codes: 6 chars from an unambiguous alphabet (no 0/O, 1/I/L).
 pub const ROOM_CODE_LEN: usize = 6;
@@ -79,7 +79,7 @@ pub enum Msg {
     /// Relay → client: you are in this room (echoed code for the host to share).
     RoomInfo { code: String },
     /// Lobby state push: your id, the host's id, every seat, host's map pick.
-    Roster { you: u64, host: u64, players: Vec<LobbyPlayer>, seed: u32, preset: u8 },
+    Roster { you: u64, host: u64, players: Vec<LobbyPlayer>, seed: u64, preset: u8 },
     /// Client → relay: pick a faction for your seat.
     SetFaction { faction: Faction },
     /// Client → relay: toggle ready.
@@ -89,24 +89,28 @@ pub enum Msg {
     /// Host → relay: remove an AI seat.
     RemoveAi { id: u64 },
     /// Host → relay: choose the map (seed + preset) for the match.
-    SetMap { seed: u32, preset: u8 },
+    SetMap { seed: u64, preset: u8 },
     /// Host → relay: freeze the roster and begin the match.
     Start,
     /// Relay → all: the match begins — final roster + the world everyone builds.
-    Welcome { seed: u32, preset: u8, players: Vec<LobbyPlayer> },
+    Welcome { seed: u64, preset: u8, players: Vec<LobbyPlayer> },
     /// Relay → all (mid-match): a peer's connection dropped; remaining players'
     /// ticks complete without it.
     PeerLeft { id: u64 },
     Submit { tick: u64, player_id: u64, cmds: Vec<PlayerCommand> },
     Batch { tick: u64, entries: Vec<(u64, Vec<PlayerCommand>)> },
+    StateReport { completed_tick: u64, hash: u64 },
+    SyncFailure { failure: crate::net::SyncFailure },
 }
 
 pub fn encode(m: &Msg) -> Vec<u8> {
-    bincode::serialize(m).expect("msg serializes")
+    bincode::serde::encode_to_vec(m, bincode::config::legacy()).expect("msg serializes")
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Msg> {
-    bincode::deserialize(bytes).ok()
+    bincode::serde::decode_from_slice(bytes, bincode::config::legacy())
+        .ok()
+        .map(|(msg, _)| msg)
 }
 
 /// What the lobby/connection currently looks like, for the client UI.
@@ -117,7 +121,7 @@ pub struct LobbyState {
     pub host: u64,
     pub players: Vec<LobbyPlayer>,
     pub room_code: Option<String>,
-    pub seed: u32,
+    pub seed: u64,
     pub preset: u8,
     pub started: bool,
     pub error: Option<String>,

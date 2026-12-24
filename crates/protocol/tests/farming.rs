@@ -13,7 +13,7 @@ use saladin_sim::{
     building_def, compose_seed, field_cap, fx, is_buildable_tile, unit_def,
 };
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -42,6 +42,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -121,7 +122,7 @@ fn center(tx: i32, ty: i32) -> V2 {
 /// A tile whose 2x2 farm footprint sits on soil that passes (`rich`) or fails
 /// (`!rich`) the threshold, with clear buildable room beside it for the
 /// anchoring keep. Measured with the SAME helper `check_place` uses.
-fn block(seed: u32, rich: bool) -> (i32, i32) {
+fn block(seed: u64, rich: bool) -> (i32, i32) {
     for cy in 12..WORLD_SIZE - 16 {
         for cx in 12..WORLD_SIZE - 16 {
             if !(-8..3).all(|dx| (-8..3).all(|dy| is_buildable_tile(seed, cx + dx, cy + dy))) {
@@ -139,7 +140,7 @@ fn block(seed: u32, rich: bool) -> (i32, i32) {
     panic!("no {} block on seed {seed}", if rich { "fertile" } else { "barren" });
 }
 
-fn soil_at(seed: u32, tx: i32, ty: i32) -> Fx {
+fn soil_at(seed: u64, tx: i32, ty: i32) -> Fx {
     let c = center(tx, ty);
     saladin_sim::soil_quality(seed, 2, c.x, c.y)
 }
@@ -209,7 +210,7 @@ fn run_until(app: &mut App, budget: u32, pred: impl Fn(&mut App) -> bool) -> Opt
 /// still standing in the furrows. FARMING IS THE SHORT HAUL: this is the layout
 /// the whole design is pitched at, and the one that used to kill a field in 11
 /// seconds.
-fn farmstead(seed: u32) -> (App, (i32, i32), Vec<u64>) {
+fn farmstead(seed: u64) -> (App, (i32, i32), Vec<u64>) {
     let (bx, by) = block(seed, true);
     let mut app = build_app(seed);
     spawn_player(&mut app, 1);
@@ -739,7 +740,7 @@ fn rich_soil_grows_a_bigger_harvest() {
 
 /// A 2x2 farm block whose soil lands in `[lo, hi)`, with buildable room beside
 /// it for the anchoring keep. Same helper `check_place` measures with.
-fn block_soil(seed: u32, lo: Fx, hi: Fx) -> (i32, i32) {
+fn block_soil(seed: u64, lo: Fx, hi: Fx) -> (i32, i32) {
     for cy in 12..WORLD_SIZE - 16 {
         for cx in 12..WORLD_SIZE - 16 {
             if !(-8..3).all(|dx| (-8..3).all(|dy| is_buildable_tile(seed, cx + dx, cy + dy))) {

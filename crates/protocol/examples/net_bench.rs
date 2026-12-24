@@ -5,6 +5,8 @@
 //!
 //! Run: `cargo run --release -p saladin-protocol --example net_bench -- [clients] [units] [ticks] [--walls N]`
 //! (defaults: 2 clients, 2000 units, 600 ticks = 30 s of game time, no walls)
+//! Set NB_SEED=<base> and/or NB_PRESET=<0..3> for current generation.
+//! With neither set, the original encoded seed 1 baseline is preserved.
 //!
 //! `--walls N` raises a defended wall line with garrisoned towers. Without it
 //! this bench spawns ZERO buildings, which hides BOTH of combat's
@@ -18,12 +20,12 @@ use saladin_sim::{
 };
 use std::time::{Duration, Instant};
 
-fn build_world() -> App {
+fn build_world(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
     app.cleanup();
-    app.world_mut().insert_resource(WorldConfig { seed: 1 });
+    app.world_mut().insert_resource(WorldConfig { seed });
     scatter_world_nodes(app.world_mut(), 1);
     app
 }
@@ -44,6 +46,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: (id % 8) as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -65,7 +68,7 @@ fn spawn_soldier(app: &mut App, id: u64, owner: u64, kind: UnitKind, pos: V2) {
 
 /// Raise `count` wall segments in lines, every eighth of them a manned tower.
 /// Deterministic; ids sit above the army's so the two never collide.
-fn seed_walls(app: &mut App, count: usize) -> usize {
+fn seed_walls(app: &mut App, count: usize, seed: u64) -> usize {
     if count == 0 {
         return 0;
     }
@@ -77,7 +80,7 @@ fn seed_walls(app: &mut App, count: usize) -> usize {
     'outer: while ty < 132 {
         let mut tx = 13;
         while tx < 132 {
-            if is_passable(1, tx, ty) {
+            if is_passable(seed, tx, ty) {
                 let pos = V2::new(f(tx), f(ty));
                 let tower = placed.is_multiple_of(8);
                 let kind = if tower { BuildingKind::Tower } else { BuildingKind::Wall };
@@ -117,7 +120,7 @@ fn seed_walls(app: &mut App, count: usize) -> usize {
 /// Deterministic, so every client seeds the identical army. With walls in the
 /// world every eighth pair is a ram, so siege target acquisition (a full linear
 /// scan of every building, per ram, per combat tick) is on the clock too.
-fn seed_battle(app: &mut App, total: usize, walls: usize) {
+fn seed_battle(app: &mut App, total: usize, walls: usize, seed: u64) {
     let kinds: &[UnitKind] = if walls > 0 {
         &[UnitKind::Spearman, UnitKind::Archer, UnitKind::Knight, UnitKind::Crossbowman, UnitKind::Ram]
     } else {
@@ -133,7 +136,7 @@ fn seed_battle(app: &mut App, total: usize, walls: usize) {
         while ty < 132 {
             let mut tx = 12;
             while tx < 132 {
-                if is_passable(1, tx, ty) && is_passable(1, tx + 1, ty) {
+                if is_passable(seed, tx, ty) && is_passable(seed, tx + 1, ty) {
                     let kind = kinds[(placed / 2) % kinds.len()];
                     spawn_soldier(app, id, 1, kind, V2::new(f(tx), f(ty)));
                     spawn_soldier(app, id + 1, 2, kind, V2::new(f(tx + 1), f(ty)));
@@ -166,8 +169,18 @@ struct ClientReport {
     units_left: usize,
 }
 
-fn run_client(addr: &str, is_host: bool, want_clients: usize, units: usize, ticks: u64, walls: usize) -> ClientReport {
+#[derive(Clone, Copy)]
+struct Scenario {
+    units: usize,
+    ticks: u64,
+    walls: usize,
+    seed: u64,
+}
+
+fn run_client(addr: &str, is_host: bool, want_clients: usize, scenario: Scenario) -> ClientReport {
+    let Scenario { units, ticks, walls, seed } = scenario;
     let mut t = TcpTransport::connect(addr, "bench", JoinIntent::Direct).expect("connect");
+    if is_host && seed != 1 { t.set_map(seed, saladin_sim::seed_preset(seed)); }
     // everyone readies up — since the wait-for-everyone lobby, all_ready()
     // includes the host
     t.set_ready(true);
@@ -182,12 +195,12 @@ fn run_client(addr: &str, is_host: bool, want_clients: usize, units: usize, tick
     }
     let you = t.lobby().you;
 
-    let mut app = build_world();
+    let mut app = build_world(seed);
     for p in 1..=2 {
         spawn_player(&mut app, p);
     }
-    let raised = seed_walls(&mut app, walls);
-    seed_battle(&mut app, units, walls);
+    let raised = seed_walls(&mut app, walls, seed);
+    seed_battle(&mut app, units, walls, seed);
 
     let mut driver = LockstepDriver::new(you, 3);
     let wall_start = Instant::now();
@@ -206,6 +219,7 @@ fn run_client(addr: &str, is_host: bool, want_clients: usize, units: usize, tick
             stalls += 1;
             std::thread::yield_now();
         }
+        assert!(driver.failure().is_none(), "benchmark match stopped: {:?}", driver.failure());
     }
     let wall = wall_start.elapsed();
     let world = app.world_mut();
@@ -243,6 +257,15 @@ fn main() {
     let units: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2000);
     let ticks: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(600);
 
+    let base = std::env::var("NB_SEED").ok();
+    let preset = std::env::var("NB_PRESET").ok();
+    let seed = if base.is_some() || preset.is_some() {
+        let base = base.as_deref().unwrap_or("1").parse::<u64>().expect("NB_SEED must be a base seed");
+        let preset = preset.as_deref().unwrap_or("0").parse::<u8>().expect("NB_PRESET must be 0..3");
+        assert!(preset <= 3, "NB_PRESET must be 0..3");
+        saladin_sim::compose_seed(base, preset)
+    } else { 1 };
+
     let port = 39500 + (std::process::id() % 400) as u16;
     let addr = format!("127.0.0.1:{port}");
     spawn_host_relay(&addr).expect("relay binds");
@@ -250,10 +273,13 @@ fn main() {
 
     println!("net_bench: {clients} clients, {units} units, {walls} wall segments requested, {ticks} ticks (= {}s game time)", ticks / 20);
 
+    println!("terrain: encoded_seed={seed}, base={}, preset={}, generation={}", saladin_sim::seed_base(seed), saladin_sim::seed_preset(seed), saladin_sim::seed_generation(seed));
+
+    let scenario = Scenario { units, ticks, walls, seed };
     let mut handles = Vec::new();
     for i in 0..clients {
         let addr = addr.clone();
-        handles.push(std::thread::spawn(move || run_client(&addr, i == 0, clients, units, ticks, walls)));
+        handles.push(std::thread::spawn(move || run_client(&addr, i == 0, clients, scenario)));
         // deterministic join order so client 0 is always the host
         std::thread::sleep(Duration::from_millis(50));
     }

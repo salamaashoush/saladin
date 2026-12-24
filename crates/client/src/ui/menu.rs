@@ -4,10 +4,10 @@
 //! overlay. Screens rebuild via the digest pattern; text-input values live in
 //! `MpForm` so rebuilds never eat typed text.
 
-use super::assets::UiAssets;
 use super::text_input::{TextInput, text_input};
 use super::theme::*;
-use super::widgets::{Disabled, label, option_button, panel_bg, backdrop_bg, screen_button, wide_button};
+use super::widgets::Disabled;
+use super::navigation::{ScrollContext, scroll_panels};
 use crate::{GameState, MenuConfig, UiFont, config};
 use bevy::prelude::*;
 use saladin_protocol::JoinIntent;
@@ -58,9 +58,9 @@ pub struct MpForm {
     pub focus: u8,
 }
 
-/// Last multiplayer connect error, shown on the multiplayer screen.
+/// Failure shown on the menu page where the player can recover.
 #[derive(Resource, Default)]
-pub struct MpError(pub Option<String>);
+pub struct MenuError(pub Option<String>);
 
 /// How we got into the lobby — drives what the lobby screen shows.
 #[derive(Resource, Clone, Default, PartialEq, Debug)]
@@ -82,19 +82,101 @@ pub struct RoomInput;
 #[derive(Resource, Default, PartialEq)]
 pub struct MenuDigest(String);
 
-pub fn setup_menu(mut commands: Commands, assets: Res<UiAssets>) {
-    commands.spawn((
-        MenuRoot,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        backdrop_bg(&assets),
-    ));
+pub const FONT_SIZES: &[f32] = &[11.0, 12.0, 14.0, 16.0, 20.0, 30.0, 48.0, 72.0];
+pub(super) const INK: Color = Color::srgb(0.075, 0.095, 0.095);
+pub(super) const SURFACE: Color = Color::srgb(0.105, 0.13, 0.13);
+pub(super) const RULE: Color = Color::srgb(0.28, 0.34, 0.31);
+pub(super) const SAND: Color = Color::srgb(0.78, 0.69, 0.50);
+
+#[derive(Component)]
+pub struct MenuScroll;
+#[derive(Component)]
+pub struct MenuButton { active: bool, primary: bool }
+
+fn page_root() -> Node {
+    Node { position_type: PositionType::Absolute, width: Val::Percent(100.0),
+        height: Val::Percent(100.0), flex_direction: FlexDirection::Column,
+        padding: UiRect::all(Val::Px(36.0)), overflow: Overflow::scroll_y(), ..default() }
+}
+
+pub fn setup_menu(mut commands: Commands) {
+    commands.spawn((MenuRoot, MenuScroll, ScrollContext::default(), ScrollPosition::default(),
+        page_root(), BackgroundColor(INK)));
+}
+
+pub(super) fn text(p: &mut ChildSpawnerCommands, font: &UiFont, value: impl Into<String>, size: f32, color: Color) {
+    p.spawn((Text::new(value.into()), TextFont { font: font.0.clone().into(),
+        font_size: FontSize::Px(size), ..default() }, TextColor(color),
+        Node { flex_shrink: 0.0, ..default() }));
+}
+
+pub(super) fn row(p: &mut ChildSpawnerCommands, children: impl FnOnce(&mut ChildSpawnerCommands)) {
+    p.spawn(Node { width: Val::Percent(100.0), flex_wrap: FlexWrap::Wrap,
+        column_gap: Val::Px(8.0), row_gap: Val::Px(8.0), align_items: AlignItems::Center,
+        flex_shrink: 0.0, ..default() }).with_children(children);
+}
+
+pub(super) fn section(p: &mut ChildSpawnerCommands, title: &str, font: &UiFont, children: impl FnOnce(&mut ChildSpawnerCommands)) {
+    p.spawn((Node { width: Val::Percent(100.0), padding: UiRect::all(Val::Px(22.0)),
+        flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), flex_shrink: 0.0,
+        border: UiRect::top(Val::Px(1.0)), ..default() }, BackgroundColor(SURFACE), BorderColor::all(RULE)))
+        .with_children(|p| { text(p, font, title, 12.0, SAND); children(p); });
+}
+
+pub(super) fn control<C: Component>(p: &mut ChildSpawnerCommands, font: &UiFont, action: C,
+    title: &str, detail: &str, active: bool, primary: bool, disabled: bool) {
+    let style = MenuButton { active, primary };
+    let color = button_color(&style, disabled, Interaction::None);
+    p.spawn((Button, action, Disabled(disabled), style,
+        Node { min_height: Val::Px(if primary { 58.0 } else { 42.0 }), min_width: Val::Px(84.0),
+            flex_grow: 1.0, flex_shrink: 0.0, padding: UiRect::axes(Val::Px(18.0), Val::Px(12.0)),
+            flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0),
+            border: UiRect::bottom(Val::Px(1.0)), ..default() }, BackgroundColor(color),
+        BorderColor::all(if active || primary { SAND } else { RULE })))
+        .with_children(|p| {
+            text(p, font, title, if primary { 20.0 } else { 14.0 }, if disabled { TEXT_DIM } else { TEXT });
+            if !detail.is_empty() { text(p, font, detail, 12.0, TEXT_DIM); }
+        });
+}
+
+fn button_color(style: &MenuButton, disabled: bool, interaction: Interaction) -> Color {
+    if disabled { INK } else if interaction == Interaction::Pressed { Color::srgb(0.30, 0.38, 0.32) }
+    else if interaction == Interaction::Hovered { Color::srgb(0.22, 0.29, 0.26) }
+    else if style.primary || style.active { Color::srgb(0.22, 0.29, 0.24) } else { SURFACE }
+}
+
+pub fn feedback(mut buttons: Query<(&Interaction, &MenuButton, &Disabled, &mut BackgroundColor), Changed<Interaction>>) {
+    for (interaction, style, disabled, mut color) in &mut buttons { color.0 = button_color(style, disabled.0, *interaction); }
+}
+
+pub fn scroll(
+    wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    windows: Query<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
+    panels: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility, &mut ScrollPosition, Ref<ScrollContext>), With<MenuScroll>>,
+) { scroll_panels::<MenuScroll>(wheel, windows, panels); }
+
+fn viewport(windows: &Query<&Window>, capture: Option<&crate::dev::CaptureTarget>, scale: f32) -> Vec2 {
+    let Ok(window) = windows.single() else { return Vec2::new(1280.0, 900.0) };
+    capture.map_or(Vec2::new(window.width(), window.height()), |c| c.1.as_vec2()) / scale
+}
+
+fn masthead(p: &mut ChildSpawnerCommands, font: &UiFont, title: &str, back: bool) {
+    row(p, |p| {
+        p.spawn(Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() })
+            .with_children(|p| {
+                text(p, font, "SALADIN / THE CRUSADES", 12.0, SAND);
+                text(p, font, title, 30.0, TEXT);
+            });
+        if back {
+            p.spawn(Node { width: Val::Px(120.0), flex_shrink: 0.0, ..default() }).with_children(|p| {
+                control(p, font, MenuAction::Goto(MenuScreen::Main), "Back", "", false, false, false);
+            });
+        }
+    });
+}
+
+fn map_image(p: &mut ChildSpawnerCommands, preview: Handle<Image>, size: f32) {
+    super::preview::preview_node(p, preview, size);
 }
 
 pub fn cleanup_menu(
@@ -154,19 +236,23 @@ pub fn sync_mp_form(
 pub fn update_menu(
     mut commands: Commands,
     font: Res<UiFont>,
+    title_font: Option<Res<crate::UiTitleFont>>,
     cfg: Res<MenuConfig>,
     screen: Res<MenuScreen>,
     form: Res<MpForm>,
-    err: Res<MpError>,
+    err: Res<MenuError>,
     user: Res<config::UserConfig>,
     mut digest: ResMut<MenuDigest>,
-    q_root: Query<Entity, With<MenuRoot>>,
+    mut q_root: Query<(Entity, &mut ScrollPosition), With<MenuRoot>>,
     mut images: ResMut<Assets<Image>>,
     mut previews: ResMut<super::preview::PreviewCache>,
-    assets: Res<UiAssets>,
+    viewport_state: (Query<&Window>, Option<Res<crate::dev::CaptureTarget>>, Res<UiScale>),
+    mut previous_screen: Local<Option<MenuScreen>>,
 ) {
+    let title_font = UiFont(title_font.map_or_else(|| font.0.clone(), |font| font.0.clone()));
+    let size = viewport(&viewport_state.0, viewport_state.1.as_deref(), viewport_state.2.0);
     let key = format!(
-        "{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{:.2}|{:.2}",
+        "{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{:.2}|{:.2}|{}|{:?}",
         *screen,
         cfg.faction,
         cfg.opponents,
@@ -176,209 +262,168 @@ pub fn update_menu(
         err.0,
         user.edge_scroll,
         user.ui_scale,
-        user.master_volume
+        user.master_volume, user.temporal_antialiasing, size
     );
     if digest.0 == key {
         return;
     }
-    digest.0 = key;
-    let Ok(root) = q_root.single() else { return };
-    commands.entity(root).despawn_related::<Children>();
-    commands.entity(root).with_children(|p| {
-        p.spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(7.0),
-                padding: UiRect::all(Val::Px(22.0)),
-                min_width: Val::Px(360.0),
-                ..default()
-            },
-            panel_bg(&assets),
-        ))
-        .with_children(|p| match *screen {
-            MenuScreen::Main => main_screen(p, &font, &assets),
-            MenuScreen::Singleplayer => {
-                let seed = saladin_sim::compose_seed(cfg.seed.max(1), cfg.preset);
-                let preview = super::preview::preview_handle(&mut previews, &mut images, seed);
-                sp_screen(p, &font, &assets, &cfg, preview);
-            }
-            MenuScreen::Multiplayer => mp_screen(p, &font, &assets, &form, &err),
-            MenuScreen::Settings => {
-                label(p, &font, "SETTINGS", FONT_LG, GOLD);
-                super::pause::settings_controls(p, &font, &assets, &user);
-                menu_button(p, &font, &assets, MenuAction::Goto(MenuScreen::Main), "Back", false, false);
-            }
-        });
-    });
-}
-
-fn main_screen(p: &mut ChildSpawnerCommands, font: &UiFont, assets: &UiAssets) {
-    p.spawn((
-        Node {
-            width: Val::Px(72.0),
-            height: Val::Px(72.0),
-            margin: UiRect::top(Val::Px(12.0)).with_bottom(Val::Px(12.0)),
-            ..default()
-        },
-        ImageNode::new(assets.emblem.clone()),
-    ));
-    label(p, font, "SALADIN", 30.0, GOLD);
-    label(p, font, "A real-time strategy of the Crusades", FONT_SM, TEXT_DIM);
-    p.spawn(Node { height: Val::Px(10.0), ..default() });
-    wide_button(p, font, assets, MenuAction::Goto(MenuScreen::Singleplayer), "Singleplayer", false, false);
-    wide_button(p, font, assets, MenuAction::Goto(MenuScreen::Multiplayer), "Multiplayer", false, false);
-    wide_button(p, font, assets, MenuAction::LoadGame, "Load Game", false, !crate::save_exists());
-    wide_button(p, font, assets, MenuAction::Goto(MenuScreen::Settings), "Settings", false, false);
-    wide_button(p, font, assets, MenuAction::Quit, "Quit", false, false);
-}
-
-fn sp_screen(p: &mut ChildSpawnerCommands, font: &UiFont, assets: &UiAssets, cfg: &MenuConfig, preview: Handle<Image>) {
-    label(p, font, "SKIRMISH", FONT_LG, GOLD);
-    p.spawn(Node { height: Val::Px(8.0), ..default() });
-
-    form_row(p, font, "Faction", |p| {
-        for (f, name) in [(Faction::Ayyubid, "Ayyubids"), (Faction::Crusader, "Crusaders")] {
-            option_button(p, font, assets, MenuAction::Faction(f), name, cfg.faction == f, 110.0);
-        }
-    });
-
-    let opponents = format!("{}", cfg.opponents);
-    form_row(p, font, "Opponents", |p| {
-        option_button(p, font, assets, MenuAction::RemoveOpponent, "-", false, 36.0);
-        p.spawn((
-            Node {
-                width: Val::Px(34.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-        ))
-        .with_children(|p| label(p, font, &opponents, FONT_MD, TEXT));
-        option_button(p, font, assets, MenuAction::AddOpponent, "+", false, 36.0);
-    });
-
-    form_row(p, font, "Difficulty", |p| {
-        for (d, name) in [
-            (AiDifficulty::Easy, "Easy"),
-            (AiDifficulty::Normal, "Normal"),
-            (AiDifficulty::Hard, "Hard"),
-        ] {
-            option_button(p, font, assets, MenuAction::Difficulty(d), name, cfg.difficulty == d, 90.0);
-        }
-    });
-
-    form_row(p, font, "Map", |p| {
-        for (i, preset) in saladin_sim::MAP_PRESETS.iter().enumerate() {
-            option_button(p, font, assets, MenuAction::Preset(i as u8), preset.label, cfg.preset == i as u8, 104.0);
-        }
-    });
-
-    label(
-        p,
-        font,
-        saladin_sim::map_preset_by_index(cfg.preset as i32).description,
-        10.0,
-        TEXT_DIM,
-    );
-    // The preset picks the geography; the seed picks the CLIMATE, and that is
-    // most of why one seed is a cedar upland and the next a sand sea. Naming
-    // it turns "New seed" from a dice roll into a choice.
-    let climate = saladin_sim::climate_archetype(
-        saladin_sim::compose_seed(cfg.seed, cfg.preset),
-    );
-    p.spawn(Node { height: Val::Px(2.0), ..default() });
-    label(p, font, climate.label, 12.0, GOLD);
-    label(p, font, climate.blurb, 10.0, TEXT_DIM);
-    p.spawn(Node { height: Val::Px(4.0), ..default() });
-    super::preview::preview_node(p, preview);
-    p.spawn(Node { height: Val::Px(4.0), ..default() });
-    wide_button(p, font, assets, MenuAction::CycleSeed, &format!("New seed (now: {})", cfg.seed), false, false);
-    p.spawn(Node { height: Val::Px(8.0), ..default() });
-    wide_button(p, font, assets, MenuAction::Start, "Begin the Campaign", false, false);
-    wide_button(p, font, assets, MenuAction::Goto(MenuScreen::Main), "Back", false, false);
-}
-
-/// One aligned settings row: fixed-width dim label, controls to its right.
-fn form_row(
-    p: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    title: &str,
-    controls: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    p.spawn((Node {
-        width: Val::Px(560.0),
-        flex_direction: FlexDirection::Row,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(6.0),
-        margin: UiRect::vertical(Val::Px(3.0)),
-        ..default()
-    },))
-        .with_children(|p| {
-            p.spawn((Node {
-                width: Val::Px(96.0),
-                justify_content: JustifyContent::FlexEnd,
-                ..default()
-            },))
-                .with_children(|p| label(p, font, title, FONT_SM, TEXT_DIM));
-            controls(p);
-        });
-}
-
-fn mp_screen(p: &mut ChildSpawnerCommands, font: &UiFont, assets: &UiAssets, form: &MpForm, err: &MpError) {
-    label(p, font, "MULTIPLAYER", FONT_LG, GOLD);
-    if let Some(e) = &err.0 {
-        label(p, font, e, FONT_SM, WARN);
+    let Ok((root, mut scroll)) = q_root.single_mut() else { return };
+    if *previous_screen != Some(*screen) {
+        scroll.y = 0.0;
+        *previous_screen = Some(*screen);
     }
-
-    label(p, font, "Your name", FONT_SM, TEXT_DIM);
-    let name = text_input(
-        p,
-        font,
-        TextInput::new(&form.name, "Player", 24).with_focus(form.focus == 1),
-        220.0,
-    );
-    p.commands_mut().entity(name).insert(NameInput);
-
-    label(p, font, "Local network", FONT_SM, TEXT_DIM);
-    menu_button(p, font, assets, MenuAction::HostLan, "Host LAN Game", false, false);
-    let ip = text_input(
-        p,
-        font,
-        TextInput::new(&form.ip, "host ip (e.g. 192.168.1.10)", 45)
-            .with_filter(|c| c.is_ascii_alphanumeric() || c == '.' || c == ':' || c == '-')
-            .with_focus(form.focus == 2),
-        220.0,
-    );
-    p.commands_mut().entity(ip).insert(IpInput);
-    menu_button(p, font, assets, MenuAction::JoinIp, "Join by IP", false, form.ip.is_empty());
-
-    label(p, font, "Internet (via relay)", FONT_SM, TEXT_DIM);
-    menu_button(p, font, assets, MenuAction::HostInternet, "Host Internet Game", false, false);
-    let room = text_input(
-        p,
-        font,
-        TextInput::new(&form.room, "room code", 8)
-            .with_filter(|c| c.is_ascii_alphanumeric())
-            .with_focus(form.focus == 3),
-        220.0,
-    );
-    p.commands_mut().entity(room).insert(RoomInput);
-    menu_button(p, font, assets, MenuAction::JoinRoom, "Join Room", false, form.room.is_empty());
-
-    menu_button(p, font, assets, MenuAction::Goto(MenuScreen::Main), "Back", false, false);
+    digest.0 = key;
+    commands.entity(root).despawn_related::<Children>();
+    let composed = saladin_sim::compose_seed(cfg.seed.max(1), cfg.preset);
+    let preview = if *screen == MenuScreen::Singleplayer {
+        super::preview::preview_handle(&mut previews, &mut images, composed)
+    } else { default() };
+    if *screen == MenuScreen::Main {
+        commands.entity(root).insert((BackgroundColor(Color::NONE), BackgroundGradient::from(LinearGradient::new(
+            LinearGradient::TO_RIGHT, vec![
+                ColorStop::percent(Color::srgba(0.025,0.04,0.045,0.98),0.0),
+                ColorStop::percent(Color::srgba(0.025,0.04,0.045,0.92),28.0),
+                ColorStop::percent(Color::srgba(0.025,0.04,0.045,0.18),70.0),
+                ColorStop::percent(Color::srgba(0.025,0.04,0.045,0.05),100.0),
+            ]))));
+    } else {
+        commands.entity(root).insert(BackgroundColor(INK)).remove::<BackgroundGradient>();
+    }
+    commands.entity(root).with_children(|p| {
+        p.spawn(Node { width: Val::Percent(100.0), max_width: Val::Px(1440.0),
+            min_height: Val::Percent(100.0), align_self: AlignSelf::Center,
+            flex_direction: FlexDirection::Column, row_gap: Val::Px(30.0), flex_shrink: 0.0, ..default() })
+            .with_children(|p| match *screen {
+                MenuScreen::Main => {
+                    if let Some(error) = &err.0 { text(p, &font, error, 14.0, WARN); }
+                    main_screen(p, &font, &title_font, size);
+                },
+                MenuScreen::Singleplayer => sp_screen(p, &font, &cfg, preview, size),
+                MenuScreen::Multiplayer => mp_screen(p, &font, &form, &err, size),
+                MenuScreen::Settings => settings_screen(p, &font, &user),
+            });
+    });
 }
 
-fn menu_button(
-    p: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    assets: &UiAssets,
-    action: MenuAction,
-    title: &str,
-    active: bool,
-    disabled: bool,
-) {
-    screen_button(p, font, assets, action, title, active, disabled);
+fn main_screen(p: &mut ChildSpawnerCommands, font: &UiFont, title_font: &UiFont, size: Vec2) {
+    text(p, font, "HISTORICAL REAL-TIME STRATEGY", 12.0, SAND);
+    p.spawn(Node { width: Val::Percent(100.0), flex_grow: 1.0,
+        flex_direction: if size.x < 960.0 { FlexDirection::Column } else { FlexDirection::Row },
+        align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween,
+        column_gap: Val::Px(64.0), row_gap: Val::Px(32.0), ..default() }).with_children(|p| {
+        p.spawn(Node { width: Val::Px(440.0), max_width: Val::Percent(100.0), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }).with_children(|p| {
+            text(p, title_font, "SALADIN", 72.0, TEXT);
+            text(p, font, "The lands of the Crusades", 20.0, SAND);
+            p.spawn(Node { height: Val::Px(24.0), flex_shrink: 0.0, ..default() });
+            control(p, font, MenuAction::Goto(MenuScreen::Singleplayer), "New skirmish", "Choose your faction and shape the battlefield", false, true, false);
+            control(p, font, MenuAction::Goto(MenuScreen::Multiplayer), "Multiplayer", "Host or join a shared battlefield", false, false, false);
+            control(p, font, MenuAction::LoadGame, "Continue", if crate::save_exists() { "Resume your saved match" } else { "No saved match" }, false, false, !crate::save_exists());
+            row(p, |p| {
+                control(p, font, MenuAction::Goto(MenuScreen::Settings), "Settings", "", false, false, false);
+                control(p, font, MenuAction::Quit, "Quit", "", false, false, false);
+            });
+        });
+        p.spawn(Node { align_self: AlignSelf::FlexEnd, flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0), max_width: Val::Px(280.0), margin: UiRect::bottom(Val::Px(40.0)), ..default() }).with_children(|p| {
+            text(p, font, "BUILD YOUR DOMAIN", 12.0, SAND);
+            text(p, font, "From the first harvest to the walls of a kingdom.", 20.0, TEXT);
+        });
+    });
+    text(p, font, "AYYUBIDS / CRUSADERS", 11.0, SAND);
+}
+
+fn sp_screen(p: &mut ChildSpawnerCommands, font: &UiFont, cfg: &MenuConfig, preview: Handle<Image>, size: Vec2) {
+    masthead(p, font, "Prepare a skirmish", true);
+    p.spawn(Node { width: Val::Percent(100.0), flex_direction: if size.x < 960.0 { FlexDirection::Column } else { FlexDirection::Row },
+        column_gap: Val::Px(32.0), row_gap: Val::Px(24.0), align_items: AlignItems::FlexStart, ..default() }).with_children(|p| {
+        p.spawn(Node { width: Val::Percent(if size.x < 960.0 { 100.0 } else { 47.0 }), flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(14.0), flex_shrink: 0.0, ..default() }).with_children(|p| {
+            let climate = saladin_sim::climate_archetype(saladin_sim::compose_seed(cfg.seed.max(1), cfg.preset));
+            text(p, font, "BATTLEFIELD", 12.0, SAND);
+            map_image(p, preview, if size.x < 960.0 { (size.x - 100.0).min(470.0) } else { ((size.x - 104.0) * 0.47).min(570.0) });
+            text(p, font, climate.label, 20.0, TEXT);
+            text(p, font, climate.blurb, 14.0, TEXT_DIM);
+            text(p, font, format!("Seed {} / markers show starting positions", cfg.seed), 12.0, TEXT_DIM);
+            control(p, font, MenuAction::CycleSeed, "Generate another map", "", false, false, false);
+        });
+        p.spawn(Node { flex_grow: 1.0, min_width: Val::Px(0.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), ..default() }).with_children(|p| {
+            section(p, "YOUR FACTION", font, |p| { row(p, |p| {
+                for (f, title) in [(Faction::Ayyubid, "Ayyubids"), (Faction::Crusader, "Crusaders")] {
+                    control(p, font, MenuAction::Faction(f), title, "", cfg.faction == f, false, false);
+                }
+            }); });
+            section(p, "OPPOSITION", font, |p| {
+                row(p, |p| {
+                    control(p, font, MenuAction::RemoveOpponent, "-", "", false, false, cfg.opponents <= 1);
+                    p.spawn(Node { width: Val::Px(144.0), flex_shrink: 0.0, justify_content: JustifyContent::Center, ..default() })
+                        .with_children(|p| text(p, font, format!("{} opponent{}", cfg.opponents, if cfg.opponents == 1 { "" } else { "s" }), 16.0, TEXT));
+                    control(p, font, MenuAction::AddOpponent, "+", "", false, false, cfg.opponents >= 7);
+                });
+                row(p, |p| { for (d, name) in [(AiDifficulty::Easy, "Easy"), (AiDifficulty::Normal, "Normal"), (AiDifficulty::Hard, "Hard")] {
+                    control(p, font, MenuAction::Difficulty(d), name, "", cfg.difficulty == d, false, false);
+                } });
+            });
+            section(p, "GEOGRAPHY", font, |p| {
+                row(p, |p| { for (i, preset) in saladin_sim::MAP_PRESETS.iter().enumerate() {
+                    control(p, font, MenuAction::Preset(i as u8), preset.label, "", cfg.preset == i as u8, false, false);
+                } });
+                text(p, font, saladin_sim::map_preset_by_index(cfg.preset as i32).description, 14.0, TEXT_DIM);
+            });
+            control(p, font, MenuAction::Start, "Start skirmish", "", false, true, false);
+        });
+    });
+}
+
+fn mp_screen(p: &mut ChildSpawnerCommands, font: &UiFont, form: &MpForm, err: &MenuError, size: Vec2) {
+    masthead(p, font, "Multiplayer", true);
+    if let Some(error) = &err.0 { text(p, font, error, 14.0, WARN); }
+    section(p, "YOUR NAME", font, |p| {
+        let id = text_input(p, font, TextInput::new(&form.name, "Player", 24).with_focus(form.focus == 1), 320.0);
+        p.commands_mut().entity(id).insert(NameInput);
+    });
+    p.spawn(Node { width: Val::Percent(100.0), flex_direction: if size.x < 850.0 { FlexDirection::Column } else { FlexDirection::Row },
+        column_gap: Val::Px(24.0), row_gap: Val::Px(24.0), align_items: AlignItems::FlexStart, ..default() }).with_children(|p| {
+        for internet in [true, false] {
+            p.spawn(Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0),
+                width: if size.x < 850.0 { Val::Percent(100.0) } else { Val::Auto }, ..default() }).with_children(|p| {
+                section(p, if internet { "INTERNET" } else { "LOCAL NETWORK" }, font, |p| {
+                    text(p, font, if internet { "Play by room code" } else { "Play by host address" }, 20.0, TEXT);
+                    control(p, font, if internet { MenuAction::HostInternet } else { MenuAction::HostLan }, "Host a game", "", false, true, false);
+                    text(p, font, if internet { "Join an existing room" } else { "Join an existing host" }, 14.0, TEXT_DIM);
+                    let field = if internet { TextInput::new(&form.room, "Room code", 8).with_filter(|c| c.is_ascii_alphanumeric()).with_focus(form.focus == 3) }
+                        else { TextInput::new(&form.ip, "Host IP or address", 45).with_filter(|c| c.is_ascii_alphanumeric() || c == '.' || c == ':' || c == '-').with_focus(form.focus == 2) };
+                    let id = text_input(p, font, field, 320.0);
+                    p.commands_mut().entity(id).insert(Node { width: Val::Percent(100.0), min_height: Val::Px(44.0),
+                        padding: UiRect::all(Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip_x(), ..default() });
+                    if internet { p.commands_mut().entity(id).insert(RoomInput); } else { p.commands_mut().entity(id).insert(IpInput); }
+                    control(p, font, if internet { MenuAction::JoinRoom } else { MenuAction::JoinIp }, "Join game", "", false, false,
+                        if internet { form.room.is_empty() } else { form.ip.is_empty() });
+                });
+            });
+        }
+    });
+}
+
+fn settings_screen(p: &mut ChildSpawnerCommands, font: &UiFont, user: &config::UserConfig) {
+    masthead(p, font, "Settings", true);
+    settings_controls(p, font, user);
+}
+
+pub(super) fn settings_controls(p: &mut ChildSpawnerCommands, font: &UiFont, user: &config::UserConfig) {
+    use super::pause::PauseAction;
+    section(p, "AUDIO", font, |p| {
+        text(p, font, format!("Master volume / {:.0}%", user.master_volume * 100.0), 20.0, TEXT);
+        row(p, |p| { for delta in [-1, 1] { control(p, font, PauseAction::Volume(delta), if delta < 0 { "Quieter" } else { "Louder" }, "", false, false,
+            if delta < 0 { user.master_volume <= 0.0 } else { user.master_volume >= 1.0 }); } });
+    });
+    section(p, "DISPLAY AND CAMERA", font, |p| {
+        control(p, font, PauseAction::ToggleAntialiasing, if user.temporal_antialiasing { "Antialiasing / Temporal" } else { "Antialiasing / SMAA High" }, "", false, false, false);
+        control(p, font, PauseAction::ToggleEdgeScroll, if user.edge_scroll { "Edge scrolling / On" } else { "Edge scrolling / Off" }, "", user.edge_scroll, false, false);
+        text(p, font, format!("Interface scale / {:.0}%", user.ui_scale * 100.0), 16.0, TEXT);
+        row(p, |p| { for delta in [-1, 1] { control(p, font, PauseAction::UiScale(delta), if delta < 0 { "Smaller" } else { "Larger" }, "", false, false,
+            if delta < 0 { user.ui_scale <= 0.74 } else { user.ui_scale >= 1.51 }); } });
+    });
 }
 
 /// The disabled-state of Join buttons depends on live typed text, which the
@@ -422,7 +467,7 @@ pub fn menu_actions(
     mut user: ResMut<config::UserConfig>,
     mut screen: ResMut<MenuScreen>,
     mut form: ResMut<MpForm>,
-    mut err: ResMut<MpError>,
+    mut err: ResMut<MenuError>,
     conn: Res<crate::LobbyConn>,
     mut mode: ResMut<LobbyMode>,
     mut next: ResMut<NextState<GameState>>,
@@ -455,7 +500,10 @@ pub fn menu_actions(
                 cfg.seed = cfg.seed.wrapping_mul(1664525).wrapping_add(1013904223) % 100_000
             }
             MenuAction::Preset(i) => cfg.preset = *i,
-            MenuAction::Start => next.set(GameState::Loading),
+            MenuAction::Start => {
+                cfg.load = false;
+                next.set(GameState::Loading);
+            }
             MenuAction::HostLan | MenuAction::JoinIp | MenuAction::HostInternet | MenuAction::JoinRoom => {
                 remember_name(&mut user, &form);
                 let name = display_name(&user);
@@ -523,52 +571,51 @@ pub struct GameOverAction;
 pub fn setup_gameover(
     mut commands: Commands,
     font: Res<UiFont>,
-    assets: Res<UiAssets>,
     local: Res<crate::LocalPlayer>,
     q_players: Query<&saladin_protocol::Player>,
     stats: Res<saladin_protocol::MatchStats>,
     tick: Res<saladin_protocol::Tick>,
 ) {
-    let won = q_players.iter().find(|p| p.player_id == local.0).map(|p| !p.defeated).unwrap_or(false);
-    let (title, color) = if won { ("VICTORY", ACCENT) } else { ("DEFEAT", WARN) };
-    let s = stats.0.get(&local.0).copied().unwrap_or_default();
-    let secs = tick.0 / 20; // 20 Hz base tick
-    let duration = format!("{}:{:02}", secs / 60, secs % 60);
-    commands
-        .spawn((
-            GameOverRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                row_gap: Val::Px(10.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.7)),
-        ))
-        .with_children(|p| {
-            label(p, &font, title, 48.0, color);
-            p.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: Val::Px(4.0),
-                    padding: UiRect::all(Val::Px(18.0)),
-                    ..default()
-                },
-                panel_bg(&assets),
-            ))
-            .with_children(|p| {
-                label(p, &font, &format!("Match duration   {duration}"), FONT_MD, TEXT);
-                label(p, &font, &format!("Units trained    {}", s.trained), FONT_MD, TEXT);
-                label(p, &font, &format!("Units lost       {}", s.lost), FONT_MD, TEXT);
-                label(p, &font, &format!("Resources banked {}", s.gathered), FONT_MD, TEXT);
-            });
-            screen_button(p, &font, &assets, GameOverAction, "Back to Menu", false, false);
+    let mut players: Vec<_> = q_players.iter().collect();
+    players.sort_by_key(|p| (p.defeated, p.player_id));
+    let won = players.iter().find(|p| p.player_id == local.0).is_some_and(|p| !p.defeated);
+    let (title, color) = if won { ("Victory", ACCENT) } else { ("Defeat", WARN) };
+    let secs = tick.0 / 20;
+    commands.spawn((GameOverRoot, MenuScroll, ScrollContext::default(), ScrollPosition::default(),
+        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0),
+            height: Val::Percent(100.0), flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center, padding: UiRect::all(Val::Px(36.0)),
+            overflow: Overflow::scroll_y(), ..default() },
+        BackgroundColor(Color::srgba(0.035, 0.05, 0.05, 0.94)), GlobalZIndex(1000),
+    )).with_children(|p| {
+        p.spawn(Node { width: Val::Px(860.0), max_width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Column, row_gap: Val::Px(24.0), flex_shrink: 0.0,
+            margin: UiRect::vertical(Val::Auto), ..default() }).with_children(|p| {
+            text(p, &font, "SALADIN / MATCH RESULTS", 12.0, SAND);
+            text(p, &font, title, 48.0, color);
+            text(p, &font, format!("Time in the field / {}:{:02}", secs / 60, secs % 60), 16.0, TEXT_DIM);
+            for player in players {
+                let score = stats.0.get(&player.player_id).copied().unwrap_or_default();
+                section(p, if player.player_id == local.0 { "YOUR SETTLEMENT" } else { "OPPONENT" }, &font, |p| {
+                    row(p, |p| {
+                        text(p, &font, &player.name, 20.0, TEXT);
+                        text(p, &font, if player.defeated { "Defeated" } else { "Standing" }, 14.0,
+                            if player.defeated { WARN } else { ACCENT });
+                    });
+                    row(p, |p| {
+                        for (name, value) in [("Units trained", u64::from(score.trained)), ("Units lost", u64::from(score.lost)), ("Resources banked", score.gathered)] {
+                            p.spawn(Node { flex_grow: 1.0, min_width: Val::Px(150.0), flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(6.0), ..default() }).with_children(|p| {
+                                text(p, &font, value.to_string(), 30.0, TEXT);
+                                text(p, &font, name, 12.0, TEXT_DIM);
+                            });
+                        }
+                    });
+                });
+            }
+            control(p, &font, GameOverAction, "Return to main menu", "", false, true, false);
         });
+    });
 }
 
 pub fn cleanup_gameover(mut commands: Commands, q: Query<Entity, With<GameOverRoot>>) {
@@ -619,21 +666,10 @@ impl Default for AiAddDiff {
     }
 }
 
-pub fn setup_lobby(mut commands: Commands, assets: Res<UiAssets>) {
-    commands.init_resource::<LobbyDigest>();
+pub fn setup_lobby(mut commands: Commands) {
+    commands.insert_resource(LobbyDigest::default());
     commands.init_resource::<AiAddDiff>();
-    commands.spawn((
-        LobbyRoot,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        backdrop_bg(&assets),
-    ));
+    commands.spawn((LobbyRoot, MenuScroll, ScrollContext::default(), ScrollPosition::default(), page_root(), BackgroundColor(INK)));
 }
 
 pub fn cleanup_lobby(mut commands: Commands, q: Query<Entity, With<LobbyRoot>>) {
@@ -652,223 +688,97 @@ pub fn update_lobby(
     q_root: Query<Entity, With<LobbyRoot>>,
     mut images: ResMut<Assets<Image>>,
     mut previews: ResMut<super::preview::PreviewCache>,
-    assets: Res<UiAssets>,
+    viewport_state: (Query<&Window>, Option<Res<crate::dev::CaptureTarget>>, Res<UiScale>),
 ) {
     let guard = conn.0.lock().unwrap();
     let Some(t) = guard.as_ref() else { return };
     let l = t.lobby();
     drop(guard);
-    let key = format!(
-        "{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}",
-        l.connected, l.you, l.host, l.players, l.error, l.room_code, l.seed, l.preset, ai_diff.0
-    );
-    if digest.0 == key {
-        return;
-    }
-    digest.0 = key;
+    let size = viewport(&viewport_state.0, viewport_state.1.as_deref(), viewport_state.2.0);
+    let key = format!("{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+        l.connected, l.you, l.host, l.players, l.error, l.room_code, l.seed, l.preset, ai_diff.0, size);
+    if digest.0 == key { return; }
     let Ok(root) = q_root.single() else { return };
+    digest.0 = key;
     let is_host = l.is_host();
     let me_ready = l.me().map(|m| m.ready).unwrap_or(false);
     let my_faction = l.me().map(|m| m.faction);
     commands.entity(root).despawn_related::<Children>();
     commands.entity(root).with_children(|p| {
-        p.spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(7.0),
-                padding: UiRect::all(Val::Px(22.0)),
-                min_width: Val::Px(400.0),
-                ..default()
-            },
-            panel_bg(&assets),
-        ))
-        .with_children(|p| {
-            label(p, &font, "MULTIPLAYER LOBBY", FONT_LG, GOLD);
-            if let Some(err) = &l.error {
-                label(p, &font, err, FONT_SM, WARN);
-            } else if !l.connected {
-                label(p, &font, "Connecting...", FONT_SM, TEXT_DIM);
-            } else {
-                // how friends get in
+        p.spawn(Node { width: Val::Percent(100.0), max_width: Val::Px(1440.0), align_self: AlignSelf::Center,
+            flex_direction: FlexDirection::Column, row_gap: Val::Px(28.0), flex_shrink: 0.0, ..default() }).with_children(|p| {
+            masthead(p, &font, "Gather your company", false);
+            if let Some(error) = &l.error { text(p, &font, error, 14.0, WARN); }
+            if !l.connected && l.error.is_none() { text(p, &font, "Connecting to the host...", 16.0, TEXT_DIM); }
+            if l.connected {
                 match &*mode {
-                    LobbyMode::LanHost { ips } => {
-                        if ips.is_empty() {
-                            label(p, &font, "Friends join with your LAN IP", FONT_SM, TEXT_DIM);
-                        } else {
-                            label(p, &font, &format!("Friends join: {}", ips.join("  or  ")), FONT_SM, ACCENT);
-                        }
-                    }
+                    LobbyMode::LanHost { ips } => text(p, &font, if ips.is_empty() { "Friends join with your LAN address".into() }
+                        else { format!("HOST ADDRESS / {}", ips.join(" or ")) }, 16.0, SAND),
                     LobbyMode::InternetHost => {
-                        if let Some(code) = &l.room_code {
-                            label(p, &font, &format!("ROOM CODE: {code}"), FONT_LG, ACCENT);
-                            label(p, &font, "Friends pick Join Room and enter this code", FONT_SM, TEXT_DIM);
-                        }
+                        if let Some(code) = &l.room_code { text(p, &font, format!("ROOM CODE / {code}"), 30.0, SAND); }
                     }
                     LobbyMode::Joined => {}
                 }
-
-                let preset = saladin_sim::map_preset_by_index(l.preset as i32);
-                label(p, &font, &format!("Map: {} - seed {}", preset.label, l.seed), FONT_SM, TEXT_DIM);
-                let composed = saladin_sim::compose_seed(l.seed.max(1), l.preset);
-                super::preview::preview_node(
-                    p,
-                    super::preview::preview_handle(&mut previews, &mut images, composed),
-                );
-                if is_host {
-                    p.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(4.0), ..default() },))
-                        .with_children(|p| {
-                            lobby_button(p, &font, &assets, LobbyAction::CycleSeed, "New seed", false);
-                            lobby_button(p, &font, &assets, LobbyAction::CyclePreset, "Next map type", false);
-                        });
-                }
-
-                // ── players ────────────────────────────────────────────────
-                let humans = l.players.iter().filter(|p| !p.is_ai).count();
-                let ready_n = l.players.iter().filter(|p| !p.is_ai && p.ready).count();
-                p.spawn(Node { height: Val::Px(6.0), ..default() });
-                label(p, &font, &format!("PLAYERS  ({ready_n}/{humans} ready)"), FONT_SM, GOLD);
-                for pl in &l.players {
-                    let is_you = pl.id == l.you;
-                    let ready = pl.is_ai || pl.ready;
-                    p.spawn((
-                        Node {
-                            width: Val::Px(380.0),
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
-                            ..default()
-                        },
-                        BackgroundColor(if is_you {
-                            Color::srgba(1.0, 0.85, 0.4, 0.08)
-                        } else {
-                            Color::srgba(0.0, 0.0, 0.0, 0.25)
-                        }),
-                    ))
-                    .with_children(|p| {
-                        // ready lamp
-                        p.spawn((
-                            Node { width: Val::Px(9.0), height: Val::Px(9.0), ..default() },
-                            BackgroundColor(if ready { ACCENT } else { WARN }),
-                        ));
-                        let name = if pl.is_ai {
-                            format!("{}  (AI {:?})", pl.name, pl.ai_difficulty)
-                        } else {
-                            pl.name.clone()
-                        };
-                        label(p, &font, &name, FONT_SM, if is_you { TEXT } else { TEXT_DIM });
-                        if pl.id == l.host && !pl.is_ai {
-                            label(p, &font, "[HOST]", 10.0, GOLD);
-                        }
-                        // spacer pushes the right side out
-                        p.spawn(Node { flex_grow: 1.0, ..default() });
-                        label(
-                            p,
-                            &font,
-                            match pl.faction {
-                                Faction::Ayyubid => "Ayyubids",
-                                Faction::Crusader => "Crusaders",
-                            },
-                            FONT_SM,
-                            TEXT_DIM,
-                        );
-                        if pl.is_ai {
+                p.spawn(Node { width: Val::Percent(100.0), flex_direction: if size.x < 960.0 { FlexDirection::Column } else { FlexDirection::Row },
+                    column_gap: Val::Px(28.0), row_gap: Val::Px(24.0), align_items: AlignItems::FlexStart, ..default() }).with_children(|p| {
+                    p.spawn(Node { width: Val::Percent(if size.x < 960.0 { 100.0 } else { 43.0 }), flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Column, row_gap: Val::Px(16.0), ..default() }).with_children(|p| {
+                        let preset = saladin_sim::map_preset_by_index(l.preset as i32);
+                        text(p, &font, preset.label, 20.0, TEXT);
+                        let composed = saladin_sim::compose_seed(l.seed.max(1), l.preset);
+                        map_image(p, super::preview::preview_handle(&mut previews, &mut images, composed),
+                            if size.x < 960.0 { (size.x - 100.0).min(440.0) } else { ((size.x - 100.0) * 0.43).min(530.0) });
+                        text(p, &font, format!("Seed {} / {}", l.seed, saladin_sim::climate_archetype(composed).label), 12.0, TEXT_DIM);
+                        text(p, &font, preset.description, 14.0, TEXT_DIM);
+                        if is_host { row(p, |p| {
+                            control(p, &font, LobbyAction::CycleSeed, "New map", "", false, false, false);
+                            control(p, &font, LobbyAction::CyclePreset, "Change geography", "", false, false, false);
+                        }); }
+                    });
+                    p.spawn(Node { flex_grow: 1.0, min_width: Val::Px(0.0), flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(18.0), ..default() }).with_children(|p| {
+                        let humans = l.players.iter().filter(|p| !p.is_ai).count();
+                        let ready_n = l.players.iter().filter(|p| !p.is_ai && p.ready).count();
+                        section(p, &format!("COMPANY / {ready_n} OF {humans} PLAYERS READY"), &font, |p| {
+                            for pl in &l.players {
+                                row(p, |p| {
+                                    p.spawn(Node { flex_grow: 1.0, min_width: Val::Px(0.0), flex_direction: FlexDirection::Column,
+                                        row_gap: Val::Px(4.0), ..default() }).with_children(|p| {
+                                        let suffix = if pl.is_ai { format!(" / {:?} AI", pl.ai_difficulty) }
+                                            else if pl.id == l.host { " / Host".into() } else if pl.id == l.you { " / You".into() } else { String::new() };
+                                        text(p, &font, format!("{}{}", pl.name, suffix), 16.0, TEXT);
+                                        text(p, &font, match pl.faction { Faction::Ayyubid => "Ayyubids", Faction::Crusader => "Crusaders" }, 12.0, TEXT_DIM);
+                                    });
+                                    text(p, &font, if pl.is_ai || pl.ready { "Ready" } else { "Not ready" }, 12.0,
+                                        if pl.is_ai || pl.ready { ACCENT } else { SAND });
+                                    if pl.is_ai && is_host { control(p, &font, LobbyAction::RemoveAi(pl.id), "Remove", "", false, false, false); }
+                                });
+                            }
                             if is_host {
-                                lobby_button(p, &font, &assets, LobbyAction::RemoveAi(pl.id), "x", false);
-                            }
-                        } else {
-                            label(
-                                p,
-                                &font,
-                                if ready { "ready" } else { "..." },
-                                FONT_SM,
-                                if ready { ACCENT } else { WARN },
-                            );
-                        }
-                    });
-                }
-                if is_host {
-                    p.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(4.0), align_items: AlignItems::Center, ..default() },))
-                        .with_children(|p| {
-                            lobby_button(p, &font, &assets, LobbyAction::AddAi, "Add AI", l.players.len() >= 8);
-                            for (d, name) in [
-                                (AiDifficulty::Easy, "Easy"),
-                                (AiDifficulty::Normal, "Normal"),
-                                (AiDifficulty::Hard, "Hard"),
-                            ] {
-                                screen_button(p, &font, &assets, LobbyAction::AiDiff(d), name, ai_diff.0 == d, false);
+                                row(p, |p| { for (d, name) in [(AiDifficulty::Easy, "Easy"), (AiDifficulty::Normal, "Normal"), (AiDifficulty::Hard, "Hard")] {
+                                    control(p, &font, LobbyAction::AiDiff(d), name, "", ai_diff.0 == d, false, false);
+                                } });
+                                control(p, &font, LobbyAction::AddAi, "Add AI opponent", "", false, false, l.players.len() >= 8);
                             }
                         });
-                }
-
-                // ── your seat ──────────────────────────────────────────────
-                p.spawn(Node { height: Val::Px(6.0), ..default() });
-                label(p, &font, "YOUR SEAT", FONT_SM, GOLD);
-                p.spawn((Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(4.0), ..default() },))
-                    .with_children(|p| {
-                        for (f, name) in [(Faction::Ayyubid, "Ayyubids"), (Faction::Crusader, "Crusaders")] {
-                            lobby_faction_button(p, &font, &assets, f, name, my_faction == Some(f));
-                        }
+                        section(p, "YOUR SEAT", &font, |p| {
+                            row(p, |p| { for (f, name) in [(Faction::Ayyubid, "Ayyubids"), (Faction::Crusader, "Crusaders")] {
+                                control(p, &font, LobbyAction::Faction(f), name, "", my_faction == Some(f), false, false);
+                            } });
+                            control(p, &font, LobbyAction::ToggleReady, if me_ready { "Ready / withdraw readiness" } else { "Ready to play" }, "", me_ready, true, false);
+                        });
+                        if is_host {
+                            let can_start = l.players.len() >= 2 && l.all_ready();
+                            control(p, &font, LobbyAction::Start, "Start match", "", false, true, !can_start);
+                            if !can_start { text(p, &font, if l.players.len() < 2 { "Add an AI or wait for another player." }
+                                else { "Every player, including the host, must be ready." }, 12.0, TEXT_DIM); }
+                        } else { text(p, &font, if me_ready { "Waiting for the host to start." } else { "Choose your faction, then confirm readiness." }, 14.0, TEXT_DIM); }
                     });
-                // EVERY human readies up — the host included, so a match can
-                // never start by accident
-                lobby_button(
-                    p,
-                    &font,
-                    &assets,
-                    LobbyAction::ToggleReady,
-                    if me_ready { "Ready! (click to unready)" } else { "Ready up" },
-                    false,
-                );
-
-                p.spawn(Node { height: Val::Px(4.0), ..default() });
-                if is_host {
-                    let can_start = l.players.len() >= 2 && l.all_ready();
-                    lobby_button(p, &font, &assets, LobbyAction::Start, "Start Match", !can_start);
-                    if !can_start {
-                        let why = if l.players.len() < 2 {
-                            "Add an AI or wait for a friend to join...".to_string()
-                        } else {
-                            format!("Waiting for ready: {ready_n}/{humans}")
-                        };
-                        label(p, &font, &why, FONT_SM, TEXT_DIM);
-                    }
-                } else {
-                    label(
-                        p,
-                        &font,
-                        if me_ready { "Waiting for the host to start..." } else { "Ready up so the host can start" },
-                        FONT_SM,
-                        TEXT_DIM,
-                    );
-                }
+                });
             }
-            lobby_button(p, &font, &assets, LobbyAction::Cancel, "Leave Lobby", false);
+            row(p, |p| { control(p, &font, LobbyAction::Cancel, "Leave lobby", "", false, false, false); });
         });
     });
-}
-
-fn lobby_faction_button(
-    p: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    assets: &UiAssets,
-    f: Faction,
-    name: &str,
-    active: bool,
-) {
-    screen_button(p, font, assets, LobbyAction::Faction(f), name, active, false);
-}
-
-fn lobby_button(
-    p: &mut ChildSpawnerCommands,
-    font: &UiFont,
-    assets: &UiAssets,
-    action: LobbyAction,
-    title: &str,
-    disabled: bool,
-) {
-    screen_button(p, font, assets, action, title, false, disabled);
 }
 
 pub fn lobby_actions(
@@ -920,5 +830,81 @@ pub fn lobby_actions(
                 next.set(GameState::Menu);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_a_new_skirmish_clears_previous_save_intent_and_keeps_map_settings() {
+        let mut app = App::new();
+        app.insert_resource(MenuConfig { load: true, seed: 9182, preset: 2, ..default() })
+            .init_resource::<config::UserConfig>()
+            .init_resource::<MenuScreen>()
+            .init_resource::<MpForm>()
+            .init_resource::<MenuError>()
+            .init_resource::<crate::LobbyConn>()
+            .init_resource::<LobbyMode>()
+            .init_resource::<NextState<GameState>>()
+            .add_message::<AppExit>()
+            .add_systems(Update, menu_actions);
+        app.world_mut().spawn((Interaction::Pressed, MenuAction::Start, Disabled(false)));
+        app.update();
+        let config = app.world().resource::<MenuConfig>();
+        assert!(!config.load, "new skirmish must not silently restore the previous save");
+        assert_eq!((config.seed, config.preset), (9182, 2));
+        assert!(matches!(app.world().resource::<NextState<GameState>>(), NextState::Pending(GameState::Loading)));
+    }
+
+    fn presentation(build: impl FnOnce(&mut ChildSpawnerCommands, &UiFont)) -> World {
+        let mut world = World::new();
+        world.commands().spawn(Node::default()).with_children(|p| build(p, &UiFont(default())));
+        world.flush();
+        world
+    }
+
+    #[test]
+    fn multiplayer_redraw_preserves_text_focus_filters_and_join_validation() {
+        let form = MpForm { name: "Salama".into(), ip: "192.168.1.10:5000".into(), room: "AB12CD".into(), focus: 3 };
+        for size in [Vec2::new(1920.0, 1080.0), Vec2::new(1500.0, 1650.0), Vec2::new(800.0, 900.0)] {
+            let mut world = presentation(|p, font| mp_screen(p, font, &form, &MenuError::default(), size));
+            let mut fields = world.query::<(&TextInput, Has<NameInput>, Has<IpInput>, Has<RoomInput>)>();
+            let mut seen = [false; 3];
+            for (input, name, ip, room) in fields.iter(&world) {
+                if name { assert_eq!(input.value, "Salama"); assert!(!input.focused); seen[0] = true; }
+                if ip { assert_eq!(input.value, form.ip); assert!((input.filter)(':')); assert!(!(input.filter)(' ')); seen[1] = true; }
+                if room { assert_eq!(input.value, form.room); assert!(input.focused); assert!(!(input.filter)(':')); seen[2] = true; }
+            }
+            assert_eq!(seen, [true; 3]);
+            let mut buttons = world.query::<(&MenuAction, &Disabled)>();
+            for action in [MenuAction::HostInternet, MenuAction::HostLan, MenuAction::JoinIp, MenuAction::JoinRoom] {
+                assert!(buttons.iter(&world).any(|(a, disabled)| *a == action && !disabled.0));
+            }
+        }
+        let mut world = presentation(|p, font| mp_screen(p, font, &MpForm::default(), &MenuError::default(), Vec2::new(1500.0, 1650.0)));
+        let mut buttons = world.query::<(&MenuAction, &Disabled)>();
+        for action in [MenuAction::JoinIp, MenuAction::JoinRoom] {
+            assert!(buttons.iter(&world).any(|(a, disabled)| *a == action && disabled.0));
+        }
+    }
+
+    #[test]
+    fn skirmish_setup_keeps_every_faction_difficulty_and_geography_control() {
+        let config = MenuConfig::default();
+        let mut world = presentation(|p, font| sp_screen(p, font, &config, default(), Vec2::new(1500.0, 1650.0)));
+        let mut buttons = world.query::<(&MenuAction, &Disabled)>();
+        for action in [MenuAction::Faction(Faction::Ayyubid), MenuAction::Faction(Faction::Crusader),
+            MenuAction::Difficulty(AiDifficulty::Easy), MenuAction::Difficulty(AiDifficulty::Normal),
+            MenuAction::Difficulty(AiDifficulty::Hard), MenuAction::Start, MenuAction::CycleSeed] {
+            assert!(buttons.iter(&world).any(|(a, disabled)| *a == action && !disabled.0));
+        }
+        for preset in 0..saladin_sim::MAP_PRESETS.len() {
+            assert!(buttons.iter(&world).any(|(a, _)| *a == MenuAction::Preset(preset as u8)));
+        }
+        assert!(buttons.iter(&world).any(|(a, disabled)| *a == MenuAction::RemoveOpponent && disabled.0));
+        let mut labels = world.query::<&Text>();
+        assert!(!labels.iter(&world).any(|text| text.0.contains("Campaign")));
     }
 }

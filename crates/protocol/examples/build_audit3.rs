@@ -5,7 +5,7 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -38,7 +38,7 @@ fn unit_counts(app: &mut App, id: u64) -> (usize, usize) {
     (v.iter().filter(|k| **k == UnitKind::Peasant).count(), v.iter().filter(|k| **k != UnitKind::Peasant).count())
 }
 
-fn site(app: &mut App, seed: u32, id: u64, kind: BuildingKind) -> Option<V2> {
+fn site(app: &mut App, seed: u64, id: u64, kind: BuildingKind) -> Option<V2> {
     let own: Vec<V2> = owned(app, id).into_iter().map(|(_, p)| p).collect();
     let kp = own[0];
     let occ = {

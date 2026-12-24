@@ -24,6 +24,7 @@ pub struct MapBias {
     /// generator makes islands on purpose: on a mainland preset the two rules
     /// are the same rule, which is what keeps those maps bit-for-bit unchanged.
     pub sea_starts: bool,
+    pub mainland_gain: Fx,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +44,7 @@ pub const NEUTRAL_BIAS: MapBias = MapBias {
     relief_gain: crate::fx!("1"),
     island_gain: crate::fx!("0"),
     sea_starts: false,
+    mainland_gain: crate::fx!("0.60"),
 };
 
 pub const MAP_PRESETS: [MapPreset; 4] = [
@@ -65,6 +67,7 @@ pub const MAP_PRESETS: [MapPreset; 4] = [
             relief_gain: crate::fx!("0.72"),
             island_gain: crate::fx!("0"),
             sea_starts: false,
+            mainland_gain: crate::fx!("0.68"),
         },
     },
     MapPreset {
@@ -80,6 +83,7 @@ pub const MAP_PRESETS: [MapPreset; 4] = [
             relief_gain: crate::fx!("1.95"),
             island_gain: crate::fx!("0"),
             sea_starts: false,
+            mainland_gain: crate::fx!("0.52"),
         },
     },
     MapPreset {
@@ -95,6 +99,7 @@ pub const MAP_PRESETS: [MapPreset; 4] = [
             relief_gain: crate::fx!("1.05"),
             island_gain: crate::fx!("1"),
             sea_starts: true,
+            mainland_gain: crate::fx!("0"),
         },
     },
 ];

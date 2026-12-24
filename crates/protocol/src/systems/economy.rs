@@ -1,14 +1,14 @@
 use crate::MatchStatuses;
 use crate::WorldConfig;
 use crate::components::{
-    Building, Crop, FieldOf, GameId, MatchId, Owner, Player, Pos, ResourceNode, Unit,
+    Building, Crop, FieldOf, GameId, GrowthCredit, MatchId, Owner, Player, Pos, ResourceNode, Unit,
 };
 use bevy_ecs::prelude::*;
 use bevy_platform::collections::HashMap;
 use saladin_sim::{
     AuraTarget, FAMINE_RATION, FARM_RIPE_GRACE, FULL_RATION, Fx, ResourceType, SUPPLY_RADIUS, V2,
-    WorkAura, apply_supply, building_def, deserts, dist, dist2, draws_rations, fatigue_ticks,
-    field_growth, forage_yield, fx_sqrt, is_sailable, lodge_loss, man_draw, morale_ceiling,
+    WorkAura, apply_supply_with_credit, building_def, deserts, dist, dist2, draws_rations, fatigue_ticks,
+    field_growth_exact, forage_yield, fx_sqrt, is_sailable, lodge_loss, man_draw, morale_ceiling,
     operational, strain, supply::STARVE_GRACE_TICKS, supply_bill, unit_def,
 };
 
@@ -36,6 +36,7 @@ struct Eater {
 /// Retained buffers — economy runs at 0.5 Hz but over every unit on the map.
 #[derive(Default)]
 pub struct SupplyScratch {
+    players: Vec<(u64, u64, Entity)>,
     anchors: Vec<(u64, V2)>,
     eaters: Vec<Eater>,
     /// Wild food nodes a soldier can walk onto, sorted by `GameId`.
@@ -86,7 +87,7 @@ pub fn economy(
     cfg: Res<WorldConfig>,
     mut commands: Commands,
     mut scratch: Local<SupplyScratch>,
-    mut q_players: Query<(&GameId, &mut Player, &MatchId)>,
+    mut q_players: Query<(Entity, &GameId, &mut Player, &MatchId)>,
     mut q_units: Query<(Entity, &GameId, &Pos, &Owner, &mut Unit)>,
     q_buildings: Query<(&GameId, &Pos, &Owner, &Building)>,
     mut q_nodes: Query<NodeData>,
@@ -125,7 +126,10 @@ pub fn economy(
     };
     let s = &mut *scratch;
     s.wild.clear();
-    for (ent, gid, np, mut n, field, crop) in &mut q_nodes {
+    for (ent, gid, np, mut n, field, crop, credit, mid) in &mut q_nodes {
+        if !statuses.simulates(mid.0) {
+            continue;
+        }
         // DRY, not "walkable": a cliff and a mountainside are impassable and dry,
         // and calling them water put a herd under a scarp into the fishery's
         // restock branch and out of the forage pool at the same time.
@@ -142,12 +146,20 @@ pub fn economy(
             };
             match crop {
                 Some(mut c) => {
-                    let (rem, next) = season(&n, &c, hands, aura);
+                    let previous = credit.as_ref().map_or(Fx::ZERO, |credit| credit.0);
+                    let (rem, next, remainder) = season(&n, &c, hands, aura, previous);
                     if n.remaining != rem {
                         n.remaining = rem;
                     }
                     if *c != next {
                         *c = next;
+                    }
+                    if remainder == Fx::ZERO {
+                        if credit.is_some() { commands.entity(ent).remove::<GrowthCredit>(); }
+                    } else if let Some(mut credit) = credit {
+                        if credit.0 != remainder { credit.0 = remainder; }
+                    } else {
+                        commands.entity(ent).insert(GrowthCredit(remainder));
                     }
                 }
                 // a field sown before crops existed (a harness row, an old save):
@@ -207,9 +219,13 @@ pub fn economy(
     }
     s.eaters.sort_unstable_by_key(|e| (e.owner, e.gid));
 
-    let SupplyScratch { eaters, wild, deserters, .. } = s;
+    s.players.clear();
+    s.players.extend(q_players.iter().map(|(entity, gid, player, _)| (player.player_id, gid.0, entity)));
+    s.players.sort_unstable_by_key(|&(player, gid, _)| (player, gid));
+    let SupplyScratch { players, eaters, wild, deserters, .. } = s;
 
-    for (_gid, mut p, mid) in &mut q_players {
+    for &(_, _, entity) in players.iter() {
+        let Ok((_, _, mut p, mid)) = q_players.get_mut(entity) else { continue };
         if p.defeated || !statuses.simulates(mid.0) {
             continue;
         }
@@ -224,10 +240,11 @@ pub fn economy(
         let total_strain = mine.iter().fold(Fx::ZERO, |acc, e| acc + e.strain);
         let bill = supply_bill(total_strain);
         let food = p.stock.food;
-        let out = apply_supply(food, bill);
+        let out = apply_supply_with_credit(food, p.food_credit, bill);
         if out.food != food {
             p.stock.food = out.food;
         }
+        p.food_credit = out.credit;
         let r_field = out.ration;
 
         // `hunger` is the famine clock desertion waits on: consecutive ticks in
@@ -249,13 +266,24 @@ pub fn economy(
             let mut r = if e.strain > Fx::ZERO { r_field } else { FULL_RATION };
             // An army in the field lives off the land. It is thin and it strips
             // the herd, so it buys a march and never a war.
-            if r < FULL_RATION && forage_left > 0 {
-                forage_left -= 1;
+            if r < FULL_RATION {
                 let draw = man_draw(e.strain);
-                let want = ((FULL_RATION - r) * draw).ceil().to_num::<i32>();
-                let got = forage(&mut q_nodes, wild, pos.pos, want);
-                if got > 0 && draw > Fx::ZERO {
-                    r = (r + Fx::from_num(got) / draw).min(FULL_RATION);
+                let deficit = (FULL_RATION - r) * draw;
+                let want = (deficit - u.foraged_food).max(Fx::ZERO).ceil().to_num::<i32>();
+                let got = if want > 0 && forage_left > 0 {
+                    forage_left -= 1;
+                    forage(&mut q_nodes, &mut commands, wild, mid.0, pos.pos, want)
+                } else {
+                    0
+                };
+                let extra = apply_supply_with_credit(got, u.foraged_food, deficit);
+                u.foraged_food = extra.credit;
+                if draw > Fx::ZERO {
+                    r = if extra.consumed == deficit {
+                        FULL_RATION
+                    } else {
+                        (r + extra.consumed / draw).min(FULL_RATION)
+                    };
                 }
             }
             if u.ration != r {
@@ -310,6 +338,8 @@ type NodeData = (
     &'static mut ResourceNode,
     Option<&'static FieldOf>,
     Option<&'static mut Crop>,
+    Option<&'static mut GrowthCredit>,
+    &'static MatchId,
 );
 
 /// One economy tick of a field's season, as a pure step over the two fields that
@@ -319,14 +349,20 @@ type NodeData = (
 /// ticks it has stood; past the grace (which a farm hub doubles) it lodges and
 /// bleeds, still fully harvestable the whole way down. Reaped or lodged to
 /// nothing, the season simply starts again — the row is never deleted.
-fn season(n: &ResourceNode, c: &Crop, hands: i32, aura: i32) -> (i32, Crop) {
+fn season(n: &ResourceNode, c: &Crop, hands: i32, aura: i32, credit: Fx) -> (i32, Crop, Fx) {
     let mut rem = n.remaining;
     let mut crop = *c;
+    let mut remainder = Fx::ZERO;
     if !crop.ripe {
-        rem = (rem + field_growth(hands, n.cap, aura)).min(n.cap);
+        let accrued = field_growth_exact(hands, n.cap, aura)
+            + if rem > 0 { credit } else { Fx::ZERO };
+        let whole = accrued.floor();
+        rem = (rem + whole.to_num::<i32>()).min(n.cap);
         if rem >= n.cap {
             crop.ripe = true;
             crop.standing = 0;
+        } else {
+            remainder = accrued - whole;
         }
     } else {
         crop.standing += 1;
@@ -338,15 +374,23 @@ fn season(n: &ResourceNode, c: &Crop, hands: i32, aura: i32) -> (i32, Crop) {
     if rem <= 0 {
         crop.ripe = false;
         crop.standing = 0;
+        remainder = Fx::ZERO;
     }
-    (rem, crop)
+    (rem, crop, remainder)
 }
 
 /// Strip a wild herd within reach for at most `want` food — a man takes his
 /// supper, not the whole beast, so one herd carries a column for a while.
 /// `wild` is `GameId`-sorted, so which herd a hungry man finds is fixed across
 /// peers.
-fn forage(q_nodes: &mut Query<NodeData>, wild: &[(u64, Entity, V2)], at: V2, want: i32) -> i32 {
+fn forage(
+    q_nodes: &mut Query<NodeData>,
+    commands: &mut Commands,
+    wild: &[(u64, Entity, V2)],
+    match_id: u64,
+    at: V2,
+    want: i32,
+) -> i32 {
     if want <= 0 {
         return 0;
     }
@@ -355,12 +399,55 @@ fn forage(q_nodes: &mut Query<NodeData>, wild: &[(u64, Entity, V2)], at: V2, wan
         if dist2(p, at) > r2 {
             continue;
         }
-        let Ok((_, _, _, mut n, _, _)) = q_nodes.get_mut(ent) else { continue };
+        let Ok((_, _, _, mut n, _, _, _, mid)) = q_nodes.get_mut(ent) else { continue };
+        if mid.0 != match_id {
+            continue;
+        }
         let take = forage_yield(n.remaining).min(want);
         if take > 0 {
             n.remaining -= take;
+            if n.remaining <= 0 && n.regen == 0 {
+                commands.entity(ent).despawn();
+            }
             return take;
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_growth_preserves_diminishing_returns_on_a_107_crop_field() {
+        let grown = |hands| {
+            let mut node = ResourceNode::renewable(ResourceType::Food, 8, 107, 1);
+            let mut crop = Crop::default();
+            let mut credit = Fx::ZERO;
+            for _ in 0..5 {
+                (node.remaining, crop, credit) = season(&node, &crop, hands, 0, credit);
+                assert!(!crop.ripe);
+                assert!(credit >= Fx::ZERO && credit < Fx::ONE);
+            }
+            node.remaining - 8
+        };
+        let (idle, one, two) = (grown(0), grown(1), grown(2));
+        assert_eq!((idle, one, two), (5, 22, 36));
+        assert!(two - one < one - idle);
+    }
+
+    #[test]
+    fn ripening_and_reaping_clear_the_previous_seasons_growth_credit() {
+        let mut node = ResourceNode::renewable(ResourceType::Food, 106, 107, 1);
+        let (remaining, ripe, credit) = season(&node, &Crop::default(), 1, 0, saladin_sim::fx!("0.9"));
+        assert_eq!(remaining, 107);
+        assert!(ripe.ripe);
+        assert_eq!(credit, Fx::ZERO);
+        node.remaining = 0;
+        let (remaining, sown, credit) = season(&node, &ripe, 1, 0, saladin_sim::fx!("0.9"));
+        assert_eq!(remaining, 0);
+        assert_eq!(sown, Crop::default());
+        assert_eq!(credit, Fx::ZERO);
+    }
 }

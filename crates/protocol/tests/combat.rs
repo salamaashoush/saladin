@@ -10,7 +10,7 @@ use saladin_sim::{
     unit_def,
 };
 
-fn build(seed: u32) -> App {
+fn build(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -19,7 +19,7 @@ fn build(seed: u32) -> App {
     app
 }
 
-fn find_land_block(seed: u32) -> (i32, i32) {
+fn find_land_block(seed: u64) -> (i32, i32) {
     for cy in 16..128 {
         for cx in 16..128 {
             if (0..8).all(|dx| (0..8).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -81,7 +81,7 @@ fn no_unit_is_more_than_half_a_combat_tick_off_its_declared_rate() {
 /// counting real blows in a real world rather than by re-deriving the formula.
 #[test]
 fn a_spearman_strikes_at_its_declared_rate() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy) = find_land_block(seed);
     let mut app = build(seed);
     let a = tile(cx + 2, cy + 2);
@@ -133,7 +133,7 @@ fn a_spearman_strikes_at_its_declared_rate() {
 /// changes how often a unit swings should show up here, not in a play session.
 #[test]
 fn every_fighter_delivers_the_blows_its_rate_promises() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy) = find_land_block(seed);
     for &k in UnitKind::ALL {
         let d = unit_def(k);
@@ -195,7 +195,7 @@ fn every_fighter_delivers_the_blows_its_rate_promises() {
 /// duels, one started a tick later, must not drift apart in blow count.
 #[test]
 fn the_cooldown_is_a_whole_number_of_combat_ticks() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy) = find_land_block(seed);
     let mut counts = Vec::new();
     for offset in 0..4 {
@@ -233,4 +233,68 @@ fn the_cooldown_is_a_whole_number_of_combat_ticks() {
         hi - lo <= 12,
         "the same duel started on different ticks did {lo}..{hi} damage — the cadence depends on tick phase"
     );
+}
+
+#[test]
+fn a_later_kill_clears_the_earlier_fighters_target_in_the_same_tick() {
+    let seed = 1;
+    let (x,y) = find_land_block(seed);
+    for structure in [false, true] {
+        let mut a = build(seed);
+        for (id,kind,pos,cooldown) in [
+            (1, UnitKind::Spearman, tile(x+2,y+2), 10),
+            (2, UnitKind::Archer, tile(x+3,y+2), 0),
+        ] {
+            a.world_mut().spawn((GameId(id), Owner(1), MatchId(1), Pos { pos, facing: ZERO },
+                Unit { attack_cd: cooldown, ..Unit::new(kind, pos) }));
+        }
+        let pos = tile(x+4,y+2);
+        if structure {
+            a.world_mut().spawn((GameId(3), Owner(2), MatchId(1), Pos { pos, facing: ZERO },
+                Building::new(saladin_sim::BuildingKind::House, 1, pos)));
+        } else {
+            a.world_mut().spawn((GameId(3), Owner(2), MatchId(1), Pos { pos, facing: ZERO },
+                Unit { hp: 1, ..Unit::new(UnitKind::Peasant, pos) }));
+        }
+        let mut b = build(seed);
+        save::restore(b.world_mut(), save::snapshot(a.world_mut()));
+        for app in [&mut a, &mut b] {
+            for unit in [1,2] {
+                app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Attack { player_id: 1, unit, target: 3 });
+            }
+        }
+        let mut killed = false;
+        for tick in 0..20 {
+            step(a.world_mut()); step(b.world_mut());
+            assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+            let world = a.world_mut();
+            let mut q = world.query::<&GameId>();
+            if q.iter(world).any(|id| id.0 == 3) { continue; }
+            killed = true;
+            let mut q = world.query::<(&GameId, &Unit)>();
+            for (id,u) in q.iter(world) {
+                assert_eq!(u.attack_target, 0, "fighter{} kept a dead target at{tick}, structure={structure}", id.0);
+            }
+        }
+        assert!(killed, "the later fighter must land the killing blow");
+    }
+}
+
+#[test]
+fn a_named_target_is_no_longer_exposed_after_entering_a_garrison(){
+    let seed=1;let(x,y)=find_land_block(seed);let home=tile(x+4,y+4);
+    let mut a=build(seed);
+    a.world_mut().spawn((GameId(20),Owner(2),MatchId(1),Pos{pos:home,facing:ZERO},
+        Building::new(saladin_sim::BuildingKind::Wall,saladin_sim::building_def(saladin_sim::BuildingKind::Wall).max_hp,home)));
+    let victim=tile(x+6,y+4);let shooter=tile(x+7,y+4);
+    a.world_mut().spawn((GameId(21),Owner(2),MatchId(1),Pos{pos:victim,facing:ZERO},Unit{attack_cd:unit_def(UnitKind::Spearman).attack_ticks,..Unit::new(UnitKind::Spearman,victim)}));
+    a.world_mut().spawn((GameId(1),Owner(1),MatchId(1),Pos{pos:shooter,facing:ZERO},Unit::new(UnitKind::Archer,shooter)));
+    let mut b=build(seed);save::restore(b.world_mut(),save::snapshot(a.world_mut()));
+    for app in [&mut a,&mut b]{app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Attack{player_id:1,unit:1,target:21});}
+    for _ in 0..4{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);}
+    for app in [&mut a,&mut b]{app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Garrison{player_id:2,unit:21,building:20});}
+    for _ in 0..4{step(a.world_mut());step(b.world_mut());assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);}
+    let w=a.world_mut();let mut q=w.query::<(&GameId,&Unit)>();
+    assert_eq!(q.iter(w).find(|(id,_)|id.0==21).unwrap().1.garrisoned_in,20);
+    assert_ne!(q.iter(w).find(|(id,_)|id.0==1).unwrap().1.attack_target,21,"the archer retained a sheltered unit as a direct target");
 }

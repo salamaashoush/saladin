@@ -31,6 +31,24 @@ pub enum RigGroup {
     WheelFR,
     WheelBL,
     WheelBR,
+    ForearmL,
+    ForearmR,
+    WeaponL,
+    WeaponR,
+    StringTop,
+    StringBottom,
+    RiderBody,
+    HorseNeck,
+    HorseHead,
+    HorseTail,
+    HorseUpperFL,
+    HorseLowerFL,
+    HorseUpperFR,
+    HorseLowerFR,
+    HorseUpperBL,
+    HorseLowerBL,
+    HorseUpperBR,
+    HorseLowerBR,
 }
 
 impl RigGroup {
@@ -46,6 +64,7 @@ pub struct RigPart {
     pub group: RigGroup,
     pub pivot: Vec3,
     pub mesh: Mesh,
+    pub launch: Option<crate::render::launch::LaunchPoint>,
 }
 
 /// Small resource bundle shown on a peasant's back while hauling.
@@ -309,6 +328,7 @@ fn push_caparison(parts: &mut Vec<Mesh>, r: f32, h: f32) {
 /// with a `RigGroup`, untagged spans merged into `Body`. Team parts stay
 /// vertex-colored white for `bake_team`.
 pub fn unit_rig(kind: UnitKind) -> Vec<RigPart> {
+    if is_mounted(kind) { return mounted_rig(kind); }
     let (parts, spans) = build_parts(kind);
     let d = unit_def(kind);
     let h = d.height.to_num::<f32>();
@@ -342,6 +362,14 @@ pub fn unit_rig(kind: UnitKind) -> Vec<RigPart> {
             (k, RigGroup::ArmR) if is_mounted(k) => {
                 Vec3::new(r * 0.72 * RIDER_SCALE, base_y + h * 0.92 * RIDER_SCALE, 0.0)
             }
+            (k, RigGroup::ArmL) if articulated(k) => Vec3::new(-r * 0.62, h * 0.85, 0.0),
+            (k, RigGroup::ArmR) if articulated(k) => Vec3::new(r * 0.62, h * 0.85, 0.0),
+            (_, RigGroup::ForearmL) => Vec3::new(-r * 0.62, h * 0.68, 0.0),
+            (_, RigGroup::ForearmR) => Vec3::new(r * 0.62, h * 0.68, 0.0),
+            (_, RigGroup::WeaponL) => Vec3::new(-r * 0.62, h * 0.51, 0.0),
+            (_, RigGroup::WeaponR) => Vec3::new(r * 0.62, h * 0.51, 0.0),
+            (_, RigGroup::StringTop) => Vec3::new(-r * 0.62, h * 0.85, -h * 0.072),
+            (_, RigGroup::StringBottom) => Vec3::new(-r * 0.62, h * 0.17, -h * 0.072),
             (_, RigGroup::ArmL) => Vec3::new(-r * 0.72, base_y + h * 0.92, 0.0),
             (_, RigGroup::ArmR) => Vec3::new(r * 0.72, base_y + h * 0.92, 0.0),
             _ => Vec3::ZERO,
@@ -362,7 +390,7 @@ pub fn unit_rig(kind: UnitKind) -> Vec<RigPart> {
         .map(|(g, v)| {
             let pivot = pivot_of(g);
             let mesh = merge(v).transformed_by(Transform::from_translation(-pivot));
-            RigPart { group: g, pivot, mesh }
+            RigPart { group: g, pivot, mesh, launch: None }
         })
         .collect();
     // The ram is authored head-out-the-+X; every unit faces +Z when moving,
@@ -376,10 +404,75 @@ pub fn unit_rig(kind: UnitKind) -> Vec<RigPart> {
                 group: p.group,
                 pivot: rot * p.pivot,
                 mesh: p.mesh.transformed_by(Transform::from_rotation(rot)),
+                launch: p.launch.map(|launch|launch.rotated(rot)),
             })
             .collect();
     }
     out
+}
+
+fn mounted_rig(kind: UnitKind) -> Vec<RigPart> {
+    use RigGroup as G;
+    let h=unit_def(kind).height.to_num::<f32>();
+    let template=match kind { UnitKind::HorseArcher=>UnitKind::Archer,UnitKind::Mamluk=>UnitKind::Sergeant,_=>UnitKind::Spearman };
+    let source=unit_def(template);
+    let human=h*0.8;
+    let scale=Vec3::new(human*0.3/source.radius.to_num::<f32>(),human/source.height.to_num::<f32>(),human/source.height.to_num::<f32>());
+    let offset=Vec3::Y*(h*0.88-human*0.46);
+    let mut result=Vec::new();
+    for rig in unit_rig(template) {
+        if matches!(rig.group,G::LegL|G::LegR) {continue;}
+        let mut mesh=rig.mesh.transformed_by(Transform::from_scale(scale));
+        let (group,pivot)=if rig.group==G::Body {
+            let pivot=Vec3::Y*h*0.88;
+            mesh=mesh.transformed_by(Transform::from_translation(offset-pivot));
+            (G::RiderBody,pivot)
+        } else {(rig.group,rig.pivot*scale+offset)};
+        if kind==UnitKind::Knight&&group==G::WeaponR {
+            mesh=mesh.transformed_by(Transform::from_scale(Vec3::new(1.0,1.55,1.0)));
+        }
+        result.push(RigPart {group,pivot,mesh,launch:rig.launch.map(|launch|launch.scaled(scale))});
+    }
+    let p=pal();
+    let hide=srgb(0x70513a);
+    let mut add=|group,pivot,parts:Vec<Mesh>| {
+        result.push(RigPart {group,pivot,mesh:merge(parts).transformed_by(Transform::from_translation(-pivot)),launch:None});
+    };
+    let bone=|a:Vec3,b:Vec3,r:f32,color| {
+        let d=b-a;
+        part(cyl(r,r*0.8,d.length(),10),color,Transform::from_translation((a+b)*0.5)
+            .with_rotation(Quat::from_rotation_arc(Vec3::Y,d.normalize())))
+    };
+    add(G::Body,Vec3::ZERO,vec![part(sphere(h*0.17,16,10),hide,
+        Transform::from_xyz(0.0,h*0.65,0.0).with_scale(Vec3::new(0.95,1.1,2.3))),
+        part(boxm(h*0.3,h*0.05,h*0.35),p.leather,xyz(0.0,h*0.865,0.0))]);
+    let neck=Vec3::new(0.0,h*0.733,h*0.29);
+    let head=Vec3::new(0.0,h*1.052,h*0.48);
+    add(G::HorseNeck,neck,vec![bone(neck,head,h*0.08,hide)]);
+    add(G::HorseHead,head,vec![part(sphere(h*0.065,14,8),hide,
+        Transform::from_xyz(0.0,h*1.005,h*0.57).with_scale(Vec3::new(0.9,0.9,2.7))),
+        part(cone(h*0.016,h*0.11,8),hide,xyz(-h*0.035,h*1.14,h*0.45)),
+        part(cone(h*0.016,h*0.11,8),hide,xyz(h*0.035,h*1.14,h*0.45))]);
+    let tail=Vec3::new(0.0,h*0.727,-h*0.383);
+    add(G::HorseTail,tail,vec![bone(tail,Vec3::new(h*0.025,h*0.285,-h*0.48),h*0.03,p.hide_dark)]);
+    for (leg,(upper,lower)) in [(G::HorseUpperFL,G::HorseLowerFL),(G::HorseUpperFR,G::HorseLowerFR),
+        (G::HorseUpperBL,G::HorseLowerBL),(G::HorseUpperBR,G::HorseLowerBR)].into_iter().enumerate() {
+        let side=if leg%2==0 {-1.0}else{1.0};let front=leg<2;
+        let hip=Vec3::new(side*0.107,if front{0.68}else{0.66},if front{0.242}else{-0.284})*h;
+        let knee=Vec3::new(side*0.118,if front{0.355}else{0.295},if front{0.245}else{-0.37})*h;
+        let foot=Vec3::new(side*0.122,0.026,if front{0.267}else{-0.284})*h;
+        add(upper,hip,vec![bone(hip,knee,h*0.036,hide)]);
+        add(lower,knee,vec![bone(knee,foot,h*0.021,hide),part(boxm(h*0.052,h*0.05,h*0.078),p.hide_dark,
+            xyz(foot.x,h*0.03,foot.z+h*0.014))]);
+    }
+    for (side,group) in [(-1.0,G::LegL),(1.0,G::LegR)] {
+        let hip=Vec3::new(side*0.063,0.88,0.0)*h;
+        let knee=Vec3::new(side*0.215,0.663,0.133)*h;
+        let ankle=Vec3::new(side*0.227,0.458,0.051)*h;
+        add(group,hip,vec![bone(hip,knee,h*0.035,p.leather),bone(knee,ankle,h*0.03,p.leather),
+            part(boxm(h*0.07,h*0.055,h*0.12),p.leather,xyz(side*h*0.235,h*0.437,h*0.095))]);
+    }
+    result
 }
 
 fn wheel_pivot(w: RigGroup, dx: f32, y: f32, dz: f32) -> Vec3 {
@@ -401,7 +494,90 @@ fn wheel_group(sx: f32, sz: f32) -> RigGroup {
     }
 }
 
+fn articulated(kind: UnitKind) -> bool {
+    matches!(kind, UnitKind::Spearman | UnitKind::Archer | UnitKind::Crossbowman
+        | UnitKind::Sergeant | UnitKind::Imam | UnitKind::Chaplain | UnitKind::Naffatun)
+}
+
+fn articulated_parts(kind: UnitKind) -> (Vec<Mesh>, Spans) {
+    use RigGroup as G;
+    let def = unit_def(kind);
+    let (h, r) = (def.height.to_num::<f32>(), def.radius.to_num::<f32>());
+    let p = pal();
+    let mut parts = Vec::new();
+    let mut spans = Vec::new();
+    let cloth = srgb(if matches!(kind, UnitKind::Imam | UnitKind::Chaplain) { 0xb8aa89 } else { 0xa1a18b });
+    let mut push = |group, mesh| {
+        let index = parts.len();
+        parts.push(mesh);
+        spans.push((group, index..index + 1));
+    };
+    push(G::Body, part(cyl(h * 0.145, h * 0.16, h * 0.43, 16), cloth, xyz(0.0, h * 0.62, 0.0)));
+    push(G::Body, part(sphere(h * 0.058, 16, 8), p.skin,
+        Transform::from_xyz(0.0, h * 0.975, h * 0.009).with_scale(Vec3::new(0.82, 1.12, 0.94))));
+    push(G::Body, part(cyl(h * 0.028, h * 0.033, h * 0.09, 12), p.skin, xyz(0.0, h * 0.885, 0.0)));
+    push(G::Body, part(cone(h * 0.066, h * 0.09, 16), p.metal, xyz(0.0, h * 1.045, 0.0)));
+    for (side, leg, arm, forearm, weapon) in [(-1.0,G::LegL,G::ArmL,G::ForearmL,G::WeaponL),
+        (1.0,G::LegR,G::ArmR,G::ForearmR,G::WeaponR)] {
+        let (lx, ax) = (side * r * 0.32, side * r * 0.62);
+        push(leg, part(cyl(h * 0.047, h * 0.035, h * 0.39, 12), cloth, xyz(lx, h * 0.27, 0.0)));
+        push(leg, part(boxm(h * 0.075, h * 0.06, h * 0.13), p.leather, xyz(lx, h * 0.035, h * 0.022)));
+        push(arm, part(cyl(h * 0.038, h * 0.035, h * 0.18, 12), cloth, xyz(ax, h * 0.765, 0.0)));
+        push(arm, part(cyl(h * 0.04, h * 0.04, h * 0.018, 12), TINT, xyz(ax, h * 0.75, 0.0)));
+        push(forearm, part(cyl(h * 0.036, h * 0.026, h * 0.12, 12), cloth, xyz(ax, h * 0.62, 0.0)));
+        push(forearm, part(sphere(h * 0.025, 10, 6), p.skin, xyz(ax, h * 0.51, 0.0)));
+        if side > 0.0 {
+            match kind {
+                UnitKind::Spearman => {
+                    push(weapon, part(cyl(h * 0.013,h * 0.013,h * 1.35,8),p.wood,xyz(ax,h * 0.74,0.0)));
+                    push(weapon, part(cone(h * 0.027,h * 0.18,8),p.steel,xyz(ax,h * 1.52,0.0)));
+                }
+                UnitKind::Sergeant => {
+                    push(weapon, part(boxm(h * 0.04,h * 0.45,h * 0.013),p.steel,xyz(ax,h * 0.77,0.0)));
+                    push(weapon, part(boxm(h * 0.15,h * 0.02,h * 0.025),p.iron,xyz(ax,h * 0.56,0.0)));
+                }
+                UnitKind::Imam | UnitKind::Chaplain => {
+                    push(weapon, part(cyl(h * 0.012,h * 0.012,h * 0.96,8),p.wood,xyz(ax,h * 0.62,0.0)));
+                }
+                UnitKind::Naffatun => push(weapon,part(sphere(h * 0.05,12,8),srgb(0xa07955),xyz(ax,h * 0.51,0.0))),
+                _ => {}
+            }
+        } else {
+            match kind {
+                UnitKind::Spearman | UnitKind::Sergeant => push(weapon,
+                    part(cyl(h * 0.19,h * 0.19,h * 0.025,20),p.leather,
+                        at(ax-h * 0.03,h * 0.605,0.0,Quat::from_rotation_z(FRAC_PI_2)))),
+                UnitKind::Archer => {
+                    for i in 0..8 {
+                        let a = -1.0 + i as f32 * 0.25;
+                        let b = a + 0.25;
+                        let first = Vec3::new(ax,h * (0.51 + a * 0.34),-h * 0.072 * a * a);
+                        let last = Vec3::new(ax,h * (0.51 + b * 0.34),-h * 0.072 * b * b);
+                        let delta = last-first;
+                        push(weapon,part(cyl(h * 0.008,h * 0.008,delta.length(),6),p.wood,
+                            Transform::from_translation((first+last)*0.5).with_rotation(Quat::from_rotation_arc(Vec3::Y,delta.normalize()))));
+                    }
+                    for (group, middle) in [(G::StringTop,0.68),(G::StringBottom,0.34)] {
+                        push(group,part(cyl(h * 0.0015,h * 0.0015,h * 0.34,5),p.rope,xyz(ax,h * middle,-h * 0.072)));
+                    }
+                }
+                UnitKind::Crossbowman => {
+                    push(weapon,part(boxm(h * 0.045,h * 0.041,h * 0.40),p.wood,xyz(ax,h * 0.52,h * 0.10)));
+                    push(weapon,part(boxm(h * 0.45,h * 0.02,h * 0.03),p.wood_dark,xyz(ax,h * 0.54,h * 0.22)));
+                }
+                UnitKind::Imam | UnitKind::Chaplain => push(weapon,
+                    part(boxm(h * 0.11,h * 0.15,h * 0.05),p.leather,xyz(ax,h * 0.55,h * 0.02))),
+                _ => {}
+            }
+        }
+    }
+    (parts, spans)
+}
+
 fn build_parts(kind: UnitKind) -> (Vec<Mesh>, Spans) {
+    if articulated(kind) {
+        return articulated_parts(kind);
+    }
     let d = unit_def(kind);
     let h = d.height.to_num::<f32>();
     let r = d.radius.to_num::<f32>();

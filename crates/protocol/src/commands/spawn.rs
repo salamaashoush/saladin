@@ -91,6 +91,12 @@ pub(crate) fn spawn_unit(
 ) -> u64 {
     let mask = tech_mask_of(world, owner);
     let def = effective_unit_def(kind, mask);
+    let seed = world.resource::<WorldConfig>().seed;
+    let pos = if saladin_sim::worldgrid::world_grid(seed).channels().is_some()
+        && !domain_point_passable(seed, def.domain, pos) {
+        let snapped = nearest_passable_grid(&|x, y| domain_passable(seed, def.domain, x, y), pos.x, pos.y);
+        V2::new(snapped.x.floor() + saladin_sim::fx!("0.5"), snapped.y.floor() + saladin_sim::fx!("0.5"))
+    } else { pos };
     let id = world.resource_mut::<NextEntityId>().alloc();
     world.spawn((
         GameId(id),
@@ -108,6 +114,11 @@ pub(crate) fn spawn_unit(
     id
 }
 
+fn player_exists(world: &mut World, player_id: u64) -> bool {
+    let mut players = world.query::<&Player>();
+    players.iter(world).any(|p| p.player_id == player_id)
+}
+
 /// Spawn a skirmish bot: found its base, then attach the `Bot` driver component.
 pub(crate) fn spawn_ai(
     world: &mut World,
@@ -117,6 +128,7 @@ pub(crate) fn spawn_ai(
     faction: Faction,
     match_id: u64,
 ) {
+    if player_exists(world, player_id) { return; }
     let name = ai_name(faction, (player_id as usize) % 8);
     found_player(world, player_id, name, faction, match_id);
     let pe = {
@@ -141,6 +153,7 @@ pub(crate) fn spawn_ai(
 }
 
 pub(crate) fn found_player(world: &mut World, player_id: u64, name: &str, faction: Faction, match_id: u64) {
+    if player_exists(world, player_id) { return; }
     let seed = world.resource::<WorldConfig>().seed;
     match_ctl::ensure_match(world, match_id, player_id);
 
@@ -179,6 +192,7 @@ pub(crate) fn found_player(world: &mut World, player_id: u64, name: &str, factio
             slot: slot as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 
@@ -197,12 +211,16 @@ pub(crate) fn found_player(world: &mut World, player_id: u64, name: &str, factio
         seen
     };
     let types = balanced_gather_types(&available, START_PEASANTS as usize);
+    let occupied = building_occupancy(world, false);
+    let exits = super::build_cmds::keep_reach(base, &|x, y| {
+        is_passable(seed, x, y) && !occupied.contains(&tile_key(x, y))
+    });
 
     for i in 0..START_PEASANTS as usize {
         let (dx, dy) = DIRS8[i % DIRS8.len()];
         let px = clamp_world(base.x + dx * SPAWN_CLUSTER);
         let py = clamp_world(base.y + dy * SPAWN_CLUSTER);
-        let pos = V2::new(px, py);
+        let pos = nearest_passable_grid(&|x, y| exits.contains(&tile_key(x, y)), px, py);
         // nearest node of the assigned type
         let (state, node) = if let Some(&want) = types.get(i) {
             let typed: Vec<(u64, V2)> =

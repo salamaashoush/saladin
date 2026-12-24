@@ -218,7 +218,7 @@ fn table() {
 
 // ── head-to-head ────────────────────────────────────────────────────────────
 
-fn flat_patch(seed: u32) -> (i32, i32) {
+fn flat_patch(seed: u64) -> (i32, i32) {
     use std::sync::OnceLock;
     static MEMO: OnceLock<(i32, i32)> = OnceLock::new();
     if let Some(p) = MEMO.get() {
@@ -264,7 +264,7 @@ struct Result {
     max_rout_b: i32,
 }
 
-fn duel(seed: u32, a_kind: UnitKind, na: i32, b_kind: UnitKind, nb: i32, trace: bool) -> Result {
+fn duel(seed: u64, a_kind: UnitKind, na: i32, b_kind: UnitKind, nb: i32, trace: bool) -> Result {
     let (cx, cy) = flat_patch(seed);
     let mut app = App::new();
     app.add_plugins(SimPlugin);
@@ -412,7 +412,7 @@ fn duel(seed: u32, a_kind: UnitKind, na: i32, b_kind: UnitKind, nb: i32, trace: 
     }
 }
 
-fn duels(seed: u32) {
+fn duels(seed: u64) {
     let fighters = [
         UnitKind::Spearman,
         UnitKind::Archer,
@@ -507,7 +507,7 @@ fn trace() {
 fn perf_buildings() {
     use std::time::Instant;
     for nb in [0usize, 50, 200, 400] {
-        let seed = 1u32;
+        let seed = 1u64;
         let mut app = App::new();
         app.add_plugins(SimPlugin);
         app.finish();

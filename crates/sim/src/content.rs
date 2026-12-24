@@ -1,4 +1,5 @@
 use crate::ai::{PlannerTuning, TacticalTuning};
+use crate::biomes::Biome;
 use crate::biomes::{game_density, gold_density, motherlode_density, rock_density, tree_density};
 use crate::constants::{
     FISH_INSHORE_CAP, FISH_INSHORE_REGEN, FISH_OFFSHORE_CAP, FISH_OFFSHORE_PCT,
@@ -6,7 +7,6 @@ use crate::constants::{
     MOTHERLODE_STONE_NODES, PLACER_NODES, SPAWN_MARGIN, STONE_NODES, STONE_YIELD, TREE_COUNT,
     TREE_WOOD, WORLD_SIZE,
 };
-use crate::biomes::Biome;
 use crate::enums::{Faction, ResourceType};
 use crate::math::{Fx, V2};
 use crate::research::Tech;
@@ -23,10 +23,26 @@ pub struct ResourceDef {
 }
 
 pub const RESOURCE_DEFS: [ResourceDef; 4] = [
-    ResourceDef { label: "Wood", color: 0x4b7f2f, icon: "🪵" },
-    ResourceDef { label: "Stone", color: 0x9a9a9a, icon: "🪨" },
-    ResourceDef { label: "Food", color: 0xc9a227, icon: "🍞" },
-    ResourceDef { label: "Gold", color: 0xffd24a, icon: "🪙" },
+    ResourceDef {
+        label: "Wood",
+        color: 0x4b7f2f,
+        icon: "🪵",
+    },
+    ResourceDef {
+        label: "Stone",
+        color: 0x9a9a9a,
+        icon: "🪨",
+    },
+    ResourceDef {
+        label: "Food",
+        color: 0xc9a227,
+        icon: "🍞",
+    },
+    ResourceDef {
+        label: "Gold",
+        color: 0xffd24a,
+        icon: "🪙",
+    },
 ];
 
 pub fn resource_def(r: ResourceType) -> &'static ResourceDef {
@@ -59,14 +75,28 @@ const HERD_SLOPE_FLOOR: Fx = crate::fx!("0.12");
 /// Timber: the biome sets the stand, the rain sets how thick it grows, the
 /// slope decides whether it grows at all.
 fn timber(s: &NodeSite) -> Fx {
-    let taper =
-        ((TIMBER_SLOPE_MAX - s.slope) / (TIMBER_SLOPE_MAX - TIMBER_SLOPE_T)).clamp(Fx::ZERO, Fx::ONE);
+    let taper = ((TIMBER_SLOPE_MAX - s.slope) / (TIMBER_SLOPE_MAX - TIMBER_SLOPE_T))
+        .clamp(Fx::ZERO, Fx::ONE);
     tree_density(s.biome) * (crate::fx!("0.6") + s.precip * crate::fx!("0.85")) * taper
 }
 
 /// Building stone: exposed rock. Scarps, foothills and mineralized high ground
 /// quarry best; a flat meadow yields almost none.
+fn exposed_rock(s: &NodeSite) -> Fx {
+    if s.generation >= 2 {
+        let relief = (s.slope / SCARP_REF).min(Fx::ONE);
+        let soil_cover = Fx::ONE - s.fertility.clamp(Fx::ZERO, Fx::ONE) * crate::fx!("0.5");
+        return relief * relief * soil_cover
+            + (s.slope - SCREE_T).max(Fx::ZERO) * SCREE_GAIN;
+    }
+    rock_density(s.biome) * (s.slope / SCARP_REF).min(Fx::ONE)
+        + (s.slope - SCREE_T).max(Fx::ZERO) * SCREE_GAIN
+}
+
 fn quarry(s: &NodeSite) -> Fx {
+    if s.generation > 0 {
+        return exposed_rock(s) * (Fx::ONE + s.ore);
+    }
     let scarp = (s.slope / SCARP_REF).min(Fx::ONE);
     let exposed = rock_density(s.biome) + (s.slope - SCREE_T).max(Fx::ZERO) * SCREE_GAIN;
     exposed
@@ -112,23 +142,32 @@ fn offshore(s: &NodeSite) -> Fx {
 /// Gold veins live in mineralized rock — the orogenic belts and volcanic arcs
 /// the plate field marks out, not any old hillside.
 fn vein(s: &NodeSite) -> Fx {
+    if s.generation > 0 {
+        return exposed_rock(s) * s.ore;
+    }
     gold_density(s.biome) * (crate::fx!("0.25") + s.ore * crate::fx!("1.8"))
 }
 
 /// Placer gold: grains weathered out of the highlands and dropped in the gravel
 /// of a channel below them. Cheap, safe, early - and it runs out.
 fn placer(s: &NodeSite) -> Fx {
-    if !matches!(s.biome, Biome::Wadi | Biome::Sand | Biome::Marsh | Biome::Oasis)
-        && !s.adjacent_water.is_some_and(crate::biomes::biome_is_fresh_water)
+    if !matches!(
+        s.biome,
+        Biome::Wadi | Biome::Sand | Biome::Marsh | Biome::Oasis
+    ) && !s
+        .adjacent_water
+        .is_some_and(crate::biomes::biome_is_fresh_water)
     {
         return Fx::ZERO;
     }
     (s.ore * crate::fx!("1.1")).min(crate::fx!("0.7"))
 }
 
-/// The exploration prize: rich deposits in the remote high country, where the
-/// rock is both mineralized and broken enough to have exposed them.
+/// Rich deposits favor mineralized exposed bedrock, including wooded scarps.
 fn motherlode(s: &NodeSite) -> Fx {
+    if s.generation >= 2 {
+        return exposed_rock(s) * s.ore * s.ore;
+    }
     let scarp = (s.slope / SCARP_REF).min(Fx::ONE);
     motherlode_density(s.biome)
         * (crate::fx!("0.15") + s.ore * crate::fx!("1.4") + scarp * crate::fx!("0.45"))
@@ -136,7 +175,7 @@ fn motherlode(s: &NodeSite) -> Fx {
 
 /// Scatter rules for all node kinds. Food splits between fisheries and herds.
 pub fn node_kinds() -> Vec<ScatterRule> {
-    let food_fish = (FOOD_NODES as f64 * 0.4).round() as i32;
+    let food_fish = (FOOD_NODES * 2 + 2) / 5;
     let food_game = FOOD_NODES - food_fish;
     let deep = food_fish * FISH_OFFSHORE_PCT / 100;
     let shelf = food_fish - deep;
@@ -145,15 +184,105 @@ pub fn node_kinds() -> Vec<ScatterRule> {
     let land = ScatterDomain::Land;
     let water = ScatterDomain::Water;
     vec![
-        ScatterRule { res_type: ResourceType::Wood, count: TREE_COUNT, yield_: TREE_WOOD, density: timber, domain: land, regen: 0, clustered: true, patch: (1, 1) },
-        ScatterRule { res_type: ResourceType::Stone, count: STONE_NODES, yield_: STONE_YIELD, density: quarry, domain: land, regen: 0, clustered: false, patch: (4, 5) },
-        ScatterRule { res_type: ResourceType::Food, count: food_game, yield_: FOOD_YIELD, density: herds, domain: land, regen: 0, clustered: false, patch: (1, 1) },
-        ScatterRule { res_type: ResourceType::Food, count: shelf, yield_: FISH_INSHORE_CAP, density: inshore, domain: water, regen: FISH_INSHORE_REGEN, clustered: false, patch: (1, 1) },
-        ScatterRule { res_type: ResourceType::Food, count: deep, yield_: FISH_OFFSHORE_CAP, density: offshore, domain: water, regen: FISH_OFFSHORE_REGEN, clustered: false, patch: (2, 3) },
-        ScatterRule { res_type: ResourceType::Gold, count: GOLD_NODES, yield_: GOLD_YIELD, density: vein, domain: land, regen: 0, clustered: false, patch: (5, 7) },
-        ScatterRule { res_type: ResourceType::Gold, count: PLACER_NODES, yield_: GOLD_YIELD / 2, density: placer, domain: land, regen: 0, clustered: false, patch: (2, 3) },
-        ScatterRule { res_type: ResourceType::Gold, count: MOTHERLODE_GOLD_NODES, yield_: GOLD_YIELD * 2, density: motherlode, domain: land, regen: 0, clustered: false, patch: (6, 8) },
-        ScatterRule { res_type: ResourceType::Stone, count: MOTHERLODE_STONE_NODES, yield_: STONE_YIELD * 2, density: motherlode, domain: land, regen: 0, clustered: false, patch: (5, 7) },
+        ScatterRule {
+            res_type: ResourceType::Wood,
+            count: TREE_COUNT,
+            yield_: TREE_WOOD,
+            density: timber,
+            domain: land,
+            regen: 0,
+            clustered: true,
+            settle_on_flat_ground: false,
+            patch: (1, 1),
+        },
+        ScatterRule {
+            res_type: ResourceType::Stone,
+            count: STONE_NODES,
+            yield_: STONE_YIELD,
+            density: quarry,
+            domain: land,
+            regen: 0,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (4, 5),
+        },
+        ScatterRule {
+            res_type: ResourceType::Food,
+            count: food_game,
+            yield_: FOOD_YIELD,
+            density: herds,
+            domain: land,
+            regen: 0,
+            clustered: false,
+            settle_on_flat_ground: true,
+            patch: (1, 1),
+        },
+        ScatterRule {
+            res_type: ResourceType::Food,
+            count: shelf,
+            yield_: FISH_INSHORE_CAP,
+            density: inshore,
+            domain: water,
+            regen: FISH_INSHORE_REGEN,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (1, 1),
+        },
+        ScatterRule {
+            res_type: ResourceType::Food,
+            count: deep,
+            yield_: FISH_OFFSHORE_CAP,
+            density: offshore,
+            domain: water,
+            regen: FISH_OFFSHORE_REGEN,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (2, 3),
+        },
+        ScatterRule {
+            res_type: ResourceType::Gold,
+            count: GOLD_NODES,
+            yield_: GOLD_YIELD,
+            density: vein,
+            domain: land,
+            regen: 0,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (5, 7),
+        },
+        ScatterRule {
+            res_type: ResourceType::Gold,
+            count: PLACER_NODES,
+            yield_: GOLD_YIELD / 2,
+            density: placer,
+            domain: land,
+            regen: 0,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (2, 3),
+        },
+        ScatterRule {
+            res_type: ResourceType::Gold,
+            count: MOTHERLODE_GOLD_NODES,
+            yield_: GOLD_YIELD * 2,
+            density: motherlode,
+            domain: land,
+            regen: 0,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (6, 8),
+        },
+        ScatterRule {
+            res_type: ResourceType::Stone,
+            count: MOTHERLODE_STONE_NODES,
+            yield_: STONE_YIELD * 2,
+            density: motherlode,
+            domain: land,
+            regen: 0,
+            clustered: false,
+            settle_on_flat_ground: false,
+            patch: (5, 7),
+        },
     ]
 }
 
@@ -175,12 +304,24 @@ pub fn enemy_faction(f: Faction) -> Faction {
 
 const AI_NAMES: [[&str; 8]; 2] = [
     [
-        "Al-Afdal", "Al-Adil", "Taqi al-Din", "Gökböri", "Al-Mashtub", "Qaymaz al-Najmi",
-        "Husam al-Din", "Badr al-Din",
+        "Al-Afdal",
+        "Al-Adil",
+        "Taqi al-Din",
+        "Gökböri",
+        "Al-Mashtub",
+        "Qaymaz al-Najmi",
+        "Husam al-Din",
+        "Badr al-Din",
     ],
     [
-        "Reynald de Châtillon", "Guy de Lusignan", "Raymond of Tripoli", "Conrad of Montferrat",
-        "Balian of Ibelin", "Gérard de Ridefort", "Humphrey of Toron", "Joscelin of Courtenay",
+        "Reynald de Châtillon",
+        "Guy de Lusignan",
+        "Raymond of Tripoli",
+        "Conrad of Montferrat",
+        "Balian of Ibelin",
+        "Gérard de Ridefort",
+        "Humphrey of Toron",
+        "Joscelin of Courtenay",
     ],
 ];
 
@@ -463,7 +604,12 @@ pub struct MatchPreset {
 }
 
 pub const MATCH_PRESETS: [MatchPreset; 4] = [
-    MatchPreset { id: "duel", label: "Duel", description: "1 v 1 — a single rival keep.", enemies: &[AiDifficulty::Normal] },
+    MatchPreset {
+        id: "duel",
+        label: "Duel",
+        description: "1 v 1 — a single rival keep.",
+        enemies: &[AiDifficulty::Normal],
+    },
     MatchPreset {
         id: "skirmish",
         label: "Skirmish",
@@ -495,8 +641,9 @@ pub const MATCH_PRESETS: [MatchPreset; 4] = [
 // ── spawn slots ──────────────────────────────────────────────────────────────
 
 /// One team colour per spawn slot (up to MAX_PLAYERS), spaced around the hue wheel.
-pub const PLAYER_COLORS: [u32; 8] =
-    [0x2e7d32, 0xb71c1c, 0x1565c0, 0x6a1b9a, 0xef6c00, 0x00838f, 0xf9a825, 0xad1457];
+pub const PLAYER_COLORS: [u32; 8] = [
+    0x2e7d32, 0xb71c1c, 0x1565c0, 0x6a1b9a, 0xef6c00, 0x00838f, 0xf9a825, 0xad1457,
+];
 
 /// Lowest free slot in [0, max) not in `used`, else -1.
 pub fn alloc_slot(used: &[i32], max: i32) -> i32 {
@@ -536,7 +683,11 @@ mod tests {
     fn node_kinds_split_food() {
         let n = node_kinds();
         assert_eq!(n.len(), 9); // 5 staples, split fisheries, placer + two motherlodes
-        let food_total: i32 = n.iter().filter(|r| r.res_type == ResourceType::Food).map(|r| r.count).sum();
+        let food_total: i32 = n
+            .iter()
+            .filter(|r| r.res_type == ResourceType::Food)
+            .map(|r| r.count)
+            .sum();
         assert_eq!(food_total, FOOD_NODES);
     }
 

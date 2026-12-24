@@ -22,7 +22,7 @@ fn cmd(app: &mut App, c: PlayerCommand) {
     app.world_mut().resource_mut::<CommandQueue>().0.push(c);
 }
 
-fn find_land_block(seed: u32) -> (i32, i32) {
+fn find_land_block(seed: u64) -> (i32, i32) {
     for cy in 16..128 {
         for cx in 16..128 {
             if (0..6).all(|dx| (0..6).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -49,6 +49,7 @@ fn spawn_player(app: &mut App, id: u64, stock: Stockpile) {
             slot: id as u8,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -181,7 +182,7 @@ fn demolish_refunds_half_and_ejects() {
     spawn_player(&mut app, 1, Stockpile { wood: 0, stone: 0, food: 0, gold: 0 });
     spawn_building(&mut app, 10, 1, BuildingKind::Keep, V2::new(f(cx + 1), f(cy + 1)));
     spawn_building(&mut app, 11, 1, BuildingKind::Tower, V2::new(f(cx + 4), f(cy + 4)));
-    spawn_unit(&mut app, 20, 1, UnitKind::Archer, V2::new(f(cx + 4), f(cy + 1)));
+    spawn_unit(&mut app, 20, 1, UnitKind::Archer, V2::new(f(cx + 4), f(cy + 2)));
 
     cmd(&mut app, PlayerCommand::Garrison { player_id: 1, unit: 20, building: 11 });
     step(app.world_mut());

@@ -65,6 +65,7 @@ COMMANDS = [
     "Stop",
     "Embark",
     "Disembark",
+    "ReturnCargo",
 ]
 
 

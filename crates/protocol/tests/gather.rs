@@ -17,7 +17,7 @@ fn centre(t: i32) -> Fx {
 /// A shore a hut can stand on and a school three tiles out in the SAME water,
 /// so a skiff berthed at the hut can actually sail to it. Straight out from the
 /// beach: the run is contiguous water by construction.
-fn find_fishing_ground(seed: u32) -> (V2, V2) {
+fn find_fishing_ground(seed: u64) -> (V2, V2) {
     for ty in 8..WORLD_SIZE - 8 {
         for tx in 8..WORLD_SIZE - 8 {
             if !is_passable(seed, tx, ty) {
@@ -85,7 +85,7 @@ fn spawn_hut(app: &mut App, id: u64, owner: u64, pos: V2) {
 
 /// A 7x7 block of walkable ground with open water against one edge: a place a
 /// shore camp can stand AND a crew can work around without treading water.
-fn find_shore_block(seed: u32) -> (i32, i32, V2) {
+fn find_shore_block(seed: u64) -> (i32, i32, V2) {
     for cy in 8..WORLD_SIZE - 16 {
         for cx in 8..WORLD_SIZE - 16 {
             if !(0..7).all(|dx| (0..7).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -108,7 +108,7 @@ fn find_shore_block(seed: u32) -> (i32, i32, V2) {
     panic!("seed {seed} has no workable shore");
 }
 
-fn build(seed: u32) -> App {
+fn build(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -117,9 +117,9 @@ fn build(seed: u32) -> App {
     app
 }
 
-fn find_land_block(seed: u32) -> (i32, i32) {
-    for cy in 16..128 {
-        for cx in 16..128 {
+fn find_land_block(seed: u64) -> (i32, i32) {
+    for cy in 16..WORLD_SIZE - 16 {
+        for cx in 16..WORLD_SIZE - 16 {
             if (0..7).all(|dx| (0..7).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
                 return (cx, cy);
             }
@@ -144,6 +144,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -200,6 +201,116 @@ fn unit(app: &mut App, id: u64) -> Unit {
     q.iter(world).find(|(g, _)| g.0 == id).map(|(_, u)| u.clone()).expect("unit")
 }
 
+#[test]
+fn returning_goods_banks_the_load_and_resumes_the_original_deposit() {
+    let seed = saladin_sim::compose_seed(4, 0);
+    let (cx, cy) = find_land_block(seed);
+    let at = V2::new(centre(cx + 5), centre(cy + 5));
+    let mut peers = [build(seed), build(seed)];
+    for (index, app) in peers.iter_mut().enumerate() {
+        spawn_player(app, 1);
+        spawn_keep(app, 10, 1, V2::new(centre(cx + 1), centre(cy + 1)));
+        if index == 0 { spawn_node(app, 20, at, 19); }
+        spawn_peasant(app, 30, 1, at, GatherState::Idle, 0, 0, ZERO);
+        if index == 1 { spawn_node(app, 20, at, 19); }
+        app.world_mut().resource_mut::<CommandQueue>().0.push(
+            PlayerCommand::Gather { player_id: 1, unit: 30, node: 20 });
+    }
+    for _ in 0..200 {
+        for app in &mut peers { step(app.world_mut()); }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0);
+        if unit(&mut peers[0], 30).carrying > 0 { break; }
+    }
+    let load = unit(&mut peers[0], 30).carrying;
+    assert!(load > 0 && load < 19, "the worker must have harvested a real first load");
+    assert_eq!(wood(&mut peers[0]), 0, "the deposit is outside banking range");
+    for app in &mut peers {
+        app.world_mut().resource_mut::<CommandQueue>().0.push(
+            PlayerCommand::ReturnCargo { player_id: 1, units: vec![30, 30] });
+        step(app.world_mut());
+        let worker = unit(app, 30);
+        assert_eq!(worker.target_node, 20);
+        assert_eq!(worker.carrying, load, "returning goods must walk the load home");
+        assert_eq!(wood(app), 0);
+    }
+    for _ in 0..1000 {
+        for app in &mut peers { step(app.world_mut()); }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0);
+    }
+    assert_eq!(wood(&mut peers[0]), 19, "returning the first load abandoned or duplicated the remaining work");
+    assert_eq!(unit(&mut peers[0], 30).carrying, 0);
+}
+
+#[test]
+fn returning_goods_cannot_command_an_enemy_or_a_sheltered_worker() {
+    let (cx, cy) = find_land_block(1);
+    let at = V2::new(centre(cx + 4), centre(cy + 4));
+    let mut peers = [build(1), build(1)];
+    for app in &mut peers {
+        spawn_player(app, 1);
+        spawn_keep(app, 10, 1, V2::new(centre(cx + 1), centre(cy + 1)));
+        spawn_peasant(app, 30, 2, at, GatherState::Idle, 0, 7, ZERO);
+        spawn_peasant(app, 31, 1, at, GatherState::Idle, 0, 7, ZERO);
+        let world = app.world_mut();
+        for (id, mut worker) in world.query::<(&GameId, &mut Unit)>().iter_mut(world) {
+            if id.0 == 31 { worker.garrisoned_in = 10; }
+        }
+    }
+    peers[0].world_mut().resource_mut::<CommandQueue>().0.push(
+        PlayerCommand::ReturnCargo { player_id: 1, units: vec![31, 30, 999] });
+    for _ in 0..40 {
+        for app in &mut peers { step(app.world_mut()); }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0,
+            "a rejected cargo order changed simulation state");
+    }
+    assert_eq!(unit(&mut peers[0], 31).garrisoned_in, 10);
+    assert_eq!(unit(&mut peers[0], 31).carrying, 7);
+}
+
+#[test]
+fn changing_resource_work_banks_the_existing_load_first() {
+    let (cx, cy) = find_land_block(1);
+    let mut peers = [build(1), build(1)];
+    for (index, app) in peers.iter_mut().enumerate() {
+        spawn_player(app, 1);
+        spawn_keep(app, 10, 1, V2::new(centre(cx + 1), centre(cy + 1)));
+        let at = V2::new(centre(cx + 4), centre(cy + 2));
+        let node = |app: &mut App| {
+            app.world_mut().spawn((GameId(20), MatchId(1), Pos { pos: at, facing: ZERO },
+                ResourceNode::deposit(ResourceType::Food, 8)));
+        };
+        if index == 0 { node(app); }
+        spawn_peasant(app, 30, 1, at, GatherState::ToStockpile, 0, 7, ZERO);
+        if index == 1 { node(app); }
+        app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Gather { player_id: 1, unit: 30, node: 20 });
+    }
+    for _ in 0..800 {
+        for app in &mut peers { step(app.world_mut()); }
+        assert_eq!(peers[0].world().resource::<StateHash>().0, peers[1].world().resource::<StateHash>().0);
+    }
+    assert_eq!(wood(&mut peers[0]), 7, "changing jobs discarded the carried timber");
+    assert_eq!(stock_of(&mut peers[0], ResourceType::Food), 108, "the requested harvest never reached storage");
+}
+
+#[test]
+fn a_loaded_builder_delivers_cargo_before_starting_the_site() {
+    let mut app = build(1);
+    let (cx, cy) = find_land_block(1);
+    spawn_player(&mut app, 1);
+    spawn_keep(&mut app, 10, 1, V2::new(centre(cx + 1), centre(cy + 1)));
+    let at = V2::new(centre(cx + 4), centre(cy + 4));
+    app.world_mut().spawn((GameId(40), Owner(1), MatchId(1), Pos { pos: at, facing: ZERO },
+        Building::site(BuildingKind::House, building_def(BuildingKind::House).max_hp, at)));
+    spawn_peasant(&mut app, 30, 1, V2::new(centre(cx + 4), centre(cy + 2)), GatherState::ToStockpile, 0, 7, ZERO);
+    app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Repair { player_id: 1, unit: 30, building: 40 });
+    for _ in 0..1200 { step(app.world_mut()); }
+    assert_eq!(wood(&mut app), 7, "the construction order stranded the existing load");
+    assert_eq!(unit(&mut app, 30).carrying, 0);
+    let world = app.world_mut();
+    let mut q = world.query::<(&GameId, &Building)>();
+    assert!(q.iter(world).any(|(id, b)| id.0 == 40 && saladin_sim::operational(b.state)), "the builder did not resume work after banking");
+}
+
 /// A depleted node must hand the gatherer to the next nearest node — the full
 /// chop-bank-chop cycle keeps going until the forest is gone.
 #[test]
@@ -252,7 +363,7 @@ fn same_tick_double_harvest_does_not_dupe() {
 fn unreachable_nodes_idle_not_pingpong() {
     // find a seed offering two distinct land regions
     let mut found = None;
-    'seeds: for seed in 1..60u32 {
+    'seeds: for seed in 1..60u64 {
         let mut first: Option<(u16, V2)> = None;
         for ty in (10..134).step_by(4) {
             for tx in (10..134).step_by(4) {
@@ -303,7 +414,7 @@ fn unreachable_nodes_idle_not_pingpong() {
 #[test]
 fn deposit_with_no_route_goes_idle() {
     let mut found = None;
-    'seeds: for seed in 1..60u32 {
+    'seeds: for seed in 1..60u64 {
         let mut first: Option<(u16, V2)> = None;
         for ty in (10..134).step_by(4) {
             for tx in (10..134).step_by(4) {
@@ -402,7 +513,7 @@ fn gather_cycle_keeps_producing() {
 /// station, so this measures the aura and not the sail.
 #[test]
 fn fishing_hut_speeds_nearby_fish() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (shore, school) = find_fishing_ground(seed);
 
     let one = |hut: bool| -> App {
@@ -437,7 +548,7 @@ fn fishing_hut_speeds_nearby_fish() {
 /// filled every school to `FOOD_YIELD` rather than to the node's own cap.
 #[test]
 fn fishing_hut_regenerates_fish() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (shore, school) = find_fishing_ground(seed);
     let cap = saladin_sim::FISH_INSHORE_CAP;
     let regen = saladin_sim::FISH_INSHORE_REGEN;
@@ -497,7 +608,7 @@ fn fishing_hut_regenerates_fish() {
 /// the ECS and the StateHash for the rest of the match.
 #[test]
 fn a_wood_node_beside_a_hut_still_retires() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy, _) = find_shore_block(seed);
     let hut = V2::new(centre(cx), centre(cy));
     let node = V2::new(centre(cx + 2), centre(cy));
@@ -631,7 +742,7 @@ fn a_site_is_not_a_dropoff() {
 /// range and netted it exactly as he would a rock.
 #[test]
 fn a_peasant_refuses_a_fishery_and_takes_other_work() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy, school) = find_shore_block(seed);
     let beach = saladin_sim::nearest_passable_grid(
         &|tx, ty| is_passable(seed, tx, ty),
@@ -662,7 +773,7 @@ fn a_peasant_refuses_a_fishery_and_takes_other_work() {
 /// region, which for a hull it always is.
 #[test]
 fn a_skiff_lands_its_catch_at_a_hut_berth() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (shore, school) = find_fishing_ground(seed);
     let berth = saladin_sim::berth_of(seed, 1, shore).expect("a shore hut has a berth");
 
@@ -690,7 +801,7 @@ fn a_skiff_lands_its_catch_at_a_hut_berth() {
 /// station has always just banked, so it is always carrying nothing.
 #[test]
 fn a_skiff_holds_station_over_a_school_it_has_emptied() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (shore, school) = find_fishing_ground(seed);
     let berth = saladin_sim::berth_of(seed, 1, shore).expect("a shore hut has a berth");
 
@@ -724,7 +835,7 @@ fn a_skiff_holds_station_over_a_school_it_has_emptied() {
 /// closure-construction site the fishing loop owns.
 #[test]
 fn no_boat_ever_stands_on_land() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (shore, school) = find_fishing_ground(seed);
     let berth = saladin_sim::berth_of(seed, 1, shore).expect("a shore hut has a berth");
 
@@ -757,7 +868,7 @@ fn no_boat_ever_stands_on_land() {
 /// either is a place a peer can disagree.
 #[test]
 fn the_fishing_loop_is_deterministic() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (shore, school) = find_fishing_ground(seed);
     let berth = saladin_sim::berth_of(seed, 1, shore).expect("a shore hut has a berth");
 
@@ -792,7 +903,7 @@ fn the_fishing_loop_is_deterministic() {
 /// economy behind them.
 #[test]
 fn a_walled_in_node_is_given_up_on_not_marched_at_forever() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy) = find_land_block(seed);
     let mut app = build(seed);
     spawn_player(&mut app, 1);

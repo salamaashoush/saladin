@@ -13,7 +13,7 @@ use saladin_sim::{
     Stockpile, UnitKind, V2, ZERO, building_def, compose_seed, is_buildable_tile, unit_def,
 };
 
-fn seed() -> u32 {
+fn seed() -> u64 {
     compose_seed(11, 1)
 }
 
@@ -46,6 +46,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -326,6 +327,49 @@ fn a_damaged_building_is_mended_and_the_owner_pays_for_it() {
         purse.wood - after.wood,
         cost.wood
     );
+}
+
+#[test]
+fn repeated_small_repairs_cannot_rebuild_a_keep_for_free() {
+    let (cx, cy) = open_block();
+    let at = center(cx, cy);
+    let mut app = build_app();
+    spawn_player(&mut app, 1);
+    spawn_keep(&mut app, 10, 1, at);
+    let hand = peasants(&mut app, 1, at, 1, 100)[0];
+    let max_hp = building_def(BuildingKind::Keep).max_hp;
+    let before = stock(&mut app);
+    let mut restored: Option<App> = None;
+    for cycle in 0..100 {
+        if cycle == 37 {
+            let bytes = save::to_bytes(&save::snapshot(app.world_mut()));
+            let mut peer = build_app();
+            save::restore(peer.world_mut(), save::from_bytes(&bytes).unwrap());
+            restored = Some(peer);
+        }
+        for game in std::iter::once(&mut app).chain(restored.iter_mut()) {
+        {
+            let world = game.world_mut();
+            let mut q = world.query::<&mut Building>();
+            q.single_mut(world).unwrap().hp -= 1;
+        }
+        cmd(game, PlayerCommand::Repair { player_id: 1, unit: hand, building: 10 });
+        }
+        for _ in 0..4 {
+            step(app.world_mut());
+            if let Some(peer) = &mut restored {
+                step(peer.world_mut());
+                assert_eq!(app.world().resource::<StateHash>().0, peer.world().resource::<StateHash>().0);
+            }
+        }
+        assert_eq!(find_building(&mut app, BuildingKind::Keep).unwrap().1.hp, max_hp);
+    }
+    let charge = saladin_sim::repair_charge(&building_def(BuildingKind::Keep).cost, 100, max_hp);
+    let after = stock(&mut app);
+    assert!(before.wood - after.wood >= charge.wood, "100 repaired HP cost no timber");
+    assert!(before.stone - after.stone >= charge.stone, "100 repaired HP cost no stone");
+    assert!(before.wood - after.wood <= charge.wood + 1);
+    assert!(before.stone - after.stone <= charge.stone + 1);
 }
 
 /// Five clicks used to produce five units in ONE tick: nothing to watch,
@@ -801,4 +845,57 @@ fn a_builder_routes_to_the_far_approach_when_the_near_one_is_a_dead_end() {
         "the crew never reached the site: work {}",
         tower.work
     );
+}
+
+#[test]
+fn build_and_repair_replace_march_orders_without_losing_cargo() {
+    let (cx, cy) = open_block();
+    let at = center(cx + 2, cy + 2);
+    let make = || {
+        let mut app = build_app();
+        spawn_player(&mut app, 1);
+        spawn_keep(&mut app, 10, 1, center(cx - 4, cy - 4));
+        peasants(&mut app, 1, at, 2, 100);
+        let world = app.world_mut();
+        let mut people = world.query::<&mut Unit>();
+        for mut unit in people.iter_mut(world) {
+            unit.carrying = 7;
+            unit.carry_type = saladin_sim::ResourceType::Wood;
+        }
+        app
+    };
+    let (mut a, mut b) = (make(), make());
+    let tick = |a: &mut App, b: &mut App| {
+        step(a.world_mut());
+        step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+    };
+    let send = |a: &mut App, b: &mut App, order: PlayerCommand| {
+        cmd(a, order.clone());
+        cmd(b, order);
+    };
+    send(&mut a, &mut b, PlayerCommand::AttackMove {
+        player_id: 1, units: vec![100, 101], target: center(cx + 7, cy + 7), formation: 0,
+    });
+    tick(&mut a, &mut b);
+    send(&mut a, &mut b, PlayerCommand::Build {
+        player_id: 1, kind: BuildingKind::Barracks, pos: at, facing: 0, builders: vec![100],
+    });
+    tick(&mut a, &mut b);
+    let site = find_building(&mut a, BuildingKind::Barracks).expect("the real Build order failed").0;
+    let check = |app: &mut App, id: u64| {
+        let world = app.world_mut();
+        let mut q = world.query::<(&GameId, &Unit)>();
+        let unit = q.iter(world).find(|(g, _)| g.0 == id).unwrap().1;
+        assert_eq!(unit.order, ORDER_NONE, "work retained the old march order");
+        assert_eq!(unit.job_site, site);
+        assert_eq!(unit.carrying, 7);
+        assert_eq!(unit.gather_state, saladin_sim::GatherState::ToStockpile);
+    };
+    check(&mut a, 100);
+    send(&mut a, &mut b, PlayerCommand::Repair { player_id: 1, unit: 101, building: site });
+    tick(&mut a, &mut b);
+    check(&mut a, 101);
+    for _ in 0..800 { tick(&mut a, &mut b); }
+    assert!(find_building(&mut a, BuildingKind::Barracks).unwrap().1.complete());
 }

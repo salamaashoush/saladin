@@ -4,24 +4,12 @@ use crate::{GameIndex, PathScratch, WorldConfig};
 use bevy_ecs::prelude::*;
 use saladin_sim::*;
 
-/// What one tile costs the mover. Open water is flat: there is no naval
-/// move-cost grid, and the flat cost is what keeps A*'s straight-line fast path
-/// — which IS the common case for a hop that never leaves the bay.
-fn step_cost(seed: u32, dom: Domain) -> impl Fn(i32, i32) -> Fx {
-    move |tx: i32, ty: i32| match dom {
-        Domain::Land => move_cost_at(seed, tx, ty),
-        Domain::Sea => Fx::ONE,
-    }
-}
-
 /// A* path from `from` to `to` over terrain + building occupancy, as `viewer`
 /// sees it — a gatehouse is a door for its owner and a wall for everyone else.
 /// Shared by the AI brain's army-move / recall logic.
 ///
-/// `dom` is the MOVER's domain and it is chosen here, at the closure, and
-/// nowhere else: `movement` walks whatever path it is handed with no terrain
-/// test at all, so a wrong-domain closure does not fail a pathfind — it drives
-/// a boat inland.
+/// The mover's domain selects both the passability closure and the region grid
+/// used when an occupied destination needs a reachable approach.
 pub fn path_to(world: &mut World, viewer: u64, dom: Domain, from: V2, to: V2) -> Vec<V2> {
     let seed = world.resource::<WorldConfig>().seed;
     let (occ, gates) = occupancy_and_gates(world, false);
@@ -29,18 +17,8 @@ pub fn path_to(world: &mut World, viewer: u64, dom: Domain, from: V2, to: V2) ->
         let k = tile_key(tx, ty);
         domain_passable(seed, dom, tx, ty) && !occ.contains(&k) && !gate_blocks(&gates, k, viewer)
     };
-    let cost = step_cost(seed, dom);
     let mut scratch = world.resource_mut::<PathScratch>();
-    scratch.0.find_path_costed_in(
-        &passable,
-        &cost,
-        from.x,
-        from.y,
-        to.x,
-        to.y,
-        MAX_EXPANSIONS,
-        dom.smoothing(),
-    )
+    scratch.route(seed, dom, &passable, from, to, MAX_EXPANSIONS)
 }
 
 /// Manual move order: cancels gathering and combat pursuit, re-homes the unit at
@@ -60,34 +38,16 @@ pub(crate) fn move_unit(world: &mut World, owner: u64, unit: u64, target: V2) {
         let k = tile_key(tx, ty);
         domain_passable(seed, dom, tx, ty) && !occ.contains(&k) && !gate_blocks(&gates, k, owner)
     };
-    let cost = step_cost(seed, dom);
-    // The order lands on ground the mover can STAND on, in either domain — a
-    // click on the beach steers a boat to the water beside it, and a click on
-    // the water walks a man to the shore, which is what `lay_march` has always
-    // done with a group. Snapping is not a nicety: `find_path_costed` snaps only
-    // the SEARCH and hands back the raw target as its last waypoint, so an order
-    // onto water used to walk a column into the sea and leave it standing there
-    // — MEASURED, five Spearmen mustered onto a harbour berth and drowned-in-
-    // place for the rest of the match, because `movement` walks whatever it is
-    // handed and never tests the ground.
-    let target = if passable(target.x.to_num::<i32>(), target.y.to_num::<i32>()) {
-        target
-    } else {
-        nearest_passable_grid(&passable, target.x, target.y)
-    };
     let path = {
         let mut scratch = world.resource_mut::<PathScratch>();
-        scratch.0.find_path_costed_in(
-            &passable,
-            &cost,
-            from.x,
-            from.y,
-            target.x,
-            target.y,
-            MAX_EXPANSIONS,
-            dom.smoothing(),
-        )
+        scratch.route(seed, dom, &passable, from, target, MAX_EXPANSIONS)
     };
+    let target = path.last().copied().unwrap_or(target);
+    world.entity_mut(e).remove::<(EnterTarget, PendingRoute)>();
+    if path.is_empty() && from != target {
+        let retry_at = world.resource::<crate::Tick>().0 + 2;
+        world.entity_mut(e).insert(PendingRoute { goal: target, retry_at, attempt: 0 });
+    }
     if let Some(mut u) = world.get_mut::<Unit>(e) {
         u.gather_state = GatherState::Idle;
         u.target_node = 0;
@@ -97,12 +57,14 @@ pub(crate) fn move_unit(world: &mut World, owner: u64, unit: u64, target: V2) {
         u.order = ORDER_MOVE;
         u.order_target = target;
         u.anchor = from;
+        u.path_idx = 0;
         if path.is_empty() {
+            u.target = target;
+            u.path.clear();
             u.has_target = false;
         } else {
             u.target = path[0];
             u.path = path;
-            u.path_idx = 0;
             u.has_target = true;
         }
     }
@@ -158,11 +120,17 @@ pub(crate) fn gather(world: &mut World, owner: u64, unit: u64, node: u64) {
     if crate::systems::node_domain(seed, npos) != def.domain {
         return;
     }
+    if def.domain == Domain::Sea
+        && world.get::<Pos>(e).is_none_or(|p| !crate::systems::resource_reachable(seed, def.domain, p.pos, npos))
+    {
+        return;
+    }
     if let Some(farm) = own_farm
         && !cut
     {
+        world.entity_mut(e).remove::<(EnterTarget, PendingRoute)>();
         if let Some(mut u) = world.get_mut::<Unit>(e) {
-            u.gather_state = GatherState::Constructing;
+            u.gather_state = if u.carrying > 0 { GatherState::ToStockpile } else { GatherState::Constructing };
             u.job_site = farm;
             u.target_node = 0;
             u.attack_target = 0;
@@ -171,8 +139,10 @@ pub(crate) fn gather(world: &mut World, owner: u64, unit: u64, node: u64) {
         }
         return;
     }
+    world.entity_mut(e).remove::<(EnterTarget, PendingRoute)>();
     if let Some(mut u) = world.get_mut::<Unit>(e) {
-        u.gather_state = GatherState::ToResource;
+        if u.target_node != node { u.harvest_timer = Fx::ZERO; }
+        u.gather_state = if u.carrying > 0 { GatherState::ToStockpile } else { GatherState::ToResource };
         u.target_node = node;
         u.job_site = 0;
         u.attack_target = 0;
@@ -221,6 +191,7 @@ pub(crate) fn attack(world: &mut World, owner: u64, unit: u64, target: u64) {
         }
         return;
     }
+    world.entity_mut(e).remove::<(EnterTarget, PendingRoute)>();
     if let Some(mut u) = world.get_mut::<Unit>(e) {
         u.attack_target = target;
         u.gather_state = GatherState::Idle;
@@ -247,6 +218,15 @@ const OFF_TRADE_COST: Fx = fx!("144");
 /// (food-first) resource type — or all-in on `prefer` when given (the AI and the
 /// auto-gather button steer the economy toward what is short).
 pub(crate) fn assign_idle_gatherers(world: &mut World, owner: u64, prefer: Option<ResourceType>) {
+    assign_idle_gatherers_in(world, owner, prefer, None);
+}
+
+pub(crate) fn assign_idle_gatherers_in(
+    world: &mut World,
+    owner: u64,
+    prefer: Option<ResourceType>,
+    selected: Option<&[u64]>,
+) {
     let seed = world.resource::<crate::WorldConfig>().seed;
     let Some(match_id) = player_match(world, owner) else { return };
     // GameId order, never ECS iteration order: the balanced round-robin below
@@ -254,10 +234,14 @@ pub(crate) fn assign_idle_gatherers(world: &mut World, owner: u64, prefer: Optio
     let mut idle: Vec<(u64, Entity, V2, Domain)> = {
         let mut q = world.query::<(Entity, &GameId, &Owner, &Pos, &Unit)>();
         q.iter(world)
-            .filter(|(_, _, o, _, u)| {
+            .filter(|(e, id, o, _, u)| {
                 o.0 == owner
+                    && selected.is_none_or(|ids| ids.contains(&id.0))
                     && u.garrisoned_in == 0
                     && u.gather_state == GatherState::Idle
+                    && !u.has_target && u.attack_target == 0 && u.job_site == 0
+                    && world.get::<EnterTarget>(*e).is_none()
+                    && world.get::<PendingRoute>(*e).is_none()
                     && unit_def(u.kind).carry > 0
             })
             .map(|(e, g, _, p, u)| (g.0, e, p.pos, unit_def(u.kind).domain))
@@ -282,7 +266,9 @@ pub(crate) fn assign_idle_gatherers(world: &mut World, owner: u64, prefer: Optio
         let mut q =
             world.query::<(&GameId, &Pos, &ResourceNode, &MatchId, Option<&FieldOf>, Option<&Crop>)>();
         q.iter(world)
-            .filter(|(_, _, n, m, f, c)| m.0 == match_id && reapable(n, f.is_some(), *c))
+            .filter(|(_, p, n, m, f, c)| m.0 == match_id
+                && (reapable(n, f.is_some(), *c)
+                    || (n.regen > 0 && crate::systems::node_domain(seed, p.pos) == Domain::Sea)))
             .map(|(g, p, n, _, _, _)| (g.0, p.pos, n.res_type, crate::systems::node_domain(seed, p.pos)))
             .collect()
     };
@@ -364,10 +350,7 @@ pub(crate) fn assign_idle_gatherers(world: &mut World, owner: u64, prefer: Optio
                 if pass == 0 && prefer.is_some_and(|w| w != *rt) {
                     continue;
                 }
-                if !match dom {
-                    Domain::Land => node_reachable(seed, *pos, *p),
-                    Domain::Sea => sea_reachable(seed, *pos, *p),
-                } {
+                if !crate::systems::resource_reachable(seed, dom, *pos, *p) {
                     continue;
                 }
                 if let Some(s) = flood.as_ref() {
@@ -394,7 +377,7 @@ pub(crate) fn assign_idle_gatherers(world: &mut World, owner: u64, prefer: Optio
         }
         if let Some(node) = best {
             if let Some(mut u) = world.get_mut::<Unit>(*e) {
-                u.gather_state = GatherState::ToResource;
+                u.gather_state = if u.carrying > 0 { GatherState::ToStockpile } else { GatherState::ToResource };
                 u.target_node = node;
                 u.has_target = false;
                 u.order = ORDER_NONE;
@@ -431,6 +414,20 @@ pub(crate) fn auto_gather(world: &mut World, owner: u64) {
     };
     let prefer = if food_low(food, pop) { Some(ResourceType::Food) } else { None };
     assign_idle_gatherers(world, owner, prefer);
+}
+
+pub(crate) fn return_cargo(world: &mut World, owner: u64, units: &[u64]) {
+    let mut ids = units.to_vec(); ids.sort_unstable(); ids.dedup();
+    for id in ids {
+        let Some(entity) = find_owned(world, owner, id) else { continue };
+        if world.get::<Unit>(entity).is_none_or(|unit| unit.hp <= 0 || unit.garrisoned_in != 0
+            || unit.carrying <= 0 || unit_def(unit.kind).carry == 0) { continue; }
+        world.entity_mut(entity).remove::<(EnterTarget, PendingRoute)>();
+        if let Some(mut unit) = world.get_mut::<Unit>(entity) {
+            unit.gather_state = GatherState::ToStockpile; unit.has_target = false;
+            unit.path.clear(); unit.path_idx = 0; unit.attack_target = 0; unit.order = ORDER_NONE;
+        }
+    }
 }
 
 // ── group orders ─────────────────────────────────────────────────────────────
@@ -562,6 +559,7 @@ fn lay_march(
     order: u8,
     attack_target: u64,
     budget: &mut usize,
+    cohesive: bool,
 ) {
     let seed = world.resource::<WorldConfig>().seed;
     let (occ, gates) = occupancy_and_gates(world, false);
@@ -569,7 +567,6 @@ fn lay_march(
         let k = tile_key(tx, ty);
         domain_passable(seed, dom, tx, ty) && !occ.contains(&k) && !gate_blocks(&gates, k, owner)
     };
-    let cost = step_cost(seed, dom);
     // one tech-mask read for the whole column, not one per man
     let can_fight: std::collections::HashMap<u64, bool> = if attack_target == 0 {
         Default::default()
@@ -577,24 +574,15 @@ fn lay_march(
         let mask = super::tech_mask_of(world, owner);
         members.iter().map(|m| (m.id, effective_unit_def(m.kind, mask).attack > 0)).collect()
     };
-    let free = |p: V2| passable(p.x.to_num::<i32>(), p.y.to_num::<i32>());
-    // Whether a mover may be sent down a straight leg. A man is measured with
-    // the sampled line every land march in the game has always used — shaving
-    // the corner of a wall for a tenth of a tile is invisible. A hull cannot be:
-    // that tenth of a tile is a boat on a hillside, and a corner clip is exactly
-    // what fits between two samples. So the sea is measured with the same exact
-    // DDA the string-puller inside A* already uses, and a leg it refuses is not
-    // walked at all.
-    let leg_ok = |a: V2, b: V2| match dom {
-        Domain::Land => line_of_sight(&passable, a, b),
-        Domain::Sea => clear_straight_line(&passable, a, b),
-    };
+    let continuous = worldgrid::world_grid(seed).channels().is_some();
+    let free = |p: V2| passable(p.x.to_num::<i32>(), p.y.to_num::<i32>())
+        && (!continuous || domain_point_passable(seed, dom, p));
+    // Joining the route and spreading into slots need the same clearance as
+    // its interior legs, or formations reintroduce clipped wall corners.
+    let leg_ok = |a: V2, b: V2| clear_straight_line(&passable, a, b)
+        && (!continuous || domain_segment_clear(seed, dom, a, b));
 
     let raw = V2::new(clamp_world(target.x), clamp_world(target.y));
-    // an order dropped on water or on a roof left the whole group walking at a
-    // tile not one of them can stand on
-    let dest = if free(raw) { raw } else { nearest_passable_grid(&passable, raw.x, raw.y) };
-
     // A column marches at the pace of its slowest man. Without it a group order
     // is only a shared destination: the horse arrives, the engine it was sent to
     // escort turns up a minute later, and the two never fight the same battle.
@@ -614,6 +602,13 @@ fn lay_march(
     }
     let n = Fx::from_num(members.len() as i32);
     let centroid = V2::new(sum.x / n, sum.y / n);
+    let origin = if free(centroid) {
+        centroid
+    } else {
+        members.iter().filter(|m| free(m.pos))
+            .min_by_key(|m| (dist2(m.pos, centroid), m.id))
+            .map(|m| m.pos).unwrap_or(centroid)
+    };
 
     let cap = if *budget > 0 {
         *budget -= 1;
@@ -623,17 +618,11 @@ fn lay_march(
     };
     let route = {
         let mut scratch = world.resource_mut::<PathScratch>();
-        scratch.0.find_path_costed_in(
-            &passable,
-            &cost,
-            centroid.x,
-            centroid.y,
-            dest.x,
-            dest.y,
-            cap,
-            dom.smoothing(),
-        )
+        scratch.route(seed, dom, &passable, origin, raw, cap)
     };
+    let dest = route.last().copied().unwrap_or_else(|| {
+        if free(raw) { raw } else { nearest_passable_grid(&passable, raw.x, raw.y) }
+    });
 
     let mut slots: Vec<(u64, V2)> = Vec::with_capacity(members.len());
     match shape {
@@ -658,7 +647,7 @@ fn lay_march(
     let mut near: Vec<(Fx, usize)> = Vec::with_capacity(route.len());
     let mut path: Vec<V2> = Vec::new();
     for m in members {
-        let slot =
+        let mut slot =
             slots.binary_search_by_key(&m.id, |(id, _)| *id).map(|i| slots[i].1).unwrap_or(dest);
         path.clear();
         let mut walks = !route.is_empty();
@@ -676,7 +665,11 @@ fn lay_march(
         }
         // The last leg — route corner to formation slot — is the one A* never
         // string-pulled, so it is the one a hull can sail across a spit on.
-        if walks && (dom == Domain::Land || leg_ok(path.last().copied().unwrap_or(m.pos), slot)) {
+        let last = path.last().copied().unwrap_or(m.pos);
+        if walks && !leg_ok(last, slot) {
+            slot = dest;
+        }
+        if walks && leg_ok(last, slot) {
             path.push(slot);
         } else if walks && path.is_empty() {
             walks = false;
@@ -685,6 +678,11 @@ fn lay_march(
         // `combat` skips anything that cannot swing, so an id set here would
         // never be cleared and the man would chase a corpse forever.
         let locks = attack_target != 0 && can_fight.get(&m.id).copied().unwrap_or(false);
+        world.entity_mut(m.e).remove::<(EnterTarget, PendingRoute)>();
+        if !walks && matches!(order, ORDER_MOVE | ORDER_ATTACK_MOVE) && m.pos != slot {
+            let retry_at = world.resource::<crate::Tick>().0 + 2;
+            world.entity_mut(m.e).insert(PendingRoute { goal: slot, retry_at, attempt: 0 });
+        }
         let Some(mut u) = world.get_mut::<Unit>(m.e) else { continue };
         u.gather_state = GatherState::Idle;
         u.target_node = 0;
@@ -699,12 +697,11 @@ fn lay_march(
         u.path.clear();
         u.path_idx = 0;
         u.has_target = walks;
+        u.target = slot;
+        if order != ORDER_ATTACK || cohesive { u.speed = march_speed; }
         if walks {
             u.target = path[0];
             u.path.extend_from_slice(&path);
-            if order != ORDER_ATTACK {
-                u.speed = march_speed;
-            }
         }
     }
 }
@@ -736,7 +733,7 @@ pub(crate) fn group_move(
 ) {
     let shape = FormationShape::from_u8(formation);
     for (dom, group) in by_domain(resolve_group(world, owner, ids)) {
-        lay_march(world, owner, dom, &group, target, shape, ORDER_MOVE, 0, budget);
+        lay_march(world, owner, dom, &group, target, shape, ORDER_MOVE, 0, budget, true);
     }
 }
 
@@ -753,7 +750,7 @@ pub(crate) fn attack_move(
 ) {
     let shape = FormationShape::from_u8(formation);
     for (dom, group) in by_domain(resolve_group(world, owner, ids)) {
-        lay_march(world, owner, dom, &group, target, shape, ORDER_ATTACK_MOVE, 0, budget);
+        lay_march(world, owner, dom, &group, target, shape, ORDER_ATTACK_MOVE, 0, budget, true);
     }
 }
 
@@ -763,6 +760,7 @@ pub(crate) fn group_attack(
     ids: &[u64],
     target: u64,
     budget: &mut usize,
+    cohesive: bool,
 ) {
     let members = resolve_group(world, owner, ids);
     if members.is_empty() {
@@ -774,7 +772,7 @@ pub(crate) fn group_attack(
     };
     let Some(tpos) = tpos else { return };
     for (dom, group) in by_domain(members) {
-        lay_march(world, owner, dom, &group, tpos, None, ORDER_ATTACK, target, budget);
+        lay_march(world, owner, dom, &group, tpos, None, ORDER_ATTACK, target, budget, cohesive);
     }
 }
 
@@ -782,6 +780,7 @@ pub(crate) fn group_attack(
 /// Before this the only way to stop a unit was to order it onto its own feet.
 pub(crate) fn stop(world: &mut World, owner: u64, ids: &[u64]) {
     for m in resolve_group(world, owner, ids) {
+        world.entity_mut(m.e).remove::<(EnterTarget, PendingRoute)>();
         let Some(mut u) = world.get_mut::<Unit>(m.e) else { continue };
         u.has_target = false;
         u.path.clear();

@@ -23,20 +23,9 @@ pub struct OceanPlane;
 pub struct SunLight;
 
 const SKY_RADIUS: f32 = 1200.0;
-// The sun keeps a fixed bearing RELATIVE to the camera (classic RTS "over the
-// shoulder" key light): rotating with Q/E re-aims the sun too, so the player
-// never stares at the unlit side of every building. These reproduce the
-// original fixed sun at (40, 70, 20) when yaw == 0.
-const SUN_DIST: f32 = 83.0;
-const SUN_ELEV_COS: f32 = 0.5384; // 44.72 / |(40,70,20)|
-const SUN_ELEV_SIN: f32 = 0.8427; // 70 / |(40,70,20)|
-/// Sun bearing relative to the camera ring angle (radians, clockwise).
-const SUN_CAM_OFFSET: f32 = 0.3218;
-// The terrain's flat sea surface sits at -0.43*TERRAIN_SCALE; the backdrop
-// disc must stay strictly BELOW it everywhere inside the map, or it covers
-// the real water and paints a flat second blue with a hard mesh-intersection
-// edge (the infamous "two blues" bug).
-const OCEAN_Y: f32 = -0.30;
+pub const SUN_POSITION: Vec3 = Vec3::new(-55.0, 70.0, 45.0);
+// The fallback horizon must stay below the generated seabed as well as the water.
+const OCEAN_Y: f32 = -40.0;
 const FOG_START: f32 = 260.0;
 const FOG_END: f32 = 1100.0;
 
@@ -60,7 +49,7 @@ fn sky_color(dir: Vec3) -> [f32; 4] {
     let zenith = lin(0x5d8fc4);
     let haze = horizon();
     let sun_glow = lin(0xffe9c2);
-    let sun_dir = Vec3::new(40.0, 70.0, 20.0).normalize();
+    let sun_dir = SUN_POSITION.normalize();
 
     let t = dir.y.clamp(0.0, 1.0).powf(0.62);
     let mut col = haze.lerp(zenith, t);
@@ -198,7 +187,6 @@ pub fn spawn_environment(
         NotShadowReceiver,
     ));
 
-    // DirectionalLight('#fff3d6', 1.1) at (40, 70, 20) with shadows.
     commands.spawn((
         SunLight,
         DirectionalLight {
@@ -214,7 +202,7 @@ pub fn spawn_environment(
             ..default()
         }
         .build(),
-        Transform::from_xyz(40.0, 70.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_translation(SUN_POSITION).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
 
@@ -223,27 +211,33 @@ pub fn spawn_environment(
 /// the camera (main.rs owns the camera entity, so fog rides along here).
 pub fn follow_camera(
     mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
     cameras: Query<
         (Entity, &Transform, Has<DistanceFog>),
-        (With<Camera3d>, Without<SkyDome>, Without<OceanPlane>),
+        (With<crate::camera::GameCamera>, Without<SkyDome>, Without<OceanPlane>),
     >,
     mut env: Query<&mut Transform, Or<(With<SkyDome>, With<OceanPlane>)>>,
 ) {
     let Ok((cam_entity, cam, has_fog)) = cameras.single() else { return };
     if !has_fog {
         let h = horizon();
+        let mut skylight = EnvironmentMapLight::hemispherical_gradient(
+            &mut images,
+            Color::srgb(0.56, 0.69, 0.86),
+            Color::srgb(0.83, 0.81, 0.72),
+            Color::srgb(0.34, 0.29, 0.21),
+        );
+        skylight.intensity = 1100.0;
         commands.entity(cam_entity).insert((
+            skylight,
             DistanceFog {
                 color: Color::linear_rgb(h.x, h.y, h.z),
                 falloff: FogFalloff::Linear { start: FOG_START, end: FOG_END },
                 ..default()
             },
-            // HemisphereLight('#ffffff', '#6b5a3a', 0.9) approximated as a warm
-            // per-camera ambient.
-            // bright enough that faces away from the sun shade, not blacken
             AmbientLight {
-                color: Color::srgb_u8(0xc9, 0xbe, 0xa4),
-                brightness: 320.0,
+                color: Color::srgb(0.76, 0.80, 0.86),
+                brightness: 80.0,
                 ..default()
             },
         ));
@@ -251,31 +245,6 @@ pub fn follow_camera(
     for mut t in &mut env {
         t.translation.x = cam.translation.x;
         t.translation.z = cam.translation.z;
-    }
-}
-
-/// Re-aim the sun as the camera yaws (Q/E) so its bearing relative to the view
-/// stays the one the scene was lit for — every angle reads like the classic
-/// iso shot instead of staring at unlit walls. The sky dome's baked glow
-/// turns with it so the bright patch stays over the sun.
-pub fn sun_follows_camera(
-    cam: Res<crate::camera::CameraState>,
-    mut sun: Query<&mut Transform, (With<SunLight>, Without<SkyDome>)>,
-    mut sky: Query<&mut Transform, (With<SkyDome>, Without<SunLight>)>,
-) {
-    let az = std::f32::consts::FRAC_PI_4 + cam.yaw - SUN_CAM_OFFSET;
-    let pos = Vec3::new(az.cos() * SUN_ELEV_COS, SUN_ELEV_SIN, az.sin() * SUN_ELEV_COS) * SUN_DIST;
-    let target = Transform::from_translation(pos).looking_at(Vec3::ZERO, Vec3::Y);
-    for mut t in &mut sun {
-        if t.rotation.angle_between(target.rotation) > 1e-4 {
-            *t = target;
-        }
-    }
-    let dome_rot = Quat::from_rotation_y(-cam.yaw);
-    for mut t in &mut sky {
-        if t.rotation.angle_between(dome_rot) > 1e-4 {
-            t.rotation = dome_rot;
-        }
     }
 }
 
@@ -303,6 +272,7 @@ pub struct Gull {
 #[derive(Component)]
 pub struct GullWing {
     pub left: bool,
+    pub phase: f32,
 }
 
 /// Soft white sparkle dots on transparency, tiled across the sea.
@@ -380,11 +350,14 @@ pub fn animate_gulls(
         tf.translation = pos;
         // face the tangent of the circle
         let tangent = Vec3::new(-a.sin(), 0.0, a.cos()) * g.w.signum();
-        tf.rotation = Quat::from_rotation_y(tangent.x.atan2(tangent.z));
+        tf.rotation = Quat::from_rotation_y(tangent.x.atan2(tangent.z))
+            * Quat::from_rotation_z(-g.w.signum() * 0.16);
     }
     for (w, mut tf) in &mut wings {
         // flap bursts: quick beats, then a glide
-        let beat = ((t * 7.0).sin() * 0.55).max(-0.15) * if w.left { 1.0 } else { -1.0 };
+        let burst = ((t * 0.65 + w.phase).sin() * 2.0).clamp(0.0, 1.0);
+        let beat = ((t * (6.2 + w.phase * 0.12) + w.phase).sin() * 0.48 * burst + 0.10)
+            * if w.left { 1.0 } else { -1.0 };
         tf.rotation = Quat::from_rotation_z(beat);
     }
 }

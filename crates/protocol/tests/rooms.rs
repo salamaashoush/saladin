@@ -7,7 +7,7 @@ use saladin_protocol::*;
 use saladin_sim::{AiDifficulty, Faction};
 use std::time::{Duration, Instant};
 
-fn build(seed: u32) -> App {
+fn build(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -38,7 +38,7 @@ fn version_mismatch_is_rejected_cleanly() {
     // hand-roll a Hello with the wrong version over a raw socket
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let msg = bincode::serialize(&saladin_protocol::net_msg::Msg::Hello {
+    let msg = bincode_legacy::serialize(&saladin_protocol::net_msg::Msg::Hello {
         version: PROTOCOL_VERSION + 999,
         name: "old build".into(),
         intent: JoinIntent::Direct,
@@ -50,7 +50,7 @@ fn version_mismatch_is_rejected_cleanly() {
     s.read_exact(&mut len).unwrap();
     let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
     s.read_exact(&mut buf).unwrap();
-    match bincode::deserialize::<saladin_protocol::net_msg::Msg>(&buf).unwrap() {
+    match bincode_legacy::deserialize::<saladin_protocol::net_msg::Msg>(&buf).unwrap() {
         saladin_protocol::net_msg::Msg::Reject { reason } => {
             assert!(matches!(reason, RejectReason::VersionMismatch { .. }), "got {reason:?}");
         }
@@ -171,28 +171,13 @@ fn lobby_metadata_propagates_and_match_stays_in_sync() {
         assert_eq!(l.players.len(), 3);
     }
 
-    // both clients build the SAME world from the Welcome seed and play through
-    // the relay: every client originates its own Join (name+faction from the
-    // roster); only the host originates AddAi commands.
+    // The relay initializes the frozen roster in tick zero.
     let (hl, gl) = (host.lobby(), guest.lobby());
     let mut a = build(hl.seed);
     let mut b = build(gl.seed);
     let mut dh = LockstepDriver::new(hl.you, 2);
     let mut dg = LockstepDriver::new(gl.you, 2);
-
-    let me_h = hl.me().unwrap().clone();
-    let me_g = gl.me().unwrap().clone();
-    dh.push(PlayerCommand::Join { player_id: me_h.id, name: me_h.name, faction: me_h.faction, match_id: 1 });
-    dg.push(PlayerCommand::Join { player_id: me_g.id, name: me_g.name, faction: me_g.faction, match_id: 1 });
-    let ai = hl.players.iter().find(|p| p.is_ai).unwrap();
-    assert_eq!(ai.id, ai_id);
-    dh.push(PlayerCommand::AddAi {
-        player_id: ai.id,
-        host: hl.you,
-        difficulty: ai.ai_difficulty,
-        faction: ai.faction,
-        match_id: 1,
-    });
+    assert_eq!(hl.players.iter().find(|p| p.is_ai).unwrap().id, ai_id);
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut done = (0u64, 0u64);
@@ -245,8 +230,6 @@ fn peer_drop_mid_match_notifies_and_lockstep_continues() {
     let mut b = build(1);
     let mut d1 = LockstepDriver::new(p1, 2);
     let mut d2 = LockstepDriver::new(p2, 2);
-    d1.push(PlayerCommand::Join { player_id: p1, name: "A".into(), faction: Faction::Ayyubid, match_id: 1 });
-    d2.push(PlayerCommand::Join { player_id: p2, name: "B".into(), faction: Faction::Crusader, match_id: 1 });
 
     // both play 30 ticks, then client 2 vanishes
     let deadline = Instant::now() + Duration::from_secs(30);

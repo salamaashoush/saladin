@@ -1,15 +1,10 @@
 use super::garrison_cmds::eject_all;
-use super::{building_occupancy, clamp_world, find_owned, spawn};
+use super::{clamp_world, find_owned, spawn};
 use crate::components::*;
 use crate::{PathScratch, SimRng, WorldConfig};
 use bevy_ecs::prelude::*;
 use saladin_sim::*;
 use std::collections::HashSet;
-
-/// Tiles the town flood may visit. TOWN_RADIUS is 28, so a town's open ground
-/// is a few thousand tiles; this is generous enough that the cap never decides
-/// a placement and small enough to stay a rounding error once per context.
-const TOWN_REACH_BUDGET: usize = 32768;
 
 /// Population headroom for one more of `kind`. Queued units are charged at
 /// ENQUEUE, and only OPERATIONAL structures grant housing — a hole in the
@@ -162,12 +157,13 @@ pub(crate) fn spawn_trained(world: &mut World, building: u64) -> bool {
     let raw_y = clamp_world(bpos.y + Fx::from_num(fp) / Fx::from_num(2) + saladin_sim::fx!("0.8") + jy);
     let seed = world.resource::<WorldConfig>().seed;
     let (occ, gates) = super::occupancy_and_gates(world, false);
+    let precise = worldgrid::world_grid(seed).channels().is_some();
     let passable = |tx: i32, ty: i32| {
         let k = tile_key(tx, ty);
         is_passable(seed, tx, ty) && !occ.contains(&k) && !gate_blocks(&gates, k, owner)
     };
     let afloat = unit_def(kind).afloat();
-    let snap = if afloat {
+    let mut snap = if afloat {
         // A hull launches at its hall's berth or not at all. Snapping it onto
         // land instead would beach it forever: `movement` walks whatever path it
         // is handed and would never bring it back to water.
@@ -183,31 +179,69 @@ pub(crate) fn spawn_trained(world: &mut World, building: u64) -> bool {
             }
         }
     } else {
-        nearest_passable_grid(&passable, raw_x, raw_y)
+        let exits = keep_reach(bpos, &passable);
+        if exits.is_empty() {
+            return false;
+        }
+        nearest_passable_grid(&|x, y| exits.contains(&tile_key(x, y)), raw_x, raw_y)
     };
+    if precise && !domain_point_passable(seed, unit_def(kind).domain, snap) {
+        snap = V2::new(snap.x.floor() + fx!("0.5"), snap.y.floor() + fx!("0.5"));
+        if !domain_point_passable(seed, unit_def(kind).domain, snap) {
+            return false;
+        }
+    }
     let id = spawn::spawn_unit(world, owner, kind, snap, match_id, GatherState::Idle, 0);
     world.resource_mut::<crate::MatchStats>().of(owner).trained += 1;
     pop_queue_head(world, be);
 
-    if dist(rally, bpos) > saladin_sim::fx!("1.2") {
+    if afloat && unit_def(kind).carry > 0 {
+        let school = {
+            let body = water_region_at(seed, snap.x, snap.y);
+            let mut nodes = world.query::<(&GameId, &Pos, &ResourceNode, &MatchId)>();
+            nodes.iter(world)
+                .filter(|(_, p, n, m)| m.0 == match_id && p.pos == rally
+                    && n.res_type == ResourceType::Food && (n.remaining > 0 || n.regen > 0)
+                    && body != u16::MAX && water_region_at(seed, p.pos.x, p.pos.y) == body)
+                .map(|(id, _, _, _)| id.0).min()
+        };
+        if let Some(school) = school {
+            super::unit_cmds::gather(world, owner, id, school);
+            return true;
+        }
+        if rally == bpos {
+            super::unit_cmds::assign_idle_gatherers_in(world, owner, Some(ResourceType::Food), Some(&[id]));
+            return true;
+        }
+    }
+
+    if (afloat && rally != bpos) || dist(rally, bpos) > saladin_sim::fx!("1.2") {
         let sailable = |tx: i32, ty: i32| is_sailable(seed, tx, ty);
         let path = {
             let mut scratch = world.resource_mut::<PathScratch>();
             if afloat {
                 if sea_reachable(seed, snap, rally) {
-                    scratch.0.find_path_costed_in(
-                        &sailable,
-                        &|_, _| Fx::ONE,
-                        snap.x,
-                        snap.y,
-                        rally.x,
-                        rally.y,
-                        MAX_EXPANSIONS,
-                        Domain::Sea.smoothing(),
-                    )
+                    if precise {
+                        scratch.0.find_path_validated_in(
+                            &sailable, &|_, _| Fx::ONE, snap.x, snap.y, rally.x, rally.y,
+                            MAX_EXPANSIONS, Domain::Sea.smoothing(),
+                            &|a, b| domain_segment_clear(seed, Domain::Sea, a, b),
+                        )
+                    } else {
+                        scratch.0.find_path_costed_in(
+                            &sailable, &|_, _| Fx::ONE, snap.x, snap.y, rally.x, rally.y,
+                            MAX_EXPANSIONS, Domain::Sea.smoothing(),
+                        )
+                    }
                 } else {
                     Vec::new()
                 }
+            } else if precise {
+                scratch.0.find_path_validated_in(
+                    &passable, &|x, y| move_cost_at(seed, x, y), snap.x, snap.y, rally.x, rally.y,
+                    MAX_EXPANSIONS, Smoothing::Exact,
+                    &|a, b| domain_segment_clear(seed, Domain::Land, a, b),
+                )
             } else {
                 scratch.0.find_path(&passable, snap.x, snap.y, rally.x, rally.y, MAX_EXPANSIONS)
             }
@@ -250,291 +284,82 @@ fn find_by_id(world: &mut World, id: u64) -> Option<Entity> {
     q.iter(world).find(|(_, g)| g.0 == id).map(|(e, _)| e)
 }
 
-/// Tile keys occupied by resource nodes (no building on a tree/quarry/etc.).
-pub(crate) fn node_occupancy(world: &World) -> HashSet<i32> {
-    let Some(mut q) = world.try_query::<(&Pos, &ResourceNode)>() else { return HashSet::new() };
-    q.iter(world)
-        .map(|(p, _)| tile_key(p.pos.x.to_num::<i32>(), p.pos.y.to_num::<i32>()))
-        .collect()
-}
+pub(super) use saladin_sim::placement::keep_reach;
 
-/// Everything a placement decision needs, gathered ONCE. `place_near` probes up
-/// to ~800 spots for a waterside or fertility building; rebuilding building AND
-/// node occupancy per probe walked every node on the map each time.
 pub(crate) struct BuildContext {
-    occ: HashSet<i32>,
-    /// Open ground the owner's builders can actually reach, flooded ONCE from
-    /// where they stand. The approach rule reads this, never `occ`: what covers
-    /// ground and what stops a walker are different sets, and a plot your own
-    /// keep has sealed off is neither occupied nor reachable.
-    reach: HashSet<i32>,
-    /// What a walker cannot cross: buildings, passable ones excluded. Kept
-    /// beside `reach` because founding has to ask what the ground looks like
-    /// AFTER this footprint lands on it.
-    walk_occ: HashSet<i32>,
-    /// Whether the owner has any hand that could raise anything at all. With
-    /// none, the rule is waived — there is nobody to be cut off.
-    has_hands: bool,
-    wall_keys: HashSet<i32>,
-    walls: Vec<(u64, i32)>,
-    own: Vec<V2>,
-    owned_kinds: HashSet<BuildingKind>,
-    counts: [i32; BuildingKind::ALL.len()],
-    stock: Stockpile,
+    placement: PlacementContext,
     match_id: u64,
 }
 
 pub(crate) fn build_context(world: &World, owner: u64) -> Option<BuildContext> {
-    let (stock, match_id) = {
+    let (stock, keep_id, match_id) = {
         let mut q = world.try_query::<(&Player, &MatchId)>()?;
-        q.iter(world).find(|(p, _)| p.player_id == owner).map(|(p, m)| (p.stock, m.0))?
+        q.iter(world).find(|(p, _)| p.player_id == owner).map(|(p, m)| (p.stock, p.keep, m.0))?
     };
-    let mut occ = building_occupancy(world, true);
-    let walk_occ = building_occupancy(world, false);
-    let seed = world.resource::<WorldConfig>().seed;
-    occ.extend(node_occupancy(world));
-    let mut walls = Vec::new();
-    let mut own = Vec::new();
-    let mut owned_kinds = HashSet::new();
-    let mut counts = [0i32; BuildingKind::ALL.len()];
-    if let Some(mut q) = world.try_query::<(&GameId, &Pos, &Owner, &Building)>() {
-        for (g, p, o, b) in q.iter(world) {
-            if o.0 != owner {
-                continue;
-            }
-            own.push(p.pos);
-            counts[b.kind as usize] += 1;
-            if operational(b.state) {
-                owned_kinds.insert(b.kind);
-            }
-            if b.kind == BuildingKind::Wall {
-                walls.push((g.0, tile_key(p.pos.x.to_num::<i32>(), p.pos.y.to_num::<i32>())));
-            }
-        }
-    }
-    let wall_keys = walls.iter().map(|(_, k)| *k).collect();
-    let hands: Vec<V2> = match world.try_query::<(&Owner, &Pos, &Unit)>() {
-        Some(mut q) => q
-            .iter(world)
-            .filter(|(o, _, u)| o.0 == owner && u.garrisoned_in == 0 && is_builder(u.kind))
-            .map(|(_, p, _)| p.pos)
-            .collect(),
-        None => Vec::new(),
-    };
-    let reach = town_reach(
-        |tx, ty| is_passable(seed, tx, ty) && !walk_occ.contains(&tile_key(tx, ty)),
-        &hands,
-        &own,
-        TOWN_REACH_BUDGET,
-    );
-    let has_hands = !hands.is_empty();
+    let buildings = world.try_query::<(&GameId, &Pos, &Building, Option<&Owner>)>()
+        .map(|mut q| q.iter(world).map(|(id, p, b, o)| PlacementBuilding {
+            id: id.0, owner: o.map_or(0, |o| o.0), kind: b.kind, pos: p.pos, state: b.state,
+        }).collect()).unwrap_or_default();
+    let units = world.try_query::<(&GameId, &Pos, &Unit, Option<&Owner>)>()
+        .map(|mut q| q.iter(world).map(|(id, p, u, o)| PlacementUnit {
+            id: id.0, owner: o.map_or(0, |o| o.0), kind: u.kind, pos: p.pos,
+            garrisoned: u.garrisoned_in != 0,
+        }).collect()).unwrap_or_default();
+    let nodes = world.try_query::<(&Pos, &ResourceNode)>()
+        .map(|mut q| q.iter(world).map(|(p, _)| p.pos).collect()).unwrap_or_default();
     Some(BuildContext {
-        occ,
-        reach,
-        walk_occ,
-        has_hands,
-        wall_keys,
-        walls,
-        own,
-        owned_kinds,
-        counts,
-        stock,
+        placement: PlacementContext::new(PlacementSnapshot {
+            seed: world.resource::<WorldConfig>().seed, owner, keep_id, stock, buildings, units, nodes,
+        }),
         match_id,
     })
 }
 
 impl BuildContext {
-    /// The reachability overlay, for devctl's terrain map. Read-only: the set
-    /// that decides placements is the set a debugger must be able to see.
-    pub(crate) fn reach_set(&self) -> &HashSet<i32> {
-        &self.reach
+    pub(crate) fn reach_set(&mut self) -> &HashSet<i32> {
+        self.placement.reach_set()
     }
 
-    /// The full `check_build` rule set against this gathering. The command asks
-    /// through here and so does devctl's dry-run probe, so a probe can never
-    /// answer differently from the order it is standing in for.
-    pub(crate) fn check(
-        &self,
-        seed: u32,
-        kind: BuildingKind,
-        pos: V2,
-    ) -> Result<(), PlaceError> {
-        let composes = composes_with_walls(kind);
-        let occupied = |tx: i32, ty: i32| {
-            let k = tile_key(tx, ty);
-            self.occ.contains(&k) && !(composes && self.wall_keys.contains(&k))
-        };
-        // no hands, no rule: nobody can be cut off from a plot they were never
-        // going to reach
-        let reachable =
-            |tx: i32, ty: i32| !self.has_hands || self.reach.contains(&tile_key(tx, ty));
-        check_build(
-            seed,
-            kind,
-            pos.x,
-            pos.y,
-            occupied,
-            reachable,
-            &self.own,
-            &self.owned_kinds,
-            &self.counts,
-            &self.stock,
-        )
+    pub(crate) fn check(&mut self, kind: BuildingKind, pos: V2) -> Result<(), PlaceError> {
+        self.placement.plan(kind, pos, 0).map(|_| ())
+    }
+
+    pub(crate) fn wall_plan(&mut self, tiles: &[(i32, i32)]) -> Vec<Result<PlacementPlan, PlaceError>> {
+        self.placement.wall_plan(tiles)
     }
 }
 
-/// Ground the cut-off test may walk. The town box plus a margin: a man past
-/// that is not in the town, and one footprint is not what cut him off.
-const CUTOFF_FLOOD_MAX: usize = 8192;
-
-/// Everything of the owner's that this ground can be walked to from the keep.
-fn keep_reach<W: Fn(i32, i32) -> bool>(keep: V2, walkable: &W) -> HashSet<i32> {
-    let margin = TOWN_RADIUS.ceil().to_num::<i32>() * 2;
-    let (kx, ky) = (keep.x.to_num::<i32>(), keep.y.to_num::<i32>());
-    let inside = |tx: i32, ty: i32| (tx - kx).abs() <= margin && (ty - ky).abs() <= margin;
-    let mut seen: HashSet<i32> = HashSet::new();
-    let mut queue: Vec<(i32, i32)> = Vec::new();
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            let (tx, ty) = (kx + dx, ky + dy);
-            if inside(tx, ty) && walkable(tx, ty) && seen.insert(tile_key(tx, ty)) {
-                queue.push((tx, ty));
-            }
-        }
-    }
-    let mut head = 0;
-    while head < queue.len() && seen.len() < CUTOFF_FLOOD_MAX {
-        let (tx, ty) = queue[head];
-        head += 1;
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let (nx, ny) = (tx + dx, ty + dy);
-            if inside(nx, ny) && walkable(nx, ny) && seen.insert(tile_key(nx, ny)) {
-                queue.push((nx, ny));
-            }
-        }
-    }
-    seen
-}
-
-/// Would raising this footprint wall the owner's own people off from their keep?
-///
-/// A bot's town is dense, and each building is legal on its own. Measured on
-/// River Valley seed 3, one grew around its peasants and left EIGHT of fourteen
-/// standing in two-tile pockets for the rest of the match: nothing crushes
-/// them, nothing tells them, and every gather gate they are put through says
-/// "no standing room the hand can reach" forever.
-///
-/// The test is the DIFFERENCE the footprint makes: flood the keep's ground with
-/// and without it, and refuse if any of the owner's men fall out of the second
-/// set. Checking only the men standing near the plot — which is what this did
-/// first — misses the ones who walked into the bay five tiles away before the
-/// neck was closed, which is how Continental seed 22 still lost nine hands.
-///
-/// Two bounded floods per FOUNDING, never per candidate: `place_near` probes a
-/// perimeter every decision window and a search per probe cost 28% of the sim
-/// tick, measured. A founding happens a few times a minute.
-fn seals_own_units(
-    world: &World,
-    ctx: &BuildContext,
-    owner: u64,
-    seed: u32,
-    kind: BuildingKind,
-    pos: V2,
-) -> bool {
-    let def = building_def(kind);
-    if def.passable {
-        return false;
-    }
-    // The KEEP is the town. Any owned building will not do: the walls that seal
-    // a man in are owned buildings too, and standing beside one is not
-    // connectivity. A hand-built world (every test) leaves `Player.keep` at 0,
-    // so the hall itself is the fallback.
-    let keep = {
-        let mut pq = match world.try_query::<&Player>() {
-            Some(q) => q,
-            None => return false,
+fn commit_placement(world: &mut World, owner: u64, match_id: u64, plan: &PlacementPlan) -> Result<u64, PlaceError> {
+    let def = building_def(plan.kind);
+    {
+        let mut q = world.query::<&mut Player>();
+        let Some(mut player) = q.iter_mut(world).find(|p| p.player_id == owner) else {
+            return Err(PlaceError::CannotAfford);
         };
-        let id = pq.iter(world).find(|p| p.player_id == owner).map(|p| p.keep).unwrap_or(0);
-        let mut bq = match world.try_query::<(&GameId, &Owner, &Pos, &Building)>() {
-            Some(q) => q,
-            None => return false,
-        };
-        let named =
-            bq.iter(world).find(|(g, _, _, _)| g.0 == id && id != 0).map(|(_, _, p, _)| p.pos);
-        match named.or_else(|| {
-            bq.iter(world)
-                .filter(|(_, o, _, b)| o.0 == owner && b.kind == BuildingKind::Keep)
-                .min_by_key(|(g, _, _, _)| g.0)
-                .map(|(_, _, p, _)| p.pos)
-        }) {
-            Some(p) => p,
-            None => return false,
-        }
-    };
-
-    let laid: HashSet<i32> = footprint_tiles(def.footprint, pos.x, pos.y)
-        .iter()
-        .map(|t| tile_key(t.tx, t.ty))
-        .collect();
-    let before = keep_reach(keep, &|tx, ty| {
-        is_passable(seed, tx, ty) && !ctx.walk_occ.contains(&tile_key(tx, ty))
-    });
-    let after = keep_reach(keep, &|tx, ty| {
-        let k = tile_key(tx, ty);
-        is_passable(seed, tx, ty) && !ctx.walk_occ.contains(&k) && !laid.contains(&k)
-    });
-
-    let Some(mut q) = world.try_query::<(&Owner, &Pos, &Unit)>() else { return false };
-    q.iter(world).any(|(o, p, u)| {
-        if o.0 != owner || u.garrisoned_in != 0 || unit_def(u.kind).afloat() {
-            return false;
-        }
-        let key = tile_key(p.pos.x.to_num::<i32>(), p.pos.y.to_num::<i32>());
-        // standing ON the plot is `shove_clear`'s job, not a refusal
-        !laid.contains(&key) && before.contains(&key) && !after.contains(&key)
-    })
-}
-
-/// Put the owner's own people off the ground a new footprint just took, the
-/// way a hall displaces the villagers standing in it. Without this the man is
-/// inside a solid block: nothing crushes him, and every A* out of it returns
-/// nothing for the rest of the match.
-fn shove_clear(world: &mut World, owner: u64, seed: u32, kind: BuildingKind, pos: V2) {
-    let def = building_def(kind);
-    if def.passable {
-        return;
+        if !player.stock.can_afford(&def.cost) { return Err(PlaceError::CannotAfford); }
+        player.stock.pay(&def.cost);
     }
-    let tiles = footprint_tiles(def.footprint, pos.x, pos.y);
-    let laid: HashSet<i32> = tiles.iter().map(|t| tile_key(t.tx, t.ty)).collect();
-    let occ = super::building_occupancy(world, false);
-    let free = |tx: i32, ty: i32| {
-        let k = tile_key(tx, ty);
-        is_passable(seed, tx, ty) && !occ.contains(&k) && !laid.contains(&k)
-    };
-    let inside: Vec<Entity> = {
-        let Some(mut q) = world.try_query::<(Entity, &Owner, &Pos, &Unit)>() else { return };
-        q.iter(world)
-            .filter(|(_, o, p, u)| {
-                o.0 == owner
-                    && u.garrisoned_in == 0
-                    && !unit_def(u.kind).afloat()
-                    && laid.contains(&tile_key(p.pos.x.to_num::<i32>(), p.pos.y.to_num::<i32>()))
-            })
-            .map(|(e, _, _, _)| e)
-            .collect()
-    };
-    for e in inside {
-        let Some(at) = world.get::<Pos>(e).map(|p| p.pos) else { continue };
-        let to = nearest_passable_grid(&free, at.x, at.y);
-        if let Some(mut p) = world.get_mut::<Pos>(e) {
-            p.pos = to;
-        }
-        if let Some(mut u) = world.get_mut::<Unit>(e) {
-            u.has_target = false;
-            u.path.clear();
-            u.path_idx = 0;
+    for &wall in &plan.absorbed_walls {
+        raze_building(world, owner, wall, RazeCause::Absorbed);
+    }
+    for &(id, destination) in &plan.displaced_units {
+        let Some(entity) = find_owned(world, owner, id) else { continue };
+        if let Some(mut pos) = world.get_mut::<Pos>(entity) { pos.pos = destination; }
+        if let Some(mut unit) = world.get_mut::<Unit>(entity) {
+            unit.has_target = false;
+            unit.path.clear();
+            unit.path_idx = 0;
         }
     }
+    let state = if def.build_time > Fx::ZERO { BuildState::Site } else { BuildState::Complete };
+    let id = spawn::spawn_building(world, owner, plan.kind, plan.pos, match_id, state);
+    if state == BuildState::Complete { finish_building(world, id); }
+    if plan.facing % 4 != 0 {
+        let yaw = saladin_sim::fx!("1.5707963") * Fx::from_num(plan.facing % 4);
+        let mut q = world.query::<(&GameId, &mut Pos)>();
+        if let Some((_, mut pos)) = q.iter_mut(world).find(|(g, _)| g.0 == id) { pos.facing = yaw; }
+    }
+    Ok(id)
 }
 
 /// Found `kind` at `pos` against an already-gathered context — the full
@@ -559,84 +384,9 @@ pub(crate) fn build_with(
     pos: V2,
     facing: u8,
 ) -> Result<u64, PlaceError> {
-    let def = building_def(kind);
-    let seed = world.resource::<WorldConfig>().seed;
-    let composes = composes_with_walls(kind);
-    ctx.check(seed, kind, pos)?;
-    if seals_own_units(world, ctx, owner, seed, kind, pos) {
-        return Err(PlaceError::NoApproach);
-    }
-    {
-        let mut q = world.query::<&mut Player>();
-        let Some(mut p) = q.iter_mut(world).find(|p| p.player_id == owner) else {
-            return Err(PlaceError::CannotAfford);
-        };
-        if !p.stock.can_afford(&def.cost) {
-            return Err(PlaceError::CannotAfford);
-        }
-        p.stock.pay(&def.cost);
-    }
-    ctx.stock.pay(&def.cost);
-
-    // absorb the overlapped segment: refund in full, pop any parapet garrison
-    let fp: Vec<i32> =
-        footprint_tiles(def.footprint, pos.x, pos.y).iter().map(|t| tile_key(t.tx, t.ty)).collect();
-    let mut absorbed_run = (false, false); // own wall continues along (x, z)
-    if composes && !ctx.walls.is_empty() {
-        let (tx, ty) = (pos.x.floor().to_num::<i32>(), pos.y.floor().to_num::<i32>());
-        let wall_at = |dx: i32, dy: i32| ctx.wall_keys.contains(&tile_key(tx + dx, ty + dy));
-        absorbed_run = (wall_at(1, 0) || wall_at(-1, 0), wall_at(0, 1) || wall_at(0, -1));
-        let absorbed: Vec<(u64, i32)> =
-            ctx.walls.iter().filter(|(_, k)| fp.contains(k)).copied().collect();
-        for (wid, wkey) in absorbed {
-            raze_building(world, owner, wid, RazeCause::Absorbed);
-            ctx.walls.retain(|(id, _)| *id != wid);
-            ctx.wall_keys.remove(&wkey);
-            ctx.occ.remove(&wkey);
-            ctx.counts[BuildingKind::Wall as usize] -= 1;
-            ctx.stock.credit(&building_def(BuildingKind::Wall).cost);
-        }
-    }
-
-    let center = footprint_center(def.footprint, pos.x, pos.y);
-    let state = if def.build_time > Fx::ZERO { BuildState::Site } else { BuildState::Complete };
-    shove_clear(world, owner, seed, kind, center);
-    let id = spawn::spawn_building(world, owner, kind, center, ctx.match_id, state);
-    if state == BuildState::Complete {
-        finish_building(world, id);
-    }
-    // a gate in a clear X- or Z-run turns its passage across the run; the
-    // player's chosen facing wins when the neighborhood is ambiguous
-    let facing = if kind == BuildingKind::Gatehouse {
-        match absorbed_run {
-            (true, false) => 0,
-            (false, true) => 1,
-            _ => facing,
-        }
-    } else {
-        facing
-    };
-    if facing % 4 != 0 {
-        let yaw = saladin_sim::fx!("1.5707963") * Fx::from_num(facing % 4);
-        let mut q = world.query::<(&GameId, &mut Pos)>();
-        if let Some((_, mut p)) = q.iter_mut(world).find(|(g, _)| g.0 == id) {
-            p.facing = yaw;
-        }
-    }
-
-    ctx.own.push(center);
-    ctx.counts[kind as usize] += 1;
-    if state != BuildState::Site {
-        ctx.owned_kinds.insert(kind);
-    }
-    for k in fp {
-        ctx.occ.insert(k);
-    }
-    if kind == BuildingKind::Wall {
-        let k = tile_key(pos.x.floor().to_num::<i32>(), pos.y.floor().to_num::<i32>());
-        ctx.walls.push((id, k));
-        ctx.wall_keys.insert(k);
-    }
+    let plan = ctx.placement.plan(kind, pos, facing)?;
+    let id = commit_placement(world, owner, ctx.match_id, &plan)?;
+    ctx.placement.accept(&plan, Some(id));
     Ok(id)
 }
 
@@ -694,23 +444,27 @@ pub(crate) fn assign_builders(world: &mut World, owner: u64, site: u64, units: &
 /// founding labour, repair labour and upgrade labour — they are the same loop,
 /// and `job_site` survives the retargeting that clears `target_node`.
 pub(crate) fn repair(world: &mut World, owner: u64, unit: u64, building: u64) -> bool {
-    if find_owned(world, owner, building).is_none() {
+    let Some(host) = find_owned(world, owner, building) else { return false };
+    if world.get::<Building>(host).is_none_or(|b| b.hp <= 0)
+        || world.get::<crate::components::Despawn>(host).is_some() {
         return false;
     }
     let Some(ue) = find_owned(world, owner, unit) else { return false };
     let ok = match world.get::<Unit>(ue) {
-        Some(u) => u.garrisoned_in == 0 && is_builder(u.kind),
+        Some(u) => u.hp > 0 && u.garrisoned_in == 0 && is_builder(u.kind),
         None => false,
     };
     if !ok {
         return false;
     }
+    world.entity_mut(ue).remove::<(EnterTarget, PendingRoute)>();
     if let Some(mut u) = world.get_mut::<Unit>(ue) {
-        u.gather_state = GatherState::Constructing;
+        u.gather_state = if u.carrying > 0 { GatherState::ToStockpile } else { GatherState::Constructing };
         u.job_site = building;
         u.target_node = 0;
         u.attack_target = 0;
         u.has_target = false;
+        u.order = ORDER_NONE;
     }
     true
 }
@@ -760,64 +514,13 @@ pub(crate) fn upgrade_building(world: &mut World, owner: u64, building: u64) -> 
 /// the only spatial containment rule in the game, bought for a few wood a tile.
 pub(crate) fn place_wall(world: &mut World, owner: u64, tiles: &[(i32, i32)], builders: &[u64]) {
     let Some(mut ctx) = build_context(world, owner) else { return };
-    let def = building_def(BuildingKind::Wall);
-    let seed = world.resource::<WorldConfig>().seed;
-    let state = if def.build_time > Fx::ZERO { BuildState::Site } else { BuildState::Complete };
-    let anchors = std::mem::take(&mut ctx.own);
-    let mut first = 0u64;
-    let mut spent = false;
-    for &(tx, ty) in tiles {
-        if !ctx.stock.can_afford(&def.cost) {
-            break;
-        }
-        let x = Fx::from_num(tx);
-        let y = Fx::from_num(ty);
-        let occupied = |px: i32, py: i32| ctx.occ.contains(&tile_key(px, py));
-        let reachable = |px: i32, py: i32| !ctx.has_hands || ctx.reach.contains(&tile_key(px, py));
-        if check_build(
-            seed,
-            BuildingKind::Wall,
-            x,
-            y,
-            occupied,
-            reachable,
-            &anchors,
-            &ctx.owned_kinds,
-            &ctx.counts,
-            &ctx.stock,
-        )
-        .is_err()
-        {
-            continue;
-        }
-        let c = footprint_center(def.footprint, x, y);
-        // A WALL is the classic sealer, and a drag lays a whole line of them.
-        // Continental seed 22: the bot's own line closed on nine of its fifteen
-        // peasants at tick 10400 and they never worked again.
-        if seals_own_units(world, &ctx, owner, seed, BuildingKind::Wall, c) {
-            continue;
-        }
-        shove_clear(world, owner, seed, BuildingKind::Wall, c);
-        let id = spawn::spawn_building(world, owner, BuildingKind::Wall, c, ctx.match_id, state);
-        if first == 0 {
-            first = id;
-        }
-        for k in occupancy_set(&[Occupant { kind: BuildingKind::Wall, pos: V2::new(x, y) }], true) {
-            ctx.occ.insert(k);
-        }
-        ctx.counts[BuildingKind::Wall as usize] += 1;
-        ctx.stock.pay(&def.cost);
-        spent = true;
+    let plans = ctx.placement.wall_plan(tiles);
+    let mut first = None;
+    for plan in plans.into_iter().flatten() {
+        let Ok(id) = commit_placement(world, owner, ctx.match_id, &plan) else { break };
+        first.get_or_insert(id);
     }
-    if spent {
-        let mut q = world.query::<&mut Player>();
-        if let Some(mut p) = q.iter_mut(world).find(|p| p.player_id == owner) {
-            p.stock = ctx.stock;
-        }
-    }
-    // the crew starts at the head of the line; finishing one segment hands it
-    // the next one within reach
-    if first != 0 {
+    if let Some(first) = first {
         assign_builders(world, owner, first, builders);
     }
 }

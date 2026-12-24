@@ -5,16 +5,18 @@
 
 use crate::render::sync::Particle;
 use crate::terrain::{HeightField, height_at};
-use bevy::mesh::Meshable;
+use bevy::mesh::{Meshable, MeshBuilder};
 use bevy::prelude::*;
 use saladin_protocol::ShotEvents;
 
 #[derive(Component)]
 pub struct Arrow {
-    pub from: Vec2,
-    pub to: Vec2,
+    pub from: Vec3,
+    pub to: Vec3,
     pub t: f32,
     pub stone: bool,
+    pub fire: bool,
+    pub crossbow: bool,
 }
 
 #[derive(Resource)]
@@ -22,6 +24,9 @@ pub struct ArrowAssets {
     pub mesh: Handle<Mesh>,
     pub stone: Handle<Mesh>,
     pub stone_mat: Handle<StandardMaterial>,
+    pub arrow_mat: Handle<StandardMaterial>,
+    pub firepot: Handle<Mesh>,
+    pub firepot_mat: Handle<StandardMaterial>,
 }
 
 pub fn build_arrow_assets(
@@ -29,7 +34,10 @@ pub fn build_arrow_assets(
     mats: &mut Assets<StandardMaterial>,
 ) -> ArrowAssets {
     ArrowAssets {
-        mesh: meshes.add(Mesh::from(Cylinder::new(0.03, 0.55))),
+        mesh: meshes.add(arrow_mesh()),
+        arrow_mat: mats.add(StandardMaterial { perceptual_roughness:0.7, ..default() }),
+        firepot: meshes.add(Sphere::new(0.075).mesh().uv(12,8)),
+        firepot_mat: mats.add(StandardMaterial { base_color:Color::srgb_u8(0x91,0x54,0x35),perceptual_roughness:0.9,..default() }),
         stone: meshes.add(Sphere::new(0.22).mesh().uv(8, 6)),
         stone_mat: mats.add(StandardMaterial {
             base_color: Color::srgb_u8(0x7a, 0x76, 0x70),
@@ -39,29 +47,69 @@ pub fn build_arrow_assets(
     }
 }
 
+fn arrow_mesh() -> Mesh {
+    let mut parts=vec![(Cylinder::new(0.009,0.48).mesh().resolution(8).build(),Transform::IDENTITY,0x80603eu32),
+        (Cone { radius:0.022,height:0.075 }.mesh().resolution(8).build(),Transform::from_xyz(0.0,0.273,0.0),0x777b7a)];
+    for angle in [0.0,std::f32::consts::TAU/3.0,std::f32::consts::TAU*2.0/3.0] {
+        parts.push((Mesh::from(Cuboid::new(0.04,0.09,0.003)),
+            Transform::from_rotation(Quat::from_rotation_y(angle))*Transform::from_xyz(0.018,-0.19,0.0),0xbbb8a6));
+    }
+    let mut result=None;
+    for (mut mesh,transform,color) in parts {
+        let c=Color::srgb_u8((color>>16) as u8,(color>>8) as u8,color as u8).to_linear().to_f32_array();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR,vec![c;mesh.count_vertices()]);
+        mesh.transform_by(transform);
+        if let Some(result)=&mut result { Mesh::merge(result,&mesh).unwrap(); } else { result=Some(mesh); }
+    }
+    result.unwrap()
+}
+
 /// Drain the sim's per-combat-tick shot list into projectile entities.
 pub fn spawn_arrows(
     mut commands: Commands,
     mut shots: ResMut<ShotEvents>,
     assets: Res<ArrowAssets>,
-    rmats: Res<crate::render::sync::RenderMaterials>,
+    field: Res<HeightField>,
+    map: Res<crate::render::sync::RenderMap>,
+    roots: Query<(&Transform, Option<&Children>, Option<&crate::render::launch::LaunchSites>, Option<&crate::render::sync::AnimState>)>,
+    points: Query<(&Transform, &crate::render::launch::LaunchPoint, Option<&bevy::mesh::morph::MeshMorphWeights>)>,
 ) {
     for s in shots.0.drain(..) {
+        let to = Vec3::new(s.to.x.to_num(), height_at(&field, s.to.x.to_num(), s.to.y.to_num()) + 0.5, s.to.y.to_num());
+        let fallback = Vec3::new(s.from.x.to_num(), height_at(&field, s.from.x.to_num(), s.from.y.to_num()) + 0.6, s.from.y.to_num());
+        let root=map.0.get(&s.shooter).and_then(|entity|roots.get(*entity).ok());
+        let fire=root.and_then(|(_,_,_,anim)|anim).is_some_and(|anim|anim.kind==saladin_sim::UnitKind::Naffatun);
+        let from = root
+            .and_then(|(root, children, sites, _)| {
+                if let Some(sites) = sites {
+                    return sites.0.iter().map(|site| root.transform_point(*site))
+                        .min_by(|a,b| a.distance_squared(to).total_cmp(&b.distance_squared(to)));
+                }
+                children?.iter().find_map(|child| {
+                    let (part, point, weights) = points.get(child).ok()?;
+                    Some(root.transform_point(part.transform_point(point.position(weights))))
+                })
+            }).unwrap_or(fallback);
         let (mesh, mat) = if s.stone {
             (assets.stone.clone(), assets.stone_mat.clone())
+        } else if fire {
+            (assets.firepot.clone(),assets.firepot_mat.clone())
         } else {
-            (assets.mesh.clone(), rmats.arrow.clone())
+            (assets.mesh.clone(), assets.arrow_mat.clone())
         };
         commands.spawn((
             Arrow {
-                from: Vec2::new(s.from.x.to_num(), s.from.y.to_num()),
-                to: Vec2::new(s.to.x.to_num(), s.to.y.to_num()),
+                from,
+                to,
                 t: 0.0,
                 stone: s.stone,
+                fire,
+                crossbow: root.and_then(|(_, _, _, anim)| anim)
+                    .is_some_and(|anim| anim.kind == saladin_sim::UnitKind::Crossbowman),
             },
             Mesh3d(mesh),
             MeshMaterial3d(mat),
-            Transform::IDENTITY,
+            Transform::from_translation(from),
         ));
     }
 }
@@ -75,15 +123,15 @@ pub fn fly_arrows(
     mut q: Query<(Entity, &mut Arrow, &mut Transform)>,
 ) {
     for (e, mut a, mut tf) in &mut q {
-        let (dur, peak) = if a.stone { (0.8, 3.2) } else { (0.22, 1.1) };
+        let (dur, peak) = if a.stone { (0.8, 3.2) } else if a.fire { (0.4,1.6) } else { (0.22, 1.1) };
         a.t += time.delta_secs() / dur;
         if a.t >= 1.0 {
             // impact burst: dust ring for stones, a small puff for arrows
-            let ty = height_at(&field, a.to.x, a.to.y);
-            let n = if a.stone { 7 } else { 2 };
+            let ty = height_at(&field, a.to.x, a.to.z);
+            let n = if a.stone || a.fire { 7 } else { 2 };
             let h01 = |x: f32| ((x * 43758.5453).sin() * 0.5 + 0.5).abs();
             for i in 0..n {
-                let k = a.to.x * 3.7 + a.to.y * 5.1 + i as f32 * 1.618;
+                let k = a.to.x * 3.7 + a.to.z * 5.1 + i as f32 * 1.618;
                 let ang = h01(k) * std::f32::consts::TAU;
                 let r = if a.stone { 0.5 } else { 0.2 };
                 commands.spawn((
@@ -93,29 +141,46 @@ pub fn fly_arrows(
                         life: 0.35 + h01(k + 2.0) * 0.3,
                         base: if a.stone { 0.2 + h01(k + 3.0) * 0.14 } else { 0.1 },
                     },
-                    Mesh3d(assets.puff.clone()),
-                    MeshMaterial3d(rmats.smoke_light.clone()),
-                    Transform::from_xyz(a.to.x + ang.cos() * r, ty + 0.15, a.to.y + ang.sin() * r)
+                    Mesh3d(if a.fire { assets.flame.clone() } else { assets.puff.clone() }),
+                    MeshMaterial3d(if a.fire { rmats.flame.clone() } else { rmats.smoke_light.clone() }),
+                    Transform::from_xyz(a.to.x + ang.cos() * r, ty + 0.15, a.to.z + ang.sin() * r)
                         .with_scale(Vec3::splat(0.01)),
                 ));
             }
             commands.entity(e).despawn();
             continue;
         }
-        let p = a.from.lerp(a.to, a.t);
-        let arc = (a.t * std::f32::consts::PI).sin() * peak;
-        let y = height_at(&field, p.x, p.y) + 0.6 + arc;
-        let ty = height_at(&field, a.to.x, a.to.y) + 0.6;
-        tf.translation = Vec3::new(p.x, y, p.y);
-        if a.stone {
-            // tumbling boulder
-            tf.rotation = Quat::from_rotation_x(a.t * 7.0);
+        let (position, tangent) = flight(a.from, a.to, a.t, peak);
+        tf.translation = position;
+        tf.rotation = if a.stone || a.fire {
+            Quat::from_rotation_x(a.t * 7.0)
         } else {
-            let dir = Vec3::new(a.to.x, ty, a.to.y) - tf.translation;
-            if dir.length_squared() > 1e-6 {
-                // a cylinder's long axis is Y: aim Y along the flight direction
-                tf.rotation = Quat::from_rotation_arc(Vec3::Y, dir.normalize());
-            }
+            Quat::from_rotation_arc(Vec3::Y, tangent.normalize_or(Vec3::Y))
+        };
+    }
+}
+
+fn flight(from: Vec3, to: Vec3, t: f32, peak: f32) -> (Vec3, Vec3) {
+    let angle = t * std::f32::consts::PI;
+    (from.lerp(to, t) + Vec3::Y * angle.sin() * peak,
+        to - from + Vec3::Y * angle.cos() * std::f32::consts::PI * peak)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elevated_shots_begin_at_the_weapon_and_land_at_the_target() {
+        let from = Vec3::new(2.0, 8.0, 3.0);
+        let to = Vec3::new(12.0, 1.0, 6.0);
+        assert!(flight(from, to, 0.0, 3.2).0.distance(from) < 1e-5);
+        assert!(flight(from, to, 1.0, 3.2).0.distance(to) < 1e-5);
+        for i in 1..99 {
+            let t = i as f32 / 100.0;
+            let (point, tangent) = flight(from, to, t, 3.2);
+            let next = flight(from, to, t + 0.0001, 3.2).0;
+            assert!(tangent.normalize().dot((next-point).normalize()) > 0.999);
         }
     }
 }

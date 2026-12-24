@@ -6,7 +6,7 @@ use saladin_sim::*;
 fn main() {
     println!("{:<10} {:>6} {:>8} {:>8} {:>8} {:>10} {:>10}", "seed/preset", "keep", "build%12", "build%20", "build%28", "farm@", "shore@");
     for preset in 0..4u8 {
-        for base in [48514u32, 7, 991, 30303] {
+        for base in [48514u64, 7, 991, 30303] {
             let seed = compose_seed(base, preset);
             let kfp = building_def(BuildingKind::Keep).footprint;
             let site = find_keep_site(seed, 0, kfp);

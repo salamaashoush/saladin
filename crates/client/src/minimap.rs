@@ -1,54 +1,75 @@
-//! Minimap: a second top-down camera rendered into a bottom-right viewport,
-//! plus click-to-navigate (clicks inside the viewport refocus the main camera
-//! on the corresponding world point — port of the TS minimap's onClickWorld).
-//!
-//! Raw scene re-render leaves units sub-pixel (288 world tiles into 214 px),
-//! so a blip layer (RenderLayers MINIMAP_LAYER, minimap camera only) draws
-//! team-colored markers for units/buildings, resource dots, and the main
-//! camera's ground footprint as a gizmo rectangle.
+//! Terrain cartography and live markers share world coordinates with map clicks
+//! and the camera footprint, without rendering the battlefield meshes twice.
 
-use crate::camera::{CameraState, GameCamera, focus_on};
+use crate::camera::{CameraState, GameCamera, focus_on, ground_footprint};
 use crate::terrain::HeightField;
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ScalingMode, Viewport};
+use bevy::camera::{RenderTarget, ScalingMode};
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use saladin_protocol::{Building, Crop, FieldOf, GameId, Owner, Player, Pos, ResourceNode, Unit};
 use saladin_sim::{PLAYER_COLORS, ResourceType, WORLD_SIZE, building_def};
 
-const SIZE: u32 = 214;
-const MARGIN: u32 = 8;
+const SIZE: u32 = 244;
+const MARGIN: u32 = 24;
+const TEXTURE_SIZE: u32 = 512;
 /// Render layer only the minimap camera sees (world default layer is 0).
 pub const MINIMAP_LAYER: usize = 2;
 
 // blip altitudes: units over buildings over resource dots, all over terrain
-const BLIP_Y_NODE: f32 = 16.0;
-const BLIP_Y_BUILDING: f32 = 18.0;
+const BLIP_Y_NODE: f32 = 260.0;
+const BLIP_Y_BUILDING: f32 = 262.0;
 /// A field sits ON its farm and is smaller than it, so the owner's square
 /// frames the crop colour instead of burying it.
-const BLIP_Y_FIELD: f32 = 19.0;
-const BLIP_Y_UNIT: f32 = 20.0;
-const VIEW_RECT_Y: f32 = 24.0;
+const BLIP_Y_FIELD: f32 = 263.0;
+const BLIP_Y_UNIT: f32 = 264.0;
+const VIEW_RECT_Y: f32 = 268.0;
 
 #[derive(Component)]
 pub struct MinimapCam;
 
-/// A second camera looking straight down at the whole map, rendered into a
-/// small corner viewport. Reuses the same 3D scene, so it always reflects the
-/// real game state.
-pub fn spawn_minimap(mut commands: Commands) {
+#[derive(Resource)]
+pub struct MinimapTexture(pub Handle<Image>);
+
+#[derive(Component)]
+pub struct MinimapTerrain;
+
+fn map_plane() -> Mesh {
+    let edge = WORLD_SIZE as f32;
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 258.0, 0.0], [edge, 258.0, 0.0],
+        [0.0, 258.0, edge], [edge, 258.0, edge]]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]);
+    mesh.insert_indices(Indices::U32(vec![0, 2, 1, 1, 2, 3]));
+    mesh
+}
+
+pub fn spawn_minimap(
+    mut commands: Commands, mut images: ResMut<Assets<Image>>, mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>, config: Res<saladin_protocol::WorldConfig>,
+) {
+    let mut image = Image::new_target_texture(
+        TEXTURE_SIZE, TEXTURE_SIZE, TextureFormat::Rgba8UnormSrgb, None,
+    );
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    let texture = images.add(image);
+    let map = images.add(crate::ui::preview::terrain_map(config.seed, TEXTURE_SIZE, false));
+    commands.spawn((MinimapTerrain, crate::MatchScoped, Mesh3d(meshes.add(map_plane())),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color_texture: Some(map), unlit: true,
+            opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..default() })),
+        RenderLayers::layer(MINIMAP_LAYER), bevy::light::NotShadowCaster, Transform::IDENTITY));
     let c = WORLD_SIZE as f32 / 2.0;
     commands.spawn((
         Camera3d::default(),
         Camera {
-            order: 1,
-            viewport: Some(Viewport {
-                physical_position: UVec2::new(20, 44),
-                physical_size: UVec2::new(SIZE, SIZE),
-                ..default()
-            }),
+            order: -1,
             ..default()
         },
+        RenderTarget::Image(texture.clone().into()),
         Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::FixedVertical {
                 viewport_height: WORLD_SIZE as f32,
@@ -60,20 +81,21 @@ pub fn spawn_minimap(mut commands: Commands) {
         // screen-right = +X, screen-down = +Z (and clicks map 1:1)
         Transform::from_xyz(c, 300.0, c).looking_at(Vec3::new(c, 0.0, c), -Vec3::Z),
         MinimapCam,
-        // the world plus the blip/view-rect overlay layer
-        RenderLayers::from_layers(&[0, MINIMAP_LAYER]),
+        RenderLayers::layer(MINIMAP_LAYER),
     ));
+    commands.insert_resource(MinimapTexture(texture));
 }
 
 pub fn despawn_minimap(
     mut commands: Commands,
-    q: Query<Entity, Or<(With<MinimapCam>, With<Blip>)>>,
+    q: Query<Entity, Or<(With<MinimapCam>, With<Blip>, With<MinimapTerrain>)>>,
     mut map: ResMut<BlipMap>,
 ) {
     for e in &q {
         commands.entity(e).despawn();
     }
     map.0.clear();
+    commands.remove_resource::<MinimapTexture>();
 }
 
 // ── blip layer ───────────────────────────────────────────────────────────────
@@ -123,6 +145,7 @@ fn blip_mat(
                     (color & 0xff) as u8,
                 ),
                 unlit: true,
+                opaque_render_method: bevy::material::OpaqueRendererMethod::Forward,
                 ..default()
             })
         })
@@ -238,43 +261,36 @@ pub fn sync_blips(
     });
 }
 
-/// The main camera's ground footprint, drawn as a rectangle on the minimap.
-pub fn draw_view_rect(mut gizmos: Gizmos, cam: Res<CameraState>, windows: Query<&Window>) {
-    let Ok(window) = windows.single() else { return };
-    let aspect = window.width() / window.height().max(1.0);
-    // same rig math as CameraState::rig_offset: ring angle + zoom-driven height
-    let t = ((cam.view_size - 10.0) / 75.0).clamp(0.0, 1.0);
-    let height = 48.0 + t * 14.0;
-    let pitch = height.atan2(59.4);
-    let w = cam.view_size * 2.0 * aspect;
-    let d = cam.view_size * 2.0 / pitch.sin();
-    let a = std::f32::consts::FRAC_PI_4 + cam.yaw;
-    let right = Vec3::new(a.sin(), 0.0, -a.cos());
-    let fwd = Vec3::new(-a.cos(), 0.0, -a.sin());
-    let rot = Quat::from_mat3(&Mat3::from_cols(right, fwd, Vec3::Y));
-    let center = Vec3::new(cam.center.x, VIEW_RECT_Y, cam.center.z);
-    gizmos.rect(Isometry3d::new(center, rot), Vec2::new(w, d), Color::WHITE);
+pub fn draw_view_rect(
+    mut gizmos: Gizmos,
+    cameras: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
+    field: Option<Res<HeightField>>,
+) {
+    let Ok((camera, transform)) = cameras.single() else { return };
+    let Some(corners) = ground_footprint(camera, transform, field.as_deref()) else { return };
+    for i in 0..4 {
+        let from = corners[i];
+        let to = corners[(i + 1) % 4];
+        gizmos.line(
+            Vec3::new(from.x, VIEW_RECT_Y, from.z),
+            Vec3::new(to.x, VIEW_RECT_Y, to.z),
+            Color::WHITE,
+        );
+    }
 }
 
-/// Pin the minimap to the bottom-right corner as the window resizes.
+/// Keep the displayed map at the same physical size across UI and display scales.
 pub fn update_minimap_viewport(
     windows: Query<&Window>,
-    mut q: Query<&mut Camera, With<MinimapCam>>,
+    capture: Option<Res<crate::dev::CaptureTarget>>,
+    ui_scale: Res<UiScale>,
     mut q_frame: Query<&mut Node, With<crate::ui::assets::MinimapFrame>>,
 ) {
     let Ok(window) = windows.single() else { return };
-    let Ok(mut cam) = q.single_mut() else { return };
-    let w = window.physical_width();
-    let h = window.physical_height();
-    if let Some(vp) = cam.viewport.as_mut() {
-        vp.physical_position =
-            UVec2::new(w.saturating_sub(SIZE + MARGIN), h.saturating_sub(SIZE + MARGIN));
-    }
-    // bronze frame hugging the viewport (UI works in logical px)
+    let scale = (if capture.is_some() { 1.0 } else { window.scale_factor() }) * ui_scale.0;
     if let Ok(mut node) = q_frame.single_mut() {
-        let s = window.scale_factor();
-        let size = SIZE as f32 / s;
-        let margin = MARGIN as f32 / s;
+        let size = SIZE as f32 / scale;
+        let margin = MARGIN as f32 / scale;
         node.position_type = PositionType::Absolute;
         node.right = Val::Px(margin - 2.0);
         node.bottom = Val::Px(margin - 2.0);
@@ -283,11 +299,24 @@ pub fn update_minimap_viewport(
     }
 }
 
-/// Click inside the minimap viewport → refocus the main camera there.
+fn map_coordinate(node: &ComputedNode, transform: &UiGlobalTransform, cursor: Vec2) -> Option<Vec2> {
+    let local = transform.try_inverse()?.transform_point2(cursor);
+    let content = node.content_box();
+    if content.size().cmple(Vec2::ZERO).any() {
+        return None;
+    }
+    let uv = (local - content.min) / content.size();
+    // UI transforms can move an exact content edge by a fraction of a pixel.
+    if uv.min_element() < -1e-6 || uv.max_element() > 1.0 + 1e-6 {
+        return None;
+    }
+    Some(uv.clamp(Vec2::ZERO, Vec2::ONE) * WORLD_SIZE as f32)
+}
+
 pub fn minimap_click(
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
-    q_mini: Query<&Camera, With<MinimapCam>>,
+    frames: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<crate::ui::assets::MinimapFrame>>,
     field: Option<Res<HeightField>>,
     mut state: ResMut<CameraState>,
     mut q_main: Query<&mut Transform, With<GameCamera>>,
@@ -296,21 +325,12 @@ pub fn minimap_click(
         return;
     }
     let Ok(window) = windows.single() else { return };
-    let Some(cursor) = window.cursor_position() else { return };
-    let Ok(cam) = q_mini.single() else { return };
-    let Some(vp) = cam.viewport.as_ref() else { return };
-    let scale = window.scale_factor();
-    let pos = Vec2::new(vp.physical_position.x as f32, vp.physical_position.y as f32) / scale;
-    let size = Vec2::new(vp.physical_size.x as f32, vp.physical_size.y as f32) / scale;
-    let rel = (cursor - pos) / size;
-    if rel.x < 0.0 || rel.x > 1.0 || rel.y < 0.0 || rel.y > 1.0 {
-        return;
-    }
-    // preview-aligned: screen-right = +X, screen-down = +Z
-    let wx = rel.x * WORLD_SIZE as f32;
-    let wz = rel.y * WORLD_SIZE as f32;
+    let Some(cursor) = window.physical_cursor_position() else { return };
+    let Ok((node, transform, visibility)) = frames.single() else { return };
+    if !visibility.get() { return; }
+    let Some(world) = map_coordinate(node, transform, cursor) else { return };
     if let Ok(mut tf) = q_main.single_mut() {
-        focus_on(&mut state, &mut tf, wx, wz, field.as_deref());
+        focus_on(&mut state, &mut tf, world.x, world.y, field.as_deref());
     }
 }
 
@@ -318,6 +338,126 @@ pub fn minimap_click(
 mod tests {
     use super::*;
     use saladin_sim::BuildingKind;
+
+    #[test]
+    fn private_map_texture_is_sampled_by_ui_and_supports_readback_in_both_modes() {
+        for capture in [false, true] {
+            let mut app = App::new();
+            app.init_resource::<Assets<Image>>()
+                .init_resource::<Assets<Mesh>>().init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<saladin_protocol::WorldConfig>()
+                .insert_resource(crate::UiFont(Handle::default()))
+                .add_systems(Startup, (spawn_minimap, crate::ui::command_center::setup).chain());
+            let capture_image = if capture {
+                let image = app.world_mut().resource_mut::<Assets<Image>>().add(
+                    Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None),
+                );
+                app.insert_resource(crate::dev::CaptureTarget(image.clone(), UVec2::new(1920, 1080)));
+                Some(image)
+            } else {
+                None
+            };
+            app.update();
+            let world = app.world_mut();
+            let texture = world.resource::<MinimapTexture>().0.clone();
+            assert_ne!(Some(texture.id()), capture_image.as_ref().map(Handle::id));
+            let image = world.resource::<Assets<Image>>().get(&texture).unwrap();
+            assert_eq!(image.size(), UVec2::splat(TEXTURE_SIZE));
+            assert!(image.texture_descriptor.usage.contains(
+                TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
+            ));
+            let mut cameras = world.query_filtered::<(&Camera, &RenderTarget, &Projection), With<MinimapCam>>();
+            let (camera, target, projection) = cameras.single(world).unwrap();
+            assert!(camera.viewport.is_none());
+            assert!(camera.order < 0, "the map must render before the UI samples it");
+            assert!(matches!(target, RenderTarget::Image(image) if image.handle.id() == texture.id()));
+            assert!(matches!(projection, Projection::Orthographic(_)));
+            let layers = world.query_filtered::<&RenderLayers, With<MinimapCam>>().single(world).unwrap();
+            assert!(layers.intersects(&RenderLayers::layer(MINIMAP_LAYER)));
+            assert!(!layers.intersects(&RenderLayers::layer(0)), "the minimap must not render the 3D battlefield again");
+            assert_eq!(world.query_filtered::<&Mesh3d, With<MinimapTerrain>>().iter(world).count(), 1);
+            let mut frames = world.query_filtered::<&ImageNode, With<crate::ui::assets::MinimapFrame>>();
+            let image = frames.single(world).unwrap();
+            assert_eq!(image.image.id(), texture.id());
+            assert!(matches!(image.visual_box, bevy::ui::VisualBox::ContentBox));
+            assert!(matches!(image.image_mode, bevy::ui::widget::NodeImageMode::Stretch));
+        }
+    }
+
+    #[test]
+    fn map_click_uses_physical_content_coordinates_at_every_ui_scale() {
+        for dpi in [1.0, 1.25, 2.0] {
+            for ui_scale in [0.8, 1.0, 1.5] {
+                let mut app = App::new();
+                app.init_resource::<ButtonInput<MouseButton>>()
+                    .init_resource::<CameraState>()
+                    .insert_resource(UiScale(ui_scale))
+                    .add_systems(Update, minimap_click);
+                let mut window = Window::default();
+                window.resolution = bevy::window::WindowResolution::new(2400, 2000);
+                window.resolution.set_scale_factor_override(Some(dpi));
+                let window = app.world_mut().spawn(window).id();
+                app.world_mut().spawn((GameCamera, Transform::default()));
+                let scale = dpi * ui_scale;
+                let node = ComputedNode {
+                    size: Vec2::splat(180.0 * scale),
+                    border: bevy::sprite::BorderRect::all(3.0 * scale),
+                    inverse_scale_factor: 1.0 / scale,
+                    ..default()
+                };
+                let transform = UiGlobalTransform::from_translation(Vec2::new(400.0, 300.0) * dpi);
+                let frame = app.world_mut().spawn((
+                    crate::ui::assets::MinimapFrame, node, transform, InheritedVisibility::VISIBLE,
+                )).id();
+                for uv in [Vec2::ZERO, Vec2::splat(0.5), Vec2::ONE, Vec2::new(0.2, 0.8)] {
+                    let local = node.content_box().min + uv * node.content_box().size();
+                    let cursor = transform.affine().transform_point2(local);
+                    app.world_mut().get_mut::<Window>(window).unwrap()
+                        .set_physical_cursor_position(Some(cursor.as_dvec2()));
+                    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset(MouseButton::Left);
+                    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+                    app.update();
+                    let center = app.world().resource::<CameraState>().target_center;
+                    assert!(Vec2::new(center.x, center.z).distance(uv * WORLD_SIZE as f32) < 0.001,
+                        "DPI {dpi}, UI {ui_scale}, UV {uv:?} selected {center:?}");
+                }
+                let before = app.world().resource::<CameraState>().target_center;
+                let border = transform.affine().transform_point2(node.border_box().min + Vec2::splat(scale));
+                app.world_mut().get_mut::<Window>(window).unwrap()
+                    .set_physical_cursor_position(Some(border.as_dvec2()));
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset(MouseButton::Left);
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+                app.update();
+                assert_eq!(app.world().resource::<CameraState>().target_center, before,
+                    "clicking the frame must not move the camera");
+                app.world_mut().get_mut::<InheritedVisibility>(frame).unwrap().set_if_neq(InheritedVisibility::HIDDEN);
+                app.world_mut().get_mut::<Window>(window).unwrap()
+                    .set_physical_cursor_position(Some(transform.affine().translation.as_dvec2()));
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset(MouseButton::Left);
+                app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+                app.update();
+                assert_eq!(app.world().resource::<CameraState>().target_center, before);
+            }
+        }
+    }
+
+    #[test]
+    fn transformed_map_content_still_maps_to_the_same_world_coordinate() {
+        let node = ComputedNode {
+            size: Vec2::new(250.0, 180.0),
+            border: bevy::sprite::BorderRect::axes(4.0, 7.0),
+            padding: bevy::sprite::BorderRect::axes(3.0, 5.0),
+            ..default()
+        };
+        let transform = UiGlobalTransform::from(bevy::math::Affine2 {
+            matrix2: Mat2::from_angle(0.3) * Mat2::from_diagonal(Vec2::new(1.4, 0.8)),
+            translation: Vec2::new(600.0, 350.0),
+        });
+        let uv = Vec2::new(0.3, 0.65);
+        let cursor = transform.affine().transform_point2(node.content_box().min + node.content_box().size() * uv);
+        assert!(map_coordinate(&node, &transform, cursor).unwrap().distance(uv * WORLD_SIZE as f32) < 0.001);
+        assert!(map_coordinate(&ComputedNode::default(), &transform, cursor).is_none());
+    }
 
     /// A farm's crop used to draw the SAME dot as a wild deer herd — same
     /// colour, same size — so the one view that should show a player his

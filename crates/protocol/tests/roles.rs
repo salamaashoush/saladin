@@ -14,7 +14,7 @@ use saladin_sim::{
     V2, ZERO, building_def, compose_seed, is_buildable_tile, unit_def,
 };
 
-fn seed() -> u32 {
+fn seed() -> u64 {
     compose_seed(11, 1)
 }
 
@@ -43,6 +43,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }

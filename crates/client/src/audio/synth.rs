@@ -1,5 +1,4 @@
-//! Tiny offline DSP toolkit: every sound in the game is rendered from these
-//! primitives at startup (no binary audio assets, matching the baked-art rule).
+//! DSP primitives for ambient sounds and fallback voices.
 //! Output is 22 kHz mono f32, encoded to in-memory WAV for bevy_audio/rodio.
 
 pub const SR: u32 = 22_050;
@@ -27,9 +26,6 @@ impl Rng32 {
     }
     pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + self.f32() * (hi - lo)
-    }
-    pub fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
-        &xs[(self.next_u32() as usize) % xs.len()]
     }
 }
 
@@ -124,25 +120,6 @@ pub fn bandpass(buf: &mut [f32], freq: f32, q: f32) {
         y1 = y0;
         *s = y0;
     }
-}
-
-/// Karplus-Strong plucked string — the oud. `damp` ~0.992..0.999 sets decay.
-pub fn pluck(freq: f32, secs: f32, damp: f32, rng: &mut Rng32) -> Vec<f32> {
-    let period = (SRF / freq).max(2.0) as usize;
-    let mut line: Vec<f32> = (0..period).map(|_| rng.range(-1.0, 1.0)).collect();
-    let n = samples(secs);
-    let mut out = Vec::with_capacity(n);
-    let mut idx = 0;
-    for _ in 0..n {
-        let next = (idx + 1) % period;
-        let v = line[idx];
-        line[idx] = (v + line[next]) * 0.5 * damp;
-        out.push(v);
-        idx = next;
-    }
-    // pick attack transient off, gentle body
-    lowpass(&mut out, 4200.0);
-    out
 }
 
 /// A simple echo tail — the "stone hall" feel on music and big impacts.
@@ -250,91 +227,6 @@ pub fn formant_track(src: &[f32], mut traj: impl FnMut(f32) -> [(f32, f32, f32);
         .collect()
 }
 
-/// Schroeder reverb (4 combs + 2 allpasses), slightly detuned per channel for
-/// width. Returns (left, right) including the dry signal.
-pub fn reverb_stereo(dry: &[f32], wet: f32, room: f32) -> (Vec<f32>, Vec<f32>) {
-    fn comb(src: &[f32], delay_s: f32, fb: f32, out_len: usize) -> Vec<f32> {
-        let d = samples(delay_s).max(1);
-        let mut out = vec![0.0_f32; out_len];
-        for i in 0..out_len {
-            let x = if i < src.len() { src[i] } else { 0.0 };
-            let echo = if i >= d { out[i - d] } else { 0.0 };
-            out[i] = x + echo * fb;
-        }
-        out
-    }
-    fn allpass(buf: &mut [f32], delay_s: f32, g: f32) {
-        let d = samples(delay_s).max(1);
-        let mut delayed = vec![0.0_f32; buf.len()];
-        for i in 0..buf.len() {
-            let back = if i >= d { delayed[i - d] } else { 0.0 };
-            let v = buf[i] + g * back;
-            delayed[i] = v;
-            buf[i] = back - g * v;
-        }
-    }
-    let tail = samples(room * 1.8);
-    let n = dry.len() + tail;
-    let fb = 0.72 + room * 0.08;
-    let make = |tunes: [f32; 4]| {
-        let mut sum = vec![0.0_f32; n];
-        for t in tunes {
-            let c = comb(dry, t * (0.8 + room * 0.4), fb, n);
-            for (s, v) in sum.iter_mut().zip(c.iter()) {
-                *s += v * 0.25;
-            }
-        }
-        allpass(&mut sum, 0.0051, 0.7);
-        allpass(&mut sum, 0.0017, 0.7);
-        lowpass(&mut sum, 4500.0);
-        sum
-    };
-    let wl = make([0.0297, 0.0371, 0.0411, 0.0437]);
-    let wr = make([0.0313, 0.0359, 0.0423, 0.0451]);
-    let mut l = vec![0.0_f32; n];
-    let mut r = vec![0.0_f32; n];
-    for i in 0..n {
-        let d = if i < dry.len() { dry[i] } else { 0.0 };
-        l[i] = d + wl[i] * wet;
-        r[i] = d + wr[i] * wet;
-    }
-    (l, r)
-}
-
-/// Encode stereo f32 to 16-bit PCM WAV in memory.
-pub fn to_wav_stereo(left: &[f32], right: &[f32]) -> Vec<u8> {
-    let n = left.len().min(right.len()) as u32;
-    let data_len = n * 4;
-    let mut out = Vec::with_capacity(44 + data_len as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes()); // stereo
-    out.extend_from_slice(&SR.to_le_bytes());
-    out.extend_from_slice(&(SR * 4).to_le_bytes());
-    out.extend_from_slice(&4u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_len.to_le_bytes());
-    for i in 0..n as usize {
-        out.extend_from_slice(&((left[i].clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
-        out.extend_from_slice(&((right[i].clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
-    }
-    out
-}
-
-/// Peak-normalize a stereo pair together (keeps the image).
-pub fn finalize_stereo(l: &mut [f32], r: &mut [f32], peak: f32) {
-    let max = l.iter().chain(r.iter()).fold(1e-6_f32, |m, s| m.max(s.abs()));
-    let g = peak / max;
-    for s in l.iter_mut().chain(r.iter_mut()) {
-        *s = (*s * g).tanh();
-    }
-}
-
 /// Encode mono f32 to a 16-bit PCM WAV file in memory.
 pub fn to_wav(samplebuf: &[f32]) -> Vec<u8> {
     let n = samplebuf.len() as u32;
@@ -362,6 +254,27 @@ pub fn to_wav(samplebuf: &[f32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+/// Karplus-Strong plucked string — the oud. `damp` ~0.992..0.999 sets decay.
+pub fn pluck(freq: f32, secs: f32, damp: f32, rng: &mut Rng32) -> Vec<f32> {
+    let period = (SRF / freq).max(2.0) as usize;
+    let mut line: Vec<f32> = (0..period).map(|_| rng.range(-1.0, 1.0)).collect();
+    let n = samples(secs);
+    let mut out = Vec::with_capacity(n);
+    let mut idx = 0;
+    for _ in 0..n {
+        let next = (idx + 1) % period;
+        let v = line[idx];
+        line[idx] = (v + line[next]) * 0.5 * damp;
+        out.push(v);
+        idx = next;
+    }
+    // pick attack transient off, gentle body
+    lowpass(&mut out, 4200.0);
+    out
+}
+
+
 
     #[test]
     fn wav_header_and_length() {

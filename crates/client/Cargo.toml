@@ -12,22 +12,22 @@ path = "src/main.rs"
 [dependencies]
 saladin-protocol.workspace = true
 saladin-sim.workspace = true
-# Full Bevy umbrella with render (mirrors bevy_game_template's feature set, minus
-# the audio crates we don't use yet). The protocol/sim crates depend on the same
-# 0.18 bevy_* subcrates, which cargo unifies with this umbrella.
-bevy = { version = "0.19.0-rc.3", features = ["x11", "wayland", "wav"] }
-serde = { version = "1", features = ["derive"] }
+# The protocol's headless Bevy subcrates unify with this umbrella.
+bevy = { version = "0.19.1", features = ["x11", "wayland", "wav"] }
+serde.workspace = true
 serde_json.workspace = true
-toml = "0.8"
+toml = "1.1.6"
 # Baked-model GLB parsing (scripts/bake_models). utils-only: GLB blobs are
 # embedded, so no image/import machinery.
-gltf = { version = "1.4", default-features = false, features = ["utils"] }
+gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-local-ip-address = "0.6"
+local-ip-address = "0.6.13"
 
 [features]
 dev = ["bevy/dynamic_linking"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
+# ahash and rand_core still need the older crate's browser backend enabled.
+getrandom_03 = { package = "getrandom", version = "0.3.4", features = ["wasm_js"] }

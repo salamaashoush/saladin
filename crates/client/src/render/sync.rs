@@ -5,8 +5,9 @@
 
 use crate::camera::CameraState;
 use crate::render::models::hull_dims;
+use super::surface_material::SurfaceMaterial;
 use crate::selection::Selection;
-use crate::terrain::{HeightField, height_at};
+use crate::terrain::{HeightField, height_at, bed_height_at};
 use bevy::mesh::{MeshBuilder, Meshable};
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -24,28 +25,13 @@ use std::collections::HashSet;
 /// Far-zoom threshold above which unit bodies switch to impostor meshes.
 const IMPOSTOR_VIEW_SIZE: f32 = 34.0;
 
-/// The waterline: the HIGHEST value `surface_height` returns for a wet tile
-/// (`h == SEA` exactly, giving `-0.2 * 0 - 0.015`). Every hull and every fish
-/// school is pinned at or below it.
-///
-/// It is a CEILING and not a fixed plane because the drawn water is not one
-/// plane. Measured over base 11, render height at wet tile centres: deep water
-/// is exactly -0.215 on all four presets, but the shallows ramp up to -0.015,
-/// rivers floor between -0.063 and -0.192 and lakes between -0.063 and -0.215,
-/// all of them varying by preset with `sea_shift`. Pinning hulls to one
-/// constant would bury a lake skiff by up to 0.15 and float a beached barge by
-/// the same. Following the surface is right; what is wrong is `height_at`
-/// bilinear-blending a LAND corner in as a hull closes the last half tile,
-/// which walks the boat up the sand exactly where a player is watching it
-/// unload. The clamp stops it at the water's edge and costs nothing elsewhere.
-pub const WATERLINE_Y: f32 = -0.015;
-
 /// Render height for anything that floats. Off water (a dev harness lineup, a
 /// hull mid-despawn) it falls through to the ground, so a beached boat draws
 /// where it is instead of vanishing under the map.
-pub fn float_y(field: &HeightField, seed: u32, x: f32, z: f32) -> f32 {
+pub fn float_y(field: &HeightField, seed: u64, x: f32, z: f32) -> f32 {
     let g = height_at(field, x, z);
-    if saladin_sim::is_sailable(seed, x as i32, z as i32) { g.min(WATERLINE_Y) } else { g }
+    saladin_sim::water_surface_at(seed, saladin_sim::Fx::from_num(x), saladin_sim::Fx::from_num(z))
+        .map_or(g, |level| g.min(level.to_num::<f32>()))
 }
 
 /// Zoom past which chaff off a sickle is not drawn — see `field_work_fx`.
@@ -57,6 +43,7 @@ pub const BAR_H: f32 = 0.12;
 /// mesh vertices are pre-translated relative to it.
 #[derive(Clone)]
 pub struct RigHandle {
+    pub launch: Option<super::launch::LaunchPoint>,
     pub group: crate::render::models::RigGroup,
     pub pivot: Vec3,
     pub mesh: Handle<Mesh>,
@@ -70,10 +57,14 @@ pub struct RenderAssets {
     pub unit_rigs: Vec<Vec<RigHandle>>,
     pub impostors: Vec<Handle<Mesh>>,
     pub team_rigs: HashMap<(usize, u32), Vec<RigHandle>>,
+    pick_bounds: HashMap<usize, Vec<(crate::render::models::RigGroup, super::animal_render::Bounds)>>,
+    morphs: HashMap<AssetId<Mesh>, Option<super::deform::MorphInfo>>,
     pub team_impostors: HashMap<(usize, u32), Handle<Mesh>>,
     /// Indexed `kind as usize * 2 + faction as usize` — Ayyubid and Crusader
     /// settlements use distinct baked architecture.
     pub buildings: Vec<Handle<Mesh>>,
+    building_launches: Vec<Vec<Vec3>>,
+    pub team_buildings: HashMap<(usize, u32), Handle<Mesh>>,
     /// Half-tile wall run (+X) per faction, yawed per connected neighbor by
     /// `update_wall_arms`.
     pub wall_arm: [Handle<Mesh>; 2],
@@ -107,8 +98,8 @@ pub struct RenderAssets {
 
 #[derive(Resource)]
 pub struct RenderMaterials {
-    team_unit: HashMap<(u32, bool), Handle<StandardMaterial>>, // (color, selected)
-    team_tint: HashMap<u32, Handle<StandardMaterial>>,
+    team_unit: HashMap<(u32, bool), Handle<SurfaceMaterial>>, // (color, selected)
+    team_tint: HashMap<u32, Handle<SurfaceMaterial>>,
     pub node: HashMap<ResourceType, Handle<StandardMaterial>>,
     pub ring: Handle<StandardMaterial>,
     pub ring_building: Handle<StandardMaterial>,
@@ -123,7 +114,6 @@ pub struct RenderMaterials {
     pub ghost_ok: Handle<StandardMaterial>,
     pub ghost_bad: Handle<StandardMaterial>,
     pub demolish: Handle<StandardMaterial>,
-    pub arrow: Handle<StandardMaterial>,
     pub foam: Handle<StandardMaterial>,
     /// Hull wake only — see the note where it is built.
     pub wake: Handle<StandardMaterial>,
@@ -133,10 +123,6 @@ pub struct RenderMaterials {
     pub flame: Handle<StandardMaterial>,
     /// Straw dust off a sickle stroke.
     pub chaff: Handle<StandardMaterial>,
-}
-
-fn color_of(hex: u32) -> Color {
-    Color::srgb_u8(((hex >> 16) & 0xff) as u8, ((hex >> 8) & 0xff) as u8, (hex & 0xff) as u8)
 }
 
 fn overlay(mats: &mut Assets<StandardMaterial>, color: Color, alpha: f32) -> Handle<StandardMaterial> {
@@ -207,12 +193,11 @@ pub fn build_materials(
         ghost_ok: overlay(mats, Color::srgb_u8(0x44, 0xee, 0x55), 0.5),
         ghost_bad: overlay(mats, Color::srgb_u8(0xee, 0x44, 0x33), 0.5),
         demolish: overlay(mats, Color::srgb_u8(0xff, 0x40, 0x30), 0.4),
-        arrow: overlay(mats, Color::srgb_u8(0x2e, 0x21, 0x14), 1.0),
         foam: overlay(mats, Color::srgb_u8(0xe8, 0xf6, 0xf8), 0.4),
         // Its own material, not `foam`: that one is the shoreline ripple, and a
         // wake bright enough to read behind a hull turns every beach on the map
         // into a ring of scum.
-        wake: overlay(mats, Color::srgb_u8(0xf2, 0xfb, 0xfd), 0.75),
+        wake: overlay(mats, Color::srgb_u8(0xc5, 0xd3, 0xcb), 0.42),
         aura: overlay(mats, Color::srgb_u8(0x5f, 0xd6, 0xe8), 0.55),
         smoke_light: overlay(mats, Color::srgb_u8(0xb8, 0xb4, 0xac), 0.5),
         smoke_dark: overlay(mats, Color::srgb_u8(0x45, 0x41, 0x3c), 0.55),
@@ -226,35 +211,37 @@ impl RenderMaterials {
     /// colors (`bake_team`), so the material only carries the selection glow.
     pub fn unit_mat(
         &mut self,
-        mats: &mut Assets<StandardMaterial>,
+        mats: &mut Assets<SurfaceMaterial>,
         _hex: u32,
         selected: bool,
-    ) -> Handle<StandardMaterial> {
+    ) -> Handle<SurfaceMaterial> {
         self.team_unit
             .entry((0, selected))
             .or_insert_with(|| {
-                mats.add(StandardMaterial {
+                mats.add(SurfaceMaterial {
+                    base: StandardMaterial {
                     base_color: Color::WHITE,
-                    emissive: if selected { LinearRgba::rgb(0.45, 0.45, 0.12) } else { LinearRgba::BLACK },
+                    emissive: if selected { LinearRgba::rgb(0.012, 0.010, 0.003) } else { LinearRgba::BLACK },
                     perceptual_roughness: 0.85,
                     ..default()
+                    },
+                    extension: default(),
                 })
             })
             .clone()
     }
 
-    /// Mostly-true vertex colors with a hint of team — buildings keep their
-    /// baked stone/timber palette while still reading ownership.
-    pub fn tint_mat(&mut self, mats: &mut Assets<StandardMaterial>, hex: u32) -> Handle<StandardMaterial> {
+    pub fn tint_mat(&mut self, mats: &mut Assets<SurfaceMaterial>, _hex: u32) -> Handle<SurfaceMaterial> {
         self.team_tint
-            .entry(hex)
+            .entry(0)
             .or_insert_with(|| {
-                let s = color_of(hex).to_srgba();
-                let l = |b: f32| 0.86 * 0.74 + b * 0.26;
-                mats.add(StandardMaterial {
-                    base_color: Color::srgb(l(s.red), l(s.green), l(s.blue)),
+                mats.add(SurfaceMaterial {
+                    base: StandardMaterial {
+                    base_color: Color::WHITE,
                     perceptual_roughness: 0.9,
                     ..default()
+                    },
+                    extension: default(),
                 })
             })
             .clone()
@@ -337,6 +324,7 @@ pub struct AnimState {
     pub kind: UnitKind,
     pub moving: bool,
     pub combat: bool,
+    pub attack_cd: i32,
     /// Toe to toe: has an enemy and has stopped walking to deal with it. Feet
     /// plant, the swing owns the pose.
     pub engaged: bool,
@@ -396,22 +384,7 @@ pub struct CropField {
     pub stage: usize,
 }
 
-/// A live game animal (deer/boar food node): wanders around its sim anchor
-/// (render-only — gatherers still walk to the anchor), grazes at waypoints,
-/// and flops into a carcass the moment the first harvest tick lands.
-#[derive(Component)]
-pub struct AnimalNode {
-    pub anchor: Vec3,
-    pub remaining: i32,
-    pub full: i32,
-    pub carcass: bool,
-    pub stand_mesh: Handle<Mesh>,
-    pub graze_mesh: Handle<Mesh>,
-    pub carcass_mesh: Handle<Mesh>,
-    pub waypoint: Vec3,
-    pub pause: f32,
-    pub rng: u32,
-}
+pub use super::animal_render::AnimalNode;
 
 #[derive(Component)]
 pub struct SelRing;
@@ -493,7 +466,7 @@ pub fn update_wall_arms(
     assets: Res<RenderAssets>,
     q_sim: Query<(&GameId, &Pos, &Building, Option<&Owner>)>,
     q_players: Query<&Player>,
-    q_mat: Query<(Option<&WallArms>, &MeshMaterial3d<StandardMaterial>), With<RenderRoot>>,
+    q_mat: Query<(Option<&WallArms>, &MeshMaterial3d<SurfaceMaterial>), With<RenderRoot>>,
     q_arms: Query<(Entity, &ChildOf), With<WallArm>>,
 ) {
     let owner_faction: HashMap<u64, saladin_sim::Faction> =
@@ -588,7 +561,8 @@ fn dressing_stage(ratio: f32) -> u8 {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_building_lifecycle(
     mut commands: Commands,
-    assets: Res<RenderAssets>,
+    mut assets: ResMut<RenderAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
     map: Res<RenderMap>,
     q_sim: Query<(&GameId, &Building, Option<&Owner>)>,
     q_players: Query<&Player>,
@@ -598,7 +572,7 @@ pub fn update_building_lifecycle(
             &mut Transform,
             &mut DamageState,
             &mut BuiltAs,
-            &MeshMaterial3d<StandardMaterial>,
+            &MeshMaterial3d<SurfaceMaterial>,
         ),
         With<RenderRoot>,
     >,
@@ -610,7 +584,7 @@ pub fn update_building_lifecycle(
     let owner_mask: HashMap<u64, u64> =
         q_players.iter().map(|p| (p.player_id, p.tech_mask)).collect();
 
-    let mut want_scaffold: HashMap<Entity, (Vec3, Handle<StandardMaterial>)> = HashMap::new();
+    let mut want_scaffold: HashMap<Entity, (Vec3, Handle<SurfaceMaterial>)> = HashMap::new();
     for (gid, b, owner) in &q_sim {
         let Some(&root) = map.0.get(&gid.0) else { continue };
         let Ok((mut mesh, mut tf, mut dmg, mut built, mat)) = q_root.get_mut(root) else { continue };
@@ -622,8 +596,11 @@ pub fn update_building_lifecycle(
 
         let mut strip_dressing = false;
         if built.kind != b.kind {
-            mesh.0 = assets.buildings[b.kind as usize * 2 + faction as usize].clone();
+            let color = owner.and_then(|o| q_players.iter().find(|p| p.player_id == o.0))
+                .map(|p| PLAYER_COLORS[p.color as usize % PLAYER_COLORS.len()]).unwrap_or(0x9c958a);
+            mesh.0 = assets.team_building(&mut meshes, b.kind, faction, color);
             built.kind = b.kind;
+            commands.entity(root).insert(super::launch::LaunchSites(assets.building_launches[b.kind as usize*2+faction as usize].clone()));
             dmg.span = def.footprint as f32 * 0.55;
             dmg.roof = def.height.to_num::<f32>();
             strip_dressing = true;
@@ -762,6 +739,7 @@ impl RenderAssets {
                 self.unit_rigs[slot]
                     .iter()
                     .map(|p| RigHandle {
+                        launch: p.launch.clone(),
                         group: p.group,
                         pivot: p.pivot,
                         mesh: match meshes.get(&p.mesh).map(|m| bake_team(m, color)) {
@@ -790,11 +768,28 @@ impl RenderAssets {
             })
             .clone()
     }
+
+    pub fn team_building(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        kind: BuildingKind,
+        faction: saladin_sim::Faction,
+        color: u32,
+    ) -> Handle<Mesh> {
+        let slot = kind as usize * 2 + faction as usize;
+        let base = &self.buildings[slot];
+        self.team_buildings.entry((slot, color)).or_insert_with(|| {
+            meshes.get(base)
+                .map(|m| crate::render::models::bake_team(m, color))
+                .map(|m| meshes.add(m))
+                .unwrap_or_else(|| base.clone())
+        }).clone()
+    }
 }
 
 /// Biome-aware node variant pick: palms at oases, conifers in forest, olives
 /// on the dry steppe; boars root in the woods, deer graze the open grass.
-pub fn node_variant(res: ResourceType, seed: u32, x: f32, z: f32, roll: usize, len: usize) -> usize {
+pub fn node_variant(res: ResourceType, seed: u64, x: f32, z: f32, roll: usize, len: usize) -> usize {
     use crate::render::models::props::*;
     use saladin_sim::{Biome, Fx, sample_terrain};
     let biome = sample_terrain(seed, Fx::from_num(x), Fx::from_num(z)).biome;
@@ -834,7 +829,7 @@ pub fn sync_render(
     mut commands: Commands,
     (mut assets, mut meshes): (ResMut<RenderAssets>, ResMut<Assets<Mesh>>),
     mut rmats: ResMut<RenderMaterials>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<SurfaceMaterial>>,
     mut map: ResMut<RenderMap>,
     field: Res<HeightField>,
     selection: Res<Selection>,
@@ -857,7 +852,7 @@ pub fn sync_render(
         With<RenderRoot>,
     >,
     mut q_bodies: Query<
-        (&ChildOf, &UnitBody, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
+        (&ChildOf, &UnitBody, &mut Visibility, &mut MeshMaterial3d<SurfaceMaterial>),
         (Without<RenderRoot>, Without<SelRing>, Without<RoutFlag>),
     >,
     (mut q_rings, mut q_routs, mut q_animals, mut q_crops, q_node_scale, mut prop_grid, q_field_ids): (
@@ -897,7 +892,7 @@ pub fn sync_render(
     for (gid, pos, unit, bld, node, owner, field_of, crop) in &q_sim {
         let x = pos.pos.x.to_num::<f32>();
         let z = pos.pos.y.to_num::<f32>();
-        let ground = height_at(&field, x, z);
+        let ground = bed_height_at(&field, x, z);
         let team = owner.and_then(|o| owner_color.get(&o.0).copied());
 
         if let Some(u) = unit {
@@ -932,13 +927,14 @@ pub fn sync_render(
                 lerp.target = world;
                 // a hull has no step to bounce on — its heave is the sea's, and
                 // the animator owns it
-                lerp.hop = u.has_target && !afloat;
+                lerp.hop = u.has_target && !afloat && !matches!(u.kind, UnitKind::Knight | UnitKind::HorseArcher | UnitKind::Mamluk);
                 lerp.yaw = yaw;
                 *vis = if u.garrisoned_in != 0 { Visibility::Hidden } else { Visibility::Inherited };
                 if let Some(mut anim) = anim {
                     let def = unit_def(u.kind);
                     anim.moving = u.has_target;
                     anim.combat = u.attack_target != 0;
+                    anim.attack_cd = u.attack_cd;
                     anim.engaged = u.attack_target != 0 && !u.has_target;
                     anim.braced = def.brace && !u.has_target;
                     anim.charging = def.charge_mult > saladin_sim::Fx::ONE
@@ -1012,11 +1008,12 @@ pub fn sync_render(
                 commands
                     .spawn((
                         RenderRoot(gid.0),
-                        Mesh3d(assets.buildings[b.kind as usize * 2 + faction as usize].clone()),
+                        Mesh3d(assets.team_building(&mut meshes, b.kind, faction, team.unwrap_or(0x9c958a))),
                         MeshMaterial3d(mat),
                         Transform::from_translation(world),
                         Lerp { target: world, yaw: 0.0, bob_phase: 0.0, turn: false, hop: false },
                         BuiltAs { kind: b.kind },
+                        super::launch::LaunchSites(assets.building_launches[b.kind as usize*2+faction as usize].clone()),
                         DamageState {
                             ratio: 1.0,
                             span: def.footprint as f32 * 0.55,
@@ -1104,14 +1101,14 @@ pub fn sync_render(
             let fishy = n.res_type == ResourceType::Food
                 && saladin_sim::is_sailable(world_cfg.seed, x as i32, z as i32);
             let world =
-                if fishy { Vec3::new(x, ground.min(WATERLINE_Y), z) } else { Vec3::new(x, ground, z) };
+                if fishy { Vec3::new(x, saladin_sim::water_surface_at(world_cfg.seed, saladin_sim::Fx::from_num(x), saladin_sim::Fx::from_num(z)).map_or(ground, |y|y.to_num::<f32>()), z) } else { Vec3::new(x, ground, z) };
             let root = *map.0.entry(gid.0).or_insert_with(|| {
                 use crate::render::models::props::*;
                 // GameIds are handed out sequentially, so anything derived from
                 // one makes a whole patch share a variant and a facing. Species,
                 // yaw and girth all read the TILE instead.
                 let stream = |salt: u32| {
-                    hash2(x as i32, z as i32, mix_seed(world_cfg.seed, salt)).to_num::<f32>()
+                    hash2(x as i32, z as i32, mix_seed(world_cfg.seed as u32, salt) as u64).to_num::<f32>()
                 };
                 let variants = &assets.nodes[&n.res_type];
                 let roll = (stream(0x3b17) * 997.0) as usize;
@@ -1159,7 +1156,7 @@ pub fn sync_render(
                 let mut e = commands.spawn((
                     RenderRoot(gid.0),
                     NodeBaseScale(base),
-                    Mesh3d(mesh),
+                    Mesh3d(mesh.clone()),
                     MeshMaterial3d(rmats.node[&n.res_type].clone()),
                     Transform::from_translation(pos)
                         .with_rotation(rot)
@@ -1167,6 +1164,9 @@ pub fn sync_render(
                     Lerp { target: pos, yaw, bob_phase: 0.0, turn: false, hop: false },
                 ));
                 if fishy {
+                    if let Some(info)=assets.morphs.entry(mesh.id()).or_insert_with(||meshes.get(&mesh).and_then(super::deform::info)) {
+                        e.insert((bevy::mesh::morph::MeshMorphWeights::Value { weights:vec![0.0;info.targets] },info.bounds));
+                    }
                     e.insert(FishNode { base_y: pos.y, phase: (gid.0 % 628) as f32 * 0.01 });
                 }
                 // Land game animals get a wander/graze/carcass brain.
@@ -1174,20 +1174,12 @@ pub fn sync_render(
                     && !fishy
                     && matches!(idx, FOOD_DEER | FOOD_BOAR | FOOD_DEER_GRAZING)
                 {
-                    let deerish = idx != FOOD_BOAR;
-                    e.insert(AnimalNode {
-                        anchor: world,
-                        remaining: n.remaining,
-                        full: n.remaining,
-                        carcass: false,
-                        stand_mesh: variants[if deerish { FOOD_DEER } else { FOOD_BOAR }].clone(),
-                        graze_mesh: variants[if deerish { FOOD_DEER_GRAZING } else { FOOD_BOAR }].clone(),
-                        carcass_mesh: variants[if deerish { FOOD_DEER_CARCASS } else { FOOD_BOAR_CARCASS }]
-                            .clone(),
-                        waypoint: world,
-                        pause: (gid.0 % 50) as f32 * 0.1,
-                        rng: (gid.0 as u32) | 1,
-                    });
+                    let species = if idx == FOOD_BOAR {
+                        super::animal_render::AnimalSpecies::Boar
+                    } else {
+                        super::animal_render::AnimalSpecies::Deer
+                    };
+                    e.insert(AnimalNode::new(gid.0, species, world, n.remaining, n.cap));
                 }
                 e.id()
             });
@@ -1484,6 +1476,12 @@ fn ease_out(k: f32) -> f32 {
     1.0 - (1.0 - k) * (1.0 - k)
 }
 
+fn work_tool_transform(activity: Activity, height: f32) -> Transform {
+    let angle = if activity.tool() == Activity::Forage { std::f32::consts::FRAC_PI_2 + 0.3 } else { 0.5 };
+    Transform::from_xyz(0.0, -height * 0.38, 0.0)
+        .with_rotation(Quat::from_rotation_x(angle))
+}
+
 pub fn animate_dying(
     time: Res<Time>,
     mut commands: Commands,
@@ -1523,7 +1521,7 @@ fn spawn_unit_tree(
     assets: &mut RenderAssets,
     meshes: &mut Assets<Mesh>,
     rmats: &mut RenderMaterials,
-    mats: &mut Assets<StandardMaterial>,
+    mats: &mut Assets<SurfaceMaterial>,
     id: u64,
     kind: UnitKind,
     faction: saladin_sim::Faction,
@@ -1536,8 +1534,15 @@ fn spawn_unit_tree(
     let mat = rmats.unit_mat(mats, color, false);
     let rig = assets.team_rig(meshes, kind, faction, color);
     let impostor_mesh = assets.team_impostor(meshes, kind, color);
+    let shapes = assets.pick_bounds.entry(kind as usize*2+faction as usize)
+        .or_insert_with(||super::picking::mesh_bounds(&rig,meshes));
+    let mut picks = Vec::with_capacity(shapes.len());
+
+
+    let mounted = super::mounted::MountedRig::from_parts(kind, &rig, meshes);
+    let humanoid = if mounted.is_none() { super::humanoid::HumanoidRig::from_parts(kind, &rig) } else { None };
     let phase = (id % 1000) as f32 / 1000.0 * std::f32::consts::TAU;
-    commands
+    let root = commands
         .spawn((
             RenderRoot(id),
             Transform::from_translation(world),
@@ -1547,6 +1552,7 @@ fn spawn_unit_tree(
                 kind,
                 moving: false,
                 combat: false,
+                attack_cd: 0,
                 engaged: false,
                 braced: false,
                 charging: false,
@@ -1563,10 +1569,17 @@ fn spawn_unit_tree(
             for part in rig {
                 let mut e = p.spawn((
                     UnitBody { group: part.group, pivot: part.pivot, impostor_part: false, sack: false },
-                    Mesh3d(part.mesh),
+                    Mesh3d(part.mesh.clone()),
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(part.pivot),
                 ));
+                if let Some(launch)=part.launch { e.insert(launch); }
+                if let Some(info)=assets.morphs.entry(part.mesh.id()).or_insert_with(||meshes.get(&part.mesh).and_then(super::deform::info)) {
+                    e.insert((bevy::mesh::morph::MeshMorphWeights::Value {weights:vec![0.0;info.targets]},info.bounds,super::deform::DeformState::default()));
+                }
+                if let Some((_,bounds))=shapes.iter().find(|(group,_)|*group==part.group) {
+                    picks.push((e.id(),*bounds));
+                }
                 // peasant right hand carries the activity tools — children of
                 // the arm so they swing with it; visibility owned by
                 // update_tool_visibility (matching activity only)
@@ -1574,7 +1587,6 @@ fn spawn_unit_tree(
                     && part.group == crate::render::models::RigGroup::ArmR
                     && assets.tools.len() == 3
                 {
-                    let hand = Vec3::new(0.0, -unit_def(kind).height.to_num::<f32>() * 0.38, 0.0);
                     e.with_children(|arm| {
                         for (i, act) in
                             [Activity::Chop, Activity::Mine, Activity::Forage].into_iter().enumerate()
@@ -1583,8 +1595,7 @@ fn spawn_unit_tree(
                                 ToolSlot(act),
                                 Mesh3d(assets.tools[i].clone()),
                                 MeshMaterial3d(mat.clone()),
-                                Transform::from_translation(hand)
-                                    .with_rotation(Quat::from_rotation_x(0.5)),
+                                work_tool_transform(act, h),
                                 Visibility::Hidden,
                             ));
                         }
@@ -1649,7 +1660,12 @@ fn spawn_unit_tree(
                 Visibility::Hidden,
             ));
         })
-        .id()
+        .id();
+    commands.entity(root).insert(super::picking::UnitPickBounds(picks));
+    if let Some(humanoid) = humanoid { commands.entity(root).insert(humanoid); }
+    if let Some(mounted) = mounted { commands.entity(root).insert(mounted); }
+    if matches!(kind, UnitKind::Ram | UnitKind::Mangonel) { commands.entity(root).insert(super::deform::MechanicalRig::default()); }
+    root
 }
 
 /// Render yaw for a sim `heading`. The sim keeps facing as one of sixteen
@@ -1672,8 +1688,10 @@ pub fn heading_yaw(heading: u8) -> f32 {
 pub fn animate_units(
     time: Res<Time>,
     cam_state: Res<CameraState>,
-    q_roots: Query<(&AnimState, &Children)>,
-    mut q_parts: Query<(&UnitBody, &mut Transform, &mut Visibility)>,
+    field: Option<Res<HeightField>>,
+    mut q_roots: Query<(&AnimState, &Children, Option<&Transform>, Option<&mut super::humanoid::HumanoidRig>, Option<&mut super::mounted::MountedRig>, Option<&mut super::deform::MechanicalRig>)>,
+    mut q_parts: Query<(&UnitBody, &mut Transform, &mut Visibility), Without<AnimState>>,
+    mut q_morphs: Query<(&mut bevy::mesh::morph::MeshMorphWeights, &mut super::deform::DeformState)>,
 ) {
     use crate::render::models::RigGroup as G;
     if cam_state.view_size >= IMPOSTOR_VIEW_SIZE {
@@ -1683,7 +1701,7 @@ pub fn animate_units(
     // pose targets ease in — sim state flips (walk<->chop<->idle) otherwise
     // snap limbs to a new pose in one frame and read as flicker
     let ease = (16.0 * time.delta_secs()).min(1.0);
-    for (anim, children) in &q_roots {
+    for (anim, children, root_transform, humanoid, mounted_rig, mechanism) in &mut q_roots {
         let tp = t + anim.phase;
         // A HULL. Everything it owns is one `Body` part pivoted at the origin,
         // which is the waterline: the whole boat heaves and rolls about the
@@ -1701,6 +1719,49 @@ pub fn animate_units(
                 }
                 tf.translation = body.pivot + Vec3::Y * heave;
                 tf.rotation = tf.rotation.slerp(pose, ease);
+                if let Ok((mut weights,mut state))=q_morphs.get_mut(child) {
+                    let target=state.boat(t,anim.phase,anim.moving,anim.harvest,ease);
+                    super::deform::apply(&mut weights,&target,ease);
+                }
+            }
+            continue;
+        }
+        if let Some(mut mechanism) = mechanism {
+            let pose = mechanism.advance(anim.kind,anim.attack_cd,anim.combat,t,root_transform.copied().unwrap_or_default());
+            for child in children.iter() {
+                let Ok((body,mut transform,_)) = q_parts.get_mut(child) else { continue };
+                if body.impostor_part { continue; }
+                transform.translation = body.pivot;
+                if body.group.is_wheel() {
+                    transform.rotation = Quat::from_rotation_x(pose.wheel);
+                } else if body.group == G::ArmR {
+                    if anim.kind == UnitKind::Mangonel {
+                        transform.rotation = Quat::from_rotation_x(pose.angle);
+                    }
+                    if let Ok((mut weights,_)) = q_morphs.get_mut(child) {
+                        super::deform::apply(&mut weights,&pose.weights,1.0);
+                    } else if anim.kind == UnitKind::Ram {
+                        transform.translation.z += pose.fallback_ram;
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(mut mounted) = mounted_rig {
+            let pose = mounted.advance(anim,t,time.delta_secs(),root_transform.copied().unwrap_or_default(),field.as_deref());
+            for child in children.iter() {
+                let Ok((body, mut transform, _)) = q_parts.get_mut(child) else { continue };
+                if !body.impostor_part && let Some(next) = pose.transform(body.group,body.pivot) { *transform=next; }
+            }
+            continue;
+        }
+        if let Some(mut humanoid) = humanoid {
+            let pose = humanoid.advance(anim, t, ease);
+            for child in children.iter() {
+                let Ok((body, mut transform, _)) = q_parts.get_mut(child) else { continue };
+                if !body.impostor_part && let Some(next) = pose.transform(body.group, body.pivot) {
+                    *transform = next;
+                }
             }
             continue;
         }
@@ -1725,6 +1786,35 @@ pub fn animate_units(
             let s = (tp * 4.0).sin();
             if s > 0.0 { s * s } else { 0.0 }
         };
+        // debounced "working" — survives the sim's Harvesting<->ToResource
+        // flapping at node edges
+        let working = anim.harvest || t < anim.work_until;
+        let stooped = anim.kind == UnitKind::Peasant && working && anim.activity.stooped();
+        // foragers bow at the hips; arms must FOLLOW the bow (they're rig
+        // siblings of the body, not children) or shoulders detach
+        let bow = if stooped {
+            // a man working a crop is bent further over than a berry-picker:
+            // he is at the stalk, not reaching for fruit
+            Quat::from_rotation_x(match anim.activity {
+                Activity::Reap | Activity::Tend => 0.5,
+                _ => 0.3,
+            })
+        } else if anim.routing || anim.charging {
+            // broken men run bent, a lancer leans into the charge
+            Quat::from_rotation_x(if anim.routing { 0.24 } else { 0.16 })
+        } else {
+            Quat::IDENTITY
+        };
+        let current_bow = if anim.kind == UnitKind::Peasant {
+            children.iter().find_map(|child| {
+                let (body, transform, _) = q_parts.get(child).ok()?;
+                (body.group == G::Body && !body.impostor_part && !body.sack).then_some(transform.rotation)
+            }).unwrap_or(Quat::IDENTITY)
+        } else {
+            Quat::IDENTITY
+        };
+        let next_bow = current_bow.slerp(bow, ease);
+        let hip = Vec3::Y * unit_def(UnitKind::Peasant).height.to_num::<f32>() * 0.46;
         for child in children.iter() {
             let Ok((body, mut tf, mut vis)) = q_parts.get_mut(child) else { continue };
             if body.impostor_part {
@@ -1738,25 +1828,6 @@ pub fn animate_units(
                 }
                 continue;
             }
-            // debounced "working" — survives the sim's Harvesting<->ToResource
-            // flapping at node edges
-            let working = anim.harvest || t < anim.work_until;
-            let stooped = anim.kind == UnitKind::Peasant && working && anim.activity.stooped();
-            // foragers bow at the hips; arms must FOLLOW the bow (they're rig
-            // siblings of the body, not children) or shoulders detach
-            let bow = if stooped {
-                // a man working a crop is bent further over than a berry-picker:
-                // he is at the stalk, not reaching for fruit
-                Quat::from_rotation_x(match anim.activity {
-                    Activity::Reap | Activity::Tend => 0.5,
-                    _ => 0.3,
-                })
-            } else if anim.routing || anim.charging {
-                // broken men run bent, a lancer leans into the charge
-                Quat::from_rotation_x(if anim.routing { 0.24 } else { 0.16 })
-            } else {
-                Quat::IDENTITY
-            };
             let rot = match body.group {
                 G::Body => bow,
                 // toe to toe: one foot forward, one back — a fighting stance
@@ -1789,19 +1860,19 @@ pub fn animate_units(
                     _ if working && anim.activity != Activity::None => match anim.activity {
                         Activity::Mine => Quat::from_rotation_x(0.8 - strike * 1.5),
                         Activity::Forage => {
-                            Quat::from_rotation_x(0.65 + (tp * 2.1).sin() * 0.3)
+                            Quat::from_rotation_x(-0.65 - (tp * 2.1).sin() * 0.3)
                         }
                         // the sickle cuts SIDEWAYS: a low sweep across the
                         // stalks, not an overhead chop at a trunk
                         Activity::Reap => {
                             Quat::from_rotation_y((tp * REAP_SWING).sin() * 0.9)
-                                * Quat::from_rotation_x(0.85)
+                                * Quat::from_rotation_x(-0.85)
                         }
                         // tending is the same stoop at half the pace and a
                         // quarter of the reach: hoeing, not cutting
                         Activity::Tend => {
                             Quat::from_rotation_y((tp * 1.3).sin() * 0.35)
-                                * Quat::from_rotation_x(0.9 + (tp * 1.3).cos() * 0.2)
+                                * Quat::from_rotation_x(-0.9 - (tp * 1.3).cos() * 0.2)
                         }
                         _ => Quat::from_rotation_x(0.3 - strike * 0.9),
                     },
@@ -1854,12 +1925,15 @@ pub fn animate_units(
                     anim.combat
                 );
             }
-            // arms ride the stoop: their pivots rotate with the torso
-            let rot = if stooped && matches!(body.group, G::ArmL | G::ArmR) { bow * rot } else { rot };
-            tf.rotation = tf.rotation.slerp(rot, ease);
-            if matches!(body.group, G::ArmL | G::ArmR) && anim.kind == UnitKind::Peasant {
-                let target = if stooped { bow * body.pivot } else { body.pivot };
-                tf.translation = tf.translation.lerp(target, ease);
+            if anim.kind == UnitKind::Peasant && matches!(body.group, G::Body | G::ArmL | G::ArmR) {
+                tf.rotation = if body.group == G::Body {
+                    next_bow
+                } else {
+                    next_bow * (current_bow.inverse() * tf.rotation).slerp(rot, ease)
+                };
+                tf.translation = hip + next_bow * (body.pivot - hip);
+            } else {
+                tf.rotation = tf.rotation.slerp(rot, ease);
             }
             // Ram: the slung beam jabs forward (+Z after the rig yaw) on attack.
             if anim.kind == UnitKind::Ram && body.group == G::ArmR {
@@ -1897,72 +1971,6 @@ pub fn update_tool_visibility(
     }
 }
 
-/// Animal life: live game wanders between waypoints around its sim anchor,
-/// grazing at each stop; the first harvest tick flops it into a carcass at
-/// the anchor and it never moves again. Pure render — the sim only sees the
-/// static node.
-pub fn animate_animals(
-    time: Res<Time>,
-    field: Res<HeightField>,
-    mut q: Query<(&mut AnimalNode, &mut Lerp, &mut Mesh3d, &mut Transform)>,
-) {
-    let dt = time.delta_secs();
-    for (mut a, mut lerp, mut mesh, mut tf) in &mut q {
-        if a.carcass {
-            continue;
-        }
-        if a.remaining < a.full {
-            a.carcass = true;
-            lerp.hop = false;
-            lerp.turn = false;
-            lerp.target = a.anchor;
-            tf.translation = a.anchor;
-            mesh.0 = a.carcass_mesh.clone();
-            continue;
-        }
-        let here = tf.translation;
-        let d = a.waypoint - here;
-        let dist = (d.x * d.x + d.z * d.z).sqrt();
-        if dist > 0.08 {
-            // amble toward the waypoint; interpolate() eases the transform,
-            // so motion + turning stay smooth instead of stepping
-            let step = (0.9 * dt).min(dist);
-            let next = here + Vec3::new(d.x / dist, 0.0, d.z / dist) * step;
-            let y = height_at(&field, next.x, next.z);
-            lerp.target = Vec3::new(next.x, y, next.z);
-            lerp.yaw = d.x.atan2(d.z);
-            lerp.hop = true;
-            lerp.turn = true;
-            if mesh.0 != a.stand_mesh {
-                mesh.0 = a.stand_mesh.clone();
-            }
-        } else {
-            // grazing pause, then pick the next waypoint near the anchor
-            lerp.hop = false;
-            if mesh.0 != a.graze_mesh {
-                mesh.0 = a.graze_mesh.clone();
-            }
-            a.pause -= dt;
-            if a.pause <= 0.0 {
-                // xorshift32 — render-only randomness, never sim state
-                let mut s = a.rng;
-                s ^= s << 13;
-                s ^= s >> 17;
-                s ^= s << 5;
-                a.rng = s;
-                let ang = (s & 0xffff) as f32 / 65535.0 * std::f32::consts::TAU;
-                let rad = 0.5 + ((s >> 16) & 0xff) as f32 / 255.0 * 0.9;
-                a.waypoint = a.anchor + Vec3::new(ang.cos() * rad, 0.0, ang.sin() * rad);
-                a.pause = 1.0 + ((s >> 24) as f32 / 255.0) * 2.5;
-            }
-        }
-    }
-}
-
-/// The crop cycle on screen: pick the stage mesh from the mirrored sim
-/// numbers and rise continuously within it. Swaps between five SHARED handles
-/// exactly as `animate_animals` swaps stand/graze/carcass, so every field on
-/// the map still costs five batches, not one per farm.
 pub fn animate_crops(
     assets: Res<RenderAssets>,
     mut q: Query<(&mut CropField, &mut Mesh3d, &mut Transform)>,
@@ -1986,6 +1994,7 @@ pub fn animate_crops(
 /// a hundred hulls are still one batch.
 pub fn animate_wakes(
     time: Res<Time>,
+    config: Res<WorldConfig>,
     q_roots: Query<(&AnimState, &Transform)>,
     mut q: Query<(&mut Wake, &ChildOf, &mut Transform, &mut Visibility), Without<AnimState>>,
 ) {
@@ -1996,7 +2005,7 @@ pub fn animate_wakes(
         // onto grass by a harness must not plough a wake through the sand.
         let want = q_roots
             .get(child_of.parent())
-            .map(|(a, tf)| a.moving && tf.translation.y <= WATERLINE_Y)
+            .map(|(a, tf)| a.moving && saladin_sim::is_sailable(config.seed, tf.translation.x as i32, tf.translation.z as i32))
             .unwrap_or(false);
         w.grown += ((if want { 1.0 } else { 0.0 }) - w.grown) * k;
         let on = w.grown > 0.02;
@@ -2012,11 +2021,15 @@ pub fn animate_wakes(
 }
 
 /// Fish schools idle: slow circling spin + gentle bob on the water.
-pub fn animate_fish(time: Res<Time>, mut q: Query<(&FishNode, &mut Transform)>) {
+pub fn animate_fish(time: Res<Time>, mut q: Query<(&FishNode, &mut Transform, Option<&mut bevy::mesh::morph::MeshMorphWeights>)>) {
     let t = time.elapsed_secs();
-    for (f, mut tf) in &mut q {
-        tf.rotation = Quat::from_rotation_y((t * 0.35 + f.phase) % std::f32::consts::TAU);
-        tf.translation.y = f.base_y + ((t * 1.7 + f.phase).sin()) * 0.04;
+    for (f, mut tf, weights) in &mut q {
+        if let Some(mut weights)=weights {
+            let tail=(t*5.5+f.phase).sin();
+            super::deform::apply(&mut weights,&[tail.max(0.0),(-tail).max(0.0)],1.0);
+        }
+        tf.rotation = Quat::from_rotation_y((t * 0.08 + f.phase) % std::f32::consts::TAU);
+        tf.translation.y = f.base_y + ((t * 1.7 + f.phase).sin()) * 0.008;
     }
 }
 
@@ -2047,7 +2060,8 @@ pub fn update_hp_bars(
     field: Res<HeightField>,
     map: Res<RenderMap>,
     cam: Query<&Transform, (With<crate::camera::GameCamera>, Without<HpBar>)>,
-    q_roots: Query<&Transform, (With<RenderRoot>, Without<HpBar>, Without<crate::camera::GameCamera>)>,
+    q_roots: Query<(&Transform,Option<&super::picking::StaticPickBounds>,Option<&Children>), (With<RenderRoot>, Without<HpBar>, Without<crate::camera::GameCamera>)>,
+    scaffolds: Query<(&GlobalTransform,&super::picking::StaticPickBounds),With<Scaffold>>,
     q_units: Query<(&GameId, &Pos, &Unit)>,
     q_buildings: Query<(&GameId, &Pos, &Building, Option<&Owner>)>,
     q_players: Query<&Player>,
@@ -2065,7 +2079,7 @@ pub fn update_hp_bars(
         map.0
             .get(&id)
             .and_then(|e| q_roots.get(*e).ok())
-            .map(|tf| tf.translation)
+            .map(|(tf,..)| tf.translation)
             .unwrap_or_else(|| Vec3::new(sim_x, height_at(&field, sim_x, sim_z), sim_z))
     };
 
@@ -2094,7 +2108,13 @@ pub fn update_hp_bars(
             continue;
         }
         let base = anchor(g.0, p.pos.x.to_num::<f32>(), p.pos.y.to_num::<f32>());
-        let top = base + Vec3::Y * (def.height.to_num::<f32>() + 0.6);
+        let drawn_top=map.0.get(&g.0).and_then(|entity|q_roots.get(*entity).ok()).and_then(|(transform,bounds,children)| {
+            let root=bounds.map(|bounds|bounds.0.transformed(transform.compute_affine()).max.y);
+            children.into_iter().flat_map(|children|children.iter()).filter_map(|child|scaffolds.get(child).ok())
+                .map(|(transform,bounds)|bounds.0.transformed(transform.affine()).max.y)
+                .chain(root).max_by(f32::total_cmp)
+        });
+        let top=Vec3::new(base.x,drawn_top.unwrap_or(base.y+def.height.to_num::<f32>())+0.35,base.z);
         let ratio = b.hp as f32 / def.max_hp as f32;
         if ratio < 0.999 {
             want.insert((g.0, 0), (top, ratio.clamp(0.0, 1.0), false));
@@ -2176,7 +2196,7 @@ const AURA_LIFT: f32 = 0.05;
 /// PLAYER HAD EVER SEEN ONE. Raising GRANARY_RANGE 8 -> 14 only made a
 /// pre-existing hole certain. The terrain grid carries two samples per world
 /// unit, so the rim is stepped at 0.5 to land on every one of them.
-fn aura_ring_mesh(field: &HeightField, at: Vec3, radius: f32) -> Mesh {
+pub(super) fn aura_ring_mesh(field: &HeightField, at: Vec3, radius: f32) -> Mesh {
     let radius = radius.max(0.5);
     let segs = ((radius * std::f32::consts::TAU / 0.5) as usize).clamp(48, 512);
     let mut pos: Vec<[f32; 3]> = Vec::with_capacity((segs + 1) * 2);
@@ -2349,6 +2369,12 @@ pub fn build_assets(meshes: &mut Assets<Mesh>) -> RenderAssets {
         .into_iter()
         .map(|m| meshes.add(m))
         .collect();
+    let (buildings,building_launches):(Vec<_>,Vec<_>)=BuildingKind::ALL.iter().flat_map(|kind| {
+        [saladin_sim::Faction::Ayyubid,saladin_sim::Faction::Crusader].map(|faction| {
+            let (mesh,launches)=crate::render::models::baked::building_model(*kind,faction);
+            (meshes.add(mesh),launches)
+        })
+    }).unzip();
     RenderAssets {
         unit_rigs: UnitKind::ALL
             .iter()
@@ -2356,7 +2382,7 @@ pub fn build_assets(meshes: &mut Assets<Mesh>) -> RenderAssets {
                 [saladin_sim::Faction::Ayyubid, saladin_sim::Faction::Crusader].map(|f| {
                     crate::render::models::unit_rig(*k, f)
                         .into_iter()
-                        .map(|p| RigHandle { group: p.group, pivot: p.pivot, mesh: meshes.add(p.mesh) })
+                        .map(|p| RigHandle { group: p.group, pivot: p.pivot, mesh: meshes.add(p.mesh), launch:p.launch })
                         .collect()
                 })
             })
@@ -2365,17 +2391,15 @@ pub fn build_assets(meshes: &mut Assets<Mesh>) -> RenderAssets {
             .iter()
             .map(|k| meshes.add(crate::render::models::unit_impostor_mesh(*k)))
             .collect(),
-        buildings: BuildingKind::ALL
-            .iter()
-            .flat_map(|k| {
-                [saladin_sim::Faction::Ayyubid, saladin_sim::Faction::Crusader]
-                    .map(|f| meshes.add(crate::render::models::building_mesh(*k, f)))
-            })
-            .collect(),
+        buildings,
+        building_launches,
         wall_arm: [saladin_sim::Faction::Ayyubid, saladin_sim::Faction::Crusader]
             .map(|f| meshes.add(crate::render::models::baked::wall_arm_mesh(f))),
         team_rigs: HashMap::new(),
+        pick_bounds: HashMap::new(),
+        morphs: HashMap::new(),
         team_impostors: HashMap::new(),
+        team_buildings: HashMap::new(),
         nodes,
         crop_stages,
         fish_node,
@@ -2408,6 +2432,94 @@ pub fn build_assets(meshes: &mut Assets<Mesh>) -> RenderAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn farmer_pose(activity: Activity, faction: saladin_sim::Faction) -> (App, Vec<(Entity, UnitBody)>) {
+        let mut app = App::new();
+        app.init_resource::<Time>().insert_resource(CameraState { view_size: 9.0, ..default() })
+            .add_systems(Update, animate_units);
+        let root = app.world_mut().spawn(AnimState {
+            kind: UnitKind::Peasant,
+            moving: false, combat: false, attack_cd: 0, engaged: false, braced: false, charging: false,
+            routing: false, harvest: activity != Activity::None, work_until: 0.0,
+            activity, carrying: false, phase: 0.0, stride: unit_def(UnitKind::Peasant).speed.to_num(),
+        }).id();
+        let mut parts = Vec::new();
+        for part in crate::render::models::baked::unit_rig(UnitKind::Peasant, faction) {
+            let body = UnitBody { group: part.group, pivot: part.pivot, impostor_part: false, sack: false };
+            let entity = app.world_mut().spawn((
+                ChildOf(root),
+                UnitBody { group: body.group, pivot: body.pivot, impostor_part: false, sack: false },
+                Transform::from_translation(body.pivot), Visibility::Inherited,
+            )).id();
+            parts.push((entity, body));
+        }
+        (app, parts)
+    }
+
+    fn advance_farmer(app: &mut App) {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+    }
+
+    #[test]
+    fn farmer_stooping_keeps_hips_and_shoulders_connected_during_easing() {
+        use crate::render::models::RigGroup as G;
+        let hip = Vec3::Y * unit_def(UnitKind::Peasant).height.to_num::<f32>() * 0.46;
+        for faction in [saladin_sim::Faction::Ayyubid, saladin_sim::Faction::Crusader] {
+            for activity in [Activity::Forage, Activity::Reap, Activity::Tend] {
+                let (mut app, parts) = farmer_pose(activity, faction);
+                let torso = parts.iter().find(|(_, p)| p.group == G::Body).unwrap().0;
+                for _ in 0..60 {
+                    advance_farmer(&mut app);
+                    let body = app.world().get::<Transform>(torso).unwrap();
+                    assert!(body.transform_point(hip).distance(hip) < 1e-5, "{activity:?} moved the hip away from the legs");
+                    for (entity, part) in &parts {
+                        if matches!(part.group, G::ArmL | G::ArmR) {
+                            let arm = app.world().get::<Transform>(*entity).unwrap();
+                            assert!(body.transform_point(part.pivot).distance(arm.translation) < 1e-5,
+                                "{activity:?} detached {:?} from its shoulder", part.group);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn farmer_ground_work_reaches_forward_with_the_blade_below_the_grip() {
+        use crate::render::models::RigGroup as G;
+        let h = unit_def(UnitKind::Peasant).height.to_num::<f32>();
+        for faction in [saladin_sim::Faction::Ayyubid, saladin_sim::Faction::Crusader] {
+            for activity in [Activity::Forage, Activity::Reap, Activity::Tend] {
+                let (mut app, parts) = farmer_pose(activity, faction);
+                let arm = parts.iter().find(|(_, p)| p.group == G::ArmR).unwrap().0;
+                let tool = work_tool_transform(activity, h);
+                for frame in 0..240 {
+                    advance_farmer(&mut app);
+                    if frame < 30 { continue; }
+                    let pose = app.world().get::<Transform>(arm).unwrap();
+                    let hand = pose.transform_point(tool.translation);
+                    let blade = pose.transform_point(tool.transform_point(Vec3::new(0.0, 0.15, 0.09)));
+                    assert!(hand.z > 0.05, "{activity:?} reaches behind the farmer: {hand:?}");
+                    assert!(blade.z > hand.z, "{activity:?} folds the sickle back against the arm");
+                    assert!(blade.y < hand.y, "{activity:?} lifts the cutting edge above the grip");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn idle_farmer_keeps_the_authored_joint_anchors() {
+        for faction in [saladin_sim::Faction::Ayyubid, saladin_sim::Faction::Crusader] {
+            let (mut app, parts) = farmer_pose(Activity::None, faction);
+            for _ in 0..60 {
+                advance_farmer(&mut app);
+                for (entity, part) in &parts {
+                    assert_eq!(app.world().get::<Transform>(*entity).unwrap().translation, part.pivot);
+                }
+            }
+        }
+    }
     use saladin_sim::{WORLD_SIZE, compose_seed, is_sailable};
 
     /// Which food node draws as a fish school USED to be a render-height test
@@ -2456,7 +2568,8 @@ mod tests {
     /// test above measures) — either walks the boat up the sand.
     #[test]
     fn a_hull_rides_the_waterline_instead_of_climbing_the_beach() {
-        let seed = compose_seed(1000, 3);
+        let seed = 1000 | (3 << 29);
+        const WATERLINE_Y: f32 = -0.015;
         let field = crate::terrain::build_height_field(seed);
         let (mut raw_climb, mut checked) = (f32::MIN, 0);
         for ty in 0..WORLD_SIZE {
@@ -2521,7 +2634,7 @@ mod tests {
     #[test]
     fn the_work_radius_ring_follows_the_ground_it_crosses() {
         let field = crate::terrain::build_height_field(saladin_sim::compose_seed(11, 1));
-        let at = Vec3::new(42.5, height_at(&field, 42.5, 42.5), 42.5);
+        let at = Vec3::new(92.5, height_at(&field, 92.5, 28.5), 28.5);
         let radius =
             building_def(BuildingKind::Granary).aura.expect("the farm hub carries an aura").radius;
         let radius = radius.to_num::<f32>();

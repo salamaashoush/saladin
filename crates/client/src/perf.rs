@@ -24,17 +24,19 @@ pub fn setup_perf(mut commands: Commands, font: Res<UiFont>) {
     commands.spawn((
         PerfText,
         Text::new(""),
-        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(10.0), font_smoothing: bevy::text::FontSmoothing::None, ..default() },
+        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
         TextColor(Color::srgb(0.61, 0.94, 0.42)),
         bevy::text::LineHeight::RelativeToFont(1.35),
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(26.0),
-            left: Val::Px(6.0),
+            top: Val::Px(90.0),
+            right: Val::Px(20.0),
+            padding: UiRect::all(Val::Px(8.0)),
             ..default()
         },
         Visibility::Hidden,
-        ZIndex(50),
+        GlobalZIndex(300),
+        BackgroundColor(Color::srgba(0.02, 0.035, 0.04, 0.9)),
     ));
 }
 

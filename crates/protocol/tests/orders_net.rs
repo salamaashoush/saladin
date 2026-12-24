@@ -41,7 +41,7 @@ fn a_peer_one_version_behind_is_refused() {
 
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let msg = bincode::serialize(&net_msg::Msg::Hello {
+    let msg = bincode_legacy::serialize(&net_msg::Msg::Hello {
         version: PROTOCOL_VERSION - 1,
         name: "v6 build".into(),
         intent: JoinIntent::Direct,
@@ -53,7 +53,7 @@ fn a_peer_one_version_behind_is_refused() {
     s.read_exact(&mut len).unwrap();
     let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
     s.read_exact(&mut buf).unwrap();
-    match bincode::deserialize::<net_msg::Msg>(&buf).unwrap() {
+    match bincode_legacy::deserialize::<net_msg::Msg>(&buf).unwrap() {
         net_msg::Msg::Reject { reason } => match reason {
             RejectReason::VersionMismatch { server, client } => {
                 assert_eq!(server, PROTOCOL_VERSION);
@@ -64,8 +64,8 @@ fn a_peer_one_version_behind_is_refused() {
         other => panic!("a v{} peer was not refused: {other:?}", PROTOCOL_VERSION - 1),
     }
     assert_eq!(
-        PROTOCOL_VERSION, 10,
-        "group verbs in v7, the crop season in v8, the sea in v9, the baggage train in v10"
+        PROTOCOL_VERSION, 22,
+        "versioned world seeds require matching peers"
     );
 }
 
@@ -82,6 +82,7 @@ fn mass_army_orders_stay_in_sync_through_the_relay() {
     wait_for(|| t1.lobby().you != 0, "host seated");
     let mut t2 = TcpTransport::connect(addr, "guest", JoinIntent::Direct).expect("t2");
     wait_for(|| t1.lobby().players.len() == 2, "roster");
+    t2.set_faction(Faction::Crusader);
     t1.set_ready(true);
     t2.set_ready(true);
     wait_for(|| t1.lobby().all_ready(), "ready");
@@ -122,18 +123,6 @@ fn mass_army_orders_stay_in_sync_through_the_relay() {
     }
     let mut d1 = LockstepDriver::new(p1, 2);
     let mut d2 = LockstepDriver::new(p2, 2);
-    d1.push(PlayerCommand::Join {
-        player_id: p1,
-        name: "A".into(),
-        faction: Faction::Ayyubid,
-        match_id: 1,
-    });
-    d2.push(PlayerCommand::Join {
-        player_id: p2,
-        name: "B".into(),
-        faction: Faction::Crusader,
-        match_id: 1,
-    });
 
     let mine: Vec<u64> = (9000..9016).collect();
     let theirs: Vec<u64> = (9016..9024).collect();

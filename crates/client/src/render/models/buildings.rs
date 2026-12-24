@@ -1,9 +1,7 @@
 //! Detailed procedural building meshes (port of src/game/meshes/buildings.ts).
-//! Geometry is authored at world scale matching `building_def(kind).footprint`
-//! (1 tile = 1 world unit), exactly like the TS source. Colors are baked vertex
-//! colors in the true TS material palette; the renderer applies a faint team
-//! tint via the material, so team-cloth parts (banners, awnings, tower caps)
-//! are baked near-white (TS untinted fallback 0xdddddd) to pick up the tint.
+//! Geometry is authored at world scale matching `building_def(kind).footprint`.
+//! Pure white marks cloth that receives the owner's color; masonry keeps its
+//! authored palette.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -18,7 +16,7 @@ const TIMBER: u32 = 0x8a6a3a;
 const TIMBER_DARK: u32 = 0x5a3a22;
 const PLASTER: u32 = 0xcbb487;
 const THATCH: u32 = 0x9a7a45;
-const TEAM_CLOTH: u32 = 0xdddddd;
+const TEAM_CLOTH: u32 = 0xffffff;
 const SLIT_DARK: u32 = 0x2a2620;
 
 fn srgb(hex: u32) -> [f32; 4] {

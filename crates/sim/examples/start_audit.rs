@@ -20,7 +20,7 @@ fn main() {
     let only: Option<u32> = std::env::var("AUDIT_SEED").ok().and_then(|s| s.parse().ok());
     for base in only.map(|b| b..=b).unwrap_or(1..=seeds) {
         for preset in 0..4u8 {
-            let seed = compose_seed(base, preset);
+            let seed = compose_seed(base as u64, preset);
             let nodes = scatter_nodes(seed, &node_kinds());
             let extra = fair_start_nodes(seed, &nodes, slots, TREE_WOOD, STONE_YIELD, FOOD_YIELD);
             let all: Vec<ScatteredNode> = nodes.into_iter().chain(extra).collect();

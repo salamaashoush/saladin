@@ -9,7 +9,7 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn arena(seed: u32) -> App {
+fn arena(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -18,7 +18,7 @@ fn arena(seed: u32) -> App {
     app
 }
 
-fn flat_block(seed: u32, w: i32, h: i32) -> (i32, i32) {
+fn flat_block(seed: u64, w: i32, h: i32) -> (i32, i32) {
     for cy in 24..(WORLD_SIZE - h - 8) {
         for cx in 24..(WORLD_SIZE - w - 8) {
             if (0..w).all(|dx| (0..h).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -81,6 +81,179 @@ fn alive(app: &mut App, id: u64) -> bool {
     q.iter(world).any(|g| g.0 == id)
 }
 
+#[test]
+fn a_scattered_group_routes_each_member_to_its_assigned_slot() {
+    let seed = 48514;
+    let (x,y) = flat_block(seed,40,40);
+    let goal = tile(x+32,y+18);
+    let starts = [tile(x+5,y+18),tile(x+20,y+14),tile(x+20,y+18),tile(x+20,y+22)];
+    let make = |reverse: bool| {
+        let mut app = arena(seed);
+        for i in if reverse { [3,2,1,0] } else { [0,1,2,3] } {
+            put(&mut app,i as u64+1,1,UnitKind::Spearman,starts[i]);
+        }
+        for dy in 7..29 {
+            let pos = tile(x+12,y+dy);
+            app.world_mut().spawn((GameId(100+dy as u64),Owner(1),MatchId(1),Pos{pos,facing:ZERO},
+                Building::new(BuildingKind::Wall,building_def(BuildingKind::Wall).max_hp,pos)));
+        }
+        app
+    };
+    let (mut a,mut b,mut control) = (make(false),make(true),make(false));
+    assert!(node_reachable(seed,starts[0],goal));
+    for app in [&mut a,&mut b] {
+        push(app,PlayerCommand::GroupMove{player_id:1,units:vec![1,2,3,4],target:goal,formation:FormationShape::Line as u8});
+        step(app.world_mut());
+    }
+    assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+    let slots: Vec<_> = (1..=4).map(|id|unit_of(&mut a,id).home).collect();
+    push(&mut control,PlayerCommand::Move{player_id:1,unit:1,target:slots[0]});
+    for tick in 0..2000 {
+        step(a.world_mut()); step(b.world_mut()); step(control.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0,"scattered group diverged at{tick}");
+    }
+    assert_eq!(pos_of(&mut control,1),slots[0],"the same unit's individual command must prove a legal route exists");
+    for id in 1..=4 {
+        assert_eq!(pos_of(&mut a,id),slots[id as usize-1],"group member{id} abandoned a reachable formation slot");
+    }
+}
+
+#[test]
+fn an_unroutable_replacement_move_discards_the_previous_route() {
+    let seed = 48514;
+    let (x,y) = flat_block(seed,40,40);
+    let from = tile(x+4,y+4);
+    let old_goal = tile(x+14,y+4);
+    let new_goal = tile(x+28,y+28);
+    let make = || {
+        let mut app = arena(seed);
+        put(&mut app,1,1,UnitKind::Spearman,from);
+        let mut id = 100;
+        for dy in 26..=30 { for dx in 26..=30 {
+            if dx != 26 && dx != 30 && dy != 26 && dy != 30 { continue; }
+            let pos = tile(x+dx,y+dy);
+            app.world_mut().spawn((GameId(id),Owner(1),MatchId(1),Pos{pos,facing:ZERO},
+                Building::new(BuildingKind::Wall,building_def(BuildingKind::Wall).max_hp,pos)));
+            id += 1;
+        }}
+        app
+    };
+    let (mut a,mut b) = (make(),make());
+    for app in [&mut a,&mut b] {
+        push(app,PlayerCommand::Move{player_id:1,unit:1,target:old_goal});
+        step(app.world_mut());
+        assert!(!unit_of(app,1).path.is_empty());
+        push(app,PlayerCommand::Move{player_id:1,unit:1,target:new_goal});
+        step(app.world_mut());
+    }
+    assert_eq!(a.world().resource::<StateHash>().0,b.world().resource::<StateHash>().0);
+    let unit = unit_of(&mut a,1);
+    assert_eq!(unit.order_target,new_goal);
+    assert!(unit.path.is_empty(),"the accepted replacement retained the abandoned route");
+    assert_eq!(unit.path_idx,0);
+    assert_eq!(unit.target,new_goal);
+}
+
+#[test]
+fn unreachable_routes_do_not_starve_a_later_unit_and_survive_loading() {
+    let seed = 48514;
+    let (x, y) = flat_block(seed, 40, 40);
+    let trapped = tile(x + 28, y + 28);
+    let destination = tile(x + 20, y + 5);
+    let make = |reverse: bool| {
+        let mut app = arena(seed);
+        let ids: Vec<_> = if reverse { (1..=9).rev().collect() } else { (1..=9).collect() };
+        for id in ids {
+            let from = tile(x + 4, y + 4 + id as i32);
+            let goal = if id == 9 { destination } else { trapped };
+            app.world_mut().spawn((GameId(id), Owner(1), MatchId(1), Pos { pos: from, facing: ZERO },
+                Unit { order: ORDER_MOVE, order_target: goal, home: goal, ..Unit::new(UnitKind::Spearman, from) },
+                PendingRoute { goal, retry_at: 0, attempt: 0 }));
+        }
+        for dy in 26..=30 { for dx in 26..=30 {
+            if dx != 26 && dx != 30 && dy != 26 && dy != 30 { continue; }
+            let pos = tile(x + dx, y + dy);
+            app.world_mut().spawn((GameId(100 + (dy * 40 + dx) as u64), Owner(1), MatchId(1),
+                Pos { pos, facing: ZERO }, Building::new(BuildingKind::Wall, building_def(BuildingKind::Wall).max_hp, pos)));
+        }}
+        app
+    };
+    let (mut a, mut b) = (make(false), make(true));
+    step(a.world_mut()); step(b.world_mut());
+    assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+    let bytes = save::to_bytes(&save::snapshot(a.world_mut()));
+    let mut restored = arena(seed);
+    save::restore(restored.world_mut(), save::from_bytes(&bytes).unwrap());
+    for tick in 0..400 {
+        step(a.world_mut()); step(b.world_mut()); step(restored.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+        assert_eq!(a.world().resource::<StateHash>().0, restored.world().resource::<StateHash>().0);
+        if tick == 3 {
+            assert!(unit_of(&mut a, 9).has_target, "unreachable low IDs monopolized the route budget");
+        }
+    }
+    assert_eq!(pos_of(&mut a, 9), destination);
+    assert_eq!(a.world_mut().query::<&PendingRoute>().iter(a.world()).count(), 8,
+        "peaceful combat updates discarded the waiting orders");
+    for app in [&mut a, &mut b, &mut restored] {
+        push(app, PlayerCommand::Stop { player_id: 1, units: (1..=8).collect() });
+        step(app.world_mut());
+        assert_eq!(app.world_mut().query::<&PendingRoute>().iter(app.world()).count(), 0,
+            "Stop left an order waiting to overwrite a later command");
+    }
+    assert_eq!(a.world().resource::<StateHash>().0, restored.world().resource::<StateHash>().0);
+}
+
+#[test]
+fn attack_move_resumption_waits_for_the_pending_formation_route() {
+    let seed = 48514;
+    let (x, y) = flat_block(seed, 40, 40);
+    let from = tile(x + 4, y + 4);
+    let center = tile(x + 20, y + 10);
+    let slot = tile(x + 20, y + 14);
+    let mut a = arena(seed);
+    a.world_mut().spawn((GameId(1), Owner(1), MatchId(1), Pos { pos: from, facing: ZERO },
+        Unit { order: ORDER_ATTACK_MOVE, order_target: center, home: slot, ..Unit::new(UnitKind::Spearman, from) },
+        PendingRoute { goal: slot, retry_at: 80, attempt: 2 }));
+    let bytes = save::to_bytes(&save::snapshot(a.world_mut()));
+    let mut b = arena(seed);
+    save::restore(b.world_mut(), save::from_bytes(&bytes).unwrap());
+    for _ in 0..79 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+        assert_eq!(pos_of(&mut a, 1), from, "combat bypassed the pending route schedule");
+    }
+    step(a.world_mut()); step(b.world_mut());
+    assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+    assert_eq!(unit_of(&mut a, 1).path.last(), Some(&slot));
+}
+
+#[test]
+fn combat_takeover_cancels_a_waiting_plain_move() {
+    let seed = 48514;
+    let (x, y) = flat_block(seed, 40, 40);
+    let from = tile(x + 4, y + 4);
+    let goal = tile(x + 25, y + 4);
+    let mut a = arena(seed);
+    a.world_mut().spawn((GameId(1), Owner(1), MatchId(1), Pos { pos: from, facing: ZERO },
+        Unit { order: ORDER_MOVE, order_target: goal, home: goal, ..Unit::new(UnitKind::Spearman, from) },
+        PendingRoute { goal, retry_at: 80, attempt: 2 }));
+    let enemy = tile(x + 5, y + 4);
+    a.world_mut().spawn((GameId(2), Owner(2), MatchId(1), Pos { pos: enemy, facing: ZERO },
+        Unit { hp: 1, ..Unit::new(UnitKind::Peasant, enemy) }));
+    let bytes = save::to_bytes(&save::snapshot(a.world_mut()));
+    let mut b = arena(seed);
+    save::restore(b.world_mut(), save::from_bytes(&bytes).unwrap());
+    for _ in 0..300 {
+        step(a.world_mut()); step(b.world_mut());
+        assert_eq!(a.world().resource::<StateHash>().0, b.world().resource::<StateHash>().0);
+    }
+    assert!(!alive(&mut a, 2), "the nearby enemy must have triggered actual combat");
+    assert_eq!(a.world_mut().query::<&PendingRoute>().iter(a.world()).count(), 0);
+    assert!(dist(pos_of(&mut a, 1), from) < Fx::from_num(4),
+        "a plain move resumed after combat took over its pending order");
+}
+
 // ── the wire ─────────────────────────────────────────────────────────────────
 
 /// bincode encodes the VARIANT INDEX. A variant inserted rather than appended
@@ -89,7 +262,8 @@ fn alive(app: &mut App, id: u64) -> bool {
 #[test]
 fn the_new_verbs_are_appended_not_inserted() {
     let index_of = |c: &PlayerCommand| {
-        let bytes = bincode::serialize(c).expect("encodes");
+        let bytes = bincode::serde::encode_to_vec(c, bincode::config::legacy()).expect("encodes");
+        assert_eq!(bytes, bincode_legacy::serialize(c).expect("legacy encoding"));
         u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
     };
     let at = tile(10, 10);
@@ -500,7 +674,7 @@ fn no_research_changes_how_fast_a_unit_walks() {
 
 // ── lockstep ─────────────────────────────────────────────────────────────────
 
-fn twin(seed: u32) -> (App, App) {
+fn twin(seed: u64) -> (App, App) {
     (arena(seed), arena(seed))
 }
 
@@ -641,7 +815,7 @@ fn a_peer_that_ordered_differently_hashes_differently() {
 #[test]
 fn a_walker_handed_a_leg_across_a_river_never_stands_in_it() {
     use saladin_sim::{Biome, WORLD_SIZE, sample_terrain};
-    let seed = saladin_sim::compose_seed(2, 2); // River Valley: rivers to cross
+    let seed = saladin_sim::compose_seed(1, 1); // River Valley: rivers to cross
 
     // a river tile with dry ground on both sides along one axis
     let half = saladin_sim::fx!("0.5");

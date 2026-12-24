@@ -218,6 +218,7 @@ fn players(world: &World, scope: &Scope) -> Vec<Value> {
                     "defeated": p.defeated,
                     "slot": p.slot,
                     "hunger": p.hunger,
+                    "food_credit": fx_json(p.food_credit),
                     "pop": pop,
                     "pop_cap": cap,
                     "tech_mask": p.tech_mask,
@@ -296,6 +297,10 @@ fn order_name(order: u8) -> &'static str {
 }
 
 fn units(world: &World, scope: &Scope) -> Vec<Value> {
+    let routes: std::collections::BTreeMap<_, _> = world.try_query::<(&GameId, &PendingRoute)>()
+        .map(|mut q| q.iter(world).map(|(id, route)| (id.0, *route)).collect()).unwrap_or_default();
+    let entries: std::collections::BTreeMap<_, _> = world.try_query::<(&GameId, &EnterTarget)>()
+        .map(|mut q| q.iter(world).map(|(id, entry)| (id.0, *entry)).collect()).unwrap_or_default();
     let Some(mut q) = world.try_query::<(&GameId, &Owner, &MatchId, &Pos, &Unit)>() else {
         return Vec::new();
     };
@@ -326,12 +331,15 @@ fn units(world: &World, scope: &Scope) -> Vec<Value> {
                     "morale": fx_json(u.morale),
                     "routing": u.routing,
                     "ration": fx_json(u.ration),
+                    "foraged_food": fx_json(u.foraged_food),
                     "gather_state": u.gather_state,
                     "target_node": u.target_node,
                     "carrying": u.carrying,
                     "carry_type": u.carry_type,
                     "job_site": u.job_site,
                     "garrisoned_in": u.garrisoned_in,
+                    "entry_target": entries.get(&g.0),
+                    "pending_route": routes.get(&g.0),
                     "attack_target": u.attack_target,
                     "path_len": u.path.len(),
                 }),
@@ -431,12 +439,25 @@ fn probe(world: &World, req: &Map<String, Value>) -> Result<Value, String> {
     let player = at(req, "player")?.as_u64().ok_or("player takes a player id")?;
     let kind: saladin_sim::BuildingKind = serde_json::from_value(at(req, "kind")?.clone())
         .map_err(|e| format!("field \"kind\": {e}"))?;
-    let seed = world.resource::<WorldConfig>().seed;
-    let ctx = crate::commands::build_context(world, player)
+    let mut ctx = crate::commands::build_context(world, player)
         .ok_or_else(|| format!("no player {player} in this match"))?;
 
-    let one = |pos: V2| {
-        let verdict = ctx.check(seed, kind, pos);
+    if req.contains_key("tiles") {
+        if kind != saladin_sim::BuildingKind::Wall {
+            return Err("tiles previews a Wall line".into());
+        }
+        let tiles = super::wire::tiles_at(req)?;
+        let results: Vec<_> = tiles.iter().zip(ctx.wall_plan(&tiles)).map(|(&(x, y), verdict)| {
+            let pos = saladin_sim::footprint_center(building_def(kind).footprint, Fx::from_num(x), Fx::from_num(y));
+            json!({ "pos": v2_json(pos), "ok": verdict.is_ok(),
+                "error": verdict.as_ref().err().map(|e| format!("{e:?}")),
+                "text": verdict.err().map(saladin_sim::place_error_text) })
+        }).collect();
+        return Ok(json!({ "results": results }));
+    }
+
+    let mut one = |pos: V2| {
+        let verdict = ctx.check(kind, pos);
         json!({
             "pos": v2_json(pos),
             "ok": verdict.is_ok(),
@@ -478,8 +499,8 @@ fn probe(world: &World, req: &Map<String, Value>) -> Result<Value, String> {
 /// few megabytes once per debug request is not a hot path.
 fn path(world: &World, req: &Map<String, Value>) -> Result<Value, String> {
     use saladin_sim::{
-        AStar, Domain, Flood, MAX_EXPANSIONS, approach_tile, domain_passable, gate_blocks,
-        move_cost_at, nearest_reachable_passable_grid, reach_budget, unit_def,
+        Domain, Flood, MAX_EXPANSIONS, domain_passable, gate_blocks,
+        nearest_reachable_passable_grid, reach_budget, unit_def,
     };
     let seed = world.resource::<WorldConfig>().seed;
     let to = v2_from(at(req, "to")?).map_err(|e| format!("to: {e}"))?;
@@ -523,33 +544,9 @@ fn path(world: &World, req: &Map<String, Value>) -> Result<Value, String> {
         reach_budget(saladin_sim::dist(from, to)),
     );
     let truncated = reach.as_ref().map(|r| r.truncated);
-    let mut astar = AStar::default();
-    let cost = |tx: i32, ty: i32| move_cost_at(seed, tx, ty);
-    let mut route_to = |s: V2| {
-        astar.find_path_costed_in(
-            &passable,
-            &cost,
-            from.x,
-            from.y,
-            s.x,
-            s.y,
-            MAX_EXPANSIONS,
-            domain.smoothing(),
-        )
-    };
-    // `walk_to`'s two-step, and for the same reason: the tidy approach tile can
-    // be a dead end, and an instrument that reports the dead end as "no route"
-    // sends its reader hunting a bug the game does not have. This one did,
-    // for an hour.
-    let tidy = approach_tile(seed, &passable, from, to, 3);
-    let mut snap = tidy;
-    let mut route = tidy.map(&mut route_to).unwrap_or_default();
-    if route.is_empty()
-        && let Some(r) = reach
-    {
-        snap = Some(r.at);
-        route = route_to(r.at);
-    }
+    let mut scratch = crate::PathScratch::default();
+    let route = scratch.route(seed, domain, &passable, from, to, MAX_EXPANSIONS);
+    let snap = route.last().copied();
     Ok(json!({
         "unit": unit,
         "from": v2_json(from),
@@ -586,7 +583,7 @@ fn terrain(world: &World, req: &Map<String, Value>) -> Result<Value, String> {
         None => Default::default(),
     };
     let reach = match req.get("player").and_then(|v| v.as_u64()) {
-        Some(p) => crate::commands::build_context(world, p).map(|ctx| ctx.reach_set().clone()),
+        Some(p) => crate::commands::build_context(world, p).map(|mut ctx| ctx.reach_set().clone()),
         None => None,
     };
 
@@ -638,7 +635,7 @@ fn terrain(world: &World, req: &Map<String, Value>) -> Result<Value, String> {
 /// odd on seed 31" and a repro. Cheap enough to ask often: one walk of the
 /// units, one of the buildings, one of the nodes.
 fn invariants(world: &World) -> Value {
-    use saladin_sim::{Domain, WORLD_SIZE, is_passable, is_sailable, unit_def};
+    use saladin_sim::{Domain, WORLD_SIZE, unit_def};
     let seed = world.resource::<WorldConfig>().seed;
     let mut bad: Vec<Value> = Vec::new();
     let mut note = |rule: &str, id: u64, what: String| {
@@ -666,10 +663,10 @@ fn invariants(world: &World) -> Value {
             if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE {
                 note("unit off the map", g.0, format!("at {tx},{ty}"));
             } else if unit_def(u.kind).domain == Domain::Sea {
-                if !is_sailable(seed, tx, ty) {
+                if !saladin_sim::domain_point_passable(seed, Domain::Sea, p.pos) {
                     note("hull aground", g.0, format!("{:?} at {tx},{ty}", u.kind));
                 }
-            } else if u.garrisoned_in == 0 && !is_passable(seed, tx, ty) {
+            } else if u.garrisoned_in == 0 && !saladin_sim::domain_point_passable(seed, Domain::Land, p.pos) {
                 let biome = saladin_sim::sample_terrain(
                     seed,
                     Fx::from_num(tx) + saladin_sim::fx!("0.5"),

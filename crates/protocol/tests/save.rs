@@ -24,6 +24,29 @@ fn fields(app: &mut App) -> usize {
 }
 
 #[test]
+fn fractional_crop_growth_survives_a_save_until_the_harvest_ripens() {
+    let mut original = build();
+    let (x, y) = find_land_block(1);
+    let at = V2::new(saladin_sim::Fx::from_num(x + 4), saladin_sim::Fx::from_num(y + 4));
+    original.world_mut().spawn((GameId(10), Owner(1), MatchId(1), Pos { pos: at, facing: ZERO },
+        Building::new(BuildingKind::Farm, building_def(BuildingKind::Farm).max_hp, at)));
+    let credit = GrowthCredit(saladin_sim::fx!("0.625"));
+    original.world_mut().spawn((GameId(11), MatchId(1), Pos { pos: at, facing: ZERO },
+        FieldOf(10), ResourceNode::renewable(ResourceType::Food, 103, 107, 1), Crop::default(), credit));
+    let bytes = save::to_bytes(&save::snapshot(original.world_mut()));
+    let mut restored = build();
+    save::restore(restored.world_mut(), save::from_bytes(&bytes).unwrap());
+    assert_eq!(*restored.world_mut().query::<&GrowthCredit>().single(restored.world()).unwrap(), credit);
+    for _ in 0..161 {
+        step(original.world_mut()); step(restored.world_mut());
+        assert_eq!(original.world().resource::<StateHash>().0, restored.world().resource::<StateHash>().0);
+    }
+    let world = restored.world_mut();
+    assert!(world.query::<&Crop>().single(world).unwrap().ripe);
+    assert_eq!(world.query::<&GrowthCredit>().iter(world).count(), 0);
+}
+
+#[test]
 fn save_restore_resumes_bit_identically() {
     let mut a = build();
     scatter_world_nodes(a.world_mut(), 1);
@@ -45,8 +68,11 @@ fn save_restore_resumes_bit_identically() {
     }
 
     // snapshot mid-match, push through bytes like the real save file
-    let bytes = save::to_bytes(&save::snapshot(a.world_mut()));
-    let snap = save::from_bytes(&bytes).expect("savegame parses");
+    let snapshot = save::snapshot(a.world_mut());
+    let bytes = save::to_bytes(&snapshot);
+    let legacy_bytes = bincode_legacy::serialize(&snapshot).expect("legacy save serializes");
+    assert_eq!(bytes, legacy_bytes, "upgrading the codec must preserve existing saves");
+    let snap = save::from_bytes(&legacy_bytes).expect("legacy savegame parses");
 
     let mut b = build();
     save::restore(b.world_mut(), snap);
@@ -59,6 +85,23 @@ fn save_restore_resumes_bit_identically() {
         let hb = b.world().resource::<StateHash>().0;
         assert_eq!(ha, hb, "restored world diverged at step {i}");
     }
+}
+
+#[test]
+fn existing_saves_keep_their_original_terrain_generation() {
+    let mut app = build();
+    let old = save::from_bytes(include_bytes!("fixtures/supply-v4.bin"))
+        .expect("existing v4 save remains loadable");
+    assert_eq!(old.seed, 1);
+    assert_eq!(saladin_sim::seed_bias(old.seed).mainland_gain, saladin_sim::ZERO);
+
+    app.world_mut().resource_mut::<WorldConfig>().seed = saladin_sim::compose_seed(1, 0);
+    let current = save::to_bytes(&save::snapshot(app.world_mut()));
+    assert_eq!(u32::from_le_bytes(current[8..12].try_into().unwrap()), 12);
+    assert!(save::from_bytes(&current).is_some());
+    let mut mislabeled = current;
+    mislabeled[8..12].copy_from_slice(&4u32.to_le_bytes());
+    assert!(save::from_bytes(&mislabeled).is_none());
 }
 
 /// A farm's crop is tied to the farm by `FieldOf`. A restore that drops the
@@ -82,6 +125,7 @@ fn a_restored_field_still_belongs_to_its_farm() {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     let def = building_def(BuildingKind::Farm);
@@ -208,7 +252,7 @@ fn a_site_under_construction_survives_the_disk() {
     );
 }
 
-fn find_land_block(seed: u32) -> (i32, i32) {
+fn find_land_block(seed: u64) -> (i32, i32) {
     for cy in 16..128 {
         for cx in 16..128 {
             if (0..10).all(|dx| (0..10).all(|dy| saladin_sim::is_passable(seed, cx + dx, cy + dy))) {
@@ -225,7 +269,7 @@ fn find_land_block(seed: u32) -> (i32, i32) {
 /// test could not have been written before it.
 #[test]
 fn a_battle_in_progress_survives_the_disk() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy) = find_land_block(seed);
     let f = |n: i32| saladin_sim::Fx::from_num(n) + saladin_sim::fx!("0.5");
     let mut a = build();
@@ -246,6 +290,7 @@ fn a_battle_in_progress_survives_the_disk() {
                 slot: owner as u8,
                 tech_mask: 0,
                 hunger: 0,
+                food_credit: saladin_sim::ZERO,
             },
         ));
     }
@@ -349,9 +394,8 @@ fn a_battle_in_progress_survives_the_disk() {
     }
 }
 
-/// bincode 1.3 is POSITIONAL: an older save fed to a newer row decodes as
-/// garbage rather than failing, so the version header has to refuse it
-/// outright. Every superseded version, not just the one before this one.
+/// Layouts before v4 cannot be decoded into the current rows. V4 and v5 use
+/// the legacy player decoder, covered by the compatibility tests.
 #[test]
 fn a_stale_save_is_refused_not_misread() {
     let mut a = build();
@@ -359,7 +403,7 @@ fn a_stale_save_is_refused_not_misread() {
     let bytes = save::to_bytes(&save::snapshot(a.world_mut()));
     const { assert!(save::SAVE_VERSION >= 3, "SAVE_VERSION 3 added the Crop component to the row") };
     assert!(save::from_bytes(&bytes).is_some(), "the current version refused its own save");
-    for v in 0..save::SAVE_VERSION {
+    for v in 0u32..4 {
         let mut stale = bytes.clone();
         stale[8..12].copy_from_slice(&v.to_le_bytes());
         assert!(
@@ -435,6 +479,7 @@ fn troops_aboard_a_sailing_hull_survive_the_disk() {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     let put = |app: &mut App, id: u64, kind: UnitKind, pos: V2| {
@@ -496,4 +541,33 @@ fn troops_aboard_a_sailing_hull_survive_the_disk() {
     );
     assert_eq!(still, 5, "the restored world lost the cargo");
     assert_eq!(afloat, 5, "the restored passengers are not where their hull is");
+}
+
+#[test]
+fn continuing_a_saved_match_keeps_its_running_results() {
+    let mut original = build();
+    original.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Join {
+        player_id: 1, name: "Salama".into(), faction: Faction::Ayyubid, match_id: 1,
+    });
+    step(original.world_mut());
+    let totals = PlayerStats { trained: 37, lost: 11, gathered: 9000123 };
+    original.world_mut().resource_mut::<MatchStats>().0.insert(1, totals);
+    let bytes = save::to_bytes(&save::snapshot(original.world_mut()));
+    let mut resumed = build();
+    resumed.world_mut().resource_mut::<MatchStats>().0.insert(99, PlayerStats { trained: 1, ..Default::default() });
+    save::restore(resumed.world_mut(), save::from_bytes(&bytes).unwrap());
+    assert_eq!(resumed.world().resource::<MatchStats>().0.get(&1), Some(&totals));
+    assert!(!resumed.world().resource::<MatchStats>().0.contains_key(&99), "results from the previous world must not leak into the save");
+    for app in [&mut original, &mut resumed] {
+        app.world_mut().resource_mut::<CommandQueue>().0.push(PlayerCommand::Train {
+            player_id: 1, kind: saladin_sim::UnitKind::Peasant,
+        });
+    }
+    for _ in 0..400 {
+        step(original.world_mut());
+        step(resumed.world_mut());
+        assert_eq!(original.world().resource::<StateHash>().0, resumed.world().resource::<StateHash>().0);
+        assert_eq!(original.world().resource::<MatchStats>().0, resumed.world().resource::<MatchStats>().0);
+    }
+    assert!(resumed.world().resource::<MatchStats>().0[&1].trained > totals.trained);
 }

@@ -385,7 +385,7 @@ const BUILDING_DEFS: [BuildingDef; 17] = [
     // 14 Storehouse
     BuildingDef {
         label: "Storehouse",
-        blurb: "Outpost drop-off for every resource: how a town reaches the far quarries.",
+        blurb: "Builders can found outposts to bank goods and supply troops.",
         icon: "📦",
         footprint: 2,
         height: crate::fx!("1.25"),

@@ -8,7 +8,7 @@ use saladin_sim::*;
 
 /// A passable tile with no legal exit (4 orthogonal neighbours blocked and all
 /// four diagonals refused by A*'s corner rule).
-fn is_pocket(seed: u32, x: i32, y: i32) -> bool {
+fn is_pocket(seed: u64, x: i32, y: i32) -> bool {
     if !is_passable(seed, x, y) {
         return false;
     }
@@ -23,7 +23,7 @@ fn is_pocket(seed: u32, x: i32, y: i32) -> bool {
 fn main() {
     let secs: u32 =
         std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(500);
-    let base: u32 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
+    let base: u64 = std::env::var("PROBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(48514);
     let seed = compose_seed(base, 0);
 
     let mut app = App::new();

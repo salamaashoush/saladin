@@ -76,7 +76,6 @@ pub fn text_input(
             TextFont {
                 font: font.0.clone().into(),
                 font_size: FontSize::Px(FONT_MD),
-                font_smoothing: bevy::text::FontSmoothing::None,
                 ..default()
             },
             TextColor(TEXT),

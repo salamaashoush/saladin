@@ -30,6 +30,9 @@ pub fn register(app: &mut App) {
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f32(secs),
         ));
+        // TAA jitter advances with render frames even while the scripted clock
+        // is frozen, so deterministic captures use spatial antialiasing.
+        app.world_mut().resource_mut::<crate::config::UserConfig>().temporal_antialiasing = false;
     }
     app.add_plugins(saladin_protocol::DevctlPlugin);
     if !app.world().contains_resource::<devctl::DevctlLink>() {
@@ -52,7 +55,7 @@ pub fn register(app: &mut App) {
 
 /// Where a command queued right now will land, and what this host can do.
 fn publish_clock(net: Res<Net>, mut link: ResMut<devctl::DevctlLink>) {
-    link.submit_tick = net.driver.tick + net.driver.delay;
+    link.submit_tick = net.driver.submission_tick();
     link.may_step = false;
     link.renders = true;
 }
@@ -110,23 +113,31 @@ fn aim_camera(world: &mut World, spec: &CameraSpec) {
         if let Some(yaw) = spec.yaw {
             state.target_yaw = yaw as f32 * std::f32::consts::FRAC_PI_2;
         }
-        let mut q = world.query_filtered::<(&mut Transform, &mut Projection), With<GameCamera>>();
-        if let Ok((mut tf, mut proj)) = q.single_mut(world) {
+        let mut q = world.query_filtered::<(
+            &mut Transform,
+            &mut Projection,
+            Option<&mut bevy::anti_alias::taa::TemporalAntiAliasing>,
+        ), With<GameCamera>>();
+        if let Ok((mut tf, mut proj, temporal)) = q.single_mut(world) {
             camera::snap_to_targets(&mut state, &mut tf, &mut proj);
+            if let Some(mut temporal) = temporal {
+                temporal.reset = true;
+            }
         }
     });
 }
 
-fn fire_shots(mut commands: Commands, mut pending: ResMut<PendingShots>) {
+fn fire_shots(mut commands: Commands, mut pending: ResMut<PendingShots>, capture: Option<Res<crate::dev::CaptureTarget>>, readiness: Res<crate::render::readiness::RenderReadiness>, presentation: Res<crate::render::readiness::MatchPresentation>) {
     let mut waiting = Vec::new();
     for mut p in std::mem::take(&mut pending.0) {
-        if p.settle > 0 {
-            p.settle -= 1;
+        if p.settle > 0 || !readiness.ready() || !presentation.ready {
+            p.settle = p.settle.saturating_sub(1);
             waiting.push(p);
             continue;
         }
         let path = p.job.path.clone();
-        commands.spawn(Screenshot::primary_window()).observe(save_and_answer(path, p.job));
+        let shot = capture.as_ref().map_or_else(Screenshot::primary_window, |c| Screenshot::image(c.0.clone()));
+        commands.spawn(shot).observe(save_and_answer(path, p.job));
     }
     pending.0 = waiting;
 }

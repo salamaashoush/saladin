@@ -12,7 +12,7 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let ticks: usize = a.first().and_then(|s| s.parse().ok()).unwrap_or(8000);
     let bots: u64 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(6);
-    let base: u32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+    let base: u64 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
 
     let mut app = App::new();
     app.add_plugins(SimPlugin);

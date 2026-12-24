@@ -1,6 +1,5 @@
-//! Procedural audio: music, unit voices, ambience and combat SFX — every
-//! sample synthesized at startup (`synth`), nothing on disk. Read-only over
-//! render state; the sim never hears any of this.
+//! Recorded score and weapon sounds, unit voices and world ambience.
+//! Audio observes presentation state without changing the simulation.
 
 pub mod music;
 pub mod sfx;
@@ -8,7 +7,6 @@ pub mod synth;
 pub mod voice;
 
 use crate::GameState;
-use bevy::audio::{AudioSink, Volume};
 use bevy::prelude::*;
 
 pub use voice::{Bark, VoiceQueue};
@@ -17,13 +15,14 @@ pub fn register(app: &mut App) {
     app.init_resource::<VoiceQueue>();
     app.add_systems(Startup, (music::bake_music, sfx::bake_sfx, voice::bake_voices));
     // music plays everywhere (menu + match); the world sounds only in-game
-    app.add_systems(Update, (music::sequence_music, live_music_volume));
+    app.add_systems(Update, music::sequence_music);
     app.add_systems(
         Update,
         (
             voice::play_voices,
             sfx::projectile_sfx,
             sfx::death_sfx,
+            sfx::combat_sfx,
             sfx::crowd_sfx,
             sfx::ambience,
         )
@@ -37,17 +36,4 @@ pub fn register(app: &mut App) {
 /// per frame — the settings buttons take effect immediately.
 pub fn master(cfg: &crate::config::UserConfig) -> f32 {
     cfg.master_volume.clamp(0.0, 1.0)
-}
-
-/// Retune the currently-playing music phrase when the user moves the slider.
-fn live_music_volume(
-    cfg: Res<crate::config::UserConfig>,
-    mut q: Query<&mut AudioSink, With<music::MusicPhrase>>,
-) {
-    if !cfg.is_changed() {
-        return;
-    }
-    for mut sink in &mut q {
-        sink.set_volume(Volume::Linear(music::MUSIC_GAIN * master(&cfg)));
-    }
 }

@@ -8,8 +8,8 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "shore".into());
     if mode == "start" {
         let preset: u8 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(2);
-        let mut best: Vec<(u32, u32)> = Vec::new();
-        for base in 1..400u32 {
+        let mut best: Vec<(u64, u32)> = Vec::new();
+        for base in 1..400u64 {
             let seed = compose_seed(base, preset);
             let g = worldgrid::world_grid(seed);
             let s = start_point(seed, 0);
@@ -37,7 +37,7 @@ fn main() {
     }
 
     println!("{:<8} {:<18} {:>6} {:>6} {:>6} {:>6} {:>6}", "seed", "climate", "wadi", "sand", "dune", "green", "cliff");
-    for base in [1000u32, 36761, 5226, 40987, 9452, 77917, 13678, 82143, 17904, 86369] {
+    for base in [1000u64, 36761, 5226, 40987, 9452, 77917, 13678, 82143, 17904, 86369] {
         for preset in [0u8, 2] {
             let seed = compose_seed(base, preset);
             let g = worldgrid::world_grid(seed);

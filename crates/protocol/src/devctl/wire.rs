@@ -41,6 +41,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "Stop",
     "Embark",
     "Disembark",
+    "ReturnCargo",
 ];
 
 /// `{"Train": {"player_id": 1, "kind": "Spearman"}}` — serde's externally
@@ -139,6 +140,7 @@ pub fn command_to_json(cmd: &PlayerCommand) -> Value {
             "Disembark",
             json!({"player_id": player_id, "boat": boat, "target": v2_json(*target)}),
         ),
+        ReturnCargo { player_id, units } => ("ReturnCargo", json!({"player_id": player_id, "units": units})),
     };
     json!({ name: body })
 }
@@ -265,6 +267,7 @@ pub fn command_from_json(v: &Value) -> Result<PlayerCommand, String> {
             boat: u64_at(m, "boat")?,
             target: v2_at(m, "target")?,
         },
+        "ReturnCargo" => C::ReturnCargo { player_id: p()?, units: ids_at(m, "units")? },
         other => {
             return Err(format!(
                 "unknown PlayerCommand variant: {other} (expected one of: {})",
@@ -326,7 +329,7 @@ fn ids_at(m: &Map<String, Value>, k: &str) -> Result<Vec<u64>, String> {
     }
 }
 
-fn tiles_at(m: &Map<String, Value>) -> Result<Vec<(i32, i32)>, String> {
+pub(super) fn tiles_at(m: &Map<String, Value>) -> Result<Vec<(i32, i32)>, String> {
     let Some(Value::Array(a)) = m.get("tiles") else {
         return Err("field \"tiles\" takes an array of [x, y] tiles".into());
     };
@@ -456,6 +459,7 @@ mod tests {
             Stop { player_id: 1, units: vec![7, 8] },
             Embark { player_id: 1, units: vec![7, 8], boat: 9 },
             Disembark { player_id: 1, boat: 9, target: at },
+            ReturnCargo { player_id: 1, units: vec![7, 8] },
         ]
     }
 

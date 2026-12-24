@@ -183,7 +183,7 @@ fn sea_unity(count: u32) {
         let mut worst_second = 0u32;
         let mut min_main = u32::MAX;
         for b in 1..=count {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let g = worldgrid::world_grid(seed);
             let bodies = water_region_grid(seed);
             let main = main_water_body(seed);
@@ -226,7 +226,7 @@ fn sea_unity(count: u32) {
 fn start_dump(count: u32) {
     for preset in 0..MAP_PRESETS.len() as u8 {
         for b in 1..=count {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let mut line = format!("p{preset} s{b:<6}");
             for slot in 0..8 {
                 let s = start_point(seed, slot);
@@ -251,7 +251,7 @@ fn reach_audit(count: u32) {
         let (mut land_worst, mut worst_seed) = (100.0f64, 0u32);
         let mut regions_used = 0.0f64;
         for b in 1..=count {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let rg = region_grid(seed);
             let wb = water_region_grid(seed);
             let nodes = scatter_nodes(seed, &node_kinds());
@@ -315,7 +315,7 @@ fn reach_audit(count: u32) {
 }
 
 /// The water body a land region's shore sits on (the biggest one it touches).
-fn shore_body(_seed: u32, region: u16, rg: &[u16], wb: &[u16]) -> Option<u16> {
+fn shore_body(_seed: u64, region: u16, rg: &[u16], wb: &[u16]) -> Option<u16> {
     let mut best: BTreeMap<u16, u32> = BTreeMap::new();
     for i in 0..N * N {
         if rg[i] != region {
@@ -361,7 +361,7 @@ fn grid_cost(count: u32) {
     let (mut build, mut land, mut sea) = (0.0f64, 0.0f64, 0.0f64);
     for b in 1..=count {
         for preset in 0..4u8 {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let t = Instant::now();
             let _ = worldgrid::world_grid(seed);
             build += t.elapsed().as_secs_f64() * 1000.0;
@@ -394,7 +394,7 @@ fn fish_audit(count: u32) {
         let (mut want, mut got, mut on_water, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         let mut facing = [0.0f64; 4]; // lake, river, shoal, sea
         for b in 1..=count {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let mut rules = node_kinds();
             let keep: Vec<usize> = rules
                 .iter()
@@ -463,7 +463,7 @@ fn main() {
     let bases: Vec<u32> =
         (0..count).map(|s| 1000 + (s.wrapping_mul(2654435761) % 100000)).collect();
     if let Some(i) = args.iter().position(|a| a == "--rules") {
-        let base: u32 = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(1000);
+        let base: u64 = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(1000);
         let preset: u8 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(3);
         rule_census(base, preset);
         fish_gate(base, preset);
@@ -482,7 +482,7 @@ fn main() {
             bases.len()
         );
         for &b in &bases {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let g = worldgrid::world_grid(seed);
             a.n += 1.0;
 
@@ -1000,7 +1000,7 @@ regions {:>3} dom {:>5.1}%  sea bodies {:>2}  naval-land {:>5.1}%  docks {docks:
 /// actually place. A water-heavy seed starves the attempt budget, so the map
 /// loses resources before a single one of them is stranded.
 #[allow(dead_code)]
-fn rule_census(base: u32, preset: u8) {
+fn rule_census(base: u64, preset: u8) {
     let seed = compose_seed(base, preset);
     let names = ["timber", "quarry", "herds", "FISHERY", "vein", "placer", "ml-gold", "ml-stone"];
     println!("\n-- scatter budget, base {base} preset {preset} --");
@@ -1021,7 +1021,7 @@ fn rule_census(base: u32, preset: u8) {
 /// riverbank tile can never reach the branch written for it: `is_coastal` only
 /// answers yes for a SEA neighbour.
 #[allow(dead_code)]
-fn fish_gate(base: u32, preset: u8) {
+fn fish_gate(base: u64, preset: u8) {
     let seed = compose_seed(base, preset);
     let half = fx!("0.5");
     let (mut lake_sh, mut river_sh, mut sea_sh, mut lake_and_sea, mut river_and_sea) =

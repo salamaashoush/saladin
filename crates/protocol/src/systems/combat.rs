@@ -18,7 +18,7 @@
 
 use crate::components::{
     Building, GameId, MatchId, ORDER_ATTACK, ORDER_ATTACK_MOVE, ORDER_MOVE, Owner, Player, Pos,
-    Unit,
+    Unit, PendingRoute,
 };
 use crate::{MatchStatuses, PathScratch, Shot, ShotEvents, WorldConfig};
 use bevy_ecs::prelude::*;
@@ -37,6 +37,20 @@ use saladin_sim::{
 use super::movement::heading16;
 
 const DT: Fx = COMBAT_DT;
+
+fn turn_heading(current: u8, target: u8) -> u8 {
+    let count = saladin_sim::HEADINGS as u8;
+    let current = current % count;
+    let difference = (target + count - current) % count;
+    if difference == 0 {
+        current
+    } else if difference <= count / 2 {
+        (current + 1) % count
+    } else {
+        (current + count - 1) % count
+    }
+}
+
 const ALLY_RADIUS: Fx = saladin_sim::fx!("5");
 /// Pursuit pathfinding budget per unit per combat tick. The full-map budget made
 /// a mass first-contact (thousands of units pathing at once) spike the tick;
@@ -113,6 +127,7 @@ struct USnap {
     order_target: V2,
     routing: bool,
     has_target: bool,
+    pending_route: bool,
     garr: bool,
     garrisoned_in: u64,
     hp: i32,
@@ -149,6 +164,7 @@ struct UOut {
     rally_cd: Option<i32>,
     slot: Option<u8>,
     clear_move: bool,
+    march_goal: Option<V2>,
     mv: Option<(u32, u32, V2)>,
     eject_to: Option<V2>,
 }
@@ -243,6 +259,39 @@ impl Default for CombatScratch {
 }
 
 impl CombatScratch {
+    pub(super) fn refresh_movement_ground(
+        &mut self,
+        buildings: impl Iterator<Item = (V2, BuildingKind, BuildState, u64)>,
+    ) {
+        for &word in &self.blocked_words {
+            self.blocked[word as usize] = 0;
+        }
+        self.blocked_words.clear();
+        self.gates.clear();
+        for (pos, kind, state, owner) in buildings {
+            let def = building_def(kind);
+            let (cx, cy) = (floor_i(pos.x), floor_i(pos.y));
+            if def.passable {
+                if operational(state) {
+                    self.gates.push((cy * WORLD_SIZE + cx, owner));
+                }
+                continue;
+            }
+            for dy in 0..def.footprint {
+                for dx in 0..def.footprint {
+                    let (x, y) = (cx - def.footprint / 2 + dx, cy - def.footprint / 2 + dy);
+                    if in_world(x, y) {
+                        set_bit(&mut self.blocked, &mut self.blocked_words, y * WORLD_SIZE + x);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn blocks_owner(&self, x: i32, y: i32, owner: u64) -> bool {
+        self.blocked_tile(x, y) || gate_blocks(&self.gates, y * WORLD_SIZE + x, owner)
+    }
+
     /// Does a standing structure cover this tile? Read by `separation` so a
     /// shove cannot push a man inside a keep (9 of 24 measured peasants ended a
     /// run inside one).
@@ -400,7 +449,7 @@ fn nearest_in_rings(
 
 /// Everything a pursuit needs to know about the ground.
 struct Field<'a> {
-    seed: u32,
+    seed: u64,
     pgrid: &'a [bool],
     blocked: &'a [u64],
     tile_bld: &'a [u32],
@@ -445,6 +494,7 @@ fn ray_step(f: &Field, owner: u64, from: V2, to: V2, max: i32) -> (Option<V2>, O
     let len = fx_sqrt(len2);
     let (ux, uy) = (dx / len, dy / len);
     let steps = max.min(floor_i(len).max(1));
+    let precise = saladin_sim::worldgrid::world_grid(f.seed).channels().is_some();
     let mut last: Option<V2> = None;
     for s in 1..=steps {
         let t = Fx::from_num(s);
@@ -458,6 +508,11 @@ fn ray_step(f: &Field, owner: u64, from: V2, to: V2, max: i32) -> (Option<V2>, O
                 None
             };
             return (last, blocker);
+        }
+        if precise && !saladin_sim::domain_segment_clear(
+            f.seed, saladin_sim::Domain::Land, last.unwrap_or(from), p,
+        ) {
+            return (last, None);
         }
         last = Some(p);
     }
@@ -491,16 +546,16 @@ fn pursuit_patch(
     } else {
         Smoothing::Exact
     };
-    let path = astar.find_path_costed_in(
-        &passable,
-        &cost,
-        from.x,
-        from.y,
-        to.x,
-        to.y,
-        PURSUIT_EXPANSIONS,
-        smoothing,
-    );
+    let path = if saladin_sim::worldgrid::world_grid(f.seed).channels().is_some() {
+        astar.find_path_validated_in(
+            &passable, &cost, from.x, from.y, to.x, to.y, PURSUIT_EXPANSIONS, smoothing,
+            &|a, b| saladin_sim::domain_segment_clear(f.seed, saladin_sim::Domain::Land, a, b),
+        )
+    } else {
+        astar.find_path_costed_in(
+            &passable, &cost, from.x, from.y, to.x, to.y, PURSUIT_EXPANSIONS, smoothing,
+        )
+    };
     if path.is_empty() {
         let (step, blocker) = ray_step(f, owner, from, to, RAY_STEP);
         let mv = step.map(|p| {
@@ -527,6 +582,7 @@ pub fn combat(
     mut q_units: Query<(Entity, &GameId, &mut Pos, &Owner, &MatchId, &mut Unit), Without<Building>>,
     mut q_buildings: Query<(Entity, &GameId, &Pos, &Owner, &MatchId, &mut Building), Without<Unit>>,
     mut q_players: Query<&mut Player>,
+    pending_routes: Query<(), With<PendingRoute>>,
     mut stats: ResMut<crate::MatchStats>,
 ) {
     let seed = cfg.seed;
@@ -597,6 +653,7 @@ pub fn combat(
             order_target: u.order_target,
             routing: u.routing,
             has_target: u.has_target,
+            pending_route: pending_routes.contains(ent),
             garr: u.garrisoned_in != 0,
             garrisoned_in: u.garrisoned_in,
             // hp read HERE, in the pass that already touches every row — the old
@@ -763,6 +820,7 @@ pub fn combat(
     }
     let mut defeated_owners: HashSet<u64> = HashSet::default();
     let mut pursuit_budget = PURSUIT_BUDGET;
+    let mut march_budget = crate::commands::GROUP_PATHS_PER_TICK;
 
     // ── soldier loop ─────────────────────────────────────────────────────────
     for i in 0..n {
@@ -913,7 +971,7 @@ pub fn combat(
         let (tpos, tunit, tbld) = if target_id == 0 {
             (None, None, None)
         } else if let Some(j) = uid_of(units, target_id) {
-            if udead[j] { (None, None, None) } else { (Some(units[j].pos), Some(j), None) }
+            if udead[j] || units[j].garr { (None, None, None) } else { (Some(units[j].pos), Some(j), None) }
         } else if let Some(j) = bid_of(buildings, target_id) {
             if bdead[j] { (None, None, None) } else { (Some(buildings[j].pos), None, Some(j)) }
         } else {
@@ -939,23 +997,29 @@ pub fn combat(
                     out[i].mv = mv;
                 }
             } else if a.order == ORDER_ATTACK_MOVE
+                && !a.pending_route
                 && !a.has_target
-                && pursuit_budget > 0
+                && march_budget > 0
                 && dist2(a.pos, a.order_target) > RESUME_EPS2
             {
                 // nothing left to fight: the march RESUMES. Without this a body
                 // that wins its first contact stands where it stopped, and two
                 // armies more than one aggro range apart never meet again.
-                pursuit_budget -= 1;
-                let (mv, blocker) = pursuit_patch(
-                    &mut path_scratch.0,
-                    path_arena,
-                    &field,
-                    a.owner,
-                    a.pos,
-                    a.order_target,
-                );
-                out[i].mv = mv;
+                march_budget -= 1;
+                let passable = |x, y| field.walkable(x, y, a.owner);
+                let route = path_scratch.route(seed, saladin_sim::Domain::Land, &passable,
+                    a.pos, a.order_target, saladin_sim::MAX_EXPANSIONS);
+                if let Some(&target) = route.first() {
+                    let off = path_arena.len() as u32;
+                    out[i].mv = Some((off, route.len() as u32, target));
+                    out[i].march_goal = route.last().copied();
+                    path_arena.extend_from_slice(&route);
+                }
+                let blocker = if route.is_empty() {
+                    ray_step(&field, a.owner, a.pos, a.order_target, RAY_STEP).1
+                } else {
+                    None
+                };
                 // a wall between a man and where he was told to go IS the
                 // objective — the same rule pursuit already applies
                 if let Some(bi) = blocker {
@@ -1027,7 +1091,13 @@ pub fn combat(
             CombatAct::Attack => {
                 out[i].attack_target = Some(target_id);
                 out[i].clear_move = true;
-                out[i].heading = Some(heading16(V2::new(tpos.x - a.pos.x, tpos.y - a.pos.y)));
+                let heading = heading16(V2::new(tpos.x - a.pos.x, tpos.y - a.pos.y));
+                // A planted spear cannot erase its flank by snapping to a new target.
+                out[i].heading = Some(if def.brace && !a.has_target {
+                    turn_heading(a.heading, heading)
+                } else {
+                    heading
+                });
                 if cd > 0 || !emplaced {
                     out[i].cooldown = Some(cd);
                     continue;
@@ -1057,7 +1127,7 @@ pub fn combat(
                     };
                     let dmg = (Fx::from_num(base) * facing * charge).floor().to_num::<i32>().max(1);
                     if def.ranged {
-                        shots.0.push(Shot { from: a.pos, to: tpos, stone: a.kind == UnitKind::Mangonel });
+                        shots.0.push(Shot { shooter: a.id, from: a.pos, to: tpos, stone: a.kind == UnitKind::Mangonel });
                     }
                     let shock = facing * charge;
                     apply_hit(
@@ -1113,7 +1183,7 @@ pub fn combat(
                     let bdef = effective_building_def(t.kind, mask_of(t.owner));
                     let dmg = building_damage(&atk, &bdef);
                     if def.ranged {
-                        shots.0.push(Shot { from: a.pos, to: tpos, stone: a.kind == UnitKind::Mangonel });
+                        shots.0.push(Shot { shooter: a.id, from: a.pos, to: tpos, stone: a.kind == UnitKind::Mangonel });
                     }
                     bhp[j] = (bhp[j] - dmg).max(0);
                     // a shell on the parapet shakes the men under it, and a
@@ -1351,7 +1421,7 @@ pub fn combat(
                 bonus_vs_armor: [Fx::ONE; 4],
             };
             let dmg = effective_damage_vs(&atk, &tdef);
-            shots.0.push(Shot { from: b.pos, to: t.pos, stone: false });
+            shots.0.push(Shot { shooter: b.id, from: b.pos, to: t.pos, stone: false });
             apply_hit(
                 Damage { j, dmg, from: 0, from_pos: b.pos, shock: Fx::ONE },
                 uhp,
@@ -1372,7 +1442,7 @@ pub fn combat(
             if udead[j] {
                 continue;
             }
-            shots.0.push(Shot { from: b.pos, to: units[j].pos, stone: false });
+            shots.0.push(Shot { shooter: b.id, from: b.pos, to: units[j].pos, stone: false });
             apply_hit(
                 Damage { j, dmg: shot.damage, from: 0, from_pos: b.pos, shock: Fx::ONE },
                 uhp,
@@ -1496,6 +1566,12 @@ pub fn combat(
         }
         u.hp = uhp[i];
         let o = &out[i];
+        if o.attack_target.is_some_and(|target| target != 0) || o.mv.is_some() || o.clear_move || o.routing == Some(true) {
+            commands.entity(ent).remove::<PendingRoute>();
+        }
+        if let Some(goal) = o.march_goal {
+            u.order_target = goal;
+        }
         if let Some(exit) = o.eject_to {
             p.pos = exit;
             u.garrisoned_in = 0;
@@ -1507,6 +1583,12 @@ pub fn combat(
         }
         if let Some(t) = o.attack_target {
             u.attack_target = t;
+        }
+        if u.attack_target != 0
+            && !uid_of(units, u.attack_target).is_some_and(|j| !udead[j])
+            && !bid_of(buildings, u.attack_target).is_some_and(|j| !bdead[j])
+        {
+            u.attack_target = 0;
         }
         if let Some(cd) = o.cooldown {
             u.attack_cd = cd;

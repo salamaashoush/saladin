@@ -914,7 +914,7 @@ fn nearest(pos: V2, pts: &[TacticalTarget]) -> Option<TacticalTarget> {
         let dx = p.pos.x - pos.x;
         let dy = p.pos.y - pos.y;
         let d = dx * dx + dy * dy;
-        if d < best_d {
+        if d < best_d || (d == best_d && best.is_none_or(|old| p.id < old.id)) {
             best_d = d;
             best = Some(*p);
         }
@@ -994,6 +994,16 @@ pub fn mustered(soldiers: i32, wave_size: i32) -> bool {
 mod tests {
     use super::*;
     use crate::supply::campaign_reserve;
+
+    #[test]
+    fn equally_close_fortifications_have_one_objective_in_any_row_order() {
+        let a = TacticalTarget { id: 2, pos: V2::new(-Fx::ONE, Fx::ZERO) };
+        let b = TacticalTarget { id: 1, pos: V2::new(Fx::ONE, Fx::ZERO) };
+        for defenses in [vec![a,b], vec![b,a]] {
+            let intel = AssaultIntel { defenses, ..Default::default() };
+            assert_eq!(target_for_role(SquadRole::Siege, V2::ZERO, &intel).unwrap().id, 1);
+        }
+    }
 
     fn barracks_only() -> HashSet<BuildingKind> {
         let mut s = HashSet::new();

@@ -15,7 +15,7 @@ fn mean(v: &[f64]) -> f64 {
     if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 }
 }
 
-fn kind_of(n: &ScatteredNode, seed: u32) -> &'static str {
+fn kind_of(n: &ScatteredNode, seed: u64) -> &'static str {
     match (n.res_type, n.yield_) {
         (ResourceType::Wood, _) => "timber",
         (ResourceType::Stone, y) if y == STONE_YIELD => "quarry",
@@ -38,7 +38,7 @@ struct Tally {
     height: Vec<f64>,
 }
 
-fn share_slopes(nodes: &[ScatteredNode], seed: u32, kind: &str) -> Vec<f64> {
+fn share_slopes(nodes: &[ScatteredNode], seed: u64, kind: &str) -> Vec<f64> {
     nodes
         .iter()
         .filter(|nd| kind_of(nd, seed) == kind)
@@ -49,12 +49,12 @@ fn share_slopes(nodes: &[ScatteredNode], seed: u32, kind: &str) -> Vec<f64> {
 /// Headroom check for `fair_start_nodes`: how much reachable ring each start
 /// actually has to place its guaranteed minima on, across all 100 test worlds.
 fn fair_headroom() {
-    let mut worst = (usize::MAX, 0u32, 0u8, 0usize);
+    let mut worst = (usize::MAX, 0u64, 0u8, 0usize);
     let (mut ring_rocky, mut ring_all) = (0usize, 0usize);
     let mut short = 0usize;
     let mut natural = [0usize; 3];
     let mut hist = [0usize; 6];
-    for base in 1..=25u32 {
+    for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let nodes = scatter_nodes(seed, &node_kinds());
@@ -114,7 +114,7 @@ fn fair_headroom() {
         }
     }
     let (mut topups, mut rocky) = (0usize, 0usize);
-    for base in 1..=25u32 {
+    for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
             let nodes = scatter_nodes(seed, &node_kinds());
@@ -178,7 +178,7 @@ fn main() {
         let mut fair_extra = 0usize;
         let mut biome_of_stone: BTreeMap<&'static str, usize> = BTreeMap::new();
         for &b in &bases {
-            let seed = compose_seed(b, preset);
+            let seed = compose_seed(b as u64, preset);
             let g = worldgrid::world_grid(seed);
             for i in 0..n * n {
                 if biome_passable(g.biome[i]) {

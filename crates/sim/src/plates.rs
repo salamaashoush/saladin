@@ -31,7 +31,9 @@ struct Site {
 pub struct Plates {
     sites: Vec<Site>,
     cell: Fx,
-    seed: u32,
+    seed: u64,
+    modern: bool,
+    pairs: Vec<(Fx, Fx)>,
 }
 
 // The lattice is a straight-edged Voronoi diagram; queried raw it prints its
@@ -64,10 +66,14 @@ fn dot(a: V2, b: V2) -> Fx {
 
 fn norm(v: V2) -> V2 {
     let l = v.len();
-    if l <= crate::fx!("0.0001") { V2::new(Fx::ONE, Fx::ZERO) } else { V2::new(v.x / l, v.y / l) }
+    if l <= crate::fx!("0.0001") {
+        V2::new(Fx::ONE, Fx::ZERO)
+    } else {
+        V2::new(v.x / l, v.y / l)
+    }
 }
 
-fn site(cx: i32, cy: i32, cell: Fx, seed: u32) -> Site {
+fn site(cx: i32, cy: i32, cell: Fx, seed: u64) -> Site {
     let jx = (hash2(cx, cy, seed ^ 0x5eed_1a71) - crate::fx!("0.5")) * JITTER * crate::fx!("2");
     let jy = (hash2(cx, cy, seed ^ 0x77a3_0c19) - crate::fx!("0.5")) * JITTER * crate::fx!("2");
     let pos = V2::new(
@@ -80,8 +86,8 @@ fn site(cx: i32, cy: i32, cell: Fx, seed: u32) -> Site {
     // The plate under the middle of the map is always continental: some
     // mainland has to exist for the eight start slots to share.
     let mid = (GRID - 1) / 2;
-    let continental = (cx == mid && cy == mid)
-        || hash2(cx, cy, seed ^ 0x2b7e_1516) > crate::fx!("0.42");
+    let continental =
+        (cx == mid && cy == mid) || hash2(cx, cy, seed ^ 0x2b7e_1516) > crate::fx!("0.42");
     let thickness = hash2(cx, cy, seed ^ 0x9e37_79b9);
     // plates near the border drift outward, so the ocean ring stays open
     let edge_bias = V2::new(pos.x - center, pos.y - center);
@@ -89,11 +95,18 @@ fn site(cx: i32, cy: i32, cell: Fx, seed: u32) -> Site {
         dx * crate::fx!("2") + edge_bias.x * crate::fx!("0.004"),
         dy * crate::fx!("2") + edge_bias.y * crate::fx!("0.004"),
     ));
-    Site { pos, drift, continental, thickness }
+    Site {
+        pos,
+        drift,
+        continental,
+        thickness,
+    }
 }
 
 impl Plates {
-    pub fn new(seed: u32) -> Plates {
+    pub fn new(seed: u64) -> Plates {
+        let modern = crate::terrain::seed_generation(seed) > 0;
+        let seed = crate::terrain::seed_base(seed);
         let cell = Fx::from_num(WORLD_SIZE) / Fx::from_num(GRID);
         let mut sites = Vec::with_capacity(((GRID + 2) * (GRID + 2)) as usize);
         for cy in -1..=GRID {
@@ -101,13 +114,34 @@ impl Plates {
                 sites.push(site(cx, cy, cell, seed));
             }
         }
-        Plates { sites, cell, seed }
+        let mut pairs = Vec::new();
+        if modern {
+            pairs.resize(sites.len() * sites.len(), (Fx::ZERO, Fx::ZERO));
+            for a in 0..sites.len() {
+                for b in a + 1..sites.len() {
+                    let n = norm(sites[b].pos.sub(sites[a].pos));
+                    let rel = sites[a].drift.sub(sites[b].drift);
+                    let motion = (dot(rel, n), dot(rel, V2::new(-n.y, n.x)).abs());
+                    pairs[a * sites.len() + b] = motion;
+                    pairs[b * sites.len() + a] = motion;
+                }
+            }
+        }
+        Plates {
+            sites,
+            cell,
+            seed,
+            modern,
+            pairs,
+        }
     }
 
     fn warp(&self, x: Fx, y: Fx) -> V2 {
         let half = crate::fx!("0.5");
         let two = crate::fx!("2");
-        let lo_x = (crate::noise::fbm(x * WARP_LO_SCALE, y * WARP_LO_SCALE, self.seed ^ 0x3ca7, 3) - half) * two;
+        let lo_x = (crate::noise::fbm(x * WARP_LO_SCALE, y * WARP_LO_SCALE, self.seed ^ 0x3ca7, 3)
+            - half)
+            * two;
         let lo_y = (crate::noise::fbm(
             x * WARP_LO_SCALE + Fx::from_num(41),
             y * WARP_LO_SCALE + Fx::from_num(83),
@@ -115,7 +149,9 @@ impl Plates {
             3,
         ) - half)
             * two;
-        let hi_x = (crate::noise::fbm(x * WARP_HI_SCALE, y * WARP_HI_SCALE, self.seed ^ 0x5d19, 2) - half) * two;
+        let hi_x = (crate::noise::fbm(x * WARP_HI_SCALE, y * WARP_HI_SCALE, self.seed ^ 0x5d19, 2)
+            - half)
+            * two;
         let hi_y = (crate::noise::fbm(
             x * WARP_HI_SCALE + Fx::from_num(19),
             y * WARP_HI_SCALE + Fx::from_num(67),
@@ -143,6 +179,9 @@ impl Plates {
     }
 
     pub fn sample(&self, x: Fx, y: Fx) -> PlateSample {
+        if self.modern {
+            return self.continuous(x, y);
+        }
         let p = self.warp(x, y);
         let gx = (p.x / self.cell).floor().to_num::<i32>().clamp(-1, GRID);
         let gy = (p.y / self.cell).floor().to_num::<i32>().clamp(-1, GRID);
@@ -168,19 +207,32 @@ impl Plates {
         }
         let s1 = *self.at(i1.0, i1.1);
         let s2 = *self.at(i2.0, i2.1);
-        // half the gap between the two nearest sites is the distance to the
-        // perpendicular bisector — the boundary itself
+        // Half the distance gap estimates proximity to the nearest seam.
         let edge = (fx_sqrt(d2) - fx_sqrt(d1)) / crate::fx!("2");
         let boundary = (Fx::ONE - (edge / BOUNDARY_REACH).min(Fx::ONE)).max(Fx::ZERO);
-        let b2 = boundary * boundary;
 
         let n = norm(s2.pos.sub(s1.pos));
         let rel = s1.drift.sub(s2.drift);
         let conv = dot(rel, n);
         let shear = (dot(rel, V2::new(-n.y, n.x))).abs();
 
+        Self::pair(s1, s2, boundary, conv, shear, false)
+    }
+}
+
+impl Plates {
+    fn pair(
+        s1: Site,
+        s2: Site,
+        boundary: Fx,
+        conv: Fx,
+        shear: Fx,
+        continuous: bool,
+    ) -> PlateSample {
+        let b2 = boundary * boundary;
         // crust base, blended across the seam so plates do not step
-        let mut base = Self::crust(&s1) + (Self::crust(&s2) - Self::crust(&s1)) * boundary * crate::fx!("0.5");
+        let mut base =
+            Self::crust(&s1) + (Self::crust(&s2) - Self::crust(&s1)) * boundary * crate::fx!("0.5");
 
         let mut belt = Fx::ZERO;
         let mut rift = Fx::ZERO;
@@ -195,7 +247,14 @@ impl Plates {
             } else if s1.continental != s2.continental {
                 // subduction: arc on the continental side, trench on the ocean side
                 belt = strength * crate::fx!("0.85");
-                if s1.continental {
+                if continuous {
+                    let weight = if s1.continental {
+                        Fx::ONE - boundary * crate::fx!("0.5")
+                    } else {
+                        boundary * crate::fx!("0.5")
+                    };
+                    base += strength * (crate::fx!("-0.10") + weight * crate::fx!("0.40"));
+                } else if s1.continental {
                     base += strength * crate::fx!("0.30");
                 } else {
                     base -= strength * crate::fx!("0.10");
@@ -220,7 +279,98 @@ impl Plates {
         }
         base += shear * b2 * crate::fx!("0.06");
 
-        PlateSample { base, belt: belt.min(Fx::ONE), rift: rift.min(Fx::ONE), boundary, ore: ore.min(Fx::ONE) }
+        PlateSample {
+            base,
+            belt: belt.min(Fx::ONE),
+            rift: rift.min(Fx::ONE),
+            boundary,
+            ore: ore.min(Fx::ONE),
+        }
+    }
+
+    fn continuous(&self, x: Fx, y: Fx) -> PlateSample {
+        const COUNT: usize = ((GRID + 2) * (GRID + 2)) as usize;
+        let point = self.warp(x, y);
+        let mut squared = [Fx::ZERO; COUNT];
+        let mut nearest = 0;
+        for (i, site) in self.sites.iter().enumerate() {
+            squared[i] = crate::math::dist2(point, site.pos);
+            if squared[i] < squared[nearest] {
+                nearest = i;
+            }
+        }
+        let first = fx_sqrt(squared[nearest]);
+        let reach = BOUNDARY_REACH * crate::fx!("2");
+        let limit = (first + reach) * (first + reach);
+        let mut active = [(0usize, Fx::ZERO, Fx::ZERO); COUNT];
+        let mut count = 0;
+        let mut boundary = Fx::ZERO;
+        for (i, square) in squared.iter().enumerate() {
+            if *square >= limit {
+                continue;
+            }
+            let distance = fx_sqrt(*square);
+            let support = (Fx::ONE - (distance - first) / reach).max(Fx::ZERO);
+            if i != nearest {
+                boundary = boundary.max(support);
+            }
+            active[count] = (i, distance, support);
+            count += 1;
+        }
+        let mut values = [Fx::ZERO; 4];
+        let mut weight = Fx::ZERO;
+        for a in 0..count {
+            for b in a + 1..count {
+                let (a, b) = if active[a].1 <= active[b].1 {
+                    (active[a], active[b])
+                } else {
+                    (active[b], active[a])
+                };
+                let affinity = a.2 * b.2;
+                let affinity = affinity * affinity;
+                if affinity == Fx::ZERO {
+                    continue;
+                }
+                let pair_boundary = (Fx::ONE - (b.1 - a.1) / reach).max(Fx::ZERO);
+                let (conv, shear) = self.pairs[a.0 * COUNT + b.0];
+                let sample = Self::pair(
+                    self.sites[a.0],
+                    self.sites[b.0],
+                    pair_boundary,
+                    conv,
+                    shear,
+                    true,
+                );
+                let next_weight = weight + affinity;
+                // Normalize before multiplying: tiny edge weights otherwise erase
+                // fixed-point precision and reintroduce jumps at their support cutoff.
+                let ratio = affinity / next_weight;
+                for (mean, value) in
+                    values
+                        .iter_mut()
+                        .zip([sample.base, sample.belt, sample.rift, sample.ore])
+                {
+                    *mean += (value - *mean) * ratio;
+                }
+                weight = next_weight;
+            }
+        }
+        if weight == Fx::ZERO {
+            return PlateSample {
+                base: Self::crust(&self.sites[nearest]),
+                belt: Fx::ZERO,
+                rift: Fx::ZERO,
+                boundary: Fx::ZERO,
+                ore: Fx::ZERO,
+            };
+        }
+        PlateSample {
+            base: values[0],
+            belt: values[1],
+            rift: values[2],
+            boundary,
+            ore: values[3],
+        }
     }
 }
 
@@ -243,7 +393,7 @@ mod tests {
     fn every_seed_grows_a_belt_and_a_rift() {
         // over the whole map, plate motion has to produce both convergent and
         // divergent seams — otherwise the world has no mountains or no basins
-        for seed in [1u32, 7, 42, 1234, 90210] {
+        for seed in [1u64, 7, 42, 1234, 90210] {
             let p = Plates::new(seed);
             let (mut belt, mut rift) = (Fx::ZERO, Fx::ZERO);
             let mut y = 0;
@@ -257,15 +407,21 @@ mod tests {
                 }
                 y += 4;
             }
-            assert!(belt > crate::fx!("0.15"), "seed {seed} has no orogenic belt ({belt})");
-            assert!(rift > crate::fx!("0.10"), "seed {seed} has no rift ({rift})");
+            assert!(
+                belt > crate::fx!("0.15"),
+                "seed {seed} has no orogenic belt ({belt})"
+            );
+            assert!(
+                rift > crate::fx!("0.10"),
+                "seed {seed} has no rift ({rift})"
+            );
         }
     }
 
     #[test]
     fn every_map_carries_both_crust_types() {
         // all-continental gives a featureless slab, all-oceanic gives no map
-        for seed in [3u32, 11, 555, 7777] {
+        for seed in [3u64, 11, 555, 7777] {
             let p = Plates::new(seed);
             let (mut high, mut low) = (false, false);
             let mut y = 0;
@@ -301,6 +457,9 @@ mod tests {
             prev = b;
         }
         // a raw 5-cell lattice would turn a handful of times; a warped one far more
-        assert!(wiggle > 12, "plate seams look unwarped (only {wiggle} turns)");
+        assert!(
+            wiggle > 12,
+            "plate seams look unwarped (only {wiggle} turns)"
+        );
     }
 }

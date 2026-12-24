@@ -4,13 +4,13 @@
 //! anybody ever stood on the other island.
 //!
 //! cargo run --release -p saladin-protocol --example naval_war [difficulty] [secs] [seeds]
-//! env: NW_SEEDS=1,4,7  NW_PRESET=3  NW_DETAIL=1
+//! env: NW_SEEDS=1,4,7  NW_PRESET=3  NW_DETAIL=1  NW_BEACH=1  NW_PEERS=1
 
 use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn show(seed: u32, p: V2) -> String {
+fn show(seed: u64, p: V2) -> String {
     let (x, y) = (p.x.to_num::<i32>(), p.y.to_num::<i32>());
     format!("({:.3},{:.3}){}", p.x.to_num::<f32>(), p.y.to_num::<f32>(), if is_sailable(seed, x, y) { "~" } else { "#" })
 }
@@ -24,6 +24,9 @@ struct Side {
     aboard: i32,
     soldiers: i32,
     ashore: i32,
+    enemy_ashore: i32,
+    pioneers: i32,
+    camps: i32,
     fish: i32,
     keeps: i32,
     boat_on_land: i32,
@@ -40,13 +43,13 @@ fn main() {
     let secs: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1800);
     let preset: u8 =
         std::env::var("NW_PRESET").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
-    let seeds: Vec<u32> = match std::env::var("NW_SEEDS") {
+    let seeds: Vec<u64> = match std::env::var("NW_SEEDS") {
         Ok(s) => s.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
         Err(_) => {
             let n: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(8);
             // only the seeds whose first two slots land on DIFFERENT islands:
             // anything else is a land match wearing an archipelago costume
-            (1..=200u32)
+            (1..=200u64)
                 .filter(|b| {
                     let seed = compose_seed(*b, preset);
                     let a = start_point(seed, 0);
@@ -65,6 +68,10 @@ fn main() {
     let mut ever_barge = 0;
     let mut ever_harbour = 0;
     let mut ever_skiff = 0;
+    let mut enemy_landings = 0;
+    let mut failures = 0;
+    let mut checked_ticks = 0u64;
+    let mut compared_ticks = 0u64;
     for base in &seeds {
         let seed = compose_seed(*base, preset);
         let mut app = App::new();
@@ -94,29 +101,44 @@ fn main() {
             }
             h
         };
+        assert_ne!(home[1], home[2], "seed {base} does not require a sea crossing");
+        let mut twin = std::env::var("NW_PEERS").is_ok().then(|| {
+            let mut peer = App::new(); peer.add_plugins(SimPlugin); peer.finish(); peer.cleanup();
+            save::restore(peer.world_mut(), save::snapshot(app.world_mut()));
+            peer
+        });
 
         if std::env::var("NW_DETAIL").is_ok() {
             println!("   home regions p1={} p2={}", home[1], home[2]);
         }
         let mut peak = [Side::default(); 3];
         let mut done_at = None;
+        let mut first_enemy_landing = None;
         let mut prev: std::collections::HashMap<u64, V2> = std::collections::HashMap::new();
         for t in 0..secs * 20 {
             step(app.world_mut());
+            let actual_tick = app.world().resource::<Tick>().0;
+            if let Some(peer) = &mut twin {
+                step(peer.world_mut());
+                compared_ticks += 1;
+                let (a, b) = (app.world().resource::<StateHash>().0, peer.world().resource::<StateHash>().0);
+                if a != b {
+                    println!("DESYNC seed {base} tick{}: {a:#x} != {b:#x}", app.world().resource::<Tick>().0);
+                    failures += 1;
+                    break;
+                }
+            }
             // A hull on dry ground is a broken invariant, and it is invisible in
             // a sampled count: check it EVERY tick and say where it happened.
             if beach_watch {
+                checked_ticks += 1;
                 let w = app.world_mut();
                 let mut q = w.query::<(&GameId, &Owner, &Unit, &Pos)>();
                 let bad: Option<String> = q
                     .iter(w)
                     .find(|(_, _, u, p)| {
-                        unit_def(u.kind).domain == Domain::Sea
-                            && !is_sailable(
-                                seed,
-                                p.pos.x.to_num::<i32>(),
-                                p.pos.y.to_num::<i32>(),
-                            )
+                        u.garrisoned_in == 0 && !domain_passable(seed, unit_def(u.kind).domain,
+                            p.pos.x.to_num::<i32>(), p.pos.y.to_num::<i32>())
                     })
                     .map(|(g, o, u, p)| {
                         format!(
@@ -137,15 +159,25 @@ fn main() {
                         )
                     });
                 if let Some(msg) = bad {
-                    println!("  BEACHED seed {base}: {msg}");
+                    println!("  DOMAIN_VIOLATION seed {base}: {msg}");
+                    failures += 1;
                     break;
                 }
                 prev.clear();
-                for (g, _, u, p) in q.iter(w) {
+                let mut ashore = [0i32; 3];
+                for (g, owner, u, p) in q.iter(w) {
                     if unit_def(u.kind).domain == Domain::Sea {
                         prev.insert(g.0, p.pos);
+                    } else if (1..=2).contains(&owner.0) && u.garrisoned_in == 0 && unit_def(u.kind).attack > 0
+                        && region_at(seed, p.pos.x, p.pos.y) == home[3 - owner.0 as usize]
+                    {
+                        ashore[owner.0 as usize] += 1;
                     }
                 }
+                for i in 1..3 {
+                    peak[i].enemy_ashore = peak[i].enemy_ashore.max(ashore[i]);
+                }
+                if ashore[1] + ashore[2] > 0 { first_enemy_landing.get_or_insert(actual_tick); }
             }
             if t % 200 != 199 {
                 continue;
@@ -153,9 +185,12 @@ fn main() {
             let w = app.world_mut();
             let mut cur = [Side::default(); 3];
             {
-                let mut q = w.query::<(&Owner, &Unit, &Pos)>();
-                for (o, u, p) in q.iter(w) {
-                    if o.0 > 2 {
+                let mut q = w.query::<(&GameId, &Owner, &Unit, &Pos)>();
+                let carriers: std::collections::HashSet<_> = q.iter(w)
+                    .filter(|(_, _, u, _)| unit_def(u.kind).domain == Domain::Sea && unit_def(u.kind).cargo_cap > 0)
+                    .map(|(id, _, _, _)| id.0).collect();
+                for (_, o, u, p) in q.iter(w) {
+                    if !(1..=2).contains(&o.0) {
                         continue;
                     }
                     let s = &mut cur[o.0 as usize];
@@ -170,7 +205,7 @@ fn main() {
                     {
                         s.boat_on_land += 1;
                     }
-                    if u.garrisoned_in != 0 && d.domain == Domain::Land && d.attack > 0 {
+                    if carriers.contains(&u.garrisoned_in) && d.domain == Domain::Land && d.attack > 0 {
                         s.aboard += 1;
                     }
                     if d.attack > 0 && u.garrisoned_in == 0 {
@@ -192,16 +227,19 @@ fn main() {
                             }
                         } else if r != home[o.0 as usize] {
                             s.ashore += 1;
+                            if r == home[3 - o.0 as usize] { s.enemy_ashore += 1; }
                         }
                     }
+                    if d.builds() && u.garrisoned_in == 0
+                        && region_at(seed, p.pos.x, p.pos.y) == home[3 - o.0 as usize] { s.pioneers += 1; }
                     if u.kind == UnitKind::FishingSkiff && u.gather_state != GatherState::Idle {
                         s.fish += 1;
                     }
                 }
             }
             {
-                let mut q = w.query::<(&Owner, &Building)>();
-                for (o, b) in q.iter(w) {
+                let mut q = w.query::<(&Owner, &Building, &Pos)>();
+                for (o, b, p) in q.iter(w) {
                     if o.0 > 2 || !operational(b.state) {
                         continue;
                     }
@@ -210,6 +248,7 @@ fn main() {
                         BuildingKind::FishingHut => s.huts += 1,
                         BuildingKind::Harbour => s.harbours += 1,
                         BuildingKind::Keep => s.keeps += 1,
+                        BuildingKind::Storehouse if o.0 > 0 && region_at(seed, p.pos.x, p.pos.y) == home[3 - o.0 as usize] => s.camps += 1,
                         _ => {}
                     }
                 }
@@ -223,6 +262,9 @@ fn main() {
                 p.aboard = p.aboard.max(c.aboard);
                 p.soldiers = p.soldiers.max(c.soldiers);
                 p.ashore = p.ashore.max(c.ashore);
+                p.enemy_ashore = p.enemy_ashore.max(c.enemy_ashore);
+                p.pioneers = p.pioneers.max(c.pioneers);
+                p.camps = p.camps.max(c.camps);
                 p.fish = p.fish.max(c.fish);
                 p.boat_on_land = p.boat_on_land.max(c.boat_on_land);
                 p.adrift = p.adrift.max(c.adrift);
@@ -265,7 +307,7 @@ fn main() {
                 );
             }
             if (cur[1].keeps == 0 || cur[2].keeps == 0) && done_at.is_none() {
-                done_at = Some(t / 20);
+                done_at = Some(actual_tick / 20);
                 break;
             }
         }
@@ -275,6 +317,7 @@ fn main() {
         if peak[1].ashore + peak[2].ashore > 0 {
             ever_ashore += 1;
         }
+        if peak[1].enemy_ashore + peak[2].enemy_ashore > 0 { enemy_landings += 1; }
         if peak[1].barges + peak[2].barges > 0 {
             ever_barge += 1;
         }
@@ -292,9 +335,15 @@ fn main() {
             peak[2].huts, peak[2].harbours, peak[2].skiffs, peak[2].barges,
             peak[2].fish, peak[2].aboard, peak[2].ashore, peak[2].boat_on_land, peak[2].adrift,
         );
+        println!("  frontier pioneers={}/{} operational_camps={}/{}", peak[1].pioneers, peak[2].pioneers, peak[1].camps, peak[2].camps);
+        println!("  enemy_shore p1={} p2={} first_tick={first_enemy_landing:?} final_tick={} hash={:#x}",
+            peak[1].enemy_ashore, peak[2].enemy_ashore, app.world().resource::<Tick>().0,
+            app.world().resource::<StateHash>().0);
     }
     let n = seeds.len();
     println!(
-        "resolved {resolved}/{n}  landings {ever_ashore}/{n}  barges {ever_barge}/{n}  harbours {ever_harbour}/{n}  skiffs {ever_skiff}/{n}"
+        "resolved {resolved}/{n}  landings {ever_ashore}/{n}  enemy_landings {enemy_landings}/{n}  barges {ever_barge}/{n}  harbours {ever_harbour}/{n}  skiffs {ever_skiff}/{n}"
     );
+    println!("domain_ticks={checked_ticks} peer_hash_ticks={compared_ticks} violations={failures}");
+    if failures > 0 { std::process::exit(1); }
 }

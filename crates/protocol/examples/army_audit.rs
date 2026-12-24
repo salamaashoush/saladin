@@ -11,7 +11,7 @@ use bevy_app::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-fn app_for(seed: u32) -> App {
+fn app_for(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -32,6 +32,7 @@ fn app_for(seed: u32) -> App {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     app
@@ -64,7 +65,7 @@ fn spawn_wall(app: &mut App, id: u64, pos: V2) {
 }
 
 /// Open rectangle of passable land, w x h tiles, scanned deterministically.
-fn open_block(seed: u32, w: i32, h: i32) -> (i32, i32) {
+fn open_block(seed: u64, w: i32, h: i32) -> (i32, i32) {
     for cy in 8..(WORLD_SIZE - h - 8) {
         for cx in 8..(WORLD_SIZE - w - 8) {
             if (0..w).all(|dx| (0..h).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -139,7 +140,7 @@ fn stats(rows: &[Row], goal: (f64, f64)) -> (f64, f64, f64, f64) {
 }
 
 /// One massed move; returns (first arrival tick, last arrival tick, still moving).
-fn run_move(label: &str, seed: u32, n: usize, spread: bool, kind: UnitKind, dist: i32) {
+fn run_move(label: &str, seed: u64, n: usize, spread: bool, kind: UnitKind, dist: i32) {
     let (bx, by) = open_block(seed, dist + 14, 14);
     let mut app = app_for(seed);
     // staging block: 6 wide, sqrt-ish deep, one unit per tile
@@ -204,7 +205,7 @@ fn run_move(label: &str, seed: u32, n: usize, spread: bool, kind: UnitKind, dist
 }
 
 /// 30 units through a 2-tile gap in a 24-tile wall.
-fn run_gap(seed: u32, n: usize, gap: i32) {
+fn run_gap(seed: u64, n: usize, gap: i32) {
     let (bx, by) = open_block(seed, 44, 30);
     let mut app = app_for(seed);
     let wall_x = bx + 20;
@@ -276,7 +277,7 @@ fn run_gap(seed: u32, n: usize, gap: i32) {
 
 /// Does the separation pass respect building footprints? Ring 8 units around a
 /// keep and let them push each other for 200 ticks.
-fn run_sep_into_building(seed: u32) {
+fn run_sep_into_building(seed: u64) {
     let (bx, by) = open_block(seed, 20, 20);
     let mut app = app_for(seed);
     let kx = Fx::from_num(bx + 10) + fx!("0.5");
@@ -311,7 +312,7 @@ fn run_sep_into_building(seed: u32) {
 }
 
 /// A real combined-arms column: knights, spearmen and a siege train, one click.
-fn run_mixed(seed: u32) {
+fn run_mixed(seed: u64) {
     let (bx, by) = open_block(seed, 60, 16);
     let mut app = app_for(seed);
     let mut kinds = Vec::new();
@@ -371,7 +372,7 @@ fn run_mixed(seed: u32) {
 
 /// Pursuit vs a wall: an enemy stands behind an UNBROKEN wall line. Does the
 /// combat pursuit path respect it?
-fn run_pursuit_wall(seed: u32) {
+fn run_pursuit_wall(seed: u64) {
     let (bx, by) = open_block(seed, 30, 24);
     let mut app = app_for(seed);
     app.world_mut().spawn((
@@ -389,6 +390,7 @@ fn run_pursuit_wall(seed: u32) {
             slot: 1,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
     let wall_x = bx + 10;
@@ -435,7 +437,7 @@ fn run_pursuit_wall(seed: u32) {
 
 /// Formation slots are handed out in sorted-GameId order, not spatial order.
 /// Count how many pairs must swap sides to reach their slot.
-fn run_slot_crossing(seed: u32, n: usize) {
+fn run_slot_crossing(seed: u64, n: usize) {
     let (bx, by) = open_block(seed, 60, 16);
     let mut app = app_for(seed);
     // spatial order is the REVERSE of id order along y
@@ -484,7 +486,7 @@ fn run_slot_crossing(seed: u32, n: usize) {
 
 /// Does `StateHash` — the desync detector — actually see the army-control state
 /// that rides on the wire?
-fn run_hash_blindspots(seed: u32) {
+fn run_hash_blindspots(seed: u64) {
     let (bx, by) = open_block(seed, 20, 20);
     let at = V2::new(Fx::from_num(bx + 5) + fx!("0.5"), Fx::from_num(by + 5) + fx!("0.5"));
     let probe = |mutate: &dyn Fn(&mut App)| -> u64 {
@@ -555,7 +557,7 @@ fn main() {
 /// What one big move order COSTS: `move_unit` rebuilds the whole building
 /// occupancy set and runs a fresh A* per command, and `find_owned` scans every
 /// entity per command. Time the tick the batch lands on.
-pub fn run_order_cost(seed: u32) {
+pub fn run_order_cost(seed: u64) {
     for (units, buildings) in [(30usize, 40usize), (100, 80), (200, 120)] {
         let (bx, by) = open_block(seed, 58, 34);
         let mut app = app_for(seed);

@@ -64,6 +64,7 @@ fn spawn_player(app: &mut App, id: u64, food: i32) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -141,7 +142,7 @@ fn a_famine_costs_morale_and_men_but_never_kills() {
     }
 }
 
-fn find_land_block(seed: u32) -> (i32, i32) {
+fn find_land_block(seed: u64) -> (i32, i32) {
     for cy in 16..128 {
         for cx in 16..128 {
             if (0..6).all(|dx| (0..6).all(|dy| is_passable(seed, cx + dx, cy + dy))) {
@@ -155,7 +156,7 @@ fn find_land_block(seed: u32) -> (i32, i32) {
 #[test]
 fn peasant_harvests_tree_and_banks_at_keep() {
     let mut app = build();
-    let seed = 1u32;
+    let seed = 1u64;
     app.world_mut().insert_resource(WorldConfig { seed });
     let (cx, cy) = find_land_block(seed);
     let f = |n: i32| Fx::from_num(n);
@@ -265,7 +266,7 @@ fn combat_scales_to_hundreds_of_units() {
 #[test]
 fn adjacent_enemies_fight() {
     let mut app = build();
-    let seed = 1u32;
+    let seed = 1u64;
     app.world_mut().insert_resource(WorldConfig { seed });
     let (cx, cy) = find_land_block(seed);
     let f = |n: i32| Fx::from_num(n);
@@ -458,7 +459,7 @@ fn a_buildings_reload_moves_the_state_hash() {
 /// battle — charge, wounds, rout and rally — not just at the end.
 #[test]
 fn a_forty_on_forty_battle_hashes_identically_every_tick() {
-    let seed = 1u32;
+    let seed = 1u64;
     let (cx, cy) = find_land_block(seed);
     let f = |n: i32| Fx::from_num(n) + Fx::lit("0.5");
     let kinds = [UnitKind::Spearman, UnitKind::Archer, UnitKind::Knight, UnitKind::Crossbowman];
@@ -500,7 +501,7 @@ fn spawn_kind(app: &mut App, id: u64, owner: u64, kind: UnitKind, pos: V2) {
 
 /// The shortest open-water hop between the first two seatable islands of an
 /// Archipelago seed. Pure function of the seed, so both worlds get the same one.
-fn strait(seed: u32) -> (V2, V2) {
+fn strait(seed: u64) -> (V2, V2) {
     let starts = saladin_sim::start_regions(seed);
     let land = saladin_sim::region_grid(seed);
     let sea = saladin_sim::water_region_grid(seed);
@@ -548,7 +549,7 @@ fn strait(seed: u32) -> (V2, V2) {
 /// crossing have to agree on every tick of it.
 #[test]
 fn a_crossing_hashes_the_same_on_two_worlds() {
-    let seed = saladin_sim::compose_seed(7, 3);
+    let seed = saladin_sim::compose_seed(1, 3);
     let (from, to) = strait(seed);
     let beach =
         saladin_sim::nearest_passable_grid(&|tx, ty| is_passable(seed, tx, ty), from.x, from.y);
@@ -573,6 +574,7 @@ fn a_crossing_hashes_the_same_on_two_worlds() {
                 slot: 0,
                 tech_mask: 0,
                 hunger: 0,
+                food_credit: saladin_sim::ZERO,
             },
         ));
         spawn_kind(app, 1, 1, UnitKind::Barge, from);

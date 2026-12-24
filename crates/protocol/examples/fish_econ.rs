@@ -16,7 +16,7 @@ fn center(tx: i32, ty: i32) -> V2 {
     V2::new(Fx::from_num(tx) + fx!("0.5"), Fx::from_num(ty) + fx!("0.5"))
 }
 
-fn build_app(seed: u32) -> App {
+fn build_app(seed: u64) -> App {
     let mut app = App::new();
     app.add_plugins(SimPlugin);
     app.finish();
@@ -41,6 +41,7 @@ fn spawn_player(app: &mut App, id: u64) {
             slot: 0,
             tech_mask: 0,
             hunger: 0,
+            food_credit: saladin_sim::ZERO,
         },
     ));
 }
@@ -78,7 +79,7 @@ fn idle_boats(app: &mut App) -> usize {
 
 /// A shore tile with `len` tiles of open water straight out from it, all in one
 /// body: a hut on the beach and a fishing ground however far out we ask for.
-fn fishing_line(seed: u32, len: i32) -> Option<(V2, (i32, i32))> {
+fn fishing_line(seed: u64, len: i32) -> Option<(V2, (i32, i32))> {
     for ty in 8..WORLD_SIZE - 8 {
         for tx in 8..WORLD_SIZE - 8 {
             if !is_passable(seed, tx, ty) {
@@ -106,7 +107,7 @@ struct Catch {
 /// the water: the Fishing Hut reaches 6 tiles, the Harbour 13.
 #[allow(clippy::too_many_arguments)]
 fn run(
-    seed: u32,
+    seed: u64,
     shore: V2,
     dir: (i32, i32),
     haul: i32,
@@ -163,7 +164,7 @@ fn run(
 }
 
 fn main() {
-    let base: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11);
+    let base: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(11);
     let seed = compose_seed(base, 0);
     let secs: u32 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(600);
     let Some((shore, dir)) = fishing_line(seed, 17) else {
