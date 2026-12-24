@@ -361,8 +361,8 @@ fn finish(crew: Crew, f: Finished) -> World {
     let world_seats = seats.iter().map(|&s| Seat { keep: tile_of(s), region: 0 }).collect();
     World {
         walkable: play.iter().map(|&i| open[i]).collect(),
-        // Roads end in the yard of a keep, not in front of it.
-        buildable: play.iter().map(|&i| open[i] && places.buildable[i] && (!roads.on[i] || seats.iter().any(|&s| in_yard(s, i)))).collect(),
+        // Roads too: one runs up to every Keep, and no wall could close otherwise.
+        buildable: play.iter().map(|&i| open[i] && places.buildable[i]).collect(),
         cliffs: play.iter().map(|&i| !t.walkable[i] && !l.water(i)).collect(),
         lie: play.iter().map(|&i| mosaic::lie(&c, i)).collect(),
         province,
@@ -400,11 +400,6 @@ fn within_reach(l: &Layout, t: &Terrain, built: &[Built], seats: &[usize]) -> Ve
     }
     known[0] = false;
     piece.iter().map(|&k| known[k as usize]).collect()
-}
-
-fn in_yard(keep: usize, i: usize) -> bool {
-    let ((x, y), (kx, ky)) = (xy(i), xy(keep));
-    x.abs_diff(kx) <= 1 && y.abs_diff(ky) <= 1
 }
 
 /// A gate as the two ends of the line that shuts it.
