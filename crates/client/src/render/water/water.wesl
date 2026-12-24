@@ -135,7 +135,7 @@ fn ford(p: vec2<f32>, flow: vec2<f32>, crossing: f32) -> f32 {
     // The band of the crossing fades out at both of its edges; the white lies
     // on the fading part.
     let sill = crossing * (1.0 - crossing) * 4.0;
-    return smoothstep(0.42, 0.66, chatter + sill * 0.16) * (sill * 0.85 + crossing * 0.22) * step(0.001, dot(along, along));
+    return smoothstep(0.42, 0.66, chatter + sill * 0.16) * (sill * 0.50 + crossing * 0.12) * step(0.001, dot(along, along));
 }
 
 fn rings(p: vec2<f32>) -> vec3<f32> {

@@ -4,7 +4,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     view_transformations::position_world_to_clip,
 };
-import package::render::ground::tone::{country, crowd_at, land_at};
+import package::render::ground::tone::{country, crowd_at, herbage, land_at, sheep_track};
 import package::render::shaders::lib::{
     material::{drawn_height_at, frame, map_sampler, relief_at, site_at, stamps_at, water_at},
     noise::{hash22, value_noise},
@@ -68,6 +68,8 @@ fn vertex(packed: Vertex) -> VertexOutput {
     thick *= 1.0 - smoothstep(0.20, 0.65, -site.verge + (draw.y - 0.5) * 0.4) * 0.9;
     thick *= smoothstep(mix(0.12, -0.55, reeds), mix(0.45, -0.25, reeds), water.shore);
     let view = frame.time.w;
+    let herbs = herbage(foot);
+    if thick > rank && grain < 0.5 { thick *= 1.0 - sheep_track(foot) * 0.9; }
     // From high up single tufts are too small to see and too many to rest the
     // eye on; what is left stands in drifts several tiles across.
     let high = smoothstep(18.0, 40.0, view);
@@ -80,6 +82,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let facing = vec2<f32>(cos(turn), sin(turn));
     var tall = sward.y * TALL * mix(0.55 + draw.y * 0.7, 0.86 + draw.y * 0.24, grain) * mix(0.75 + clump * 0.5, 1.0, grain) * stand;
     tall *= 1.0 - trodden * 0.6;
+    tall *= mix(mix(0.48, 1.38, herbs.long), 1.0, max(grain, reeds));
     let pressed = smoothstep(0.05, 0.55, crowd_at(foot));
     tall *= 1.0 - pressed * 0.82;
     if rank >= thick || tall < 0.015 { tall = 0.0; }
@@ -95,9 +98,9 @@ fn vertex(packed: Vertex) -> VertexOutput {
 
     // A blade is never thinner than a pixel and a bit, or it only sparkles.
     let ear = grain * smoothstep(0.55, 0.75, up) * (1.0 - smoothstep(0.93, 1.0, up));
-    let flower = step(1.0 - sward.w, fract(draw.x * 13.7)) * smoothstep(0.7, 0.8, up);
+    let flower = step(1.0 - sward.w * (0.25 + herbs.bloom * 9.0), fract(draw.x * 13.7)) * smoothstep(0.7, 0.8, up);
     let pixel = view / 760.0;
-    let slim = mix(1.0 - up * up * 0.9, 0.35 + ear * 1.3, grain) + flower * 1.8;
+    let slim = mix(1.0 - up * up * 0.9, 0.35 + ear * 1.3, grain) + flower * 2.6;
     let width = max(mix(0.036, 0.026, grain) * slim, pixel * 0.62 * step(up, 0.98)) * step(0.0001, tall);
     let across = normalize(cross(vec3<f32>(facing.x, 0.0, facing.y), vec3<f32>(0.0, 1.0, 0.0)));
     world += across * side * width;
@@ -136,10 +139,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     color = mix(color, color * vec3<f32>(1.16, 1.06, 0.72), up * 0.35 * in.uv.y);
     color = mix(color, vec3<f32>(0.66, 0.45, 0.14), in.uv_b.y * 0.55);
     if in.uv_b.x > 0.5 {
-        var petal = vec3<f32>(0.62, 0.055, 0.035);
-        if in.uv_b.x > 1.5 { petal = vec3<f32>(0.80, 0.62, 0.10); }
-        if in.uv_b.x > 2.5 { petal = vec3<f32>(0.80, 0.77, 0.70); }
-        color = petal;
+        // A few strangers stand in every drift.
+        color = herbage(in.world_position.xz).petal;
+        if in.uv_b.x > 2.5 { color = vec3<f32>(0.80, 0.77, 0.70); }
     }
     pbr.material.base_color = vec4<f32>(color, 1.0);
     pbr.material.perceptual_roughness = 0.82;

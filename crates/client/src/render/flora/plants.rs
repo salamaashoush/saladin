@@ -159,8 +159,8 @@ fn stock(kind: GroundKind) -> &'static [(Plant, f32)] {
         G::PalmGrove => &[(DatePalm, 0.17), (Oleander, 0.05), (Reeds, 0.05), (Sage, 0.03)],
         G::Maquis => &[(KermesOak, 0.30), (Broom, 0.12), (Sage, 0.10), (Olive, 0.05), (Cypress, 0.008), (Rock, 0.04)],
         G::Garigue => &[(Sage, 0.20), (KermesOak, 0.06), (Broom, 0.025), (Rock, 0.07), (Olive, 0.008)],
-        G::Meadow => &[(KermesOak, 0.012), (Oak, 0.004)],
-        G::Pasture => &[(KermesOak, 0.018), (Oak, 0.005), (Rock, 0.006)],
+        G::Meadow => &[(KermesOak, 0.012), (Oak, 0.006), (Rock, 0.012), (Pebbles, 0.010)],
+        G::Pasture => &[(KermesOak, 0.018), (Oak, 0.006), (Rock, 0.012), (Pebbles, 0.012)],
         G::Garden => &[(Oleander, 0.05), (Olive, 0.02), (Cypress, 0.02)],
         G::Steppe => &[(Sage, 0.07), (Rock, 0.012), (Acacia, 0.003)],
         G::DryGrass => &[(Sage, 0.045), (Acacia, 0.010)],
@@ -277,9 +277,19 @@ pub fn placed(field: &HeightField, taken: impl Fn(i32, i32) -> bool) -> Vec<Plac
             (false, 1..) if kind.sward().thick > 0.0 && !crags::farmed(kind) => &[(KermesOak, 0.26), (Sapling, 0.12)],
             _ => &[],
         };
+        // On open turf thin soil shows its stones, and a lone tree finds water.
+        let open = matches!(kind, GroundKind::Meadow | GroundKind::Pasture | GroundKind::Steppe | GroundKind::DryGrass);
+        let site = fields.site[i];
+        let stony = ramp(0.52, 0.72, noise(centre * 0.11, salt ^ 0x91)) * (1.4 - site.fertility).max(0.0);
+        let favour = |plant: Plant| match plant.growth().habit {
+            _ if !open => 1.0,
+            Habit::Stone => 0.4 + 9.0 * stony,
+            Habit::Tree => 0.5 + 1.8 * site.moisture.clamp(0.0, 1.0),
+            Habit::Brush => 0.6 + 1.6 * stony,
+        };
         for (k, (plant, chance)) in stock(kind).iter().chain(skirt).enumerate() {
             let k = k as u32 + 1;
-            if draw(x, z, salt ^ (k * 131)) < chance * clump {
+            if draw(x, z, salt ^ (k * 131)) < chance * clump * favour(*plant) {
                 let at = Vec2::new(x as f32 + draw(x, z, salt ^ (k * 7 + 1)), z as f32 + draw(x, z, salt ^ (k * 7 + 2)));
                 put(*plant, at, 0.72 + draw(x, z, salt ^ (k * 7 + 3)) * 0.5, k);
             }
@@ -499,7 +509,7 @@ pub fn spawn(
     };
     let tree = material(Color::WHITE, Vec4::new(1.0, 0.26, 1.2, 0.4));
     let brush = material(Color::WHITE, Vec4::new(1.5, 0.26, 1.08, 0.3));
-    let stone = material(Color::srgb(0.90, 0.92, 0.98), Vec4::new(0.0, 0.16, 1.0, 0.0));
+    let stone = material(Color::srgb(0.82, 0.88, 0.95), Vec4::new(0.0, 0.10, 1.0, 0.0));
     let basalt = material(Color::srgb(0.42, 0.42, 0.45), Vec4::new(0.0, 0.16, 1.0, 0.0));
     let foliage = Foliage::load(meshes, tree.clone());
     let mut grid = Growth::default();
