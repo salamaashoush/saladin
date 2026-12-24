@@ -1,56 +1,5 @@
+use crate::map::Domain;
 use crate::{Fx, V2, fx};
-
-pub fn elevation(height: Fx, gain: Fx) -> Fx {
-    let h = height - crate::terrain::SEA;
-    if h < Fx::ZERO {
-        h * fx!("2.5") * gain
-    } else {
-        (h * fx!("2.5") + h * h * fx!("5") + h * h * h * fx!("20")) * gain
-    }
-}
-
-pub(crate) fn elevation_parameter(world_height: Fx, gain: Fx) -> Fx {
-    if world_height <= Fx::ZERO {
-        return crate::terrain::SEA + world_height / (fx!("2.5") * gain);
-    }
-    let (mut low, mut high) = (crate::terrain::SEA, Fx::ONE);
-    while high - low > Fx::from_bits(1) {
-        let middle = (low + high) * fx!("0.5");
-        if elevation(middle, gain) < world_height {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    if (elevation(low, gain) - world_height).abs() < (elevation(high, gain) - world_height).abs() {
-        low
-    } else {
-        high
-    }
-}
-
-pub(crate) struct SurfaceInputs<'a> {
-    pub channels: &'a crate::channels::ChannelField,
-    pub substrate: &'a [Fx],
-    pub ocean: &'a [bool],
-    pub lake: &'a [bool],
-    pub gain: Fx,
-}
-
-pub(crate) fn interpolate_quad(h: [Fx; 4], x: Fx, y: Fx, diagonal: bool) -> Fx {
-    let [a, b, c, d] = h;
-    if diagonal {
-        if x >= y {
-            a + (b - a) * x + (d - b) * y
-        } else {
-            a + (c - a) * y + (d - c) * x
-        }
-    } else if x + y <= Fx::ONE {
-        a + (b - a) * x + (c - a) * y
-    } else {
-        d + (b - d) * (Fx::ONE - y) + (c - d) * (Fx::ONE - x)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceSample {
@@ -76,117 +25,6 @@ pub struct SurfaceGrid {
 }
 
 impl SurfaceGrid {
-    pub(crate) fn from_channels(input: SurfaceInputs<'_>) -> Self {
-        let n = crate::WORLD_SIZE as usize;
-        let side = n * 2 + 1;
-        let coarse = n + 1;
-        let shape = input.channels.shape.as_ref().expect("physical channels retain their bed profiles");
-        let mut ground = Vec::with_capacity(side * side);
-        let mut water = Vec::with_capacity(side * side);
-        for y in 0..side {
-            for x in 0..side {
-                let p = V2::new(Fx::from_num(x) * fx!("0.5"), Fx::from_num(y) * fx!("0.5"));
-                let cx = (x / 2).min(n - 1);
-                let cy = (y / 2).min(n - 1);
-                let u = p.x - Fx::from_num(cx);
-                let v = p.y - Fx::from_num(cy);
-                let a = cy * coarse + cx;
-                let h = interpolate_quad(
-                    [
-                        input.substrate[a],
-                        input.substrate[a + 1],
-                        input.substrate[a + coarse],
-                        input.substrate[a + coarse + 1],
-                    ],
-                    u,
-                    v,
-                    input.channels.diagonal_at(p),
-                );
-                let natural = elevation(h, input.gain);
-                let mut stage = elevation(input.channels.water_height(p), input.gain);
-                let mut body_stage: Option<Fx> = None;
-                for dy in [-1, 0] {
-                    for dx in [-1, 0] {
-                        let bx = p.x.floor().to_num::<i32>() + dx;
-                        let by = p.y.floor().to_num::<i32>() + dy;
-                        if bx < 0
-                            || by < 0
-                            || bx >= n as i32
-                            || by >= n as i32
-                            || (x % 2 != 0 && dx < 0)
-                            || (y % 2 != 0 && dy < 0)
-                        {
-                            continue;
-                        }
-                        let j = by as usize * n + bx as usize;
-                        if input.ocean[j] || input.lake[j] {
-                            let level = elevation(input.channels.center_levels[j], input.gain);
-                            body_stage = Some(body_stage.map_or(level, |old| old.min(level)));
-                        }
-                    }
-                }
-                if let Some(level) = body_stage {
-                    stage = level;
-                }
-                let (distance, depth, _) = shape.sample(p);
-                let bed = if distance <= Fx::ZERO {
-                    natural.min(stage - depth)
-                } else {
-                    let width =
-                        fx!("0.65") + input.channels.sample(&input.channels.radius, p) * fx!("0.2");
-                    if distance <= width {
-                        let t = (distance / width).clamp(Fx::ZERO, Fx::ONE);
-                        natural.min(stage + (natural - stage).max(Fx::ZERO) * t * t * (fx!("3") - fx!("2") * t))
-                    } else {
-                        natural
-                    }
-                };
-                ground.push(bed);
-                water.push(stage);
-            }
-        }
-        let mut wettable = Vec::with_capacity((side - 1) * (side - 1));
-        let mut marine = Vec::with_capacity(wettable.capacity());
-        let mut diagonals = Vec::with_capacity(wettable.capacity());
-        for y in 0..side - 1 {
-            for x in 0..side - 1 {
-                let p = V2::new(
-                    (Fx::from_num(x) + fx!("0.5")) * fx!("0.5"),
-                    (Fx::from_num(y) + fx!("0.5")) * fx!("0.5"),
-                );
-                let support = [
-                    V2::new(Fx::from_num(x) * fx!("0.5"), Fx::from_num(y) * fx!("0.5")),
-                    V2::new(
-                        Fx::from_num(x + 1) * fx!("0.5"),
-                        Fx::from_num(y) * fx!("0.5"),
-                    ),
-                    V2::new(
-                        Fx::from_num(x) * fx!("0.5"),
-                        Fx::from_num(y + 1) * fx!("0.5"),
-                    ),
-                    V2::new(
-                        Fx::from_num(x + 1) * fx!("0.5"),
-                        Fx::from_num(y + 1) * fx!("0.5"),
-                    ),
-                    p,
-                ];
-                wettable.push(
-                    support
-                        .into_iter()
-                        .any(|point| {
-                            let (channel, _, body) = shape.sample(point);
-                            channel <= Fx::ZERO || body <= Fx::ONE
-                        }),
-                );
-                marine.push(input.ocean[crate::worldgrid::tile_index(p.x, p.y)]);
-                diagonals.push(input.channels.diagonal_at(p));
-            }
-        }
-        let mut surface = Self::new(side, fx!("0.5"), ground, water, wettable, diagonals);
-        surface.marine = marine;
-        surface
-    }
-
     pub fn dimensions(&self) -> (usize, Fx) {
         (self.side, self.spacing)
     }
@@ -225,6 +63,13 @@ impl SurfaceGrid {
             wettable,
             diagonals,
         }
+    }
+
+    /// Cells of the open sea, where any depth floats a hull.
+    pub fn with_sea(mut self, marine: Vec<bool>) -> Self {
+        assert_eq!(marine.len(), self.wettable.len());
+        self.marine = marine;
+        self
     }
 
     fn cell(&self, point: V2) -> (usize, usize, Fx, Fx) {
@@ -275,20 +120,20 @@ impl SurfaceGrid {
         self.in_cell(&self.water, x, y, u, v)
     }
 
-    fn allows_depth(&self, domain: crate::Domain, x: usize, y: usize, depth: Fx) -> bool {
+    fn allows_depth(&self, domain: Domain, x: usize, y: usize, depth: Fx) -> bool {
         match domain {
-            crate::Domain::Land => depth < fx!("0.3"),
-            crate::Domain::Sea if self.marine[y * (self.side - 1) + x] => depth > Fx::ZERO,
-            crate::Domain::Sea => depth >= fx!("0.3"),
+            Domain::Land => depth < fx!("0.3"),
+            Domain::Sea if self.marine[y * (self.side - 1) + x] => depth > Fx::ZERO,
+            Domain::Sea => depth >= fx!("0.3"),
         }
     }
 
-    pub fn point_passable(&self, domain: crate::Domain, point: V2) -> bool {
+    pub fn point_passable(&self, domain: Domain, point: V2) -> bool {
         let (x, y, _, _) = self.cell(point);
         self.allows_depth(domain, x, y, self.sample(point).depth())
     }
 
-    pub fn segment_passable(&self, domain: crate::Domain, from: V2, to: V2) -> bool {
+    pub fn segment_passable(&self, domain: Domain, from: V2, to: V2) -> bool {
         self.visit_segment_depths(from, to, |x, y, depth| self.allows_depth(domain, x, y, depth))
     }
 
@@ -402,20 +247,20 @@ mod tests {
         let a = V2::new(fx!("0.25"), fx!("1.5"));
         let b = V2::new(fx!("2.75"), fx!("1.5"));
         let freshwater = V2::new(fx!("1.5"), fx!("1.5"));
-        assert!(field.point_passable(crate::Domain::Sea, a));
-        assert!(field.point_passable(crate::Domain::Sea, b));
-        assert!(!field.point_passable(crate::Domain::Sea, freshwater));
-        assert!(field.point_passable(crate::Domain::Land, freshwater));
-        assert!(!field.segment_passable(crate::Domain::Sea, a, b));
-        assert!(!field.segment_passable(crate::Domain::Sea, b, a));
+        assert!(field.point_passable(Domain::Sea, a));
+        assert!(field.point_passable(Domain::Sea, b));
+        assert!(!field.point_passable(Domain::Sea, freshwater));
+        assert!(field.point_passable(Domain::Land, freshwater));
+        assert!(!field.segment_passable(Domain::Sea, a, b));
+        assert!(!field.segment_passable(Domain::Sea, b, a));
         for y in 0..4 {
             field.ground[y * 4 + 1] = -fx!("0.3");
             field.ground[y * 4 + 2] = -fx!("0.3");
         }
-        assert!(field.point_passable(crate::Domain::Sea, freshwater));
-        assert!(!field.point_passable(crate::Domain::Land, freshwater));
-        assert!(field.segment_passable(crate::Domain::Sea, a, b));
-        assert!(field.segment_passable(crate::Domain::Sea, b, a));
+        assert!(field.point_passable(Domain::Sea, freshwater));
+        assert!(!field.point_passable(Domain::Land, freshwater));
+        assert!(field.segment_passable(Domain::Sea, a, b));
+        assert!(field.segment_passable(Domain::Sea, b, a));
     }
 
     #[test]
@@ -430,11 +275,11 @@ mod tests {
             field.marine[0] = true;
             let a = V2::new(Fx::ZERO, if diagonal { fx!("0.5") } else { Fx::ZERO });
             let b = V2::new(fx!("0.5"), if diagonal { Fx::ZERO } else { fx!("0.5") });
-            assert!(field.point_passable(crate::Domain::Sea, a));
-            assert!(field.point_passable(crate::Domain::Sea, b));
+            assert!(field.point_passable(Domain::Sea, a));
+            assert!(field.point_passable(Domain::Sea, b));
             assert_eq!(field.sample(a.add(b).scale(fx!("0.5"))).water, None);
-            assert!(!field.segment_passable(crate::Domain::Sea, a, b));
-            assert!(!field.segment_passable(crate::Domain::Sea, b, a));
+            assert!(!field.segment_passable(Domain::Sea, a, b));
+            assert!(!field.segment_passable(Domain::Sea, b, a));
         }
     }
 

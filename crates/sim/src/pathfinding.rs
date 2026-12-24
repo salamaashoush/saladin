@@ -215,31 +215,9 @@ pub fn nearest_reachable_passable_grid<P: Fn(i32, i32) -> bool>(
     Some(Reach { at: V2::new(Fx::from_num(best_x) + half, Fx::from_num(best_y) + half), truncated })
 }
 
-/// The tile a walker standing at `from` should occupy to work at `to`: the free
-/// tile nearest `to` that shares the walker's own terrain region.
-///
-/// This is the answer the flood was being asked for and could not afford to
-/// give. `region_grid` already knows, exactly and for free, which tiles a walker
-/// can ever stand on; a bounded flood only knows which tiles it had budget to
-/// look at, and the two disagree the moment a ridge makes the route longer than
-/// the budget. `None` means the terrain itself separates them — buildings can
-/// still seal a pocket the terrain leaves open, so a caller that gets `Some`
-/// must still check that A* found a route.
-pub fn approach_tile<P: Fn(i32, i32) -> bool>(
-    seed: u64,
-    passable: &P,
-    from: V2,
-    to: V2,
-    radius: i32,
-) -> Option<V2> {
-    let regions = crate::terrain::region_grid(seed);
-    approach_tile_in(regions, crate::terrain::region_at(seed, from.x, from.y), passable, from, to, radius)
-}
-
-/// `approach_tile` over an explicit region labelling — the domain-agnostic form.
-/// The land wrapper above passes the walking regions; a hull passes the water
-/// bodies. Taking the labelling as a parameter is what keeps the pathfinder from
-/// knowing that a domain exists at all.
+/// The open tile of the mover's own region closest to `to`. Taking the region
+/// labelling as a parameter keeps the pathfinder from knowing that a domain
+/// exists at all.
 pub fn approach_tile_in<P: Fn(i32, i32) -> bool>(
     grid: &[u16],
     region: u16,

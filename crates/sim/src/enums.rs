@@ -25,6 +25,8 @@ macro_rules! u8_enum {
     };
 }
 
+pub(crate) use u8_enum;
+
 // Discriminants are load-bearing: `UNIT_DEFS[kind as usize]`,
 // `Building.queue: [u8; QUEUE_CAP]` and `Census` all index by them.
 u8_enum!(UnitKind {
