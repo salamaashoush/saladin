@@ -1,10 +1,10 @@
 use crate::action::{Dial, Field, Setting, SettingsTab, UiAction};
 use crate::art::{Icon, Surface};
-use crate::el::{El, Tip, col, el, prose, row, spacer, text};
+use crate::el::{El, Tip, col, el, icon, prose, row, spacer, text};
 use crate::keys::Binding;
 use crate::kit;
 use crate::layout::Canvas;
-use crate::state::{Nav, Preferences};
+use crate::state::{Cue, Nav, Preferences};
 use crate::theme::{self, Dyes, Livery, Side, Type, space};
 use bevy::prelude::*;
 use saladin_bridge::{GraphicsQuality, Settings};
@@ -126,6 +126,69 @@ fn keys(l: &Livery, nav: &Nav, p: &Preferences) -> El {
     )
 }
 
+/// The seats as they will be told apart, and words as they will be read.
+fn sample(l: &Livery, p: &Preferences) -> El {
+    let shields = (0..MAX_PLAYERS as u8).map(|i| {
+        let (faction, side, name) = match i {
+            0 => (Faction::Ayyubid, Side::Mine, "You"),
+            1 | 3 => (Faction::Crusader, Side::Ally, "Ally"),
+            2 => (Faction::Ayyubid, Side::Ally, "Ally"),
+            _ => (if i.is_multiple_of(2) { Faction::Ayyubid } else { Faction::Crusader }, Side::Enemy, "Enemy"),
+        };
+        col(5.).align(AlignItems::Center).kid(kit::seat_shield(faction, p.dyes.of(i, side), i, 62.)).kid(kit::ink(name, Type::Small))
+    });
+    leaf(l, "As you will see it")
+        .kid(row(0.).justify(JustifyContent::SpaceBetween).kids(shields))
+        .kid(kit::vellum_rule())
+        .kid(kit::ink("Withdraw before they break. Two withdrawals cost less than one flight.", Type::Voice))
+        .kid(kit::ink("If you read this at ease from where you sit, the size is right.", Type::Small))
+}
+
+/// What there is to listen to while the lines above are set.
+fn hear(l: &Livery) -> El {
+    let sounds = [
+        (Cue::Tidings, Icon::Bell, "Tidings", "one soft bell"),
+        (Cue::Alarm, Icon::Attack, "Alarm", "a horn, near"),
+        (Cue::Grave, Icon::City, "Grave news", "three bells"),
+        (Cue::Summons, Icon::Standard, "Summons", "a low drum"),
+        (Cue::Coin, Icon::Gold, "Coin", "counted on a table"),
+    ];
+    leaf(l, "Learn them by ear").kid(row(space::SMALL).kids(sounds.map(|(cue, device, name, line)| {
+        col(3.)
+            .grow()
+            .pad(6., 12.)
+            .align(AlignItems::Center)
+            .round(5.)
+            .edge(1., theme::RUBRIC.with_alpha(0.35))
+            .hover_fill(theme::RUBRIC.with_alpha(0.12))
+            .act(UiAction::Hear(cue))
+            .kid(icon(device, 38.).when(device != Icon::Gold, |e| e.tint(theme::RUBRIC)))
+            .kid(kit::ink(name, Type::Strong))
+            .kid(kit::ink(line, Type::Voice).px(16.5).tint(theme::SCRIPT_DIM))
+    })))
+}
+
+/// How large the picture is, and the panels on it.
+fn measure(l: &Livery, canvas: &Canvas) -> El {
+    let px = canvas.size * canvas.scale;
+    let fact = |device: Icon, name: String, line: &str| {
+        row(space::BASE).grow().kid(icon(device, 42.).tint(theme::RUBRIC)).kid(col(0.).grow().kid(kit::ink(name, Type::Strong).px(19.)).kid(kit::ink(line, Type::Voice).px(17.).tint(theme::SCRIPT_DIM)))
+    };
+    leaf(l, "On this screen").kid(
+        row(space::HUGE)
+            .kid(fact(Icon::Screen, format!("{} by {}", px.x.round(), px.y.round()), "Quality is what to lower first when the war stutters."))
+            .kid(fact(Icon::Eye, format!("Panels at {}%", (canvas.scale * 100.).round() as i32), "Chosen from the screen. Reading has a line to change it.")),
+    )
+}
+
+fn leaf(l: &Livery, name: &str) -> El {
+    col(space::BASE)
+        .surface(Surface::vellum(l).illuminated())
+        .rigid()
+        .pad(38., 28.)
+        .kid(text(name, Type::Heading).tint(theme::RUBRIC))
+}
+
 pub fn panel(l: &Livery, nav: &Nav, p: &Preferences, s: &Settings, canvas: &Canvas) -> El {
     let tab = |t: SettingsTab, device: Icon, words: &str| {
         row(space::BASE)
@@ -152,19 +215,21 @@ pub fn panel(l: &Livery, nav: &Nav, p: &Preferences, s: &Settings, canvas: &Canv
             std::iter::once(e).chain(line)
         }))
     };
+    let with = |of: Vec<El>, leaf: El| list(of).kid(spacer().min_h(space::SMALL)).kid(leaf);
     let body = match nav.settings {
         SettingsTab::Game => list(game(l, p, s)),
         SettingsTab::Keys => keys(l, nav, p),
-        SettingsTab::Picture => list(picture(l, p, s)),
-        SettingsTab::Sound => list(sound(l, p, s)),
-        SettingsTab::Reading => list(reading(l, p, s, canvas)),
+        SettingsTab::Picture => with(picture(l, p, s), measure(l, canvas)),
+        SettingsTab::Sound => with(sound(l, p, s), hear(l)),
+        SettingsTab::Reading => with(reading(l, p, s, canvas), sample(l, p)),
     };
+    let tall = (canvas.size.y - 210.).min(700.);
     kit::titled(l, "Settings", Icon::Gear, None).w(1260.).kid(
         row(28.)
             .align(AlignItems::FlexStart)
-            .h(620.)
+            .h(tall)
             .pad(6., 10.)
             .kid(tabs)
-            .kid(body.key(nav.settings as u64).grow().scrolls().node(|n| n.max_height = px(600))),
+            .kid(body.key(nav.settings as u64).grow().scrolls().node(|n| n.height = px(tall - 20.))),
     )
 }

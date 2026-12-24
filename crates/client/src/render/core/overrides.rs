@@ -9,6 +9,8 @@ use crate::render::sky::weather::Sky;
 #[derive(Resource, Clone, Default)]
 pub struct RenderOverrides {
     pub quality: Option<GraphicsQuality>,
+    /// Bytes the card pretends to have, to see how the game copes with fewer.
+    pub video_memory: Option<u64>,
     /// Holds the light and the sky still.
     pub light: Option<LightKey>,
     pub sky: Option<Sky>,
@@ -31,6 +33,7 @@ impl RenderOverrides {
         let number = |key: &str| read(key).and_then(|v| v.parse::<f32>().ok());
         Self {
             quality: read("SALADIN_QUALITY").and_then(|v| GraphicsQuality::parse(&v)),
+            video_memory: number("SALADIN_VIDEO_MB").map(|v| v as u64 * super::memory::MB),
             light: read("SALADIN_LIGHT").and_then(|v| LightKey::parse(&v)),
             sky: read("SALADIN_SKY").and_then(|v| Sky::parse(&v)),
             tonemapping: read("SALADIN_TONEMAP").and_then(|v| match v.as_str() {

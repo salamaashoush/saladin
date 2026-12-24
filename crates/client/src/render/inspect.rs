@@ -40,6 +40,14 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
                 Err(why) => ask.err(why),
             }
         }
+        "panels" => {
+            let v = crate::control::script::panels(world);
+            ask.ok(v);
+        }
+        "speak" => match speak(world, &ask) {
+            Ok(()) => ask.ok(json!({})),
+            Err(why) => ask.err(why),
+        },
         "client" => {
             let v = client(world);
             ask.ok(v);
@@ -48,8 +56,21 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             Ok(v) => ask.ok(v),
             Err(why) => ask.err(why),
         },
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, hand, act)")),
+        "memory" => {
+            let v = crate::render::core::memory::report(world);
+            ask.ok(v);
+        }
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act, speak)")),
     }
+}
+
+/// Gives an order for the other side of a match on this machine alone.
+fn speak(world: &mut World, ask: &ClientAsk) -> Result<(), String> {
+    let player = ask.req.get("for").and_then(Value::as_u64).ok_or("speak needs the player it is for")?;
+    let command = saladin_protocol::devctl::command_from_json(ask.req.get("command").ok_or("speak needs a command")?)?;
+    let mut session = world.get_resource_mut::<crate::game::session::Session>().ok_or("no match is running")?;
+    let line = session.line.get_mut().expect("held for a moment only");
+    if line.speak_for(player, command) { Ok(()) } else { Err("that player speaks for himself".into()) }
 }
 
 /// Starts and leaves matches, and picks up a building to place, the way the
@@ -101,6 +122,7 @@ fn client(world: &World) -> Value {
     let selection = world.resource::<saladin_bridge::Selection>();
     let hint = world.resource::<saladin_bridge::BuildHint>();
     let hover = world.resource::<saladin_bridge::Hover>();
+    let focus = world.resource::<saladin_bridge::InterfaceFocus>();
     let loading = world.resource::<saladin_bridge::Loading>();
     let shown = world.resource::<super::readiness::MatchPresentation>();
     json!({
@@ -125,6 +147,7 @@ fn client(world: &World) -> Value {
             "fault": hint.fault.map(|fault| fault.to_string()),
         },
         "hover": { "id": hover.id, "company": hover.company },
+        "panels_hold": { "pointer": focus.pointer, "keys": focus.typing },
         "script_left": crate::control::script::left(world),
     })
 }

@@ -16,9 +16,7 @@ mkdir -p "$(dirname "$out")"
 rm -f "$out"
 png="$work/shot.png"
 capture_lib_path="$(dirname "$bin")/deps:$(rustc --print target-libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-capture=(SALADIN_CAPTURE=1)
-[ "${SALADIN_NATIVE:-0}" = 1 ] && capture=(-u SALADIN_CAPTURE)
-env "${capture[@]}" LD_LIBRARY_PATH="$capture_lib_path" SALADIN_AUTO=1 SALADIN_SHOT_PATH="$png" "$@" \
+env LD_LIBRARY_PATH="$capture_lib_path" SALADIN_CAPTURE=1 SALADIN_AUTO=1 SALADIN_SHOT_PATH="$png" "$@" \
   "$bin" >"$log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$work"' EXIT

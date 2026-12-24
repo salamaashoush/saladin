@@ -3,10 +3,12 @@
 use super::{Common, common_changed};
 use crate::action::{Chart, Overlay, ResultsTab, UiAction};
 use crate::art::{Icon, Surface};
-use crate::el::{El, Motion, col, el, icon, prose, row, spacer, text};
+use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::past::{EVERY, Past, Remembered, Sample};
 use crate::facts::war::{Banner, WarFacts};
+use crate::ground::Ground;
 use crate::kit;
+use crate::layout::Canvas;
 use crate::mount::mount;
 use crate::outside::settings;
 use crate::raster::{self, Curve};
@@ -73,7 +75,7 @@ fn leave(c: &Common, link: &Link) -> El {
 /// Pictures of the graphs, drawn when a match ends and not each time one looks.
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct Graphs {
-    drawn: Option<(Chart, usize, crate::theme::Dyes)>,
+    drawn: Option<(Chart, usize, crate::theme::Dyes, UVec2)>,
     picture: Handle<Image>,
     top: i32,
     minutes: i32,
@@ -89,11 +91,27 @@ fn value(s: &Sample, c: Chart) -> i32 {
     }
 }
 
-const GRAPH: (f32, f32) = (980., 380.);
+/// Width of the figures beside the story.
+const TABLE: f32 = 372.;
+
+fn leaf_size(canvas: &Canvas) -> Vec2 {
+    Vec2::new((canvas.size.x - 60.).min(1640.), (canvas.size.y - 60.).min(900.))
+}
+
+fn graph_size(c: &Common) -> (Chart, Vec2) {
+    let leaf = leaf_size(&c.canvas);
+    match c.nav.results {
+        ResultsTab::Graphs => (c.nav.chart, Vec2::new(leaf.x - 124., leaf.y - 390.)),
+        _ => (Chart::Cause, Vec2::new(TABLE, 150.)),
+    }
+}
 
 fn draw_graph(c: Common, past: Res<Past>, war: Res<WarFacts>, mut graphs: ResMut<Graphs>, mut images: ResMut<Assets<Image>>) {
-    let want = (c.nav.chart, past.length(), c.prefs.dyes);
-    if c.nav.overlay != Some(Overlay::Results) || c.nav.results != ResultsTab::Graphs || graphs.drawn == Some(want) {
+    let (chart, size) = graph_size(&c);
+    let px = (size * 2.).as_uvec2();
+    let want = (chart, past.length(), c.prefs.dyes, px);
+    let shown = matches!(c.nav.results, ResultsTab::Graphs | ResultsTab::Story);
+    if c.nav.overlay != Some(Overlay::Results) || !shown || graphs.drawn == Some(want) {
         return;
     }
     let curves: Vec<Curve> = past
@@ -102,7 +120,7 @@ fn draw_graph(c: Common, past: Res<Past>, war: Res<WarFacts>, mut graphs: ResMut
         .filter_map(|(id, s)| {
             let b = war.banner(*id)?;
             Some(Curve {
-                values: s.iter().map(|s| value(s, c.nav.chart)).collect(),
+                values: s.iter().map(|s| value(s, chart)).collect(),
                 colour: theme::field_of(c.prefs.dyes.of(b.seat, b.side)).lighter(0.10),
                 dashed: b.side == Side::Enemy,
                 mine: b.id == c.me.id,
@@ -110,9 +128,9 @@ fn draw_graph(c: Common, past: Res<Past>, war: Res<WarFacts>, mut graphs: ResMut
         })
         .collect();
     let most = curves.iter().flat_map(|c| c.values.iter().copied()).max().unwrap_or(0);
-    let top = if c.nav.chart == Chart::Cause { 1000 } else { raster::ceiling(most) };
+    let top = if chart == Chart::Cause { 1000 } else { raster::ceiling(most) };
     let turn = turning(&c, &past, &war).map(|t| t as f32 / (past.length().max(2) as u64 - 1) as f32 / EVERY as f32);
-    let image = raster::chart(GRAPH.0 as u32 * 2, GRAPH.1 as u32 * 2, &curves, top, turn, theme::PEARL_FAINT.with_alpha(0.55));
+    let image = raster::chart(px.x, px.y, &curves, top, turn, theme::PEARL_FAINT.with_alpha(0.55));
     *graphs = Graphs { drawn: Some(want), picture: images.add(image), top, minutes: (past.length().saturating_sub(1) as u64 * EVERY / TICKS_PER_SECOND / 60) as i32 };
 }
 
@@ -124,16 +142,28 @@ fn turning(c: &Common, past: &Past, war: &WarFacts) -> Option<u64> {
     past.turning_point(c.me.id, foe(war, c.me.id)?.id)
 }
 
+/// Lines that a leaf holds without scrolling.
+const MOST: usize = 10;
+
+struct Line {
+    at: u64,
+    icon: Icon,
+    words: String,
+    place: Option<Vec2>,
+}
+
 /// The match in a few paragraphs. Only what changed it, in the order it came.
-fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<(u64, Icon, String)> {
+fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
     let me = c.me.id;
     let name = |id: u64| if id == me { "You".to_string() } else { war.name_of(id).to_string() };
     let site = |id: u64| war.site(id).map_or("a place", |s| s.name.as_str()).to_string();
     let kind = |id: u64| war.site(id).map(|s| s.kind);
     let mine = |id: u64| war.banner(id).is_some_and(|b| b.team == c.me.team);
     let company = |id: u64| past.companies.get(&id).map(|r| (r.owner, words::company_name(r.kind, r.number)));
-    let mut out: Vec<(u64, Icon, String)> = Vec::new();
-    let mut lost: Vec<(u64, String)> = Vec::new();
+    let ground = |id: u64| war.site(id).map(|s| Vec2::new(s.at.tx as f32 + 0.5, s.at.ty as f32 + 0.5));
+    let mut out: Vec<Line> = Vec::new();
+    let mut add = |at: u64, icon: Icon, words: String, place: Option<Vec2>| out.push(Line { at, icon, words, place });
+    let mut lost: Vec<(u64, String, Option<Vec2>)> = Vec::new();
     let mut city = 0;
     let mut first_land = false;
     for &(t, e) in &past.events {
@@ -141,27 +171,27 @@ fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<(u64, Icon, 
             Event::SiteTaken { site: s, by } if kind(s) == Some(SiteKind::City) => {
                 if by != city {
                     city = by;
-                    out.push((t, Icon::City, format!("{} entered {}.", name(by), site(s))));
+                    add(t, Icon::City, format!("{} entered {}.", name(by), site(s)), ground(s));
                 }
             }
             Event::SiteTaken { site: s, by } if by == me && !first_land => {
                 first_land = true;
-                out.push((t, Icon::Village, format!("{} opened its gate to you, the first of your land.", site(s))));
+                add(t, Icon::Village, format!("{} opened its gate to you, the first of your land.", site(s)), ground(s));
             }
             Event::CommanderDown { player, by } => {
                 let who = if player == me { "You were".into() } else { format!("{} was", name(player)) };
                 let by = if by == me { "you".into() } else { name(by) };
-                out.push((t, Icon::Captive, format!("{who} taken by {by}, and 250 Cause went with it.")));
+                add(t, Icon::Captive, format!("{who} taken by {by}, and 250 Cause went with it."), None);
             }
             Event::Shattered { company: id } => {
                 if let Some((owner, n)) = company(id)
                     && owner == me
                 {
-                    lost.push((t, n));
+                    lost.push((t, n, past.companies.get(&id).and_then(|r| r.at)));
                 }
             }
-            Event::TermsAnswered { accepted: true, .. } => out.push((t, Icon::WhiteFlag, "A garrison marched out under terms.".into())),
-            Event::RealmFell { player } => out.push((
+            Event::TermsAnswered { place, accepted: true } => add(t, Icon::WhiteFlag, "A garrison marched out under terms.".into(), ground(place)),
+            Event::RealmFell { player } => add(
                 t,
                 Icon::Skull,
                 match (player == me, mine(player)) {
@@ -169,7 +199,8 @@ fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<(u64, Icon, 
                     (_, true) => format!("{} fell, and you fought on without him.", name(player)),
                     _ => format!("The host of {} dissolved.", name(player)),
                 },
-            )),
+                None,
+            ),
             _ => {}
         }
     }
@@ -177,21 +208,21 @@ fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<(u64, Icon, 
     let mut i = 0;
     while i < lost.len() {
         let t = lost[i].0;
-        let n = lost[i..].iter().take_while(|(u, _)| *u < t + 90 * TICKS_PER_SECOND).count();
-        let named = lost[i..i + n].iter().take(2).map(|(_, n)| format!("the {n}")).collect::<Vec<_>>().join(" and ");
+        let n = lost[i..].iter().take_while(|(u, ..)| *u < t + 90 * TICKS_PER_SECOND).count();
+        let named = lost[i..i + n].iter().take(2).map(|(_, n, _)| format!("the {n}")).collect::<Vec<_>>().join(" and ");
         let more = if n > 2 { format!(" and {} more", n - 2) } else { String::new() };
-        out.push((t, Icon::Broken, format!("You lost {named}{more}.")));
+        add(t, Icon::Broken, format!("You lost {named}{more}."), lost[i].2);
         i += n;
     }
     if let Some(t) = turning(c, past, war) {
         let words = if won { "Here the war turned. From this moment your Cause outlasted theirs." } else { "Here the war turned, and it did not turn back." };
-        out.push((t, Icon::Crown, words.into()));
+        add(t, Icon::Crown, words.into(), None);
     }
-    out.sort_by_key(|(t, ..)| *t);
-    if out.len() > 9 {
+    out.sort_by_key(|l| l.at);
+    if out.len() > MOST {
         // Keep the ends and the turn; thin out the losses between them.
-        while out.len() > 9 {
-            match out.iter().position(|(_, i, _)| *i == Icon::Broken) {
+        while out.len() > MOST {
+            match out.iter().position(|l| l.icon == Icon::Broken) {
                 Some(i) => {
                     out.remove(i);
                 }
@@ -215,6 +246,7 @@ struct Ended<'w, 's> {
     past: Res<'w, Past>,
     war: Res<'w, WarFacts>,
     graphs: Res<'w, Graphs>,
+    ground: Res<'w, Ground>,
     outcome: Res<'w, Outcome>,
     link: Res<'w, Link>,
     settings: Res<'w, Settings>,
@@ -244,7 +276,7 @@ fn results(c: &Common, e: &Ended) -> El {
         .surface(Surface::panel(l).headed(64.).jewelled())
         .shadow(44.)
         .solid()
-        .size(1120., 760.)
+        .size(leaf_size(&c.canvas).x, leaf_size(&c.canvas).y)
         .node(|n| n.padding = UiRect::new(px(30), px(30), px(9), px(24)))
         .motion(Motion::Slide(Vec2::new(0., 40.)))
         .kid(
@@ -275,26 +307,73 @@ fn results(c: &Common, e: &Ended) -> El {
         )
 }
 
+/// The ground it was fought over, with a number where each line of the story
+/// took place.
+fn field(c: &Common, e: &Ended, lines: &[Line], side: f32) -> El {
+    let l = &c.me.livery;
+    let n = e.ground.size.max(1.);
+    let sites = e.war.sites.iter().map(|s| {
+        let at = Vec2::new(s.at.tx as f32 + 0.5, s.at.ty as f32 + 0.5) / n * side;
+        let size = if s.kind == SiteKind::City { 30. } else { 18. };
+        let tint = e.war.banner(s.owner).map_or(theme::SCRIPT, |b| theme::field_of(c.prefs.dyes.of(b.seat, b.side)));
+        icon(words::site(s.kind).0, size).tint(tint).key(s.id).pin(Some((at.x - size / 2.).round()), Some((at.y - size / 2.).round()), None, None)
+    });
+    // Those that fell together are set side by side.
+    let mut put: Vec<Vec2> = Vec::new();
+    let marks = lines.iter().enumerate().filter_map(|(i, line)| {
+        let mut at = line.place? / n * side + Vec2::new(0., -20.);
+        while put.iter().any(|p| p.distance(at) < 23.) {
+            at.x += 24.;
+        }
+        at = at.clamp(Vec2::splat(13.), Vec2::splat(side - 13.));
+        put.push(at);
+        Some(number(i).pin(Some((at.x - 12.).round()), Some((at.y - 12.).round()), None, None).key(1 << 40 | i as u64).tip(Tip::new(words::clock(line.at), line.words.clone())))
+    });
+    el().rigid().surface(Surface::panel(l)).pad(9., 9.).aligned_self(AlignSelf::FlexStart).kid(
+        el().size(side, side)
+            .rigid()
+            .clip()
+            .kid(crate::el::image(e.ground.scribed.clone(), side, side).pin(Some(0.), Some(0.), None, None))
+            .kids(sites)
+            .kids(marks),
+    )
+}
+
+fn number(i: usize) -> El {
+    row(0.)
+        .centred()
+        .size(24., 24.)
+        .rigid()
+        .round(12.)
+        .fill(theme::RUBRIC)
+        .edge(1.5, theme::VELLUM)
+        .kid(text((i + 1).to_string(), Type::Strong).px(14.5).tint(theme::VELLUM))
+}
+
 fn told(c: &Common, e: &Ended, tallies: &[(u64, Tally)], won: bool) -> El {
     let l = &c.me.livery;
     let lines = story(c, &e.war, &e.past, won);
-    let quiet = lines.is_empty();
     let turn = turning(c, &e.past, &e.war);
-    let told = lines.into_iter().map(|(t, device, words)| {
-        let loud = Some(t) == turn;
+    let size = leaf_size(&c.canvas);
+    let side = (size.x - TABLE - 660.).min(size.y - 230.);
+    let map = field(c, e, &lines, side);
+    let quiet = lines.is_empty();
+    let told = lines.into_iter().enumerate().map(|(i, line)| {
+        let loud = Some(line.at) == turn && line.icon == Icon::Crown;
         row(space::BASE)
-            .kid(text(words::clock(t), Type::Voice).px(19.).tint(theme::SCRIPT_DIM).w(54.))
-            .kid(icon(device, 22.).tint(theme::RUBRIC))
-            .kid(prose(words, Type::Voice).px(if loud { 23. } else { 21. }).tint(if loud { theme::RUBRIC } else { theme::SCRIPT }).grow())
+            .kid(text(words::clock(line.at), Type::Voice).px(19.).tint(theme::SCRIPT_DIM).w(50.))
+            .kid(icon(line.icon, 23.).tint(theme::RUBRIC))
+            .kid(prose(line.words, Type::Voice).px(if loud { 23. } else { 21. }).tint(if loud { theme::RUBRIC } else { theme::SCRIPT }).grow())
+            .when(line.place.is_some(), |e| e.kid(number(i)))
     });
     let leaf = col(9.)
         .surface(Surface::vellum(l).illuminated())
-        .pad(46., 40.)
+        .pad(42., 40.)
         .grow()
         .tall()
         .when(quiet, |e| e.kid(kit::ink("It ended before anybody could write of it.", Type::Voice)))
         .kid(col(14.).scrolls().kids(told));
-    let head = row(0.).rigid().kid(spacer()).kids(["Slain", "Lost", "Raised", "People", "Goods"].map(|w| row(0.).w(54.).justify(JustifyContent::FlexEnd).kid(text(w, Type::Small).px(14.5))));
+    let head = row(0.).rigid().kid(spacer()).kids(["Slain", "Lost", "Raised", "People", "Goods"].map(|w| row(0.).w(56.).justify(JustifyContent::FlexEnd).kid(text(w, Type::Small).px(14.5))));
     let table = e.war.banners.iter().map(|b| {
         col(3.)
             .key(b.id)
@@ -304,14 +383,24 @@ fn told(c: &Common, e: &Ended, tallies: &[(u64, Tally)], won: bool) -> El {
             .fill(if b.id == c.me.id { theme::PEARL.with_alpha(0.07) } else { Color::NONE })
             .kid(
                 row(space::SMALL)
-                    .kid(kit::shield(l, c.prefs.dyes, b, 28.))
-                    .kid(text(b.name.clone(), Type::Strong).px(18.))
+                    .kid(kit::shield(l, c.prefs.dyes, b, 34.))
+                    .kid(text(b.name.clone(), Type::Strong).px(19.))
                     .kid(spacer())
                     .kid(text(if b.fallen { "fallen".into() } else { format!("{} Cause left", b.cause) }, Type::Small)),
             )
-            .kid(row(0.).kid(spacer()).kids(figures(tallies, &e.past, b).map(|n| row(0.).w(54.).justify(JustifyContent::FlexEnd).kid(text(n, Type::Strong).px(15.5)))))
+            .kid(row(0.).kid(spacer()).kids(figures(tallies, &e.past, b).map(|n| row(0.).w(56.).justify(JustifyContent::FlexEnd).kid(text(n, Type::Strong)))))
     });
-    row(18.).align(AlignItems::Stretch).kid(leaf).kid(col(4.).w(372.).rigid().kid(head).kid(col(3.).scrolls().kids(table)))
+    let course = col(4.)
+        .rigid()
+        .act(UiAction::ResultsTab(ResultsTab::Graphs))
+        .tip(Tip::new("The Cause of each side, over time", "Press for the other graphs."))
+        .kid(text("How the Cause ran", Type::Small))
+        .kid(el().size(TABLE, 150.).surface(Surface::well(l)).kid(crate::el::image(e.graphs.picture.clone(), TABLE, 150.)));
+    row(18.)
+        .align(AlignItems::Stretch)
+        .kid(leaf)
+        .when(side >= 300., |e| e.kid(map))
+        .kid(col(4.).w(TABLE).rigid().kid(head).kid(col(3.).grow_tall().scrolls().kids(table)).kid(course))
 }
 
 fn graphs(c: &Common, e: &Ended) -> El {
@@ -324,11 +413,12 @@ fn graphs(c: &Common, e: &Ended) -> El {
         (Chart::Gold, "Gold"),
     ];
     let g = &*e.graphs;
+    let (_, size) = graph_size(c);
     let marks = (0..=4).rev().map(|q| row(0.).w(48.).justify(JustifyContent::FlexEnd).kid(text((g.top * q / 4).to_string(), Type::Small)));
     let step = (g.minutes / 6).max(1);
     let minutes = (0..=g.minutes).step_by(step as usize).map(|m| {
         text(if m == 0 { "start".into() } else { format!("{m} min") }, Type::Small)
-            .pin(Some(m as f32 / g.minutes.max(1) as f32 * (GRAPH.0 - 40.)), Some(0.), None, None)
+            .pin(Some(m as f32 / g.minutes.max(1) as f32 * (size.x - 40.)), Some(0.), None, None)
     });
     let legend = e.war.banners.iter().map(|b| {
         let dye = theme::field_of(c.prefs.dyes.of(b.seat, b.side)).lighter(0.10);
@@ -346,10 +436,10 @@ fn graphs(c: &Common, e: &Ended) -> El {
         .kid(
             row(space::SMALL)
                 .align(AlignItems::Stretch)
-                .kid(col(0.).h(GRAPH.1).justify(JustifyContent::SpaceBetween).kids(marks))
-                .kid(el().size(GRAPH.0, GRAPH.1).rigid().surface(Surface::well(l)).kid(crate::el::image(g.picture.clone(), GRAPH.0, GRAPH.1))),
+                .kid(col(0.).h(size.y).justify(JustifyContent::SpaceBetween).kids(marks))
+                .kid(el().size(size.x, size.y).rigid().surface(Surface::well(l)).kid(crate::el::image(g.picture.clone(), size.x, size.y))),
         )
-        .kid(el().h(20.).w(GRAPH.0).margin(56., 0., 0., 0.).kids(minutes))
+        .kid(el().h(20.).w(size.x).margin(56., 0., 0., 0.).kids(minutes))
         .kid(row(22.).margin(56., 0., 0., 0.).kids(legend))
         .maybe(turn.map(|t| {
             prose(format!("The dotted line at {} marks where the lead changed hands for the last time.", words::clock(t)), Type::Voice)
@@ -405,30 +495,47 @@ fn minds(c: &Common, e: &Ended) -> El {
 }
 
 fn honours(c: &Common, e: &Ended) -> El {
+    let l = &c.me.livery;
     let mut roll: Vec<&Remembered> = e.past.companies.values().filter(|r| r.owner == c.me.id && saladin_sim::company_def(r.kind).men > 1).collect();
     roll.sort_by_key(|r| (std::cmp::Reverse(r.honours), std::cmp::Reverse(r.kills), r.kind as u8, r.number));
-    let lines = roll.iter().take(18).map(|r| {
+    let Some((first, rest)) = roll.split_first() else {
+        return col(0.).kid(prose("No company was raised in this war.", Type::Voice));
+    };
+    let fate = |r: &Remembered| r.gone.map_or_else(|| "Stood to the end".to_string(), |t| format!("Left the field at {}", words::clock(t)));
+    let stars = |r: &Remembered, size: f32| (0..r.honours).map(|_| icon(Icon::Star, size).tint(theme::BRASS_LIGHT)).collect::<Vec<_>>();
+    let dye = c.prefs.dyes.of(c.me.seat, Side::Mine);
+    let best = col(space::BASE)
+        .w(400.)
+        .tall()
+        .rigid()
+        .centred()
+        .surface(Surface::vellum(l).illuminated())
+        .pad(40., 36.)
+        .kid(
+            el().centred()
+                .size(190., 190.)
+                .surface(Surface::medallion(l, dye))
+                .kid(icon(words::company_icon(first.kind), 112.)),
+        )
+        .kid(row(6.).kids((0..first.honours).map(|_| icon(Icon::Star, 28.).tint(theme::RUBRIC))))
+        .kid(kit::ink(words::company_name(first.kind, first.number), Type::Title).tint(theme::RUBRIC).middle())
+        .kid(kit::ink(format!("{} slain. {}.", first.kills, fate(first)), Type::Strong).px(19.).middle())
+        .kid(kit::ink(words::company_line(first.kind).0, Type::Voice).middle());
+    let w = (leaf_size(&c.canvas).x - 60. - 400. - 18. - 16.) / 2.;
+    let lines = rest.iter().take(20).map(|r| {
         row(space::BASE)
-            .w(524.)
-            .h(48.)
+            .w(w)
+            .h(56.)
             .rigid()
-            .pad(12., 0.)
+            .pad(14., 0.)
             .round(4.)
             .fill(theme::PEARL.with_alpha(0.045))
-            .kid(icon(words::company_icon(r.kind), 30.).tint(if r.gone.is_some() { theme::PEARL_FAINT } else { theme::PEARL }))
-            .kid(
-                col(0.)
-                    .grow()
-                    .kid(row(6.).kid(text(words::company_name(r.kind, r.number), Type::Strong)).kids((0..r.honours).map(|_| icon(Icon::Star, 14.).tint(theme::BRASS_LIGHT))))
-                    .kid(text(r.gone.map_or_else(|| "stood to the end".into(), |t| format!("left the field at {}", words::clock(t))), Type::Small)),
-            )
+            .kid(icon(words::company_icon(r.kind), 34.).tint(if r.gone.is_some() { theme::PEARL_FAINT } else { theme::PEARL }))
+            .kid(col(0.).grow().kid(row(6.).kid(text(words::company_name(r.kind, r.number), Type::Strong)).kids(stars(r, 15.))).kid(text(fate(r), Type::Small)))
             .kid(text(r.kills.to_string(), Type::Figure))
             .kid(text("slain", Type::Small))
     });
-    if roll.is_empty() {
-        return col(0.).kid(prose("No company was raised in this war.", Type::Voice));
-    }
-    col(0.).scrolls().kid(crate::el::flow(space::SMALL).kids(lines))
+    row(18.).align(AlignItems::Stretch).kid(best).kid(col(0.).grow().scrolls().kid(crate::el::flow(space::SMALL).kids(lines)))
 }
 
 fn over(c: Common, e: Ended) -> Option<El> {

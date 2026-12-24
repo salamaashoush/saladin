@@ -1,6 +1,6 @@
 //! The program around the match: starting, joining, saving and leaving.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use bevy::prelude::*;
@@ -8,11 +8,14 @@ use saladin_bridge::{
     Act, BuildHint, Groups, Hover, LandPicture, Link, Loading, LocalPlayer, MatchCommand, MatchScoped, Mode, Notice, Outcome, Room,
     Screen, Selection, Settings, Shell, Sighted,
 };
+use saladin_interface::state::{CatchingUp, Playback};
 use saladin_protocol::save::Loaded;
-use saladin_protocol::{JoinIntent, Phase, TcpTransport, spawn_host_relay};
+use saladin_protocol::{JoinIntent, Replay, TcpTransport, spawn_host_relay};
 
 use super::lay::{self, Opening};
+use super::reel::Reel;
 use super::session::Session;
+use super::shelf::{self, Absent};
 use super::{Happenings, LocalInput};
 use crate::config;
 
@@ -20,7 +23,10 @@ pub const HOST_PORT: u16 = 5000;
 
 /// The line to a room whose match has not begun.
 #[derive(Resource, Default)]
-pub struct Waiting(pub Mutex<Option<TcpTransport>>);
+pub struct Waiting {
+    pub line: Mutex<Option<TcpTransport>>,
+    address: String,
+}
 
 pub fn carry_out(world: &mut World, mut read: Local<bevy::ecs::message::MessageCursor<Act>>) {
     let asked: Vec<Shell> = read
@@ -55,7 +61,7 @@ fn one(world: &mut World, shell: Shell) -> Result<(), String> {
         }
         Shell::Join { address, intent } => join(world, &address, intent)?,
         Shell::Tell(message) => {
-            if let Some(line) = world.resource::<Waiting>().0.lock().expect("held for a moment only").as_mut() {
+            if let Some(line) = world.resource::<Waiting>().line.lock().expect("held for a moment only").as_mut() {
                 line.tell(&message);
             } else if let Some(mut session) = world.get_resource_mut::<Session>() {
                 session.line.get_mut().expect("held for a moment only").tell(&message);
@@ -66,22 +72,10 @@ fn one(world: &mut World, shell: Shell) -> Result<(), String> {
                 session.line.get_mut().expect("held for a moment only").pause(on);
             }
         }
-        Shell::Match(MatchCommand::Save) => {
-            if world.get_resource::<Session>().is_none_or(Session::networked) {
-                return Err("Only a match on this machine can be saved".into());
-            }
-            if world.resource::<saladin_protocol::Match>().phase == Phase::Forming {
-                return Err("There is nothing to save yet".into());
-            }
-            let bytes = saladin_protocol::save::save(world);
-            write_save(&save_path(), &bytes).map_err(|error| format!("The game was not saved: {error}"))?;
-            world.write_message(Notice::Saved);
-        }
+        Shell::Match(MatchCommand::Save) => shelf::save(world)?,
         Shell::Match(MatchCommand::Load) => {
-            let bytes = std::fs::read(save_path()).map_err(|error| format!("No saved game could be read: {error}"))?;
-            let loaded = Loaded::read(&bytes).map_err(|error| error.to_string())?;
-            leave(world);
-            lay::begin(world, Opening::Restored(loaded));
+            let path = shelf::latest_save().ok_or("No game has been saved")?;
+            open(world, &path)?;
         }
         Shell::Settings(settings) => {
             config::save(&settings);
@@ -104,22 +98,50 @@ fn join(world: &mut World, address: &str, intent: JoinIntent) -> Result<(), Stri
         "" => "Player".to_string(),
         name => name.to_string(),
     };
+    let absent = shelf::absent().filter(|absent| matches!(&intent, JoinIntent::Rejoin { token, .. } if *token == absent.token));
+    // The seat may have been left at another relay than the usual one.
+    let address = absent.map_or(address, |absent| absent.address);
     let line = TcpTransport::connect(&address, &name, intent).map_err(|error| format!("Cannot reach {address}: {error}"))?;
     leave(world);
-    *world.resource_mut::<Waiting>().0.get_mut().expect("held for a moment only") = Some(line);
+    *world.resource_mut::<Waiting>() = Waiting { line: Mutex::new(Some(line)), address };
     world.resource_mut::<NextState<Screen>>().set(Screen::Lobby);
+    Ok(())
+}
+
+/// Takes up a save, or plays a recording.
+pub fn open(world: &mut World, path: &Path) -> Result<(), String> {
+    let bytes = shelf::read(path)?;
+    let opening = match Replay::decode(&bytes) {
+        Ok(replay) => Opening::Recorded(replay),
+        Err(saladin_protocol::replay::ReplayError::NotAReplay) => {
+            Opening::Restored(Loaded::read(&bytes).map_err(|error| error.to_string())?, bytes)
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    leave(world);
+    lay::begin(world, opening);
     Ok(())
 }
 
 /// Follows the room until the relay fixes the match.
 pub fn watch_room(world: &mut World) {
     let mut waiting = world.resource_mut::<Waiting>();
-    let slot = waiting.0.get_mut().expect("held for a moment only");
+    let address = waiting.address.clone();
+    let slot = waiting.line.get_mut().expect("held for a moment only");
     let Some(line) = slot.as_mut() else { return };
     let state = line.lobby();
     let said = saladin_protocol::Transport::take_events(line);
     let begun = state.setup.clone();
+    let returning = line.returning();
     let line = if begun.is_some() { slot.take() } else { None };
+    if returning && let Some(words) = state.error.clone() {
+        // The match is over, or somebody else has the seat.
+        shelf::forget();
+        leave(world);
+        world.write_message(Notice::Said(words));
+        world.resource_mut::<NextState<Screen>>().set(Screen::Menu);
+        return;
+    }
     let mut room = world.resource_mut::<Room>();
     room.chat.extend(said.into_iter().filter_map(|event| match event {
         saladin_protocol::NetEvent::Chat { from, text } => Some((from, text)),
@@ -127,13 +149,34 @@ pub fn watch_room(world: &mut World) {
     }));
     room.state = state;
     if let (Some(setup), Some(line)) = (begun, line) {
+        let state = line.lobby();
+        if state.you != 0 {
+            shelf::remember(&Absent { address, code: state.room_code.unwrap_or_default(), token: state.token });
+        }
         lay::begin(world, Opening::Networked(setup, line));
     }
 }
 
+/// What is on the screen no longer follows from what was: the next picture
+/// starts afresh instead of running after it.
+pub fn cut(world: &mut World) {
+    world.insert_resource(crate::render::sync::SyncMemory::default());
+    world.insert_resource(Happenings::default());
+    world.resource_mut::<crate::render::effects::particles::Particles>().clear();
+}
+
+/// The program is closing, by whatever door.
+pub fn on_exit(world: &mut World) {
+    shelf::keep_recording(world);
+}
+
 /// Takes down whatever is running and leaves an empty table.
 fn leave(world: &mut World) {
+    shelf::keep_recording(world);
     world.remove_resource::<Session>();
+    world.remove_resource::<Reel>();
+    world.remove_resource::<Playback>();
+    world.remove_resource::<CatchingUp>();
     world.remove_resource::<lay::Laying>();
     *world.resource_mut::<Waiting>() = Waiting::default();
     let scoped: Vec<Entity> = world.query_filtered::<Entity, With<MatchScoped>>().iter(world).collect();
@@ -146,12 +189,10 @@ fn leave(world: &mut World) {
     world.insert_resource(crate::environment::ShoreList::default());
     world.insert_resource(crate::render::flora::plants::Growth::default());
     world.insert_resource(crate::render::flora::plants::BuiltOver::default());
-    world.insert_resource(crate::render::sync::SyncMemory::default());
+    cut(world);
     world.resource_mut::<crate::render::actors::scene::ActorScene>().clear();
-    world.resource_mut::<crate::render::effects::particles::Particles>().clear();
     world.insert_resource(crate::camera::CameraState::default());
     world.insert_resource(LocalInput::default());
-    world.insert_resource(Happenings::default());
     world.insert_resource(LocalPlayer::default());
     world.insert_resource(Selection::default());
     world.insert_resource(Groups::default());
@@ -164,45 +205,4 @@ fn leave(world: &mut World) {
     world.insert_resource(Link::default());
     world.insert_resource(Outcome::default());
     world.insert_resource(Room::default());
-}
-
-pub fn save_path() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        home.join(".local/share")
-    });
-    base.join("saladin/save1.bin")
-}
-
-/// Writes beside the old save and swaps, so a failure leaves the old one whole.
-fn write_save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let directory = path.parent().ok_or_else(|| std::io::Error::other("the save has no folder"))?;
-    std::fs::create_dir_all(directory)?;
-    let draft = directory.join(format!(".save1.{}.part", std::process::id()));
-    let written = std::fs::File::create(&draft)
-        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&draft, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&draft);
-    }
-    written
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_save_leaves_the_old_one_whole() {
-        let folder = std::env::temp_dir().join(format!("saladin-save-{}", std::process::id()));
-        let path = folder.join("save1.bin");
-        write_save(&path, b"first").unwrap();
-        write_save(&path, b"second").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"second");
-        assert!(write_save(&path.join("below/a/file.bin"), b"third").is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"second");
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "a draft was left behind");
-        std::fs::remove_dir_all(folder).unwrap();
-    }
 }

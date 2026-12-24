@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn the_sheet_faces_up_and_covers_all_the_water() {
-        let fields = read_world(&crate::render::core::sim_source::laid(11, 1));
+        let fields = read_world(&crate::render::core::sim_source::laid(11, 3));
         let levels = levels(&fields);
         let mut covered = vec![false; LATTICE * LATTICE];
         let mut open = 0;

@@ -10,10 +10,12 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use saladin_bridge::{LandPicture, Loading, LocalPlayer, Notice, Screen};
 use saladin_protocol::net_msg::Msg;
+use saladin_interface::state::CatchingUp;
 use saladin_protocol::save::Loaded;
 use saladin_protocol::{LockstepDriver, Map, MatchSetup, MemTransport, PlayerCommand, Replay, TcpTransport, local_relay};
 use saladin_sim::{GameMap, MapSpec};
 
+use super::reel::Reel;
 use super::session::{Line, Session};
 use crate::environment;
 use crate::render::core::{chart::chart, sim_source};
@@ -29,14 +31,17 @@ const DELAY_WIRE: u64 = 3;
 pub enum Opening {
     Skirmish(MatchSetup),
     Networked(MatchSetup, TcpTransport),
-    Restored(Loaded),
+    /// A save and its bytes, which a recording of what follows starts from.
+    Restored(Loaded, Vec<u8>),
+    Recorded(Replay),
 }
 
 impl Opening {
     fn spec(&self) -> MapSpec {
         match self {
             Self::Skirmish(setup) | Self::Networked(setup, _) => setup.map,
-            Self::Restored(loaded) => loaded.map(),
+            Self::Restored(loaded, _) => loaded.map(),
+            Self::Recorded(replay) => replay.map,
         }
     }
 }
@@ -51,7 +56,8 @@ struct Laid {
 pub struct Laying {
     /// Behind a lock for the network line, which is not `Sync`.
     opening: std::sync::Mutex<Option<Opening>>,
-    task: Task<Laid>,
+    task: Option<Task<Laid>>,
+    laid: Option<Laid>,
     done: Arc<AtomicU8>,
 }
 
@@ -70,7 +76,7 @@ pub fn begin(world: &mut World, opening: Opening) {
         count.store(2, Ordering::Release);
         Laid { map, field, picture }
     });
-    world.insert_resource(Laying { opening: std::sync::Mutex::new(Some(opening)), task, done });
+    world.insert_resource(Laying { opening: std::sync::Mutex::new(Some(opening)), task: Some(task), laid: None, done });
     world.insert_resource(Loading { share: 0.0, doing: STEPS[0] });
     world.resource_mut::<NextState<Screen>>().set(Screen::Loading);
 }
@@ -90,14 +96,29 @@ fn picture(field: &HeightField) -> Image {
 pub fn settle(world: &mut World) {
     let Some(mut laying) = world.get_resource_mut::<Laying>() else { return };
     let step = laying.done.load(Ordering::Acquire);
-    let laid = block_on(poll_once(&mut laying.task));
+    if let Some(laid) = laying.task.as_mut().and_then(|task| block_on(poll_once(task))) {
+        laying.task = None;
+        laying.laid = Some(laid);
+    }
     let doing = STEPS[usize::from(step).min(STEPS.len() - 1)];
     world.resource_mut::<Loading>().set_if_neq(Loading { share: f32::from(step) * 0.35, doing });
-    let Some(Laid { map, field, picture }) = laid else { return };
+    let mut laying = world.resource_mut::<Laying>();
+    if laying.laid.is_none() {
+        return;
+    }
+    // The match so far may still be on its way.
+    let mut past = None;
+    if let Some(Opening::Networked(_, line)) = laying.opening.get_mut().expect("nobody else holds it") {
+        past = line.opening();
+        if past.is_none() {
+            return;
+        }
+    }
     let laying = world.remove_resource::<Laying>().expect("found above");
+    let Laid { map, field, picture } = laying.laid.expect("checked above");
     let opening = laying.opening.into_inner().expect("nobody else holds it").expect("used once");
-    match open(world, map.clone(), opening) {
-        Ok(session) => world.insert_resource(session),
+    match open(world, map.clone(), opening, past.unwrap_or_default()) {
+        Ok(()) => {}
         Err(words) => {
             world.write_message(Notice::Said(words));
             world.resource_mut::<NextState<Screen>>().set(Screen::Menu);
@@ -108,10 +129,12 @@ pub fn settle(world: &mut World) {
     let picture = world.resource_mut::<Assets<Image>>().add(picture);
     world.insert_resource(LandPicture(Some(picture)));
     world.resource_mut::<Loading>().share = 0.9;
-    world.resource_mut::<NextState<Screen>>().set(Screen::Playing);
+    if !world.contains_resource::<CatchingUp>() {
+        world.resource_mut::<NextState<Screen>>().set(Screen::Playing);
+    }
 }
 
-fn open(world: &mut World, map: Arc<GameMap>, opening: Opening) -> Result<Session, String> {
+fn open(world: &mut World, map: Arc<GameMap>, opening: Opening, past: (u64, Option<Vec<u8>>)) -> Result<(), String> {
     let spec = map.spec();
     let digest = map.digest();
     let team = |setup: &MatchSetup, you: u64| setup.seats.iter().find(|seat| seat.player == you).map_or(0, |s| s.team);
@@ -129,19 +152,27 @@ fn open(world: &mut World, map: Arc<GameMap>, opening: Opening) -> Result<Sessio
             let line = MemTransport::new(local_relay(&[clock], Some(PlayerCommand::Begin(setup))), clock);
             let mut driver = LockstepDriver::new(clock, DELAY_ALONE);
             driver.record(Replay::new(spec));
-            Ok(Session::new(driver, Line::Alone(line)))
+            world.insert_resource(Session::new(driver, Line::Alone(line)));
         }
         Opening::Networked(setup, mut line) => {
             let you = line.lobby().you;
             world.insert_resource(LocalPlayer { id: you, team: team(&setup, you) });
-            world.insert_resource(Map(map));
+            let (tick, save) = past;
+            let recording = match save {
+                Some(save) => Replay::after(save, tick).map_err(|error| error.to_string())?,
+                None => Replay::new(spec),
+            };
+            recording.open(world, map).map_err(|error| error.to_string())?;
             line.tell(&Msg::MapReady { digest });
-            let mut driver = LockstepDriver::new(you, DELAY_WIRE);
+            if line.returning() {
+                world.insert_resource(CatchingUp { done: 0, of: 0 });
+            }
+            let mut driver = LockstepDriver::from(you, DELAY_WIRE, tick);
             driver.adaptive = true;
-            driver.record(Replay::new(spec));
-            Ok(Session::new(driver, Line::Wire(line)))
+            driver.record(recording);
+            world.insert_resource(Session::new(driver, Line::Wire(line)));
         }
-        Opening::Restored(loaded) => {
+        Opening::Restored(loaded, bytes) => {
             loaded.restore(world, map).map_err(|error| error.to_string())?;
             let mut realms = world.query::<(&saladin_protocol::GameId, &saladin_protocol::Realm)>();
             let human = realms
@@ -152,9 +183,16 @@ fn open(world: &mut World, map: Arc<GameMap>, opening: Opening) -> Result<Sessio
             let local = human.ok_or("Nobody was playing in the saved game")?;
             world.insert_resource(local);
             let line = MemTransport::new(local_relay(&[local.id], None), local.id);
-            Ok(Session::new(LockstepDriver::new(local.id, DELAY_ALONE), Line::Alone(line)))
+            let mut driver = LockstepDriver::new(local.id, DELAY_ALONE);
+            driver.record(Replay::after(bytes, 0).map_err(|error| error.to_string())?);
+            world.insert_resource(Session::new(driver, Line::Alone(line)));
+        }
+        Opening::Recorded(replay) => {
+            let reel = Reel::new(world, replay, map)?;
+            world.insert_resource(reel);
         }
     }
+    Ok(())
 }
 
 type Palette<'w, 's> = (

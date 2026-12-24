@@ -60,7 +60,10 @@ impl Plugin for GradePlugin {
 
 fn publish(grade: Res<Grade>, overrides: Res<RenderOverrides>, mut frame: ResMut<Frame>) {
     let grade = if overrides.grade == Some(false) { Grade::NEUTRAL } else { *grade };
-    frame.grade = Vec4::new(grade.contrast, grade.saturation, grade.split, grade.vignette);
+    // Rain and dust flatten the light; the picture wins some of it back.
+    let murk = frame.air.x * 0.09 + frame.air.y * 0.12;
+    let murk = if overrides.grade == Some(false) { 0.0 } else { murk };
+    frame.grade = Vec4::new(grade.contrast + murk, grade.saturation + murk * 0.8, grade.split, grade.vignette);
 }
 
 #[derive(Resource)]

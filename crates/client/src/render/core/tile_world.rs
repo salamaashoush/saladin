@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::noise::{noise, ramp};
-use super::sim_source::{GroundKind, LATTICE, Road, Site, TILES, WorldFields, natural_split};
+use super::sim_source::{GroundKind, Dressed, LATTICE, Road, Site, TILES, WorldFields, dress, natural_split};
 use super::{crags, streams};
 
 /// Land as a generator lays it: `TILES`^2 values each, taken at tile centres,
@@ -161,9 +161,12 @@ impl TileWorld {
         let near = streams::chart(&streams, LATTICE, 4.0);
         let wet: Vec<bool> = self.shore.iter().map(|shore| *shore < 0.0).collect();
         let level = levels(&self, &wet);
-        let banks = soften(&soften(&self.shore));
+        // Rounding a corner may not lift a hull out of the water, or drown a man.
+        let mut banks = soften(&soften(&self.shore));
+        for (bank, shore) in banks.iter_mut().zip(&self.shore) {
+            *bank = if *shore < 0.0 { bank.min(-0.2) } else { bank.max(0.2) };
+        }
         let running = crags::share(&self.kind, |kind| matches!(kind, GroundKind::Riverbed | GroundKind::Ford));
-        let kind = without_streams(&self.kind);
         let count = LATTICE * LATTICE;
         let lattice = |i: usize| (i % LATTICE, i / LATTICE);
         // Rivers wander inside the channel the generator gave them, past bars
@@ -180,6 +183,7 @@ impl TileWorld {
             .collect();
         let edge: Vec<f32> = bank.iter().zip(&near).map(|(bank, near)| bank.min(near.outside)).collect();
         let raw: Vec<f32> = (0..count).map(|i| lattice(i)).map(|(ix, iz)| smooth(&self.ground, ix, iz)).collect();
+        let Dressed { kind, snow, snow_line } = dress(&without_streams(&self.kind), &self.kind, &raw, &self.seats, salt ^ 0x41);
         let cliff = crags::share(&self.kind, |kind| kind == GroundKind::Cliff);
         let mut ground = crags::broken(&raw, &cliff, &edge, salt ^ 0x31);
         crags::terrace(&mut ground, &crags::share(&kind, crags::farmed), &edge);
@@ -235,6 +239,8 @@ impl TileWorld {
             streams,
             flow,
             kind,
+            snow,
+            snow_line,
             site: self.site,
             roads: self.roads.into_iter().map(|road| Road { points: rounded(&road.points), ..road }).collect(),
             seats: self.seats,

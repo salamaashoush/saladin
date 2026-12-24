@@ -102,6 +102,14 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
                 .kid(kit::price(&h.cost, Some(&stock), 16.))
                 .maybe(fault)
                 .maybe(poor)
+                .kids(h.effects.iter().map(|e| {
+                    let tint = match e.tone() {
+                        1 => theme::GOOD,
+                        -1 => theme::WARN,
+                        _ => theme::PEARL_DIM,
+                    };
+                    text(e.to_string(), Type::Small).tint(tint)
+                }))
         }
         _ if u.focus.pointer => return None,
         Mode::Target(v) => {

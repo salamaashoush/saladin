@@ -115,7 +115,7 @@ impl GroundKind {
             Reeds => plain(Cover { lush: 0.55, dry: 0.15, mud: 0.3, ..default() }, 0x7C8E4C),
             Wheat => Look { furrows: 0.5, ..plain(mix(0.0, 0.75, 0.25, 0.0, 0.0), 0xD2B660) },
             Stubble => Look { furrows: 0.8, ..plain(mix(0.0, 0.5, 0.5, 0.0, 0.0), 0xC6A662) },
-            Fallow => Look { furrows: 1.0, ..plain(mix(0.1, 0.2, 0.7, 0.0, 0.0), 0xA3865A) },
+            Fallow => Look { furrows: 1.0, ..plain(mix(0.1, 0.2, 0.7, 0.0, 0.0), 0xAC9160) },
             Garden => Look { furrows: 0.7, ..plain(mix(0.75, 0.0, 0.25, 0.0, 0.0), 0x6F964A) },
             Orchard => plain(mix(0.45, 0.3, 0.25, 0.0, 0.0), 0x8B9A4C),
             Vineyard => Look { furrows: 0.9, ..plain(mix(0.3, 0.2, 0.5, 0.0, 0.0), 0x9C954C) },
@@ -129,10 +129,10 @@ impl GroundKind {
             PalmGrove => plain(mix(0.55, 0.25, 0.1, 0.1, 0.0), 0x758F52),
             Maquis => Look { litter: 0.4, ..plain(mix(0.4, 0.25, 0.3, 0.0, 0.05), 0x76884B) },
             Garigue => plain(mix(0.08, 0.5, 0.22, 0.0, 0.2), 0xA79E66),
-            Gravel => plain(mix(0.0, 0.1, 0.15, 0.1, 0.65), 0xBBA27C),
-            Hammada => plain(mix(0.0, 0.0, 0.1, 0.15, 0.75), 0xA88F6D),
-            Clay => plain(mix(0.0, 0.05, 0.95, 0.0, 0.0), 0xCA9F70),
-            Chalk => plain(Cover { salt: 0.55, gravel: 0.25, soil: 0.2, ..default() }, 0xD6CDB0),
+            Gravel => plain(mix(0.0, 0.1, 0.15, 0.1, 0.65), 0xB8A67C),
+            Hammada => plain(mix(0.0, 0.0, 0.1, 0.15, 0.75), 0xAD9872),
+            Clay => plain(mix(0.0, 0.05, 0.95, 0.0, 0.0), 0xBE9C6C),
+            Chalk => plain(Cover { dry: 0.35, salt: 0.1, gravel: 0.3, soil: 0.25, ..default() }, 0xC4B88C),
             Sand => plain(mix(0.0, 0.05, 0.0, 0.95, 0.0), 0xDEC583),
             Dune => plain(mix(0.0, 0.0, 0.0, 1.0, 0.0), 0xD8B268),
             Basalt => plain(mix(0.0, 0.0, 0.15, 0.0, 0.85), 0x706A64),
@@ -142,7 +142,7 @@ impl GroundKind {
             Scree => plain(mix(0.0, 0.05, 0.05, 0.0, 0.9), 0xA79A85),
             Alpine => plain(mix(0.45, 0.3, 0.0, 0.0, 0.25), 0x98A47C),
             Snow => plain(Cover { snow: 1.0, ..default() }, 0xE9EEF2),
-            SaltFlat => plain(Cover { salt: 1.0, ..default() }, 0xEBE3D0),
+            SaltFlat => plain(Cover { salt: 0.8, soil: 0.2, ..default() }, 0xD2C6A6),
         }
     }
 
@@ -175,10 +175,6 @@ impl GroundKind {
             _ => Sward::default(),
         }
     }
-
-    pub fn from_index(index: u8) -> Option<Self> {
-        Self::ALL.get(index as usize).copied()
-    }
 }
 
 #[cfg(test)]
@@ -191,7 +187,6 @@ mod tests {
             let sum: f32 = kind.look().cover.to_array().iter().sum();
             assert!((sum - 1.0).abs() < 1e-5, "{kind:?} sums to {sum}");
             assert_eq!(kind as usize, i);
-            assert_eq!(GroundKind::from_index(i as u8), Some(kind));
         }
     }
 

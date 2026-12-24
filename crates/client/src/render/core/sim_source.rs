@@ -5,6 +5,7 @@ use saladin_sim::worldgen::Cover;
 use saladin_sim::{Fx, GameMap, V2, WORLD_SIZE};
 
 pub use super::ground_kind::GroundKind;
+use super::composition;
 use super::streams::Stream;
 use super::tile_world::TileWorld;
 
@@ -58,6 +59,10 @@ pub struct WorldFields {
     pub split: Vec<bool>,
     /// `TILES`^2.
     pub kind: Vec<GroundKind>,
+    /// `LATTICE`^2 share of the ground lying under snow.
+    pub snow: Vec<f32>,
+    /// Height snow starts at, if the world has any.
+    pub snow_line: Option<f32>,
     /// `TILES`^2.
     pub site: Vec<Site>,
     pub roads: Vec<Road>,
@@ -73,6 +78,42 @@ pub struct WorldFields {
 /// World coordinate of a lattice sample.
 pub fn lattice_at(index: usize) -> f32 {
     index as f32 * 0.5 - APRON as f32
+}
+
+/// Height and steepness of a tile, read at its centre.
+fn lie(ground: &[f32], tile: usize) -> (f32, f32) {
+    let i = (tile / TILES * 2 + 1) * LATTICE + tile % TILES * 2 + 1;
+    let slope = Vec2::new(ground[i + 1] - ground[i - 1], ground[i + LATTICE] - ground[i - LATTICE]);
+    (ground[i], slope.length())
+}
+
+/// Gathers the generator's stands into broad country and lays the snow.
+pub fn dress(kind: &[GroundKind], water: &[GroundKind], ground: &[f32], seats: &[Vec2], salt: u32) -> Dressed {
+    let heights: Vec<f32> = (0..TILES * TILES).map(|i| lie(ground, i).0).collect();
+    let snow_line = composition::snow_line(kind, &heights);
+    let bare: Vec<GroundKind> =
+        kind.iter().enumerate().map(|(i, kind)| composition::without_snow(*kind, lie(ground, i).1)).collect();
+    let snow = match snow_line {
+        None => vec![0.0; LATTICE * LATTICE],
+        Some(line) => (0..LATTICE * LATTICE)
+            .map(|i| {
+                let (x, z) = (i % LATTICE, i / LATTICE);
+                let hold = |v: usize, d: isize| (v as isize + d).clamp(0, LATTICE as isize - 1) as usize;
+                let at = |dx: isize, dz: isize| ground[hold(z, dz) * LATTICE + hold(x, dx)];
+                // Every light of the day stands to the left of the default
+                // view, toward low x and high z.
+                let shaded = ((at(2, 0) - at(-2, 0)) * -1.0 + (at(0, 2) - at(0, -2))) * 0.35;
+                composition::snow_at(ground[i], line, shaded.clamp(-1.0, 1.0), Vec2::new(lattice_at(x), lattice_at(z)), salt ^ 0x5e0)
+            })
+            .collect(),
+    };
+    Dressed { kind: composition::compose(&bare, water, seats, salt), snow, snow_line }
+}
+
+pub struct Dressed {
+    pub kind: Vec<GroundKind>,
+    pub snow: Vec<f32>,
+    pub snow_line: Option<f32>,
 }
 
 /// Splits each cell along the diagonal its heights bend least across, which

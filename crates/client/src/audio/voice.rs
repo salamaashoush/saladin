@@ -454,7 +454,7 @@ pub fn bake_voices(mut commands: Commands, mut sources: ResMut<Assets<AudioSourc
 pub fn play_voices(
     mut commands: Commands,
     time: Res<Time>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     mut queue: ResMut<VoiceQueue>,
     bank: Option<Res<VoiceBank>>,
     mut last: Local<f32>,
@@ -478,7 +478,7 @@ pub fn play_voices(
             AudioPlayer(h),
             PlaybackSettings {
                 mode: PlaybackMode::Despawn,
-                volume: Volume::Linear(VOICE_GAIN * super::master(&cfg)),
+                volume: Volume::Linear(VOICE_GAIN * volumes.voices()),
                 ..default()
             },
         ));

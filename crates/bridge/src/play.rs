@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use saladin_protocol::systems::Known;
 use saladin_protocol::{LobbyState, SignalKind, Why};
 use saladin_sim::placement::Fault;
+use saladin_sim::prospect::Effect;
 use saladin_sim::{BuildingKind, Goods, Shape, Tile, V2};
 
 use crate::Verb;
@@ -105,6 +106,8 @@ pub struct BuildHint {
     /// The stock covers it now. A plan may be laid regardless.
     pub affordable: bool,
     pub fault: Option<Fault>,
+    /// What this place would bring with it, good and bad.
+    pub effects: Vec<Effect>,
     /// Where the plan ends, for a label beside it.
     pub at: Option<Tile>,
 }

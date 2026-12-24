@@ -189,7 +189,7 @@ fn gather(
         rising,
         ..default()
     };
-    next.mood_to = mood_target(policy.ration, policy.tax, [BuildingKind::Bakery, BuildingKind::Shrine, BuildingKind::Market].map(|k| Fx::from_num(i32::from(next.has(k)))));
+    next.mood_to = mood_target(policy.ration, policy.tax, saladin_sim::mood::SERVICES.map(|k| Fx::from_num(i32::from(next.has(k)))), Fx::ZERO);
     for &good in Good::ALL {
         let i = good as usize;
         let (gain, loss) = meter.rate(i);

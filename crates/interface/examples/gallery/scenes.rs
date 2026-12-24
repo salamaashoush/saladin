@@ -281,6 +281,7 @@ fn talk(world: &mut World) {
 fn place_wall(world: &mut World) {
     world.insert_resource(Mode::Build(Plan { thick: 3, ..Plan::of(BuildingKind::Wall) }));
     world.insert_resource(BuildHint {
+        effects: Vec::new(),
         tiles: 42,
         refused: 0,
         cost: Goods::of(&[(Good::Stone, 252)]),
@@ -294,6 +295,7 @@ fn place_wall(world: &mut World) {
 fn place_mill(world: &mut World) {
     world.insert_resource(Mode::Build(Plan::of(BuildingKind::Tower)));
     world.insert_resource(BuildHint {
+        effects: Vec::new(),
         tiles: 1,
         refused: 1,
         cost: saladin_sim::structures::price_at(BuildingKind::Tower, 1),
@@ -394,7 +396,7 @@ fn ended(world: &mut World, tab: ResultsTab, outcome: Outcome) {
         .enumerate()
         .filter_map(|(i, id)| {
             let c = world.get::<Company>(mock::entity(world, *id))?;
-            Some((id + 1_000_000, Remembered { owner: ME, kind: c.kind, number: c.number + 9, kills: 3 + i as u16 * 2, honours: 0, gone: Some(21_000 + i as u64 * 900) }))
+            Some((id + 1_000_000, Remembered { owner: ME, kind: c.kind, number: c.number + 9, kills: 3 + i as u16 * 2, honours: 0, gone: Some(21_000 + i as u64 * 900), at: Some(Vec2::new(150. + 19. * i as f32, 210. - 13. * i as f32)) }))
         })
         .collect();
     let mut events = vec![

@@ -127,11 +127,13 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let haze = frame.haze.w * smoothstep(0.05, 0.75, beyond);
     color = mix(color, frame.haze.rgb * view.exposure, haze);
 
-    // Rain greys the distance; dust closes on the whole view in drifting banks.
+    // Rain and dust close in from the rim of the view. The country around the
+    // focus stays clear at every height, so a battle there keeps its contrast.
     if frame.air.x + frame.air.y > 0.0 {
         let banks = fbm((world.xz - frame.wind.xy * frame.time.x * 5.5) * vec2<f32>(0.016, 0.022), 4, 0.0);
-        let near = smoothstep(-0.35, 0.8, beyond);
-        let murk = frame.air.x * (0.05 + near * 0.16) + frame.air.y * (0.08 + near * 0.26) * (0.35 + smoothstep(0.30, 0.72, banks) * 1.3);
+        let away = distance(world.xz, frame.focus.xz) / max(frame.time.w, 1.0);
+        let rim = smoothstep(0.55, 1.75, away);
+        let murk = frame.air.x * (0.015 + rim * 0.24) + frame.air.y * (0.02 + rim * 0.32) * (0.35 + smoothstep(0.30, 0.72, banks) * 1.3);
         color = mix(color, frame.sky_horizon.rgb * mix(0.62, 0.80, frame.air.y) * view.exposure, clamp(murk, 0.0, 0.75));
     }
     if frame.air.x > 0.0 {
@@ -161,11 +163,13 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Country goes on past the border and fades into the air. Nothing out
-    // there can be reached, so it gives up its colour first.
+    // there can be reached, so it gives up its colour first. Open sea has no
+    // hedge to end at, so there the change takes a long way.
     let outside = -min(min(world.x, world.z), min(size - world.x, size - world.z));
     if outside > -1.0 {
         let billow = (fbm(world.xz * 0.045 + frame.wind.xy * frame.time.x * 0.01, 3, footprint * 0.045) - 0.5) * 12.0;
-        let quiet = smoothstep(-0.5, 3.0, outside);
+        let open = smoothstep(0.5, -5.0, water.shore);
+        let quiet = smoothstep(mix(-0.5, 0.0, open), mix(4.0, 60.0, open), outside);
         color = mix(color, vec3<f32>(luminance(color)), quiet * 0.35) * (1.0 - quiet * 0.16);
         let depth_of_air = max(outside + billow * smoothstep(8.0, 30.0, outside), 0.0);
         let far = 1.0 - exp(-pow(depth_of_air / 105.0, 1.35));

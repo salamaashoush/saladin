@@ -156,8 +156,11 @@ class Person(Sculpt):
         self.part = self.trunk
         self.loft(self.rings([(0.862, 0.046, 0.048), (0.93, 0.040, 0.044)]), self.skin, SKIN, 8)
         self.loft(self.rings([(0.892, 0.030, 0.032, 0.030), (0.912, 0.052, 0.056, 0.018), (0.950, 0.070, 0.078, 0.008), (1.000, 0.076, 0.086, 0.002), (1.045, 0.070, 0.082, -0.002), (1.080, 0.046, 0.056, -0.004), (1.090, 0.012, 0.014, -0.004)]), self.skin, SKIN, 12)
-        self.box((0, 0.972 + up, 0.089), (0.018, 0.034, 0.026), scaled(self.skin, 1.04), SKIN, taper=0.55)
-        for x in (-0.030, 0.030):
+        if self.coarse > 1:
+            self._features(beard, woman)
+        else:
+            self.box((0, 0.972 + up, 0.089), (0.018, 0.034, 0.026), scaled(self.skin, 1.04), SKIN, taper=0.55)
+        for x in (-0.030, 0.030) if self.coarse <= 1 else ():
             self.box((x, 0.990 + up, 0.0795), (0.017, 0.012, 0.010), SOOT, PLAIN)
             if not woman:
                 self.box((x, 1.008 + up, 0.0815), (0.032, 0.009, 0.012), self.hair, PLAIN)
@@ -165,6 +168,22 @@ class Person(Sculpt):
             self.loft(self.rings([(0.935, 0.066, 0.050, -0.040), (0.99, 0.083, 0.074, -0.022), (1.05, 0.081, 0.085, -0.012), (1.090, 0.056, 0.062, -0.010), (1.104, 0.014, 0.016, -0.008)]), self.hair, PLAIN, 11)
         if beard:
             self.loft(self.rings([(0.955 - 0.085 * beard, 0.018, 0.018, 0.058), (0.905, 0.044, 0.040, 0.042), (0.940, 0.063, 0.052, 0.034), (0.962, 0.066, 0.046, 0.034)]), self.hair, PLAIN, 10)
+
+    def _features(self, beard, woman):
+        """A face to be looked at rather than recognised from above."""
+        up, skin, lid = self.lift, self.skin, scaled(self.skin, 0.72)
+        self.tube([(0, 1.004 + up, 0.080), (0, 0.985 + up, 0.090), (0, 0.966 + up, 0.103), (0, 0.957 + up, 0.092)], [0.008, 0.0095, 0.0125, 0.007], scaled(skin, 1.05), SKIN, 8)
+        self.ball((0, 0.934 + up, 0.0775), (0.017, 0.0048, 0.008), mixed(skin, linear(0x8E3B34), 0.5), SKIN, 8, 4)
+        for x in (-1, 1):
+            self.ball((x * 0.0095, 0.961 + up, 0.090), (0.0075, 0.006, 0.0075), skin, SKIN, 6, 4)
+            self.ball((x * 0.029, 0.992 + up, 0.0725), (0.0125, 0.0072, 0.0085), linear(0xE8DFD0), PLAIN, 10, 6)
+            self.ball((x * 0.028, 0.992 + up, 0.0785), (0.0054, 0.0062, 0.0040), linear(0x2B1A10), PLAIN, 8, 5)
+            self.ball((x * 0.029, 0.9985 + up, 0.0735), (0.0145, 0.0042, 0.0095), lid, SKIN, 8, 4)
+            self.ball((x * 0.041, 0.968 + up, 0.050), (0.021, 0.020, 0.0175), mixed(skin, linear(0xB0563F), 0.05), SKIN, 8, 5)
+            thick = 0.0032 if woman else 0.0052
+            self.tube([(x * 0.012, 1.009 + up, 0.0835), (x * 0.030, 1.0145 + up, 0.0800), (x * 0.047, 1.007 + up, 0.0675)], [(thick, 0.004), (thick * 1.1, 0.004), (thick * 0.5, 0.003)], scaled(self.hair, 0.9), PLAIN, 6, side=(0, 1, 0))
+            if beard:
+                self.tube([(0, 0.9475 + up, 0.0905), (x * 0.020, 0.942 + up, 0.0850), (x * 0.040, 0.925 + up, 0.066)], [(0.0068, 0.006), (0.0068, 0.006), (0.003, 0.003)], self.hair, PLAIN, 6, side=(0, 1, 0))
 
     def coif(self, color=RING_MAIL, cape=True):
         """Mail hood that leaves the face open."""

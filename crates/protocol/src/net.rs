@@ -58,8 +58,16 @@ pub trait Transport {
     fn active_from(&self) -> Option<u64> {
         Some(0)
     }
-    /// Ask to take the seat again, once caught up.
-    fn resume(&mut self) {}
+    /// Ask to take the seat again, once caught up. False while it is too soon.
+    fn resume(&mut self) -> bool {
+        true
+    }
+    /// The relay needs this machine's match, for somebody who missed it.
+    fn wants_snapshot(&mut self) -> bool {
+        false
+    }
+    /// The match as it stands just before `tick`.
+    fn give_snapshot(&mut self, _tick: u64, _save: Vec<u8>) {}
     fn report_state(&mut self, _completed_tick: u64, _hash: u64) {}
     fn failure(&mut self) -> Option<NetFailure> {
         None
@@ -82,6 +90,8 @@ pub(crate) struct Live {
 struct HashVerifier {
     verified: u64,
     pending: BTreeMap<u64, BTreeMap<u64, u64>>,
+    /// The hash everybody had, at each interval.
+    agreed: Vec<(u64, u64)>,
     failure: Option<SyncFailure>,
 }
 
@@ -133,7 +143,9 @@ impl HashVerifier {
                 }
                 return None;
             }
-            self.pending.remove(&due);
+            if let Some(hash) = self.pending.remove(&due).and_then(|r| r.into_values().next()) {
+                self.agreed.push((due, hash));
+            }
             self.verified = due;
         }
     }
@@ -149,6 +161,8 @@ pub struct Sequencer {
     live: Vec<Live>,
     waiting: BTreeMap<(u64, u64), Vec<PlayerCommand>>,
     control: Vec<PlayerCommand>,
+    /// Words put in the mouth of a player who has no line of his own.
+    lent: Vec<(u64, PlayerCommand)>,
     next: u64,
     log: Vec<(u64, Batch)>,
     sync: HashVerifier,
@@ -162,6 +176,11 @@ impl Sequencer {
     /// Every batch that was not empty, in order.
     pub fn log(&self) -> &[(u64, Batch)] {
         &self.log
+    }
+
+    /// What everybody's match hashed to, at each interval so far.
+    pub fn agreed(&self) -> &[(u64, u64)] {
+        &self.sync.agreed
     }
 
     pub fn failure(&self) -> Option<&SyncFailure> {
@@ -194,6 +213,15 @@ impl Sequencer {
         self.control.push(command);
     }
 
+    /// Speaks for a player nobody is waiting for, on the next tick to complete.
+    pub fn speak_for(&mut self, player: u64, command: PlayerCommand) -> bool {
+        let silent = player != RELAY && !self.is_live(player) && !command.relay_only();
+        if silent {
+            self.lent.push((player, command));
+        }
+        silent
+    }
+
     pub fn submit(&mut self, player: u64, tick: u64, mut commands: Vec<PlayerCommand>) {
         let Some(live) = self.live.iter().find(|l| l.player == player) else { return };
         if tick < self.next || tick < live.from || tick > self.next + MAX_INPUT_DELAY {
@@ -222,6 +250,8 @@ impl Sequencer {
         }
         let sent = std::mem::replace(&mut self.waiting, later);
         batch.extend(sent.into_iter().filter(|(_, c)| !c.is_empty()).map(|((_, player), c)| (player, c)));
+        batch.extend(self.lent.drain(..).map(|(player, command)| (player, vec![command])));
+        batch.sort_by_key(|(player, _)| *player);
         if !batch.is_empty() {
             self.log.push((tick, batch.clone()));
         }
@@ -266,12 +296,17 @@ pub struct LockstepDriver {
 
 impl LockstepDriver {
     pub fn new(local_player: u64, delay: u64) -> LockstepDriver {
+        LockstepDriver::from(local_player, delay, 0)
+    }
+
+    /// Take up a match already restored to just before `tick`.
+    pub fn from(local_player: u64, delay: u64, tick: u64) -> LockstepDriver {
         LockstepDriver {
             local_player,
-            tick: 0,
+            tick,
             delay: delay.clamp(1, MAX_INPUT_DELAY),
             adaptive: false,
-            next_submit: 0,
+            next_submit: tick,
             pending: Vec::new(),
             stalled: false,
             calm: 0,
@@ -327,6 +362,9 @@ impl LockstepDriver {
         if self.halted_by(transport) {
             return false;
         }
+        if transport.wants_snapshot() {
+            transport.give_snapshot(self.tick, crate::save::save(world));
+        }
         self.speak(transport);
         if self.halted_by(transport) {
             return false;
@@ -345,6 +383,9 @@ impl LockstepDriver {
         }
         step(world);
         self.tick += 1;
+        if let Some(r) = &mut self.recording {
+            r.length = world.resource::<crate::Tick>().0;
+        }
         if self.tick.is_multiple_of(HASH_INTERVAL) {
             let hash = world.resource::<StateHash>().0;
             if let Some(r) = &mut self.recording {
@@ -368,8 +409,7 @@ impl LockstepDriver {
     fn speak(&mut self, transport: &mut dyn Transport) {
         let Some(from) = transport.active_from() else {
             if !self.asked_back && self.behind(transport) <= DELAY_MIN {
-                self.asked_back = true;
-                transport.resume();
+                self.asked_back = transport.resume();
             }
             return;
         };
@@ -434,6 +474,10 @@ impl MemTransport {
     pub fn control(&self, command: PlayerCommand) {
         self.relay.lock().unwrap().control(command);
     }
+
+    pub fn speak_for(&self, player: u64, command: PlayerCommand) -> bool {
+        self.relay.lock().unwrap().speak_for(player, command)
+    }
 }
 
 impl Transport for MemTransport {
@@ -484,6 +528,18 @@ mod tests {
 
     fn alarm() -> Vec<PlayerCommand> {
         vec![PlayerCommand::Alarm { on: true }]
+    }
+
+    #[test]
+    fn only_a_player_without_a_line_can_be_spoken_for() {
+        let mut s = seq(&[1]);
+        assert!(!s.speak_for(1, PlayerCommand::Capitulate));
+        assert!(!s.speak_for(2, PlayerCommand::Pause(true)));
+        assert!(s.speak_for(2, PlayerCommand::Capitulate));
+        s.submit(1, 0, alarm());
+        let (_, batch) = s.close().unwrap();
+        assert_eq!(batch.iter().map(|b| b.0).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(s.log().len(), 1, "a recording has to hold it too");
     }
 
     #[test]

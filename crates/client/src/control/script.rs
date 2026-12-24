@@ -3,21 +3,32 @@
 
 use std::collections::VecDeque;
 
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+use bevy::camera::{NormalizedRenderTarget, RenderTarget};
+use bevy::ecs::system::SystemParam;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
+use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
+use bevy::input::touch::TouchPhase;
+use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
+use bevy::ui::{InteractionDisabled, UiGlobalTransform};
+use bevy::window::PrimaryWindow;
+use saladin_interface::mount::Acts;
 use serde_json::{Value, json};
 
 use super::pointer::Pointer;
 use crate::camera::GameCamera;
 use crate::terrain::{HeightField, height_at};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Beat {
     Point(Vec2),
     /// A place on the ground, found on the screen when its turn comes.
     PointAt(Vec2),
     Button(MouseButton, bool),
     Key(KeyCode, bool),
+    /// One letter, into whatever field has the keyboard.
+    Letter(char),
     Wheel(f32),
     Wait,
 }
@@ -50,8 +61,18 @@ fn key(name: &str) -> Option<KeyCode> {
         "tab" => Tab,
         "space" => Space,
         "delete" => Delete,
+        "backspace" => Backspace,
+        "up" => ArrowUp,
+        "down" => ArrowDown,
+        "left" => ArrowLeft,
+        "right" => ArrowRight,
         "f1" => F1,
+        "f2" => F2,
         "f3" => F3,
+        "f4" => F4,
+        "f5" => F5,
+        "f6" => F6,
+        "f11" => F11,
         _ => return None,
     })
 }
@@ -59,7 +80,7 @@ fn key(name: &str) -> Option<KeyCode> {
 /// `do` is a list of steps, one a frame: `{"at": [x, z]}` or `{"screen": [x, y]}`
 /// moves the pointer, `{"down": "left"}` and `{"up": "left"}` work a button,
 /// `{"key": "z"}` taps a key, `{"hold": "shift"}` and `{"release": "shift"}` keep
-/// one down, `{"wheel": 1}` turns the wheel, `{"wait": 3}` waits.
+/// one down, `{"type": "text"}` writes, `{"wheel": 1}` turns the wheel, `{"wait": 3}` waits.
 pub fn take(world: &mut World, steps: &Value) -> Result<Value, String> {
     let steps = steps.as_array().ok_or("do wants a list of steps")?;
     let mut beats = Vec::new();
@@ -87,6 +108,7 @@ pub fn take(world: &mut World, steps: &Value) -> Result<Value, String> {
             }
             "hold" => beats.push(Beat::Key(named(value).ok_or_else(bad)?, true)),
             "release" => beats.push(Beat::Key(named(value).ok_or_else(bad)?, false)),
+            "type" => beats.extend(value.as_str().ok_or_else(bad)?.chars().map(Beat::Letter)),
             "wheel" => beats.push(Beat::Wheel(value.as_f64().ok_or_else(bad)? as f32)),
             "wait" => beats.extend(std::iter::repeat_n(Beat::Wait, value.as_u64().ok_or_else(bad)?.min(600) as usize)),
             _ => return Err(bad()),
@@ -101,37 +123,130 @@ pub fn left(world: &World) -> usize {
     world.resource::<Script>().0.len()
 }
 
-pub fn play(
-    mut script: ResMut<Script>,
-    mut pointer: ResMut<Pointer>,
-    mut buttons: ResMut<ButtonInput<MouseButton>>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut wheel: MessageWriter<MouseWheel>,
-    windows: Query<Entity, With<Window>>,
-    camera: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
-    field: Option<Res<HeightField>>,
-) {
+/// Every button of the panels that can be seen: its words, its place on the
+/// screen, what it does, and whether it is shut.
+pub fn panels(world: &mut World) -> Value {
+    let mut query =
+        world.query::<(Entity, &Acts, &ComputedNode, &UiGlobalTransform, &InheritedVisibility, Has<InteractionDisabled>)>();
+    let found: Vec<_> = query
+        .iter(world)
+        .filter(|(_, _, node, _, shown, _)| shown.get() && node.size().min_element() > 0.0)
+        .map(|(entity, acts, node, at, _, shut)| (entity, acts.left.clone(), node.size(), at.translation, shut))
+        .collect();
+    let words = |entity: Entity| -> String {
+        let mut words = Vec::new();
+        let mut open = vec![entity];
+        while let Some(entity) = open.pop() {
+            words.extend(world.get::<Text>(entity).map(|text| text.0.clone()));
+            words.extend(world.get::<TextSpan>(entity).map(|text| text.0.clone()));
+            if let Some(kids) = world.get::<Children>(entity) {
+                open.extend(kids.iter().rev());
+            }
+        }
+        words.join(" ")
+    };
+    let rows: Vec<Value> = found
+        .into_iter()
+        .map(|(entity, left, size, at, shut)| {
+            json!({
+                "words": words(entity),
+                "does": left.map(|action| format!("{action:?}")),
+                "at": [at.x, at.y],
+                "size": [size.x, size.y],
+                "shut": shut,
+            })
+        })
+        .collect();
+    json!({ "buttons": rows })
+}
+
+/// Input as the window would report it.
+#[derive(SystemParam)]
+pub struct Desk<'w, 's> {
+    window: Query<'w, 's, Entity, With<PrimaryWindow>>,
+    camera: Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static RenderTarget), With<GameCamera>>,
+    pointers: MessageWriter<'w, PointerInput>,
+    buttons: MessageWriter<'w, MouseButtonInput>,
+    keys: MessageWriter<'w, KeyboardInput>,
+    wheel: MessageWriter<'w, MouseWheel>,
+}
+
+impl Desk<'_, '_> {
+    fn point(&mut self, at: Vec2, action: PointerAction) {
+        let Ok((_, _, target)) = self.camera.single() else { return };
+        let target: Option<NormalizedRenderTarget> = target.normalize(self.window.single().ok());
+        let Some(target) = target else { return };
+        self.pointers.write(PointerInput::new(PointerId::Mouse, Location { target, position: at }, action));
+    }
+
+    fn key(&mut self, key_code: KeyCode, letter: Option<char>, down: bool) {
+        let Ok(window) = self.window.single() else { return };
+        let text = letter.map(|c| c.to_string().into());
+        let logical_key = match key_code {
+            _ if letter.is_some() => Key::Character(letter.expect("checked").to_string().into()),
+            KeyCode::Enter => Key::Enter,
+            KeyCode::Escape => Key::Escape,
+            KeyCode::Tab => Key::Tab,
+            KeyCode::Space => Key::Space,
+            KeyCode::Backspace => Key::Backspace,
+            KeyCode::Delete => Key::Delete,
+            KeyCode::ArrowUp => Key::ArrowUp,
+            KeyCode::ArrowDown => Key::ArrowDown,
+            KeyCode::ArrowLeft => Key::ArrowLeft,
+            KeyCode::ArrowRight => Key::ArrowRight,
+            _ => Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+        };
+        let state = if down { ButtonState::Pressed } else { ButtonState::Released };
+        self.keys.write(KeyboardInput { key_code, logical_key, state, text, repeat: false, window });
+    }
+}
+
+pub fn play(mut script: ResMut<Script>, mut pointer: ResMut<Pointer>, mut desk: Desk, field: Option<Res<HeightField>>) {
     let Some(beat) = script.0.pop_front() else { return };
+    let held = pointer.forced.unwrap_or_default();
     match beat {
-        Beat::Point(at) => pointer.forced = Some(at),
+        Beat::Point(at) => {
+            desk.point(at, PointerAction::Move { delta: at - held });
+            pointer.forced = Some(at);
+        }
         Beat::PointAt(at) => {
             let y = field.map_or(0.0, |field| height_at(&field, at.x, at.y));
-            let shown = camera.single().ok().and_then(|(camera, pose)| {
-                camera.world_to_viewport(pose, Vec3::new(at.x, y, at.y)).ok()
-            });
+            let shown = desk
+                .camera
+                .single()
+                .ok()
+                .and_then(|(camera, pose, _)| camera.world_to_viewport(pose, Vec3::new(at.x, y, at.y)).ok());
             match shown {
-                Some(at) => pointer.forced = Some(at),
+                Some(at) => {
+                    desk.point(at, PointerAction::Move { delta: at - held });
+                    pointer.forced = Some(at);
+                }
                 None => warn!("the script points at {at}, which is out of view"),
             }
         }
-        Beat::Button(button, true) => buttons.press(button),
-        Beat::Button(button, false) => buttons.release(button),
-        Beat::Key(code, true) => keys.press(code),
-        Beat::Key(code, false) => keys.release(code),
+        Beat::Button(button, down) => {
+            let picked = match button {
+                MouseButton::Right => PointerButton::Secondary,
+                MouseButton::Middle => PointerButton::Middle,
+                _ => PointerButton::Primary,
+            };
+            desk.point(held, if down { PointerAction::Press(picked) } else { PointerAction::Release(picked) });
+            if let Ok(window) = desk.window.single() {
+                let state = if down { ButtonState::Pressed } else { ButtonState::Released };
+                desk.buttons.write(MouseButtonInput { button, state, window });
+            }
+        }
+        Beat::Key(code, down) => desk.key(code, None, down),
+        Beat::Letter(letter) => {
+            let code = key(&letter.to_string()).unwrap_or(KeyCode::Unidentified(NativeKeyCode::Unidentified));
+            desk.key(code, Some(letter), true);
+            desk.key(code, Some(letter), false);
+        }
         Beat::Wheel(y) => {
-            if let Some(window) = windows.iter().next() {
-                let phase = bevy::input::touch::TouchPhase::Moved;
-                wheel.write(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y, window, phase });
+            let (unit, phase) = (MouseScrollUnit::Line, TouchPhase::Moved);
+            desk.point(held, PointerAction::Scroll { unit, x: 0.0, y, phase });
+            if let Ok(window) = desk.window.single() {
+                desk.wheel.write(MouseWheel { unit, x: 0.0, y, window, phase });
             }
         }
         Beat::Wait => {}

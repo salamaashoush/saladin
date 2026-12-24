@@ -24,6 +24,9 @@ CREASE = math.cos(math.radians(48))
 
 
 class Sculpt:
+    # Share of the usual sides round lofts, tubes and balls get; figures in a crowd need fewer.
+    coarse = 1.0
+
     def __init__(self, name, seed=0, unit=1.0):
         self.name, self.unit = name, unit
         self.random = random.Random(f"{name}{seed}")
@@ -45,6 +48,7 @@ class Sculpt:
 
     def loft(self, rings, color, surface, seg=12, power=2.0, fold=None, caps=(True, True), at=(0, 0)):
         """Upright body of (y, rx, rz, cz=0, cx=0, color=None) sections. `fold(angle, t)` scales the radius."""
+        seg = max(5, round(seg * self.coarse))
         points, colors, faces = [], [], []
         for k, ring in enumerate(rings):
             y, rx, rz, cz, cx, own = (*ring, *(0, 0, None)[len(ring) - 3 :])
@@ -80,6 +84,7 @@ class Sculpt:
 
     def tube(self, path, radii, color, surface, seg=8, side=(1, 0, 0), caps=True, power=2.0):
         """Tube along a path; a radius is a number or (toward `side`, across it)."""
+        seg = max(3, round(seg * self.coarse)) if seg > 4 else seg
         path = [Vector(p) for p in path]
         if not isinstance(radii, (list, tuple)) or (isinstance(radii, tuple) and len(path) != len(radii)):
             radii = [radii] * len(path)
@@ -116,6 +121,7 @@ class Sculpt:
 
     def ball(self, centre, radii, color, surface, seg=10, rings=6, low=-1.0, high=1.0, fold=None):
         """Ellipsoid, or the slice of one between two heights in -1..1."""
+        rings = max(3, round(rings * self.coarse))
         rx, ry, rz = radii if isinstance(radii, (tuple, list)) else (radii,) * 3
         a0, a1 = math.asin(low), math.asin(high)
         rows = []
