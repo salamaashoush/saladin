@@ -5,6 +5,7 @@
 //! was told to hit, or when no enemy man is in its reach.
 
 use super::castle::{Band, CastleWork, Field, Man, clear, fall, gap2, hurt, within};
+use super::council;
 use super::fight::walled_off;
 use crate::*;
 use bevy_platform::collections::HashSet;
@@ -14,7 +15,7 @@ use saladin_sim::fortress::{
 };
 use saladin_sim::structures::{Footing, Pen, joins_walls};
 use saladin_sim::{
-    ArmorClass, BuildState, BuildingKind, Choice, CompanyKind, Domain, Faction, Fx, Layer, Moment, Order,
+    ArmorClass, Boon, BuildState, BuildingKind, CompanyKind, Domain, Fx, Layer, Order,
     Role, SiteKind, Task, Tile, company_def, dist, dist2, fx, fx_sqrt, strength_of,
 };
 
@@ -35,7 +36,7 @@ const ROOF: Fx = fx!("0.9");
 /// Mantlets keep this much of what is shot down at men who stand before a wall.
 /// On the move, or against another who stands on the ground, they have none.
 const MANTLET: Fx = fx!("0.6");
-const LADDER_SECS: Fx = fx!("40");
+pub const LADDER_SECS: Fx = fx!("40");
 /// Men who can carry and raise one ladder.
 const RUNGS: Fx = fx!("4");
 /// Seconds of raising one man on top undoes in a beat: he holds off a whole crew,
@@ -131,11 +132,6 @@ fn hostile_piece(world: &World, field: &Field, team: u8, id: u64) -> Option<Buil
     (b.standing() && saladin_sim::rules::hostile(field.team(owner), team)).then_some(b)
 }
 
-fn chose(world: &World, player: u64, side: Faction, choice: Choice) -> bool {
-    get::<Realm>(world, player).is_some_and(|r| r.faction == side)
-        && get::<Council>(world, player).is_some_and(|c| c.chose(Moment::KeepThree, choice))
-}
-
 /// Damage a piece. The one door every blow, stone and flame goes through. True
 /// when it brought the piece down.
 pub(super) fn batter(world: &mut World, id: u64, damage: i32) -> bool {
@@ -143,11 +139,6 @@ pub(super) fn batter(world: &mut World, id: u64, damage: i32) -> bool {
     if matches!(b.state, BuildState::Rubble | BuildState::Blueprint) || damage <= 0 {
         return false;
     }
-    let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
-    let stout = matches!(b.kind, BuildingKind::Tower | BuildingKind::GreatTower | BuildingKind::Camp)
-        && chose(world, owner, Faction::Crusader, Choice::First);
-    // Half as strong again is a third less taken.
-    let damage = if stout { (damage * 2 / 3).max(1) } else { damage };
     let tick = world.resource::<Tick>().0;
     let Some(mut h) = world.get_mut::<Health>(e) else { return false };
     h.hp -= damage;
@@ -176,9 +167,8 @@ fn engine(world: &mut World, field: &Field, band: &Band, tick: u64) {
             || world.resource::<Works>().vantage(m.tile(), m.layer),
             |b| fortress::vantage(b.kind, b.level),
         );
-        let great = !ram && chose(world, band.owner, Faction::Crusader, Choice::Second);
-        let reach =
-            def.range + if ram { Fx::ZERO } else { lift.range } + if great { fx!("2") } else { Fx::ZERO };
+        let longer = council::longer_throw(world, band.owner, band.kind);
+        let reach = def.range + if ram { Fx::ZERO } else { lift.range + longer };
         let Some((id, b)) = mark(world, field, band, m, from, reach, ram) else { continue };
         if ram {
             // There is room for one at a gate. A second takes over when it is lost.
@@ -342,8 +332,7 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     let beat = tick / 4;
     let afoot = |m: &&Man| m.host == 0 && m.layer == Layer::Ground;
     if band.kind == CompanyKind::Naffatun {
-        let throw = def.range
-            + if chose(world, band.owner, Faction::Ayyubid, Choice::Second) { fx!("2") } else { Fx::ZERO };
+        let throw = def.range + council::longer_throw(world, band.owner, band.kind);
         let crew = field.of(band).iter().filter(afoot).filter(|m| within(&b, m.pos, throw)).count();
         if crew >= 3
             && burn_secs(b.kind).is_some()
@@ -386,7 +375,7 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     }
     let first = gangs.0.iter().all(|g| g.0 != id);
     let crew = gangs.join(id, crew, Fx::from_num(CREW));
-    let sappers = chose(world, band.owner, Faction::Ayyubid, Choice::First);
+    let sappers = council::holds(world, band.owner, Boon::Sappers);
     let secs = if sappers { secs * 2 / 3 } else { secs };
     let Some(e) = entity(world, id) else { return };
     let so_far = world.get::<Mine>(e).filter(|m| field.team(m.by) == band.team).map_or(Fx::ZERO, |m| m.done);
@@ -822,7 +811,12 @@ fn surrender(world: &mut World, field: &Field, p: &Place, by: u64) {
         }
     }
     if let Some(e) = entity(world, p.id) {
-        world.entity_mut(e).insert(Owner(by)).remove::<Siege>();
+        world.entity_mut(e).remove::<Siege>();
+        if world.get::<Site>(e).is_some() {
+            super::sites::pass_to(world, e, by);
+        } else {
+            world.entity_mut(e).insert(Owner(by));
+        }
     }
     Works::rebuild(world);
 }

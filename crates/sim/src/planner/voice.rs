@@ -73,7 +73,6 @@ fn upper(s: String) -> String {
 }
 
 pub fn why(r: &Reason, against: u64, n: &Names) -> String {
-    let him = if against == 0 { "nobody".to_string() } else { (n.player)(against) };
     match *r {
         Reason::Undefended { .. } => "nobody is guarding it".into(),
         Reason::Outnumbered { ours, theirs } if ours < theirs => {
@@ -98,7 +97,8 @@ pub fn why(r: &Reason, against: u64, n: &Names) -> String {
             0 => "nobody has looked there yet".into(),
             _ => "I have heard nothing from there for too long".into(),
         },
-        Reason::CameThisWayBefore { .. } => format!("{him} came this way before"),
+        Reason::CameThisWayBefore { .. } if against == 0 => "they came this way before".into(),
+        Reason::CameThisWayBefore { .. } => format!("{} came this way before", (n.player)(against)),
         Reason::AllyAsked { player } => format!("{} asked for it", (n.player)(player)),
         Reason::AllyPressed { player } => format!("{} is hard pressed", (n.player)(player)),
         Reason::HomeThreatened { theirs } => format!("{} {} close to home", companies(theirs), if theirs == 1 { "is" } else { "are" }),
@@ -163,6 +163,7 @@ fn aim(goal: Goal, method: Method, where_: &str) -> String {
         (Goal::Besiege, Method::Sap) => format!("I will dig under the wall of {where_}"),
         (Goal::Besiege, Method::FeintAndBreach) => format!("I will make a noise at one gate of {where_} and break in elsewhere"),
         (Goal::Besiege, _) => format!("I am marching on {where_}"),
+        (Goal::Relieve, _) if where_ == "home" => "I am coming home".into(),
         (Goal::Relieve, _) => format!("I am coming to {where_}"),
         (Goal::Recover, _) => "I am pulling back".into(),
     }
@@ -283,6 +284,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_reason_without_a_name_keeps_its_meaning() {
+        let (player, side) = names();
+        let n = Names { player: &player, side: &side };
+        let r = Reason::CameThisWayBefore { at: Tile::new(1, 1) };
+        assert_eq!(why(&r, 0, &n), "they came this way before");
+        assert_eq!(why(&r, 2, &n), "Salama 2 came this way before");
+        let mut p = a_plan(Goal::Relieve, Method::Direct, Spot::Home, Reason::HomeThreatened { theirs: 2 });
+        p.against = 0;
+        assert_eq!(plan(&p, &n), "I am coming home: two companies are close to home.");
     }
 
     #[test]

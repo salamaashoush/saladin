@@ -6,7 +6,8 @@ use saladin_protocol::{
     Building, Cause, Control, Council, GameId, Map, Match, Mind, Offer, Owner, Phase, Realm, Siege, Site, TICKS_PER_SECOND, Terms, Tick,
 };
 use saladin_sim::cause::CAUSE_CALLS;
-use saladin_sim::mind::{Plan, Thought};
+use saladin_sim::mind::Plan;
+use saladin_sim::planner::voice::{Names, bearing};
 use saladin_sim::{Faction, Grant, Moment, SiteKind, Tile};
 use std::collections::VecDeque;
 
@@ -17,6 +18,7 @@ pub struct Banner {
     pub faction: Faction,
     pub team: u8,
     pub seat: u8,
+    pub home: Tile,
     pub side: Side,
     pub control: Control,
     pub stewarded: bool,
@@ -65,7 +67,6 @@ pub struct SiegeFact {
 pub struct AllyMind {
     pub id: u64,
     pub plan: Option<Plan>,
-    pub last: Option<Thought>,
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
@@ -97,6 +98,13 @@ impl WarFacts {
 
     pub fn name_of(&self, id: u64) -> &str {
         self.banner(id).map_or("Nobody", |b| b.name.as_str())
+    }
+
+    /// What the commander of `id` needs to speak of places as he sees them, from
+    /// his own Keep.
+    pub fn aloud<T>(&self, id: u64, say: impl FnOnce(&Names) -> T) -> T {
+        let home = self.banner(id).map_or(Tile::new(0, 0), |b| b.home);
+        say(&Names { player: &|p| self.name_of(p).to_owned(), side: &|t| bearing(home, t) })
     }
 
     pub fn nearest(&self, at: Vec2) -> Option<&SiteFact> {
@@ -132,6 +140,7 @@ fn gather(
     me: Res<Me>,
     tick: Res<Tick>,
     game: Res<Match>,
+    map: Option<Res<Map>>,
     places: Res<Places>,
     rows: Rows,
     mut falling: Local<Falling>,
@@ -162,6 +171,7 @@ fn gather(
                 faction: r.faction,
                 team: r.team,
                 seat: r.colour,
+                home: map.as_ref().and_then(|m| m.seats().get(usize::from(r.colour))).map_or(Tile::new(0, 0), |s| s.keep),
                 side: me.side(id.0, r.team),
                 control: r.control,
                 stewarded: r.stewarded,
@@ -228,7 +238,7 @@ fn gather(
         .iter()
         .filter(|(id, r, ..)| id.0 != me.id && r.team == me.team)
         .filter_map(|(id, _, _, _, m)| {
-            m.map(|m| AllyMind { id: id.0, plan: m.plan.clone(), last: m.journal.last().copied() })
+            m.map(|m| AllyMind { id: id.0, plan: m.plan.clone() })
         })
         .collect();
     minds.sort_by_key(|m| m.id);

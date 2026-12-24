@@ -161,6 +161,8 @@ pub struct Sequencer {
     live: Vec<Live>,
     waiting: BTreeMap<(u64, u64), Vec<PlayerCommand>>,
     control: Vec<PlayerCommand>,
+    /// Words put in the mouth of a player who has no line of his own.
+    lent: Vec<(u64, PlayerCommand)>,
     next: u64,
     log: Vec<(u64, Batch)>,
     sync: HashVerifier,
@@ -211,6 +213,15 @@ impl Sequencer {
         self.control.push(command);
     }
 
+    /// Speaks for a player nobody is waiting for, on the next tick to complete.
+    pub fn speak_for(&mut self, player: u64, command: PlayerCommand) -> bool {
+        let silent = player != RELAY && !self.is_live(player) && !command.relay_only();
+        if silent {
+            self.lent.push((player, command));
+        }
+        silent
+    }
+
     pub fn submit(&mut self, player: u64, tick: u64, mut commands: Vec<PlayerCommand>) {
         let Some(live) = self.live.iter().find(|l| l.player == player) else { return };
         if tick < self.next || tick < live.from || tick > self.next + MAX_INPUT_DELAY {
@@ -239,6 +250,8 @@ impl Sequencer {
         }
         let sent = std::mem::replace(&mut self.waiting, later);
         batch.extend(sent.into_iter().filter(|(_, c)| !c.is_empty()).map(|((_, player), c)| (player, c)));
+        batch.extend(self.lent.drain(..).map(|(player, command)| (player, vec![command])));
+        batch.sort_by_key(|(player, _)| *player);
         if !batch.is_empty() {
             self.log.push((tick, batch.clone()));
         }
@@ -461,6 +474,10 @@ impl MemTransport {
     pub fn control(&self, command: PlayerCommand) {
         self.relay.lock().unwrap().control(command);
     }
+
+    pub fn speak_for(&self, player: u64, command: PlayerCommand) -> bool {
+        self.relay.lock().unwrap().speak_for(player, command)
+    }
 }
 
 impl Transport for MemTransport {
@@ -511,6 +528,18 @@ mod tests {
 
     fn alarm() -> Vec<PlayerCommand> {
         vec![PlayerCommand::Alarm { on: true }]
+    }
+
+    #[test]
+    fn only_a_player_without_a_line_can_be_spoken_for() {
+        let mut s = seq(&[1]);
+        assert!(!s.speak_for(1, PlayerCommand::Capitulate));
+        assert!(!s.speak_for(2, PlayerCommand::Pause(true)));
+        assert!(s.speak_for(2, PlayerCommand::Capitulate));
+        s.submit(1, 0, alarm());
+        let (_, batch) = s.close().unwrap();
+        assert_eq!(batch.iter().map(|b| b.0).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(s.log().len(), 1, "a recording has to hold it too");
     }
 
     #[test]

@@ -2,19 +2,42 @@
 
 use super::*;
 use saladin_sim::pathfinding::clear_straight_line;
-use saladin_sim::{AStar, BuildState, BuildingKind, Ground, Way};
+use saladin_sim::{AStar, BuildState, BuildingKind, Corridor, GameMap, Ground, Passes, Way};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// Joints between neighbouring tiles are dear to test where banks curve, and
 /// never change during a match, so each is looked up once. A cache and no state:
 /// it only remembers what the ground would answer again.
 #[derive(Resource, Default)]
-pub(super) struct Joints {
+pub(in crate::systems) struct Joints {
     digest: u64,
     /// Two bits for each of four directions: known, and joined.
     known: Vec<AtomicU8>,
     works: u32,
     roads: bool,
+    /// The land and the sea in the large.
+    large: Vec<Passes>,
+}
+
+/// Buffers of every search a tick makes.
+#[derive(Resource, Default)]
+pub(in crate::systems) struct Paths {
+    astar: AStar,
+    corridor: Corridor,
+}
+
+impl Paths {
+    /// The cheapest way, or one as near to the goal as `budget` tiles allow.
+    pub(super) fn search(&mut self, lie: &Lie, from: Spot, to: Spot, budget: usize) -> Way {
+        self.over(lie.joints, lie, lie.domain, from, to, budget)
+    }
+
+    pub fn over(&mut self, joints: &Joints, ground: &impl Ground, domain: Domain, from: Spot, to: Spot, budget: usize) -> Way {
+        match joints.large.get(domain as usize).filter(|_| budget > 0) {
+            Some(large) => large.search(&mut self.astar, &mut self.corridor, ground, from, to, budget),
+            None => self.astar.search(ground, from, to, budget),
+        }
+    }
 }
 
 const TURNS: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (-1, 1)];
@@ -26,6 +49,12 @@ impl Joints {
         if new {
             self.digest = map.digest();
             self.known = std::iter::repeat_with(AtomicU8::default).take(2 * area).collect();
+            self.large = [Domain::Land, Domain::Sea]
+                .map(|d| {
+                    let cost = |t: Tile| map.passable(d, t).then(|| if d == Domain::Land { map.move_cost(d, t) } else { Fx::ONE });
+                    Passes::of(map.size(), cost, |a, b| self.joined(map, d, a, b))
+                })
+                .into();
         }
         if new || self.works != works.version {
             self.works = works.version;
@@ -38,7 +67,7 @@ impl Joints {
         }
     }
 
-    fn joined(&self, map: &Map, domain: Domain, a: Tile, b: Tile) -> bool {
+    pub fn joined(&self, map: &GameMap, domain: Domain, a: Tile, b: Tile) -> bool {
         let (dx, dy) = (b.tx - a.tx, b.ty - a.ty);
         let (at, turn) = match TURNS.iter().position(|t| *t == (dx, dy)) {
             Some(turn) => (a, turn),
@@ -73,6 +102,8 @@ pub(super) struct Lie<'a> {
 const ROAD: Fx = fx!("1.3");
 /// Marches shorter than this do not look for a road.
 const SHORT_WAY: Fx = fx!("24");
+/// This far from the middle of his company a man is no longer in its ranks.
+const APART: Fx = fx!("10");
 
 impl<'a> Lie<'a> {
     pub fn new(world: &'a World, map: &'a Map, joints: &'a Joints, team: u8, kind: CompanyKind) -> Lie<'a> {
@@ -225,10 +256,22 @@ const YARD: usize = 2_500;
 
 /// Whether nothing leads into the place of `goal`. A closed castle is soon looked
 /// over from within, and from without only after all the country round it.
-pub(super) fn shut_in(lie: &Lie, astar: &mut AStar, goal: Spot, from: Spot, spent: &mut usize) -> bool {
-    let way = astar.search(&Backwards(lie), goal, from, YARD);
+pub(super) fn shut_in(lie: &Lie, paths: &mut Paths, goal: Spot, from: Spot, spent: &mut usize) -> bool {
+    let way = paths.astar.search(&Backwards(lie), goal, from, YARD);
     *spent += way.looked;
     !way.whole && way.looked < YARD
+}
+
+/// The man a way is laid from: the first of the front rank, unless he has been
+/// left somewhere apart from the rest.
+pub(super) fn vanguard(men: &[Man], middle: V2) -> Spot {
+    let first = &men[0];
+    let him = if dist2(first.body.pos, middle) <= APART * APART {
+        first
+    } else {
+        men.iter().min_by_key(|m| (dist2(m.body.pos, middle), m.id)).expect("a company has men")
+    };
+    Spot { at: him.body.pos, layer: him.body.layer }
 }
 
 /// Where the standard sets out from: amid the men, on ground they share.
@@ -269,6 +312,9 @@ pub fn path_between(world: &World, astar: &mut AStar, team: u8, kind: CompanyKin
     let none = Joints::default();
     let joints = world.get_resource::<Joints>().unwrap_or(&none);
     let lie = Lie::new(world, map, joints, team, kind);
-    let way: Way = astar.search(&lie, from, to, ROUTE_BUDGET);
+    let way = match joints.large.get(lie.domain as usize) {
+        Some(large) => large.search(astar, &mut Corridor::default(), &lie, from, to, ROUTE_BUDGET),
+        None => astar.search(&lie, from, to, ROUTE_BUDGET),
+    };
     if way.whole { way.points[1..].to_vec() } else { Vec::new() }
 }

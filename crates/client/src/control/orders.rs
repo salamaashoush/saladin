@@ -5,10 +5,11 @@ use saladin_bridge::act::Pick;
 use saladin_bridge::{Mode, Notice, OrderGiven, Selection, Verb};
 use saladin_protocol::commands::{men_of, stations};
 use saladin_protocol::{
-    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Raising, Route, Why, Works,
+    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Raising, Route, Site, Why, Works,
 };
 use saladin_sim::companies::Role;
 use saladin_sim::formation::heading_of;
+use saladin_sim::fortress::ladders_reach;
 use saladin_sim::structures::structure_def;
 use saladin_sim::{BuildingKind, Drill, Fx, Intent, Shape, Task, Tile, V2, company_def};
 
@@ -78,7 +79,9 @@ fn meaning(world: &World, front: &Front, companies: &[u64]) -> Intent {
         return Intent { facing: Some(facing), width, ..plain(task, at) };
     }
     let about = |task, subject| Intent { subject, ..plain(task, to_sim(front.from)) };
-    let target = front.target.map(|id| super::company_of(world, id).unwrap_or(id)).filter(|id| owner(world, *id) != 0);
+    // A place is taken by standing in it, so a click on one is a click on its ground.
+    let place = |id: u64| owner(world, id) == 0 || row::<Site>(world, id).is_some();
+    let target = front.target.map(|id| super::company_of(world, id).unwrap_or(id)).filter(|id| !place(*id));
     match (front.verb, target) {
         (Some(Verb::Guard), Some(id)) if friendly(world, id) && !companies.contains(&id) => {
             return about(Task::Guard, id);
@@ -144,8 +147,28 @@ pub fn finish(world: &mut World, front: &Front) {
     };
     if !companies.is_empty() {
         let intent = meaning(world, front, &companies);
-        give(world, companies, intent, queued, front.verb);
+        let (climbers, others) = parted(world, front.verb, companies, &intent);
+        if !climbers.is_empty() {
+            give(world, climbers, Intent { task: Task::Occupy, ..intent }, queued, front.verb);
+        }
+        if !others.is_empty() {
+            give(world, others, intent, queued, front.verb);
+        }
     }
+}
+
+/// Sent against a low wall, foot goes over it with ladders while bows and
+/// engines work on it from where they are. Told to advance on it, everybody
+/// tears it down.
+fn parted(world: &World, verb: Option<Verb>, companies: Vec<u64>, intent: &Intent) -> (Vec<u64>, Vec<u64>) {
+    let wall = row::<Building>(world, intent.subject).filter(|b| b.standing()).map(|b| (b.kind, b.level));
+    companies.into_iter().partition(|id| {
+        row::<Company>(world, *id).is_some_and(|c| intent.task == Task::Attack && climbs(company_def(c.kind).role, verb, wall))
+    })
+}
+
+fn climbs(role: Role, verb: Option<Verb>, wall: Option<(BuildingKind, u8)>) -> bool {
+    role == Role::Foot && verb.is_none() && wall.is_some_and(|(kind, level)| ladders_reach(kind, level))
 }
 
 /// Sends an order and answers it at once. The same order on the same spot in
@@ -386,6 +409,18 @@ mod tests {
 
     fn front(to: Vec3) -> Front {
         Front { from: Vec3::ZERO, to, from_screen: Vec2::ZERO, to_screen: Vec2::splat(99.0), target: None, verb: None }
+    }
+
+    #[test]
+    fn only_foot_climbs_and_only_a_low_wall() {
+        let low = Some((BuildingKind::Wall, 1));
+        assert!(climbs(Role::Foot, None, low));
+        assert!(!climbs(Role::Foot, Some(Verb::Advance), low), "told to tear it down");
+        assert!(!climbs(Role::Foot, None, Some((BuildingKind::Wall, 2))));
+        assert!(!climbs(Role::Foot, None, Some((BuildingKind::Gatehouse, 1))));
+        for role in [Role::Missile, Role::Horse, Role::Engine] {
+            assert!(!climbs(role, None, low), "{role:?}");
+        }
     }
 
     #[test]

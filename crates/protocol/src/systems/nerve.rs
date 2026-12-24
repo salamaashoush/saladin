@@ -1,10 +1,16 @@
 //! Courage. A company fights until its nerve goes, runs, and may come back.
 
+use super::council::{door, holds};
 use super::fight::{Shock, Shocks};
 use super::roster::Roster;
+use super::sites::Lay;
 use crate::*;
+use saladin_sim::cause::resolve_with;
 use saladin_sim::nerve::*;
-use saladin_sim::{Domain, Faction, Fx, Order, Shape, Standard, Trait, company_def, dist2, fx};
+use saladin_sim::supply::nerve_ceiling;
+use saladin_sim::{
+    Boon, Call, CompanyKind, Domain, Faction, Fx, Order, Shape, Standard, Trait, company_def, dist2, fx,
+};
 
 /// Seconds between two runs.
 const BEAT: Fx = fx!("0.2");
@@ -30,6 +36,13 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
         .filter(|b| world.get::<Company>(b.entity).is_some_and(|c| c.standard == Standard::Preacher))
         .filter_map(|b| Some((b.team, b.middle, get::<Realm>(world, b.owner)?.faction)))
         .collect();
+    let lords: Vec<(u8, V2, Fx)> = roster.men[roster.leaders..]
+        .iter()
+        .map(|m| {
+            let relic = world.get::<Owner>(m.entity).is_some_and(|o| holds(world, o.0, Boon::TrueCross));
+            (m.team, m.body.pos, if relic { RELIC_REACH } else { LEADER_REACH })
+        })
+        .collect();
     let mut running: Vec<(u8, u64, V2)> = Vec::new();
     let mut gone: Vec<u64> = Vec::new();
     let mut told: Vec<Event> = Vec::new();
@@ -45,7 +58,7 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
         ) else {
             continue;
         };
-        let resolve = company_def(band.kind).resolve;
+        let resolve = resolve_with(band.kind, |boon| holds(world, band.owner, boon));
         let mut n = old;
         let shock = shocks.of.iter().find(|s| s.company == band.id).copied().unwrap_or(Shock::default());
         // Caught fighting in a column, every shock tells more.
@@ -78,14 +91,14 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
             })
         };
         if tick >= n.last_blow + BREATHER || n.last_blow == 0 {
-            let led = roster.men[roster.leaders..].iter().any(|m| m.team == band.team && within(m.body.pos, band.middle, LEADER_REACH));
+            let led = lords.iter().any(|l| l.0 == band.team && within(l.1, band.middle, l.2));
             let imam = crosses.iter().any(|c| c.0 == band.team && c.2 == Faction::Ayyubid && within(c.1, band.middle, fx!("10")));
             let mut mends = MENDS * BEAT;
             mends *= if led { fx!("2") } else { Fx::ONE };
             mends *= if imam { fx!("1.5") } else { Fx::ONE };
             n.now += mends;
         }
-        n.now = n.now.clamp(Fx::ZERO, ceiling(supply.thirst, supply.fed));
+        n.now = n.now.clamp(Fx::ZERO, nerve_ceiling(supply.thirst, supply.fed));
 
         let men = (band.to - band.from) as i32;
         if !n.broken && n.now < breaks_at(saladin_sim::hash2_u32(band.id as i32, i32::from(n.breaks), world.resource::<Map>().digest() as u32) % 21) {
@@ -107,7 +120,7 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
     // Indoors nobody can get at them.
     let mut all = world.query_filtered::<(&GameId, &Supply, &mut Nerve), With<Company>>();
     for (id, supply, mut n) in all.iter_mut(world) {
-        let most = ceiling(supply.thirst, supply.fed);
+        let most = nerve_ceiling(supply.thirst, supply.fed);
         if bands.binary_search_by_key(&id.0, |b| b.id).is_err() && n.now < most {
             n.now = (n.now + MENDS * BEAT * 2).min(most);
             n.broken &= n.now < NERVE_RALLY;
@@ -117,6 +130,9 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
     // Those who saw friends run are shaken too, on the same tick and only once
     // removed: a panic spreads over ticks, not all at a stroke.
     for (band, (_, n)) in bands.iter().zip(&mut new) {
+        if get::<Cause>(world, band.owner).is_some_and(|c| c.under(Call::Vow, tick)) {
+            continue;
+        }
         let steady = world.get::<Company>(band.entity).is_some_and(|c| c.trait_ == Some(Trait::Steady));
         for r in running.iter().filter(|r| r.0 == band.team && r.1 != band.id) {
             if n.broken || !within(r.2, band.middle, DREAD_REACH) {
@@ -155,16 +171,28 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
     *world.resource_mut::<Shocks>() = shocks;
 }
 
+/// Men near a leader who was taken away from them lose heart.
+pub(super) fn mourn(world: &mut World, team: u8, at: V2) {
+    let lay = Lay::read(world);
+    for b in lay.bands.iter().filter(|b| b.team == team && within(b.at, at, LOSS_REACH)) {
+        if let Some(mut n) = get_mut::<Nerve>(world, b.id) {
+            n.now = (n.now - LEADER_LOST).max(Fx::ZERO);
+        }
+    }
+}
+
 /// A shattered company leaves the field. Every second man finds his way home and
-/// takes up a tool again.
+/// takes up a tool again, and every one of a levy called out by preachers.
 fn scatter(world: &mut World, company: u64) {
     let Some(&Owner(player)) = get::<Owner>(world, company) else { return };
     world.resource_mut::<Chronicle>().0.push(Event::Shattered { company });
     let men = commands::men_of(world, company);
-    let foot = get::<Company>(world, company).is_some_and(|c| company_def(c.kind).domain == Domain::Land);
+    let kind = get::<Company>(world, company).map(|c| c.kind);
+    let foot = kind.is_some_and(|k| company_def(k).domain == Domain::Land);
+    let called = kind == Some(CompanyKind::Levy) && holds(world, player, Boon::Preaching);
     let home = commands::refuge(world, player, men.first().and_then(|m| world.get::<Body>(m.1)).map_or(V2::ZERO, |b| b.pos))
         .and_then(|p| world.resource::<Map>().nearest_open(Domain::Land, p, 12));
-    let back = men.len() / 2;
+    let back = if called { men.len() } else { men.len() / 2 };
     for (id, _) in &men {
         despawn(world, *id);
     }
@@ -194,23 +222,18 @@ fn come_home(world: &mut World) {
         .collect();
     held.sort_unstable();
     for (id, player, until) in held {
-        let ransom = tick + super::fight::CAPTIVITY >= until + RANSOM_AFTER;
-        let paid = tick < until
-            && ransom
-            && get_mut::<Treasury>(world, player).is_some_and(|mut t| {
-                let price = saladin_sim::Goods::of(&[(saladin_sim::Good::Gold, RANSOM)]);
-                let rich = t.0.lacking(&price).is_none();
-                if rich {
-                    t.0.pay(&price);
-                }
-                rich
-            });
+        if tick + super::fight::CAPTIVITY < until + RANSOM_AFTER {
+            continue;
+        }
+        let lay = Lay::read(world);
+        let seat = lay.side(player).filter(|s| !s.fallen).and_then(|s| door(world, s));
+        let Some(home) = seat else { continue };
+        let price = saladin_sim::Goods::of(&[(saladin_sim::Good::Gold, RANSOM)]);
+        let paid = tick < until && get_mut::<Treasury>(world, player).is_some_and(|mut t| t.0.pay(&price));
         if !paid && tick < until {
             continue;
         }
-        let was = get::<Body>(world, id).map_or(V2::ZERO, |b| b.pos);
-        let home = commands::refuge(world, player, was).unwrap_or(was);
-        let home = world.resource::<Map>().nearest_open(Domain::Land, home, 12).unwrap_or(was);
+        world.resource_mut::<Chronicle>().0.push(Event::CommanderHome { player, ransom: if paid { RANSOM } else { 0 } });
         let Some(e) = entity(world, id) else { continue };
         world.entity_mut(e).insert((
             Commander::default(),

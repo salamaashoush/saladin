@@ -196,6 +196,21 @@ pub enum StructureLook {
     GreatWorkFootings,
     GreatWorkWalls,
     GreatWork,
+    // Places nobody built, which change hands.
+    VillageA,
+    VillageB,
+    VillageC,
+    Waterhole,
+    Spring,
+    Khan,
+    Post,
+    CityGround,
+    Sanctuary,
+    CityGate,
+    CityTower,
+    CityWall,
+    CityQuarterA,
+    CityQuarterB,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -344,6 +359,16 @@ pub struct BannerDraw {
     pub height: f32,
 }
 
+/// A scaling ladder, from where its rails stand to where they touch the wall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LadderDraw {
+    pub id: ActorId,
+    pub foot: Vec3,
+    pub head: Vec3,
+    /// From lying on the ground at zero to leaning on the wall at one.
+    pub up: f32,
+}
+
 #[derive(Resource, Clone, Debug, Default)]
 pub struct ActorScene {
     /// Raise this whenever the lists change; the renderer reads them once per
@@ -359,6 +384,7 @@ pub struct ActorScene {
     pub structures: Vec<StructureDraw>,
     pub props: Vec<PropDraw>,
     pub banners: Vec<BannerDraw>,
+    pub ladders: Vec<LadderDraw>,
     pub rings: Vec<RingDraw>,
     /// Buildings not yet ordered, following the pointer. Read every frame,
     /// whatever the revision.
@@ -387,6 +413,7 @@ impl ActorScene {
         self.props.clear();
         self.grounds.clear();
         self.banners.clear();
+        self.ladders.clear();
         self.rings.clear();
         self.fallen.clear();
     }

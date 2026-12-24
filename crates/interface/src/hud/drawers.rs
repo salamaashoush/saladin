@@ -17,6 +17,7 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_bridge::Mode;
 use saladin_protocol::{PlayerCommand, SignalKind};
+use saladin_sim::planner::voice;
 use saladin_sim::labour::{CALLINGS, quotas};
 use saladin_sim::mood::{FEAST, FEAST_SECS, SERVICES, WELCOMING, feast_price};
 use saladin_sim::rules::TRIBUTE_PCT;
@@ -223,7 +224,7 @@ fn mind(c: &Common, war: &WarFacts, m: &AllyMind) -> El {
     let now = p.steps.get(usize::from(p.at)).map(|s| format!("{} now, step {} of {n}.", words::step_name(s.step), p.at + 1));
     col(5.)
         .kid(row(space::SMALL).kid(icon(device, 24.).tint(theme::BRASS_LIGHT)).kid(text(title, Type::Strong)))
-        .kid(prose(format!("\"{} We go {}.\"", words::reason(p.reason), words::method(p.method)), Type::Voice).px(17.))
+        .kid(prose(format!("\"{}\"", war.aloud(m.id, |n| voice::plan(p, n))), Type::Voice).px(17.))
         .when(n > 0, |e| e.kid(steps))
         .maybe(now.map(|t| text(t, Type::Small)))
 }
