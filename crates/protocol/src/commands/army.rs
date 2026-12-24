@@ -367,7 +367,7 @@ pub fn strength_led(world: &mut World, player: u64) -> (Fx, Fx) {
         .iter(world)
         .filter(|(o, _)| o.0 == player)
         .flat_map(|(_, y)| &y.queue)
-        .map(|m| strength_of(m.kind, i32::from(company_def(m.kind).men)))
+        .map(|m| strength_of(m.kind, i32::from(company_def(m.kind).men) - i32::from(m.out)))
         .sum();
     let mut keeps = world.query::<(&Owner, &Building)>();
     let tier = keeps
@@ -412,7 +412,7 @@ fn raise(world: &mut World, player: u64, at: u64, kind: CompanyKind, count: u8) 
             break;
         }
         if let Some(mut yard) = world.get_mut::<Yard>(e) {
-            yard.queue.push(Muster { kind, done: Fx::ZERO, paid: def.price });
+            yard.queue.push(Muster::new(kind, def.price));
         }
     }
     raised

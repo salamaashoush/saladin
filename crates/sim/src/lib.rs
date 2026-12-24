@@ -10,11 +10,13 @@ pub mod constants;
 pub mod elevation;
 pub mod enums;
 pub mod farming;
+pub mod flow;
 pub mod formation;
 pub mod fortress;
 pub mod goods;
 pub mod labour;
 pub mod map;
+pub mod market;
 pub mod math;
 pub mod mind;
 pub mod mood;
@@ -55,7 +57,7 @@ pub use cause::{Call, Choice, Grant, Moment};
 pub use enums::{ArmorClass, DamageType, Difficulty, Faction, Persona};
 pub use fortress::Layer;
 pub use goods::{Good, Goods};
-pub use labour::Calling;
+pub use labour::{Calling, Wait};
 pub use map::{
     GameMap, KEEP_FOOTPRINT, MapSpec, NodeKind, NodeSeed, RegionId, Seat, SiteKind, SiteSeed,
     Theatre, Tile,

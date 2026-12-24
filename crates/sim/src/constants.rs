@@ -47,10 +47,10 @@ pub const FISH_OFFSHORE_PCT: i32 = 34;
 
 // Farms. Soil sets how big a harvest is and labour how fast it comes in; the
 // season itself is `farming.rs`.
-pub const FARM_MIN_FERTILITY: Fx = crate::fx!("0.22");
+pub const FARM_MIN_FERTILITY: Fx = crate::fx!("0.11");
 /// Standing crop the poorest ground that clears the gate carries, and what the
 /// richest carries.
-pub const FARM_CAP_MIN: i32 = 70;
+pub const FARM_CAP_MIN: i32 = 55;
 pub const FARM_CAP_MAX: i32 = 190;
 /// Soil at or above this carries a full harvest. Measured p99 fertility is
 /// 0.44-0.56 and the world maximum 0.60-0.74, so pinning higher would spend most

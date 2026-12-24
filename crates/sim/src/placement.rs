@@ -61,6 +61,11 @@ pub trait Site {
     fn anchors(&self) -> &[V2];
 }
 
+/// Whether a new piece takes the place of an older one of the same owner.
+pub fn replaces(new: BuildingKind, old: BuildingKind) -> bool {
+    (joins_walls(new) && old == BuildingKind::Wall) || (old == BuildingKind::Road && new != BuildingKind::Road)
+}
+
 /// Tiles covered from corner `at`, turned by quarter turns.
 pub fn covered(kind: BuildingKind, at: Tile, facing: u8) -> impl Iterator<Item = Tile> {
     let (w, d) = structure_def(kind).size;
@@ -105,11 +110,7 @@ pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, faci
         if !map.buildable(t) {
             return Err(Fault::BadGround);
         }
-        let replaces = |(old, own): (BuildingKind, bool)| {
-            own && ((joins_walls(kind) && old == BuildingKind::Wall)
-                || (old == BuildingKind::Road && kind != BuildingKind::Road))
-        };
-        if site.deposit(t) || site.piece(t).is_some_and(|p| !replaces(p)) {
+        if site.deposit(t) || site.piece(t).is_some_and(|(old, own)| !(own && replaces(kind, old))) {
             return Err(Fault::Occupied);
         }
         soil += map.tile(t).soil;
