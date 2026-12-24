@@ -97,6 +97,7 @@ pub struct Cast {
     pub market: u64,
     pub gate: u64,
     pub site: u64,
+    pub great: u64,
     pub companies: Vec<u64>,
     pub village: u64,
     pub city: u64,
@@ -119,6 +120,8 @@ pub fn stage(world: &mut World) {
     own(BuildingKind::Mill, 2, 12);
     own(BuildingKind::Bakery, 7, 9);
     own(BuildingKind::Shrine, -4, -7);
+    own(BuildingKind::Well, 7, 1);
+    let great = own(BuildingKind::GreatWork, -14, 3);
     let market = own(BuildingKind::Market, 4, -8);
     let smithy = own(BuildingKind::Smithy, 11, 5);
     let barracks = own(BuildingKind::Barracks, 11, -6);
@@ -311,7 +314,7 @@ pub fn stage(world: &mut World) {
         smithy,
         market,
         gate,
-        site,
+        site, great,
         village: villages[0],
         city,
         companies: men,
