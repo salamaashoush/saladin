@@ -1,258 +1,157 @@
-//! Deterministic Bevy simulation layer for Saladin. ECS components mirror the
-//! old SpacetimeDB tables; systems run in a dedicated `SimSchedule` driven one
-//! fixed step at a time (by the server loop or, under lockstep, by the netcode),
-//! so every client re-simulates to a bit-identical state. No wall-clock time, no
-//! `rand` — all gameplay math goes through `saladin_sim` (fixed-point).
+//! The simulation as Bevy ECS, and everything that keeps many machines playing
+//! the same one: commands in, a hash out.
 
 pub mod commands;
 pub mod components;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod devctl;
+pub mod digest;
+pub mod invariants;
 pub mod net;
 pub mod net_msg;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod net_tcp;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod relay_core;
+pub mod replay;
+pub mod rows;
 pub mod save;
+pub mod setup;
 pub mod systems;
+pub mod works;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use devctl::{DevctlLink, DevctlPlugin};
-#[cfg(not(target_arch = "wasm32"))]
-pub use net_tcp::{TcpTransport, run_relay, spawn_host_relay};
-pub use net_msg::{
-    JoinIntent, LobbyPlayer, LobbyState, PROTOCOL_VERSION, ROOM_CODE_ALPHABET, ROOM_CODE_LEN,
-    RejectReason, normalize_room_code,
-};
-
-pub use commands::{CommandQueue, PlayerCommand, apply_commands, scatter_world_nodes};
+pub use commands::{CommandQueue, PlayerCommand, Refusal, Refusals, Why};
 pub use components::*;
-pub use net::{LockstepDriver, MemTransport, NetEvent, NetFailure, SyncFailure, RelayState, SharedRelay, Transport, shared_relay};
+pub use net::{LocalRelay, local_relay, LockstepDriver, MemTransport, NetEvent, NetFailure, SyncFailure, Transport};
+pub use net_msg::{JoinIntent, LobbySeat, LobbyState, PROTOCOL_VERSION, RejectReason};
+pub use net_tcp::{TcpTransport, run_relay, spawn_host_relay};
+pub use replay::Replay;
+pub use setup::{Control, MatchSetup, SeatSetup};
+pub use works::Works;
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::ScheduleLabel;
-use bevy_platform::collections::HashMap;
-use saladin_sim::{AStar, MatchStatus, Rng, match_simulates};
+use saladin_sim::sight::Sight;
+use saladin_sim::{GameMap, MAX_TEAMS, Rng, Rules, V2};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-/// The schedule that advances the simulation exactly one base tick (50 ms of
-/// game time). Run it N times to simulate N ticks — deterministically.
+pub const TICKS_PER_SECOND: u64 = 20;
+
+/// Runs exactly once per lockstep tick.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SimSchedule;
 
-/// System ordering within one base tick. Explicit + chained so parallel system
-/// execution can never reorder mutations (a lockstep determinism requirement).
-#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+/// The order of a tick. Sets run one after another; a set's systems belong to
+/// the modules named in `systems`.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimSet {
-    Index,
-    Movement,
-    Gather,
-    Combat,
+    Command,
+    Know,
+    Think,
+    March,
+    Fight,
+    Work,
+    Campaign,
     Economy,
-    Brain,
-    Research,
-    Cleanup,
+    Close,
 }
 
-/// Monotonic base-tick counter. Drives sub-rate scheduling and is part of the
-/// state hash.
-#[derive(Resource, Clone, Copy, Default, Debug)]
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tick(pub u64);
 
-/// Source of fresh, deterministic `GameId`s. Every client allocates in the same
-/// order, so ids match across the lockstep group.
-#[derive(Resource, Clone, Copy, Debug)]
-pub struct NextEntityId(pub u64);
+/// Ground of the match. Immutable, never saved: its spec and digest are.
+#[derive(Resource, Clone)]
+pub struct Map(pub Arc<GameMap>);
 
-impl Default for NextEntityId {
-    fn default() -> Self {
-        NextEntityId(1)
+impl std::ops::Deref for Map {
+    type Target = GameMap;
+    fn deref(&self) -> &GameMap {
+        &self.0
     }
 }
 
-impl NextEntityId {
-    pub fn alloc(&mut self) -> u64 {
-        let id = self.0;
-        self.0 += 1;
-        id
-    }
-}
-
-/// `GameId` → `Entity` lookup, maintained each tick. Uses bevy_platform's fixed
-/// hasher so iteration/order is deterministic.
-#[derive(Resource, Default)]
-pub struct GameIndex(pub HashMap<u64, Entity>);
-
-impl GameIndex {
-    pub fn get(&self, id: u64) -> Option<Entity> {
-        self.0.get(&id).copied()
-    }
-}
-
-/// World generation parameters, fixed at match start. The seed carries the
-/// map preset in its top bits (`saladin_sim::compose_seed`).
-#[derive(Resource, Clone, Debug)]
-pub struct WorldConfig {
-    pub seed: u64,
-}
-
-impl Default for WorldConfig {
-    fn default() -> Self {
-        WorldConfig { seed: 1 }
-    }
-}
-
-/// Reusable A* + reachability-flood scratch so pathfinding never reallocates
-/// per unit.
-#[derive(Resource, Default)]
-pub struct PathScratch(pub AStar, pub saladin_sim::Flood);
-
-impl PathScratch {
-    pub(crate) fn route<P: Fn(i32, i32) -> bool>(
-        &mut self,
-        seed: u64,
-        domain: saladin_sim::Domain,
-        passable: &P,
-        from: saladin_sim::V2,
-        to: saladin_sim::V2,
-        max_expansions: usize,
-    ) -> Vec<saladin_sim::V2> {
-        use saladin_sim::*;
-        let (regions, region) = match domain {
-            Domain::Land => (region_grid(seed), region_at(seed, from.x, from.y)),
-            Domain::Sea => (water_region_grid(seed), water_region_at(seed, from.x, from.y)),
-        };
-        let blocked_goal = !passable(to.x.to_num(), to.y.to_num());
-        let goal = if !blocked_goal {
-            Some(to)
-        } else {
-            approach_tile_in(regions, region, passable, from, to, 3)
-        };
-        let cost = |x, y| match domain {
-            Domain::Land => move_cost_at(seed, x, y),
-            Domain::Sea => Fx::ONE,
-        };
-        let continuous = worldgrid::world_grid(seed).channels().is_some();
-        let search = |astar: &mut AStar, target: V2| {
-            if continuous {
-                astar.find_path_validated_in(passable, &cost, from.x, from.y, target.x, target.y,
-                    max_expansions, Smoothing::Exact, &|a, b| domain_segment_clear(seed, domain, a, b))
-            } else {
-                astar.find_path_costed_in(passable, &cost, from.x, from.y, target.x, target.y,
-                    max_expansions, Smoothing::Exact)
-            }
-        };
-        let mut route = goal.map(|target| search(&mut self.0, target)).unwrap_or_default();
-        if route.is_empty() && blocked_goal
-            && let Some(approach) = nearest_reachable_passable_grid(
-                &mut self.1, passable, from, to, max_expansions)
-            && !approach.truncated
-        {
-            route = search(&mut self.0, approach.at);
-        }
-        route
-    }
-}
-
-/// The deterministic state checksum of the most recent tick (desync detection).
-#[derive(Resource, Clone, Copy, Default, Debug)]
-pub struct StateHash(pub u64);
-
-/// One ranged strike this combat tick, for the client's arrow-arc visuals.
-#[derive(Clone, Copy, Debug)]
-pub struct Shot {
-    pub shooter: u64,
-    pub from: saladin_sim::V2,
-    pub to: saladin_sim::V2,
-    /// Mangonel boulder (ballistic arc + impact dust) instead of an arrow.
-    pub stone: bool,
-}
-
-/// Render-only firing events from the most recent combat tick. Replaces the old
-/// SpacetimeDB `shot` event table: combat refills it each combat tick, the
-/// client drains it. Never part of the state hash (visual only — though under
-/// lockstep it is identical on every client anyway).
-#[derive(Resource, Default)]
-pub struct ShotEvents(pub Vec<Shot>);
-
-/// Why the last batch of commands refused what a player asked for, so the HUD
-/// can say it instead of silently doing nothing. Refilled every tick by
-/// `apply_commands`; never part of the state hash (the `ShotEvents` rule).
-#[derive(Resource, Default)]
-pub struct CommandFeedback(pub Vec<(u64, saladin_sim::PlaceError)>);
-
-/// Deterministic gameplay RNG (train-spawn jitter etc.). Seeded with a fixed
-/// constant so every lockstep client draws the identical stream — commands are
-/// applied in the same order everywhere, so the streams stay aligned.
-#[derive(Resource, Clone, Copy, Debug)]
+/// Every random draw in the match comes from here, in command order.
+#[derive(Resource, Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SimRng(pub Rng);
 
 impl Default for SimRng {
-    fn default() -> Self {
+    fn default() -> SimRng {
         SimRng(Rng::new(0x5a1a_d1aa))
     }
 }
 
-/// Per-player running totals for the victory/defeat screen, maintained by the
-/// sim as it trains/kills/banks (deterministic — same on every client, but
-/// never part of the state hash).
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PlayerStats {
-    pub trained: u32,
-    pub lost: u32,
-    pub gathered: u64,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    /// Nobody is seated yet; time stands still.
+    #[default]
+    Forming,
+    Running,
+    Paused,
+    Over,
 }
 
-#[derive(Resource, Default)]
-pub struct MatchStats(pub HashMap<u64, PlayerStats>);
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Match {
+    pub phase: Phase,
+    pub rules: Rules,
+    pub winner: Option<u8>,
+    pub ended_at: u64,
+}
 
-impl MatchStats {
-    pub fn of(&mut self, player: u64) -> &mut PlayerStats {
-        self.0.entry(player).or_default()
+/// What each team sees. The bots and the client's fog read nothing else.
+#[derive(Resource, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vision(pub Vec<Sight>);
+
+impl Default for Vision {
+    fn default() -> Vision {
+        Vision(vec![Sight::default(); usize::from(MAX_TEAMS)])
     }
 }
 
-/// What each bot's brain SAW on its last beat, for devctl's planner query.
-///
-/// Published by `ai_brain` at the point the numbers are computed, never
-/// re-derived: a debugger that reconstructs the planner's inputs from the world
-/// is a second implementation, and the moment it disagrees it is worse than
-/// nothing. The resource only exists when devctl is listening, so a normal run
-/// pays one `Option` check per brain beat and no clone at all.
-#[derive(Resource, Default)]
-pub struct BotDebug(pub HashMap<u64, BotThoughts>);
+impl Vision {
+    pub fn sees(&self, team: u8, at: V2) -> bool {
+        self.0.get(usize::from(team)).is_some_and(|s| s.sees(at))
+    }
 
-/// One bot's view of itself, as its own planner assembled it.
-#[derive(Clone, Debug)]
-pub struct BotThoughts {
-    pub tick: u64,
-    pub state: saladin_sim::PlannerState,
-    pub tuning: saladin_sim::PlannerTuning,
-    pub crisis: bool,
-    pub food_emergency: bool,
-    pub food_surplus: bool,
-    pub food_cushion: i32,
-    pub scarce_build: saladin_sim::ResourceType,
-    pub on_food: i32,
-    pub want_food: i32,
-    pub idle_bias: Option<saladin_sim::ResourceType>,
-    pub labour: saladin_sim::FieldLabour,
-    pub build: Option<saladin_sim::BuildDecision>,
-    pub trade: Option<saladin_sim::TradeDecision>,
-    pub phase: saladin_sim::AiPhase,
+    /// Whether a team can make out this company, or this lone man, of another.
+    pub fn spots(&self, team: u8, id: u64) -> bool {
+        self.0.get(usize::from(team)).is_some_and(|s| s.spots(id))
+    }
 }
 
-/// `match_id → status` snapshot, rebuilt each tick from the `MatchInfo` rows so
-/// every sub-rate system can cheaply skip entities in Paused/Ended matches.
-#[derive(Resource, Default)]
-pub struct MatchStatuses(pub HashMap<u64, MatchStatus>);
+/// Orders the bots decided on last tick. They enter by the same door as a
+/// player's, one tick later, so they are state and are saved.
+#[derive(Resource, Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BotOrders(pub Vec<(u64, PlayerCommand)>);
 
-impl MatchStatuses {
-    /// A match with no row simulates (keeps bare test worlds running).
-    pub fn simulates(&self, match_id: u64) -> bool {
-        self.0.get(&match_id).copied().is_none_or(match_simulates)
-    }
+/// The whole match folded into one number, refreshed at the end of every tick.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateHash(pub u64);
+
+/// What happened this tick, for sound, effects and the chronicle. Cleared when
+/// the next tick begins and never part of the hash.
+#[derive(Resource, Default)]
+pub struct Chronicle(pub Vec<Event>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Shot { by: u64, from: V2, to: V2, engine: bool },
+    Fell { soldier: u64, company: u64, at: V2 },
+    Broke { company: u64 },
+    Rallied { company: u64 },
+    Shattered { company: u64 },
+    CommanderDown { player: u64, by: u64 },
+    Raised { company: u64 },
+    Finished { building: u64 },
+    Razed { building: u64, owner: u64 },
+    SiteTaken { site: u64, by: u64 },
+    TermsOffered { place: u64, by: u64 },
+    TermsAnswered { place: u64, accepted: bool },
+    CallOffered { player: u64 },
+    Signal { from: u64, at: V2, kind: SignalKind },
+    Gift { from: u64, to: u64, good: saladin_sim::Good, amount: i32 },
+    RealmFell { player: u64 },
+    Stewarded { player: u64 },
+    Returned { player: u64 },
 }
 
 pub struct SimPlugin;
@@ -261,28 +160,23 @@ impl Plugin for SimPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tick>()
             .init_resource::<NextEntityId>()
-            .init_resource::<GameIndex>()
-            .init_resource::<WorldConfig>()
-            .init_resource::<PathScratch>()
-            .init_resource::<StateHash>()
             .init_resource::<SimRng>()
-            .init_resource::<MatchStatuses>()
-            .init_resource::<MatchStats>()
-            .init_resource::<ShotEvents>()
-            .init_resource::<CommandFeedback>()
+            .init_resource::<Match>()
+            .init_resource::<Vision>()
+            .init_resource::<BotOrders>()
+            .init_resource::<GameIndex>()
+            .init_resource::<Works>()
+            .init_resource::<StateHash>()
+            .init_resource::<Chronicle>()
+            .init_resource::<Refusals>()
             .init_resource::<CommandQueue>()
+            .insert_resource(rows::Rows::sim())
             .init_schedule(SimSchedule);
-
-        systems::register(app);
+        app.edit_schedule(SimSchedule, systems::build);
     }
 }
 
-/// Advance the simulation exactly one base tick.
+/// Advance the match by exactly one tick.
 pub fn step(world: &mut World) {
     world.run_schedule(SimSchedule);
-}
-
-/// Run condition: true every `n` base ticks (for sub-rate systems).
-pub fn every(n: u64) -> impl FnMut(Res<Tick>) -> bool + Clone {
-    move |tick: Res<Tick>| tick.0 % n == 0
 }

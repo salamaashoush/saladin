@@ -1,981 +1,295 @@
-use std::collections::HashSet;
-use std::sync::Arc;
+//! Whether a piece may stand somewhere, and why not. The ghost, the command and
+//! the bot ask the same function.
 
-use crate::{
-    BUILD_RANGE, BuildState, BuildingKind, Fx, Occupant, PlaceError, Stockpile, TOWN_RADIUS,
-    UnitKind, V2, WORLD_SIZE, building_def, check_build, composes_with_walls, dist2,
-    footprint_center, footprint_tiles, gate_blocks, is_passable, nearest_passable_grid,
-    occupancy_set, operational, tile_key, town_reach, unit_def,
-};
+use crate::constants::FARM_MIN_FERTILITY;
+use crate::map::{GameMap, NodeKind, Tile};
+use crate::math::{Fx, V2, dist2};
+use crate::structures::{BuildingKind, Need, joins_walls, structure_def};
+use crate::terrain::Domain;
+use serde::{Deserialize, Serialize};
 
-const DIRECTIONS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-const TOWN_REACH_BUDGET: usize = 32768;
+/// A town grows outward from what already stands.
+pub const TOWN_REACH: Fx = crate::fx!("28");
+/// How far a works may stand from the deposit it needs.
+pub const DEPOSIT_REACH: Fx = crate::fx!("8");
+/// Corners in one dragged line, tiles it may cover, and how thick it may be.
+pub const LINE_CORNERS: usize = 16;
+pub const LINE_TILES: usize = 256;
+pub const LINE_THICK: u8 = 3;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlacementBuilding {
-    pub id: u64,
-    pub owner: u64,
-    pub kind: BuildingKind,
-    pub pos: V2,
-    pub state: BuildState,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fault {
+    OffMap,
+    BadGround,
+    Occupied,
+    PoorSoil,
+    NeedsShore,
+    NeedsSeaBerth,
+    NeedsDeposit(NodeKind),
+    OutsideTown,
+    NoWayIn,
+    NotBuildable,
+    Requires(BuildingKind),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlacementUnit {
-    pub id: u64,
-    pub owner: u64,
-    pub kind: UnitKind,
-    pub pos: V2,
-    pub garrisoned: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlacementSnapshot {
-    pub seed: u64,
-    pub owner: u64,
-    pub keep_id: u64,
-    pub stock: Stockpile,
-    pub buildings: Vec<PlacementBuilding>,
-    pub units: Vec<PlacementUnit>,
-    pub nodes: Vec<V2>,
-}
-
-impl PlacementSnapshot {
-    pub fn normalize(&mut self) {
-        self.buildings.sort_by_key(|b| b.id);
-        self.units.sort_by_key(|u| u.id);
-        self.nodes.sort_by_key(|p| (p.x, p.y));
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BuildingIdentity {
-    Existing(u64),
-    Planned(u64),
-}
-
-#[derive(Clone)]
-struct BuildingRow {
-    identity: BuildingIdentity,
-    owner: u64,
-    kind: BuildingKind,
-    pos: V2,
-    state: BuildState,
-}
-
-#[derive(Clone)]
-enum ReachChange {
-    Unchanged,
-    Remove,
-    Replace(Arc<HashSet<i32>>),
-    Opened,
-}
-
-#[derive(Clone)]
-pub struct PlacementPlan {
-    pub kind: BuildingKind,
-    pub pos: V2,
-    pub facing: u8,
-    pub absorbed_walls: Vec<u64>,
-    pub displaced_units: Vec<(u64, V2)>,
-    footprint: Vec<i32>,
-    absorbed: Vec<BuildingIdentity>,
-    reach_change: ReachChange,
-    depot_changes: Vec<(BuildingIdentity, ReachChange)>,
-    revision: u64,
-}
-
-#[derive(Clone)]
-pub struct PlacementContext {
-    source: PlacementSnapshot,
-    buildings: Vec<BuildingRow>,
-    units: Vec<PlacementUnit>,
-    foreign_occupied: Arc<HashSet<i32>>,
-    occupied: Arc<HashSet<i32>>,
-    walk_occupied: Arc<HashSet<i32>>,
-    wall_keys: Arc<HashSet<i32>>,
-    gates: Vec<(i32, u64)>,
-    own: Vec<V2>,
-    owned_kinds: HashSet<BuildingKind>,
-    counts: [i32; BuildingKind::ALL.len()],
-    stock: Stockpile,
-    keep: Option<V2>,
-    builder_reach: Arc<HashSet<i32>>,
-    builder_reach_dirty: bool,
-    has_hands: bool,
-    keep_reach: Option<Arc<HashSet<i32>>>,
-    depot_reaches: Vec<(BuildingIdentity, Arc<HashSet<i32>>)>,
-    frozen_anchors: Option<Vec<V2>>,
-    revision: u64,
-    next_planned: u64,
-}
-
-pub fn keep_reach<W: Fn(i32, i32) -> bool>(keep: V2, walkable: &W) -> HashSet<i32> {
-    let margin = TOWN_RADIUS.ceil().to_num::<i32>() * 2;
-    let (kx, ky) = (keep.x.to_num::<i32>(), keep.y.to_num::<i32>());
-    let inside = |x: i32, y: i32| {
-        x >= 0
-            && y >= 0
-            && x < WORLD_SIZE
-            && y < WORLD_SIZE
-            && (x - kx).abs() <= margin
-            && (y - ky).abs() <= margin
-    };
-    let mut seen = HashSet::new();
-    let mut queue = Vec::new();
-    let mut largest = HashSet::new();
-    for dy in -3..=3 {
-        for dx in -3..=3 {
-            let (x, y) = (kx + dx, ky + dy);
-            if !inside(x, y) || !walkable(x, y) || !seen.insert(tile_key(x, y)) {
-                continue;
-            }
-            queue.clear();
-            queue.push((x, y));
-            let mut head = 0;
-            while head < queue.len() {
-                let (x, y) = queue[head];
-                head += 1;
-                for (dx, dy) in DIRECTIONS {
-                    let (nx, ny) = (x + dx, y + dy);
-                    if inside(nx, ny) && walkable(nx, ny) && seen.insert(tile_key(nx, ny)) {
-                        queue.push((nx, ny));
-                    }
-                }
-            }
-            if queue.len() > largest.len() {
-                largest.clear();
-                largest.extend(queue.iter().map(|&(x, y)| tile_key(x, y)));
-            }
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::OffMap => write!(f, "Beyond the edge of the map"),
+            Fault::BadGround => write!(f, "The ground will not carry it"),
+            Fault::Occupied => write!(f, "Something is in the way"),
+            Fault::PoorSoil => write!(f, "Nothing grows here"),
+            Fault::NeedsShore => write!(f, "Needs water beside it"),
+            Fault::NeedsSeaBerth => write!(f, "Needs the open sea beside it"),
+            Fault::NeedsDeposit(kind) => write!(f, "Needs {kind:?} close by"),
+            Fault::OutsideTown => write!(f, "Too far from your buildings"),
+            Fault::NoWayIn => write!(f, "No way in"),
+            Fault::NotBuildable => write!(f, "Cannot be built"),
+            Fault::Requires(kind) => write!(f, "Requires a {}", structure_def(*kind).label),
         }
     }
-    largest
 }
 
-impl PlacementContext {
-    pub fn new(mut source: PlacementSnapshot) -> Self {
-        source.normalize();
-        let buildings = source
-            .buildings
-            .iter()
-            .map(|b| BuildingRow {
-                identity: BuildingIdentity::Existing(b.id),
-                owner: b.owner,
-                kind: b.kind,
-                pos: b.pos,
-                state: b.state,
-            })
-            .collect();
-        let mut context = Self {
-            units: source.units.iter().filter(|u| u.owner == source.owner).cloned().collect(),
-            foreign_occupied: Arc::new(source.units.iter()
-                .filter(|u| u.owner != source.owner && !u.garrisoned && !unit_def(u.kind).afloat())
-                .map(|u| tile_key(u.pos.x.to_num(), u.pos.y.to_num())).collect()),
-            stock: source.stock,
-            source,
-            buildings,
-            occupied: Arc::default(),
-            walk_occupied: Arc::default(),
-            wall_keys: Arc::default(),
-            gates: Vec::new(),
-            own: Vec::new(),
-            owned_kinds: HashSet::new(),
-            counts: [0; BuildingKind::ALL.len()],
-            keep: None,
-            builder_reach: Arc::default(),
-            builder_reach_dirty: true,
-            has_hands: false,
-            keep_reach: None,
-            depot_reaches: Vec::new(),
-            frozen_anchors: None,
-            revision: 0,
-            next_planned: 0,
+/// What already stands, as the asking player sees it.
+pub trait Site {
+    /// The piece covering a tile and whether it is his own.
+    fn piece(&self, t: Tile) -> Option<(BuildingKind, bool)>;
+    /// A resource deposit lies on the tile.
+    fn deposit(&self, t: Tile) -> bool;
+    fn has(&self, kind: BuildingKind) -> bool;
+    /// Centres of his standing buildings.
+    fn anchors(&self) -> &[V2];
+}
+
+/// Tiles covered from corner `at`, turned by quarter turns.
+pub fn covered(kind: BuildingKind, at: Tile, facing: u8) -> impl Iterator<Item = Tile> {
+    let (w, d) = structure_def(kind).size;
+    let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
+    (0..d).flat_map(move |y| (0..w).map(move |x| at.step(x, y)))
+}
+
+pub fn centre(kind: BuildingKind, at: Tile, facing: u8) -> V2 {
+    let (w, d) = structure_def(kind).size;
+    let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
+    V2::new(Fx::from_num(at.tx) + Fx::from_num(w) / 2, Fx::from_num(at.ty) + Fx::from_num(d) / 2)
+}
+
+/// Tiles sharing an edge with the footprint.
+pub fn border(kind: BuildingKind, at: Tile, facing: u8) -> Vec<Tile> {
+    let inside: Vec<Tile> = covered(kind, at, facing).collect();
+    let mut out: Vec<Tile> = inside
+        .iter()
+        .flat_map(|t| [t.step(1, 0), t.step(-1, 0), t.step(0, 1), t.step(0, -1)])
+        .filter(|t| !inside.contains(t))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Every reason a piece cannot stand here, in the order a player should hear.
+pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, facing: u8) -> Result<(), Fault> {
+    let def = structure_def(kind);
+    if kind == BuildingKind::Keep {
+        return Err(Fault::NotBuildable);
+    }
+    if let Some(need) = def.requires.filter(|&k| !site.has(k)) {
+        return Err(Fault::Requires(need));
+    }
+    let mut soil = Fx::ZERO;
+    let mut tiles = 0;
+    for t in covered(kind, at, facing) {
+        if !map.contains(t) {
+            return Err(Fault::OffMap);
+        }
+        if !map.buildable(t) {
+            return Err(Fault::BadGround);
+        }
+        let replaces = |(old, own): (BuildingKind, bool)| {
+            own && ((joins_walls(kind) && old == BuildingKind::Wall)
+                || (old == BuildingKind::Road && kind != BuildingKind::Road))
         };
-        context.rebuild_ground();
-        context.refresh_builder_reach();
-        context
+        if site.deposit(t) || site.piece(t).is_some_and(|p| !replaces(p)) {
+            return Err(Fault::Occupied);
+        }
+        soil += map.tile(t).soil;
+        tiles += 1;
     }
-
-    pub fn matches(&self, snapshot: &PlacementSnapshot) -> bool {
-        self.revision == 0 && self.source == *snapshot
+    let middle = centre(kind, at, facing);
+    let ring = border(kind, at, facing);
+    match def.needs {
+        Need::Nothing => {}
+        Need::Fertile if soil / tiles < FARM_MIN_FERTILITY => return Err(Fault::PoorSoil),
+        Need::Fertile => {}
+        Need::Shore if !ring.iter().any(|&t| map.is_water(t)) => return Err(Fault::NeedsShore),
+        Need::Shore => {}
+        Need::SeaBerth => {
+            if berth(map, kind, at, facing).is_none() {
+                return Err(Fault::NeedsSeaBerth);
+            }
+        }
+        Need::Near(want) => {
+            let reach = DEPOSIT_REACH * DEPOSIT_REACH;
+            if !map.nodes().iter().any(|n| n.kind == want && dist2(n.pos, middle) <= reach) {
+                return Err(Fault::NeedsDeposit(want));
+            }
+        }
     }
-
-    pub fn refresh(&mut self, snapshot: PlacementSnapshot) {
-        let mut next = Self::new(snapshot);
-        if self.source.seed == next.source.seed
-            && self.source.owner == next.source.owner
-            && self.keep == next.keep
-            && self.walk_occupied == next.walk_occupied
-            && self.gates == next.gates
-        {
-            next.keep_reach = self.keep_reach.clone();
-        }
-        *self = next;
+    let far = |a: &V2| dist2(*a, middle) > TOWN_REACH * TOWN_REACH;
+    if kind != BuildingKind::Camp && site.anchors().iter().all(far) {
+        return Err(Fault::OutsideTown);
     }
-
-    pub fn stock(&self) -> Stockpile {
-        self.stock
-    }
-
-    pub fn reach_set(&mut self) -> &HashSet<i32> {
-        self.refresh_builder_reach();
-        &self.builder_reach
-    }
-
-    fn walkable(&self, x: i32, y: i32) -> bool {
-        let key = tile_key(x, y);
-        is_passable(self.source.seed, x, y)
-            && !self.walk_occupied.contains(&key)
-            && !gate_blocks(&self.gates, key, self.source.owner)
-    }
-
-    fn rebuild_ground(&mut self) {
-        let occupants: Vec<_> = self
-            .buildings
-            .iter()
-            .map(|b| Occupant {
-                kind: b.kind,
-                pos: b.pos,
-            })
-            .collect();
-        let mut occupied = occupancy_set(&occupants, true);
-        occupied.extend(
-            self.source
-                .nodes
-                .iter()
-                .map(|p| tile_key(p.x.to_num(), p.y.to_num())),
-        );
-        self.occupied = Arc::new(occupied);
-        self.walk_occupied = Arc::new(occupancy_set(&occupants, false));
-        self.rebuild_metadata();
-    }
-
-    fn rebuild_metadata(&mut self) {
-        self.gates = self
-            .buildings
-            .iter()
-            .filter(|b| building_def(b.kind).passable && operational(b.state))
-            .map(|b| (tile_key(b.pos.x.to_num(), b.pos.y.to_num()), b.owner))
-            .collect();
-        self.gates.sort_unstable();
-        self.own.clear();
-        self.owned_kinds.clear();
-        self.counts.fill(0);
-        let mut walls = HashSet::new();
-        for b in self
-            .buildings
-            .iter()
-            .filter(|b| b.owner == self.source.owner)
-        {
-            self.own.push(b.pos);
-            self.counts[b.kind as usize] += 1;
-            if operational(b.state) {
-                self.owned_kinds.insert(b.kind);
-            }
-            if b.kind == BuildingKind::Wall {
-                walls.insert(tile_key(b.pos.x.to_num(), b.pos.y.to_num()));
-            }
-        }
-        self.wall_keys = Arc::new(walls);
-        self.keep = self
-            .buildings
-            .iter()
-            .find(|b| {
-                b.identity == BuildingIdentity::Existing(self.source.keep_id)
-                    && self.source.keep_id != 0
-            })
-            .or_else(|| {
-                self.buildings
-                    .iter()
-                    .find(|b| b.owner == self.source.owner && b.kind == BuildingKind::Keep)
-            })
-            .map(|b| b.pos);
-    }
-
-    fn refresh_builder_reach(&mut self) {
-        if !self.builder_reach_dirty {
-            return;
-        }
-        let hands: Vec<_> = self
-            .units
-            .iter()
-            .filter(|u| !u.garrisoned && unit_def(u.kind).builds())
-            .map(|u| u.pos)
-            .collect();
-        self.has_hands = !hands.is_empty();
-        self.builder_reach = Arc::new(town_reach(
-            |x, y| self.walkable(x, y),
-            &hands,
-            self.frozen_anchors.as_deref().unwrap_or(&self.own),
-            TOWN_REACH_BUDGET,
-        ));
-        self.builder_reach_dirty = false;
-    }
-
-    fn baseline_reach(&mut self) -> Arc<HashSet<i32>> {
-        if self.keep_reach.is_none() {
-            self.keep_reach = Some(Arc::new(
-                self.keep
-                    .map(|keep| keep_reach(keep, &|x, y| self.walkable(x, y)))
-                    .unwrap_or_default(),
-            ));
-        }
-        self.keep_reach.as_ref().unwrap().clone()
-    }
-
-    fn collar_preserves(&self, footprint: &[i32], before: &HashSet<i32>) -> bool {
-        self.collar_preserves_at(self.keep, footprint, before)
-    }
-
-    fn collar_preserves_at(&self, anchor: Option<V2>, footprint: &[i32], before: &HashSet<i32>) -> bool {
-        if !footprint.iter().any(|k| before.contains(k)) {
-            return true;
-        }
-        let Some(keep) = anchor else { return true };
-        let (kx, ky) = (keep.x.to_num::<i32>(), keep.y.to_num::<i32>());
-        if !(-3..=3).any(|dy| {
-            (-3..=3).any(|dx| {
-                let key = tile_key(kx + dx, ky + dy);
-                before.contains(&key) && !footprint.contains(&key)
-            })
-        }) {
-            return false;
-        }
-        let min_x = footprint.iter().map(|k| k % WORLD_SIZE).min().unwrap() - 1;
-        let max_x = footprint.iter().map(|k| k % WORLD_SIZE).max().unwrap() + 1;
-        let min_y = footprint.iter().map(|k| k / WORLD_SIZE).min().unwrap() - 1;
-        let max_y = footprint.iter().map(|k| k / WORLD_SIZE).max().unwrap() + 1;
-        let mut boundary = Vec::new();
-        for &key in footprint {
-            for (dx, dy) in DIRECTIONS {
-                let (x, y) = (key % WORLD_SIZE + dx, key / WORLD_SIZE + dy);
-                if x < 0 || y < 0 || x >= WORLD_SIZE || y >= WORLD_SIZE {
-                    continue;
-                }
-                let next = tile_key(x, y);
-                if before.contains(&next) && !footprint.contains(&next) && !boundary.contains(&next)
-                {
-                    boundary.push(next);
-                }
-            }
-        }
-        let Some(&start) = boundary.first() else {
-            return true;
-        };
-        let mut reached = vec![start];
-        let mut head = 0;
-        while head < reached.len() {
-            let key = reached[head];
-            head += 1;
-            for (dx, dy) in DIRECTIONS {
-                let (x, y) = (key % WORLD_SIZE + dx, key / WORLD_SIZE + dy);
-                let next = tile_key(x, y);
-                if x >= 0
-                    && y >= 0
-                    && x < WORLD_SIZE
-                    && y < WORLD_SIZE
-                    && x >= min_x
-                    && x <= max_x
-                    && y >= min_y
-                    && y <= max_y
-                    && before.contains(&next)
-                    && !footprint.contains(&next)
-                    && !reached.contains(&next)
-                {
-                    reached.push(next);
-                }
-            }
-        }
-        boundary.iter().all(|k| reached.contains(k))
-    }
-
-    fn preserves_access(&self, before: &HashSet<i32>, reach_change: &ReachChange,
-        footprint: &[i32], absorbed: &[BuildingIdentity]) -> bool {
-        let after = |key: i32| match reach_change {
-            ReachChange::Replace(tiles) => tiles.contains(&key),
-            ReachChange::Remove => before.contains(&key) && !footprint.contains(&key),
-            _ => before.contains(&key),
-        };
-        if self.units.iter().any(|u| {
-            let key = tile_key(u.pos.x.to_num(), u.pos.y.to_num());
-            !u.garrisoned
-                && !unit_def(u.kind).afloat()
-                && !footprint.contains(&key)
-                && before.contains(&key)
-                && !after(key)
-        }) {
-            return false;
-        }
-        for b in self
-            .buildings
-            .iter()
-            .filter(|b| b.owner == self.source.owner && !absorbed.contains(&b.identity))
-        {
-            let reach =
-                BUILD_RANGE + Fx::from_num(building_def(b.kind).footprint) / Fx::from_num(2);
-            let radius = reach.ceil().to_num::<i32>();
-            let (x, y) = (b.pos.x.to_num::<i32>(), b.pos.y.to_num::<i32>());
-            let (mut was, mut stays) = (false, false);
-            'approaches: for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    if x + dx < 0 || y + dy < 0 || x + dx >= WORLD_SIZE || y + dy >= WORLD_SIZE
-                    {
-                        continue;
-                    }
-                    let key = tile_key(x + dx, y + dy);
-                    if dist2(
-                        b.pos,
-                        V2::new(
-                            Fx::from_num(x + dx) + crate::fx!("0.5"),
-                            Fx::from_num(y + dy) + crate::fx!("0.5"),
-                        ),
-                    ) > reach * reach
-                    {
-                        continue;
-                    }
-                    was |= before.contains(&key);
-                    stays |= after(key);
-                    if was && stays {
-                        break 'approaches;
-                    }
-                }
-            }
-            if was && !stays {
-                return false;
-            }
-        }
-
-        true
-    }
-
-    pub fn plan(
-        &mut self,
-        kind: BuildingKind,
-        pos: V2,
-        facing: u8,
-    ) -> Result<PlacementPlan, PlaceError> {
-        self.refresh_builder_reach();
-        let composes = composes_with_walls(kind);
-        let def = building_def(kind);
-        let center = footprint_center(def.footprint, pos.x, pos.y);
-        let reach = BUILD_RANGE + Fx::from_num(def.footprint) / Fx::from_num(2);
-        let pioneer = (kind == BuildingKind::Storehouse).then(|| {
-            self.units.iter().find(|u| {
-                !u.garrisoned && unit_def(u.kind).builds()
-                    && self.walkable(u.pos.x.to_num(), u.pos.y.to_num())
-                    && dist2(u.pos, center) <= reach * reach
-            }).map(|u| [u.pos])
-        }).flatten();
-        check_build(
-            self.source.seed,
-            kind,
-            pos.x,
-            pos.y,
-            |x, y| {
-                let k = tile_key(x, y);
-                self.foreign_occupied.contains(&k)
-                    || (self.occupied.contains(&k) && !(composes && self.wall_keys.contains(&k)))
-            },
-            |x, y| !self.has_hands || self.builder_reach.contains(&tile_key(x, y)),
-            pioneer.as_ref().map(|p| p.as_slice())
-                .unwrap_or_else(|| self.frozen_anchors.as_deref().unwrap_or(&self.own)),
-            &self.owned_kinds,
-            &self.counts,
-            &self.stock,
-        )?;
-        let pos = footprint_center(def.footprint, pos.x, pos.y);
-        let footprint: Vec<_> = footprint_tiles(def.footprint, pos.x, pos.y)
-            .iter()
-            .map(|t| tile_key(t.tx, t.ty))
-            .collect();
-        let absorbed: Vec<_> = self
-            .buildings
-            .iter()
-            .filter(|b| {
-                composes
-                    && b.owner == self.source.owner
-                    && b.kind == BuildingKind::Wall
-                    && footprint.contains(&tile_key(b.pos.x.to_num(), b.pos.y.to_num()))
-            })
-            .map(|b| b.identity)
-            .collect();
-        let facing = if kind == BuildingKind::Gatehouse {
-            let (x, y) = (pos.x.to_num::<i32>(), pos.y.to_num::<i32>());
-            let along_x = self.wall_keys.contains(&tile_key(x - 1, y))
-                || self.wall_keys.contains(&tile_key(x + 1, y));
-            let along_y = self.wall_keys.contains(&tile_key(x, y - 1))
-                || self.wall_keys.contains(&tile_key(x, y + 1));
-            match (along_x, along_y) {
-                (true, false) => 0,
-                (false, true) => 1,
-                _ => facing,
-            }
-        } else if def.requires_water {
-            if let Some(berth) = crate::buildings::berth_of(self.source.seed, def.footprint, pos) {
-                let (dx, dy) = (berth.x - pos.x, berth.y - pos.y);
-                if dx.abs() > dy.abs() {
-                    if dx > Fx::ZERO { 1 } else { 3 }
-                } else if dy < Fx::ZERO { 2 } else { 0 }
-            } else {
-                facing
-            }
-        } else {
-            facing
-        };
-        // Separate components preserve links between depots; their union can hide a new cut.
-        let mut access = Vec::new();
-        if let Some(keep) = self.keep {
-            let before = self.baseline_reach();
-            access.push((None, keep, before));
-        }
-        let margin = TOWN_RADIUS * Fx::from_num(2) + Fx::from_num(def.footprint);
-        let depots: Vec<_> = self.buildings.iter()
-            .filter(|b| b.owner == self.source.owner && b.kind != BuildingKind::Keep
-                && operational(b.state) && building_def(b.kind).accepts != 0
-                && (b.pos.x - pos.x).abs() <= margin && (b.pos.y - pos.y).abs() <= margin)
-            .map(|b| (b.identity, b.pos)).collect();
-        for (identity, anchor) in depots {
-            let before = if let Some((_, reach)) = self.depot_reaches.iter().find(|(id,_)| *id == identity) {
-                reach.clone()
-            } else {
-                let reach = Arc::new(keep_reach(anchor, &|x,y| self.walkable(x,y)));
-                self.depot_reaches.push((identity, reach.clone()));
-                reach
-            };
-            access.push((Some(identity), anchor, before));
-        }
-        let mut reach_change = ReachChange::Unchanged;
-        let mut depot_changes = Vec::new();
-        for (identity, anchor, before) in access {
-            let change = if def.passable {
-                if absorbed.is_empty() { ReachChange::Unchanged } else { ReachChange::Opened }
-            } else if if identity.is_none() { self.collar_preserves(&footprint, &before) }
-                else { self.collar_preserves_at(Some(anchor), &footprint, &before) } {
-                ReachChange::Remove
-            } else {
-                ReachChange::Replace(Arc::new(keep_reach(anchor, &|x,y| {
-                    self.walkable(x,y) && !footprint.contains(&tile_key(x,y))
-                })))
-            };
-            if !def.passable && !self.preserves_access(&before, &change, &footprint, &absorbed) {
-                return Err(PlaceError::NoApproach);
-            }
-            if let Some(id) = identity { depot_changes.push((id, change)); }
-            else { reach_change = change; }
-        }
-        let mut displaced_units = Vec::new();
-        if !def.passable
-            && self.units.iter().any(|u| {
-                !u.garrisoned
-                    && !unit_def(u.kind).afloat()
-                    && footprint.contains(&tile_key(u.pos.x.to_num(), u.pos.y.to_num()))
-            })
-        {
-            let exits = keep_reach(pos, &|x, y| {
-                self.walkable(x, y) && !footprint.contains(&tile_key(x, y))
-            });
-            for u in &self.units {
-                if u.garrisoned
-                    || unit_def(u.kind).afloat()
-                    || !footprint.contains(&tile_key(u.pos.x.to_num(), u.pos.y.to_num()))
-                {
-                    continue;
-                }
-                let to = nearest_passable_grid(
-                    &|x, y| exits.contains(&tile_key(x, y)),
-                    u.pos.x,
-                    u.pos.y,
-                );
-                displaced_units.push((u.id, to));
-            }
-        }
-        Ok(PlacementPlan {
-            kind,
-            pos,
-            facing,
-            absorbed_walls: absorbed
-                .iter()
-                .filter_map(|id| match id {
-                    BuildingIdentity::Existing(id) => Some(*id),
-                    BuildingIdentity::Planned(_) => None,
-                })
-                .collect(),
-            displaced_units,
-            footprint,
-            absorbed,
-            reach_change,
-            depot_changes,
-            revision: self.revision,
-        })
-    }
-
-    pub fn accept(&mut self, plan: &PlacementPlan, created_id: Option<u64>) {
-        assert_eq!(
-            plan.revision, self.revision,
-            "placement plan belongs to a different snapshot revision"
-        );
-        let def = building_def(plan.kind);
-        self.stock.pay(&def.cost);
-        for b in &self.buildings {
-            if plan.absorbed.contains(&b.identity) {
-                self.stock.credit(&building_def(b.kind).cost);
-            }
-        }
-        self.buildings
-            .retain(|b| !plan.absorbed.contains(&b.identity));
-        let identity = created_id
-            .map(BuildingIdentity::Existing)
-            .unwrap_or_else(|| {
-                let identity = BuildingIdentity::Planned(self.next_planned);
-                self.next_planned += 1;
-                identity
-            });
-        self.buildings.push(BuildingRow {
-            identity,
-            owner: self.source.owner,
-            kind: plan.kind,
-            pos: plan.pos,
-            state: if def.build_time > Fx::ZERO {
-                BuildState::Site
-            } else {
-                BuildState::Complete
-            },
-        });
-        for &(id, pos) in &plan.displaced_units {
-            if let Some(u) = self.units.iter_mut().find(|u| u.id == id) {
-                u.pos = pos;
-            }
-        }
-        let occupied = Arc::make_mut(&mut self.occupied);
-        let walk_occupied = Arc::make_mut(&mut self.walk_occupied);
-        for key in &plan.footprint {
-            occupied.insert(*key);
-            if def.passable {
-                walk_occupied.remove(key);
-            } else {
-                walk_occupied.insert(*key);
-            }
-        }
-        self.rebuild_metadata();
-        match &plan.reach_change {
-            ReachChange::Remove => {
-                if let Some(reach) = &mut self.keep_reach {
-                    let reach = Arc::make_mut(reach);
-                    for key in &plan.footprint {
-                        reach.remove(key);
-                    }
-                }
-            }
-            ReachChange::Replace(reach) => self.keep_reach = Some(reach.clone()),
-            ReachChange::Opened => self.keep_reach = None,
-            ReachChange::Unchanged => {}
-        }
-        for (id, change) in &plan.depot_changes {
-            match change {
-                ReachChange::Remove => {
-                    if let Some((_, reach)) = self.depot_reaches.iter_mut().find(|(key,_)| key == id) {
-                        let reach = Arc::make_mut(reach);
-                        for key in &plan.footprint { reach.remove(key); }
-                    }
-                }
-                ReachChange::Replace(reach) => {
-                    if let Some((_, old)) = self.depot_reaches.iter_mut().find(|(key,_)| key == id) {
-                        *old = reach.clone();
-                    }
-                }
-                ReachChange::Opened => self.depot_reaches.retain(|(key,_)| key != id),
-                ReachChange::Unchanged => {}
-            }
-        }
-        if self.frozen_anchors.is_none()
-            || !plan.displaced_units.is_empty()
-            || plan.depot_changes.iter().any(|(_, c)| matches!(c, ReachChange::Replace(_) | ReachChange::Opened))
-            || matches!(
-                plan.reach_change,
-                ReachChange::Replace(_) | ReachChange::Opened
+    let blocks = |t: Tile| {
+        site.piece(t).is_some_and(|(k, _)| {
+            !matches!(
+                structure_def(k).footing,
+                crate::structures::Footing::Open | crate::structures::Footing::Gate(_)
             )
-        {
-            self.builder_reach_dirty = true;
-        } else if !def.passable {
-            let reachable = Arc::make_mut(&mut self.builder_reach);
-            for key in &plan.footprint {
-                reachable.remove(key);
+        })
+    };
+    if !ring.iter().any(|&t| map.passable(Domain::Land, t) && !blocks(t)) {
+        return Err(Fault::NoWayIn);
+    }
+    Ok(())
+}
+
+/// The sea tile a hull of this building launches on: lowest tile on the main sea.
+pub fn berth(map: &GameMap, kind: BuildingKind, at: Tile, facing: u8) -> Option<Tile> {
+    let sea = map.main_sea()?;
+    border(kind, at, facing)
+        .into_iter()
+        .find(|t| map.region(Domain::Sea, t.centre()) == Some(sea) && map.point_clear(Domain::Sea, t.centre()))
+}
+
+/// Tiles of a dragged line through `corners`, `thick` wide, each once and in
+/// drawing order. Steps are edge to edge, so a wall has no diagonal gaps.
+pub fn line_tiles(corners: &[Tile], thick: u8) -> Vec<Tile> {
+    let mut out: Vec<Tile> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut put = |t: Tile, out: &mut Vec<Tile>| {
+        if out.len() < LINE_TILES && seen.insert(t) {
+            out.push(t);
+        }
+    };
+    let thick = i32::from(thick.clamp(1, LINE_THICK));
+    let mut stamp = |t: Tile, out: &mut Vec<Tile>| {
+        for y in 0..thick {
+            for x in 0..thick {
+                put(t.step(x - thick / 2, y - thick / 2), out);
             }
         }
-        self.revision += 1;
+    };
+    if let [only] = corners {
+        stamp(*only, &mut out);
     }
-
-    pub fn wall_plan(&mut self, tiles: &[(i32, i32)]) -> Vec<Result<PlacementPlan, PlaceError>> {
-        self.refresh_builder_reach();
-        self.baseline_reach();
-        let mut draft = self.clone();
-        draft.frozen_anchors = Some(self.own.clone());
-        let cost = building_def(BuildingKind::Wall).cost;
-        tiles
-            .iter()
-            .map(|&(x, y)| {
-                if !draft.stock.can_afford(&cost) {
-                    return Err(PlaceError::CannotAfford);
-                }
-                let plan = draft.plan(
-                    BuildingKind::Wall,
-                    V2::new(Fx::from_num(x), Fx::from_num(y)),
-                    0,
-                )?;
-                draft.accept(&plan, None);
-                Ok(plan)
-            })
-            .collect()
+    for pair in corners.windows(2) {
+        let (mut at, to) = (pair[0], pair[1]);
+        let (dx, dy) = (i64::from((to.tx - at.tx).abs()), i64::from((to.ty - at.ty).abs()));
+        let (sx, sy) = ((to.tx - at.tx).signum(), (to.ty - at.ty).signum());
+        stamp(at, &mut out);
+        let (mut walked_x, mut walked_y) = (0i64, 0i64);
+        while at != to && out.len() < LINE_TILES {
+            // Step along whichever axis lags the ideal line.
+            if (2 * walked_x + 1) * dy <= (2 * walked_y + 1) * dx && walked_x < dx || walked_y == dy {
+                at.tx += sx;
+                walked_x += 1;
+            } else {
+                at.ty += sy;
+                walked_y += 1;
+            }
+            stamp(at, &mut out);
+        }
     }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn at(x: i32, y: i32) -> V2 {
-        V2::new(
-            Fx::from_num(x) + crate::fx!("0.5"),
-            Fx::from_num(y) + crate::fx!("0.5"),
-        )
+    struct Town {
+        pieces: Vec<(Tile, BuildingKind, bool)>,
+        anchors: Vec<V2>,
     }
 
-    fn town() -> PlacementSnapshot {
-        PlacementSnapshot {
-            seed: 1,
-            owner: 1,
-            keep_id: 10,
-            stock: Stockpile {
-                wood: 9000,
-                stone: 9000,
-                food: 9000,
-                gold: 9000,
-            },
-            buildings: vec![PlacementBuilding {
-                id: 10,
-                owner: 1,
-                kind: BuildingKind::Keep,
-                pos: at(353, 25),
-                state: BuildState::Complete,
-            }],
-            units: vec![],
-            nodes: vec![],
+    impl Site for Town {
+        fn piece(&self, t: Tile) -> Option<(BuildingKind, bool)> {
+            self.pieces.iter().find(|p| p.0 == t).map(|p| (p.1, p.2))
+        }
+        fn deposit(&self, _: Tile) -> bool {
+            false
+        }
+        fn has(&self, kind: BuildingKind) -> bool {
+            kind != BuildingKind::PitchWorks
+        }
+        fn anchors(&self) -> &[V2] {
+            &self.anchors
         }
     }
 
+    fn town() -> Town {
+        Town { pieces: Vec::new(), anchors: vec![Tile::new(4, 4).centre()] }
+    }
+
     #[test]
-    fn a_foundation_can_move_own_hands_but_cannot_cover_someone_elses_unit() {
-        for owner in [1, 2] {
-            let mut source = town();
-            let pos = at(357, 29);
-            source.units.push(PlacementUnit { id: 20, owner, kind: UnitKind::Peasant,
-                pos, garrisoned: false });
-            let result = PlacementContext::new(source).plan(BuildingKind::Tower, pos, 0);
-            if owner == 1 {
-                assert_eq!(result.unwrap().displaced_units[0].0, 20);
-            } else {
-                assert_eq!(result.err(), Some(PlaceError::Occupied));
+    fn each_refusal_names_its_own_reason() {
+        let map = GameMap::from_ascii(
+            "............\n............\n............\n............\n............\n............\n\
+             dddddd......\ndddddd.....~\ndddddd..==.~\ndddddd..==.~\n##.........~\n#.#........~",
+        );
+        let mut t = town();
+        let ask = |t: &Town, k, x, y| check(&map, t, k, Tile::new(x, y), 0);
+        assert_eq!(ask(&t, BuildingKind::House, 5, 1), Ok(()));
+        assert_eq!(ask(&t, BuildingKind::Keep, 5, 1), Err(Fault::NotBuildable));
+        assert_eq!(ask(&t, BuildingKind::House, 11, 1), Err(Fault::OffMap));
+        assert_eq!(ask(&t, BuildingKind::House, 0, 10), Err(Fault::BadGround));
+        assert_eq!(ask(&t, BuildingKind::Farm, 0, 6), Err(Fault::PoorSoil));
+        assert_eq!(ask(&t, BuildingKind::Fishery, 5, 1), Err(Fault::NeedsShore));
+        assert_eq!(ask(&t, BuildingKind::Fishery, 6, 8), Ok(()));
+        assert_eq!(ask(&t, BuildingKind::PitchWorks, 5, 1), Err(Fault::NeedsDeposit(NodeKind::Pitch)));
+        assert_eq!(ask(&t, BuildingKind::PitchTrench, 5, 1), Err(Fault::Requires(BuildingKind::PitchWorks)));
+        t.pieces.push((Tile::new(5, 1), BuildingKind::House, true));
+        assert_eq!(ask(&t, BuildingKind::House, 5, 1), Err(Fault::Occupied));
+        t.anchors.clear();
+        assert_eq!(ask(&t, BuildingKind::House, 7, 1), Err(Fault::OutsideTown));
+        assert_eq!(ask(&t, BuildingKind::Camp, 7, 1), Ok(()), "a camp is planted in the field");
+    }
+
+    #[test]
+    fn a_harbour_wants_the_sea_and_not_a_pond() {
+        let map = GameMap::from_ascii(
+            "......~~\n......~~\n......~~\n......~~\n==....~~\n==....~~\n......~~\n......~~",
+        );
+        let t = town();
+        assert_eq!(check(&map, &t, BuildingKind::Harbour, Tile::new(3, 1), 0), Ok(()));
+        assert_eq!(check(&map, &t, BuildingKind::Harbour, Tile::new(2, 4), 0), Err(Fault::NeedsSeaBerth));
+    }
+
+    #[test]
+    fn towers_slot_into_the_owners_wall_and_nobody_elses() {
+        let map = GameMap::from_ascii(&"........\n".repeat(8));
+        let mut t = town();
+        let wall = Tile::new(3, 3);
+        t.pieces.push((wall, BuildingKind::Wall, true));
+        assert_eq!(check(&map, &t, BuildingKind::Tower, wall, 0), Ok(()));
+        assert_eq!(check(&map, &t, BuildingKind::House, wall, 0), Err(Fault::Occupied));
+        t.pieces[0].2 = false;
+        assert_eq!(check(&map, &t, BuildingKind::Tower, wall, 0), Err(Fault::Occupied));
+    }
+
+    #[test]
+    fn a_dragged_wall_has_no_diagonal_gaps_and_no_doubles() {
+        for (tx, ty) in [(9, 0), (0, 9), (9, 4), (-7, 9), (5, -5), (0, 0)] {
+            let line = line_tiles(&[Tile::new(0, 0), Tile::new(tx, ty)], 1);
+            assert_eq!(line.first(), Some(&Tile::new(0, 0)));
+            assert_eq!(line.last(), Some(&Tile::new(tx, ty)));
+            for w in line.windows(2) {
+                assert_eq!((w[0].tx - w[1].tx).abs() + (w[0].ty - w[1].ty).abs(), 1, "{line:?}");
             }
         }
-    }
-
-    #[test]
-    fn a_wall_cannot_split_two_frontier_depots_off_from_each_other() {
-        let seed = crate::compose_seed(7, 3);
-        let home = crate::find_keep_site(seed, 0, 2);
-        let region = crate::region_at(seed, home.x, home.y);
-        let (cx, cy) = (8..WORLD_SIZE-8).flat_map(|y| (8..WORLD_SIZE-8).map(move |x| (x,y)))
-            .find(|&(x,y)| crate::region_at(seed, at(x,y).x, at(x,y).y) != region
-                && (-6..=6).all(|dx| (-5..=5).all(|dy| crate::is_buildable_tile(seed,x+dx,y+dy))))
-            .expect("a buildable courtyard on another island");
-        let mut source = town();
-        source.seed = seed;
-        source.buildings[0].pos = home;
-        let mut id = 20;
-        for dy in -4i32..=4 { for dx in -5i32..=5 {
-            if dx.abs() != 5 && dy.abs() != 4 && !(dx == 0 && dy != 0) { continue; }
-            source.buildings.push(PlacementBuilding { id, owner: 1, kind: BuildingKind::Wall,
-                pos: at(cx+dx,cy+dy), state: BuildState::Complete });
-            id += 1;
-        }}
-        for dx in [-2,3] {
-            source.buildings.push(PlacementBuilding { id, owner: 1, kind: BuildingKind::Storehouse,
-                pos: V2::new(Fx::from_num(cx+dx),Fx::from_num(cy)), state: BuildState::Complete });
-            id += 1;
-            source.units.push(PlacementUnit { id, owner: 1, kind: UnitKind::Peasant,
-                pos: at(cx+dx,cy+2), garrisoned: false });
-            id += 1;
-        }
-        for with_hands in [true, false] {
-            let mut snapshot = source.clone();
-            if !with_hands { snapshot.units.clear(); }
-            let mut planner = PlacementContext::new(snapshot);
-            assert_eq!(planner.plan(BuildingKind::Wall, at(cx,cy), 0).err(), Some(PlaceError::NoApproach),
-                "independent depot floods must preserve the connection, including unstaffed depots");
-        }
-    }
-
-    #[test]
-    fn a_frontier_depot_requires_a_builder_on_the_ground_at_the_plot() {
-        let source = town();
-        let center = (4..WORLD_SIZE - 4).flat_map(|y| (4..WORLD_SIZE - 4).map(move |x| (x,y)))
-            .map(|(x,y)| V2::new(Fx::from_num(x), Fx::from_num(y)))
-            .find(|p| dist2(*p, source.buildings[0].pos) > TOWN_RADIUS * TOWN_RADIUS
-                && crate::check_place(source.seed, BuildingKind::Storehouse, p.x, p.y,
-                    |_,_| false, |_,_| true, &[]).is_ok()).unwrap();
-        let hand = PlacementUnit { id: 20, owner: 1, kind: UnitKind::Peasant,
-            pos: center, garrisoned: false };
-        for variant in 0..5 {
-            let mut snapshot = source.clone();
-            let mut unit = hand.clone();
-            match variant {
-                0 => unit.garrisoned = true,
-                1 => {
-                    unit.owner = 2;
-                    unit.pos = V2::new(center.x + crate::fx!("1.5"), center.y + crate::fx!("0.5"));
-                }
-                2 => unit.kind = UnitKind::Spearman,
-                3 => unit.pos = source.buildings[0].pos,
-                _ => {}
-            }
-            if variant < 4 { snapshot.units.push(unit); }
-            assert_eq!(PlacementContext::new(snapshot).plan(BuildingKind::Storehouse, center, 0).err(),
-                Some(PlaceError::OutsideTown), "invalid pioneer variant {variant}");
-        }
-        let mut snapshot = source;
-        snapshot.units.push(hand);
-        let mut planner = PlacementContext::new(snapshot);
-        assert!(planner.plan(BuildingKind::Storehouse, center, 0).is_ok());
-        assert_eq!(planner.plan(BuildingKind::House, center, 0).err(), Some(PlaceError::OutsideTown));
-    }
-
-    #[test]
-    fn the_keep_component_is_complete_inside_its_bounded_box() {
-        let keep = at(192, 192);
-        let footprint = footprint_tiles(building_def(BuildingKind::Keep).footprint, keep.x, keep.y);
-        let reach = keep_reach(keep, &|x, y| {
-            !footprint.iter().any(|t| t.tx == x && t.ty == y)
-        });
-        let width = TOWN_RADIUS.ceil().to_num::<usize>() * 4 + 1;
-        assert_eq!(reach.len(), width * width - footprint.len());
-        assert!(
-            reach.len() > 8192,
-            "the regression did not cross the old truncation limit"
-        );
-    }
-
-    #[test]
-    fn a_preview_site_cannot_alias_a_real_zero_id_wall() {
-        let mut source = town();
-        source.buildings.push(PlacementBuilding {
-            id: 0,
-            owner: 1,
-            kind: BuildingKind::Wall,
-            pos: at(357, 29),
-            state: BuildState::Complete,
-        });
-        let mut context = PlacementContext::new(source);
-        let wall = context.plan(BuildingKind::Wall, at(358, 29), 0).unwrap();
-        context.accept(&wall, None);
-        let tower = context.plan(BuildingKind::Tower, at(357, 29), 0).unwrap();
-        assert_eq!(tower.absorbed_walls, [0]);
-        context.accept(&tower, Some(1000));
-        assert_eq!(context.counts[BuildingKind::Wall as usize], 1);
-        assert_eq!(
-            context.plan(BuildingKind::Wall, at(358, 29), 0).err(),
-            Some(PlaceError::Occupied)
-        );
-    }
-
-    #[test]
-    fn opening_a_gate_expands_the_component_protected_by_later_plans() {
-        let mut source = town();
-        source.buildings.extend(
-            [
-                (356, 28),
-                (358, 28),
-                (357, 27),
-                (357, 29),
-                (356, 29),
-                (358, 29),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (x, y))| PlacementBuilding {
-                id: 20 + i as u64,
-                owner: 1,
-                kind: BuildingKind::Wall,
-                pos: at(x, y),
-                state: BuildState::Complete,
-            }),
-        );
-        let man = at(357, 28);
-        source.units.push(PlacementUnit {
-            id: 30,
-            owner: 1,
-            kind: UnitKind::Peasant,
-            pos: man,
-            garrisoned: false,
-        });
-        let mut context = PlacementContext::new(source);
-        assert!(!context.baseline_reach().contains(&tile_key(357, 28)));
-        let gate = context
-            .plan(BuildingKind::Gatehouse, at(357, 29), 0)
-            .unwrap();
-        context.accept(&gate, None);
-        assert!(
-            context.baseline_reach().contains(&tile_key(357, 28)),
-            "the open gate did not invalidate the old component"
-        );
-        assert_eq!(
-            context.plan(BuildingKind::Tower, at(357, 30), 0).err(),
-            Some(PlaceError::NoApproach)
-        );
-    }
-
-    #[test]
-    fn a_collar_proof_does_not_waive_the_last_worksite_approach() {
-        let mut source = town();
-        let farm = V2::new(Fx::from_num(357), Fx::from_num(29));
-        source.buildings.push(PlacementBuilding {
-            id: 40,
-            owner: 1,
-            kind: BuildingKind::Farm,
-            pos: farm,
-            state: BuildState::Site,
-        });
-        let footprint = footprint_tiles(building_def(BuildingKind::Farm).footprint, farm.x, farm.y);
-        let reach = BUILD_RANGE
-            + Fx::from_num(building_def(BuildingKind::Farm).footprint) / Fx::from_num(2);
-        let approach = at(358, 28);
-        let mut id = 100;
-        for y in 25..=32 {
-            for x in 353..=360 {
-                let pos = at(x, y);
-                if pos == approach
-                    || footprint.iter().any(|t| t.tx == x && t.ty == y)
-                    || dist2(pos, farm) > reach * reach
-                {
-                    continue;
-                }
-                source.buildings.push(PlacementBuilding {
-                    id,
-                    owner: 1,
-                    kind: BuildingKind::Wall,
-                    pos,
-                    state: BuildState::Complete,
-                });
-                id += 1;
-            }
-        }
-        let mut context = PlacementContext::new(source);
-        let before = context.baseline_reach();
-        let laid = [tile_key(358, 28)];
-        assert!(before.contains(&laid[0]));
-        assert!(context.collar_preserves(&laid, &before));
-        assert_eq!(
-            context.plan(BuildingKind::Tower, approach, 0).err(),
-            Some(PlaceError::NoApproach)
-        );
+        let bent = line_tiles(&[Tile::new(0, 0), Tile::new(5, 0), Tile::new(5, 5)], 3);
+        let unique: std::collections::BTreeSet<_> = bent.iter().collect();
+        assert_eq!(unique.len(), bent.len());
+        assert!(line_tiles(&[Tile::new(0, 0), Tile::new(9999, 0)], 3).len() <= LINE_TILES);
     }
 }

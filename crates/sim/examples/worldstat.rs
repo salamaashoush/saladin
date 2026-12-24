@@ -3,6 +3,7 @@
 //! `cargo run -p saladin-sim --example worldstat -- [seeds] [preset|all] [--per-seed] [--seeds a,b,c]`
 
 use saladin_sim::*;
+use saladin_sim::{biomes::*, climate::*, presets::*, terrain::*};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {

@@ -82,15 +82,15 @@ mod tests {
     #[test]
     fn the_high_ground_extends_reach_and_acquisition_alike() {
         let (hi, lo) = (crate::fx!("1"), crate::fx!("0"));
-        let d = crate::units::unit_def(crate::enums::UnitKind::Archer);
-        let range = elevation_reach(d.range, hi, lo);
-        let aggro = elevation_reach(d.aggro_range, hi, lo);
-        assert!(range > d.range && aggro > d.aggro_range);
+        let (base, sight) = (crate::fx!("5"), crate::fx!("12"));
+        let range = elevation_reach(base, hi, lo);
+        let aggro = elevation_reach(sight, hi, lo);
+        assert!(range > base && aggro > sight);
         // the gap between what it holds and what it can hit is unchanged, so no
         // new dead band opens up
-        assert_eq!(aggro / range, d.aggro_range / d.range);
+        assert_eq!(aggro / range, sight / base);
         // and downhill shortens both
-        assert!(elevation_reach(d.aggro_range, lo, hi) < d.aggro_range);
+        assert!(elevation_reach(sight, lo, hi) < sight);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{pathfinding::*, terrain::*};
 
 #[test]
 fn a_cached_water_body_does_not_bridge_a_subtile_draft_barrier() {
@@ -55,5 +56,5 @@ fn freshwater_banks_share_the_channel_wading_depth() {
 }
 
 fn hydrology_seed(base: u64, preset: u8) -> u64 {
-    (saladin_sim::compose_seed(base, preset) & u32::MAX as u64) | (3u64 << 32)
+    (saladin_sim::terrain::compose_seed(base, preset) & u32::MAX as u64) | (3u64 << 32)
 }

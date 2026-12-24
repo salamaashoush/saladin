@@ -35,7 +35,7 @@ pub fn fx_sqrt(x: Fx) -> Fx {
     Fx::from_bits(scaled.isqrt() as i64)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct V2 {
     pub x: Fx,
     pub y: Fx,

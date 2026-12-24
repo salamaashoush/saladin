@@ -1,166 +1,190 @@
-//! Transport-agnostic relay brain: many concurrent ROOMS, each its own lobby +
-//! lockstep batch stream. The TCP relay is a thin socket loop
-//! around this — it hands every decoded `Msg` to a `ClientHandle` and drains a
-//! per-client mailbox. Both sides of an internet match connect OUTBOUND to a
-//! relay running this, so NAT traversal needs zero configuration.
+//! The relay without its sockets: many rooms, each a lobby and then a match.
+//! Everybody connects outward to it, so nobody has to open a port.
 
-use crate::PlayerCommand;
-use crate::net_msg::{
-    JoinIntent, LobbyPlayer, Msg, ROOM_CODE_ALPHABET, ROOM_CODE_LEN,
-    RejectReason, normalize_room_code,
-};
-use saladin_sim::{AiDifficulty, Faction};
+use crate::net::Sequencer;
+use crate::net_msg::*;
+use crate::{Control, FIRST_ID, MatchSetup, PlayerCommand, SeatSetup, TICKS_PER_SECOND};
+use saladin_sim::{Faction, MAX_PLAYERS, MAX_TEAMS, Rules, Theatre};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-pub const MAX_ROOM_PLAYERS: usize = 8;
-/// AI seats get ids in this range so they never collide with relay-assigned
-/// human ids (which start at 1 and count up per room).
-const AI_ID_BASE: u64 = 1000;
+pub const MAX_WATCHERS: usize = 4;
+/// How long a dropped player's realm waits for him before a bot minds it.
+pub const STEWARD_AFTER: u64 = 60 * TICKS_PER_SECOND;
+const MAX_NAME: usize = 24;
 
 struct Seat {
-    player: LobbyPlayer,
-    mailbox: Option<Sender<Msg>>, // None for AI seats
+    lobby: LobbySeat,
+    token: u64,
+    mailbox: Option<Sender<Msg>>,
+    digest: Option<u64>,
+    dropped_at: Option<u64>,
+    stewarded: bool,
+}
+
+struct Watcher {
+    key: u64,
+    mailbox: Sender<Msg>,
 }
 
 struct Room {
     seats: Vec<Seat>,
+    watchers: Vec<Watcher>,
     host: u64,
-    started: bool,
     seed: u64,
-    preset: u8,
+    theatre: Theatre,
+    rules: Rules,
     next_player: u64,
-    next_ai: u64,
-    subs: HashMap<(u64, u64), Vec<PlayerCommand>>,
-    next_tick: u64,
-    bootstrap: Vec<(u64, Vec<PlayerCommand>)>,
-    sync: crate::net::HashVerifier,
+    setup: Option<MatchSetup>,
+    agreed: bool,
+    seq: Sequencer,
 }
 
 impl Room {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64) -> Room {
         Room {
             seats: Vec::new(),
+            watchers: Vec::new(),
             host: 0,
-            started: false,
             seed,
-            preset: 0,
+            theatre: Theatre::default(),
+            rules: Rules::default(),
             next_player: 1,
-            next_ai: AI_ID_BASE,
-            subs: HashMap::new(),
-            next_tick: 0,
-            bootstrap: Vec::new(),
-            sync: crate::net::HashVerifier::default(),
+            setup: None,
+            agreed: false,
+            seq: Sequencer::default(),
         }
     }
 
-    fn humans(&self) -> impl Iterator<Item = &Seat> {
-        self.seats.iter().filter(|s| !s.player.is_ai)
+    fn started(&self) -> bool {
+        self.setup.is_some()
     }
 
-    fn roster(&self) -> Vec<LobbyPlayer> {
-        self.seats.iter().map(|s| s.player.clone()).collect()
+    fn seat(&mut self, player: u64) -> Option<&mut Seat> {
+        self.seats.iter_mut().find(|s| s.lobby.setup.player == player)
     }
 
-    fn broadcast(&self, m: &Msg) {
-        for s in &self.seats {
-            if let Some(tx) = &s.mailbox {
-                let _ = tx.send(m.clone());
-            }
+    fn present(&self) -> impl Iterator<Item = &Seat> {
+        self.seats.iter().filter(|s| s.mailbox.is_some())
+    }
+
+    fn lobby(&self) -> Lobby {
+        Lobby {
+            host: self.host,
+            seats: self.seats.iter().map(|s| s.lobby.clone()).collect(),
+            watchers: self.watchers.len() as u8,
+            seed: self.seed,
+            theatre: self.theatre,
+            rules: self.rules,
         }
     }
 
-    fn broadcast_roster(&self) {
-        let players = self.roster();
-        for s in &self.seats {
-            if let Some(tx) = &s.mailbox {
-                let _ = tx.send(Msg::Roster {
-                    you: s.player.id,
-                    host: self.host,
-                    players: players.clone(),
-                    seed: self.seed,
-                    preset: self.preset,
-                });
-            }
+    fn tell_all(&self, m: &Msg) {
+        let seats = self.seats.iter().filter_map(|s| s.mailbox.as_ref());
+        for tx in seats.chain(self.watchers.iter().map(|w| &w.mailbox)) {
+            // A closed mailbox belongs to a socket that is about to report itself.
+            let _ = tx.send(m.clone());
         }
     }
 
-    /// Flush every complete tick in order. Only HUMAN seats submit — AI runs
-    /// inside every client's deterministic sim, not on the relay.
-    fn flush_batches(&mut self) {
-        if self.sync.failure().is_some() { return; }
-        let mut ids: Vec<u64> = self.humans().map(|s| s.player.id).collect();
-        if ids.is_empty() { return; }
-        ids.sort_unstable();
-        while ids.iter().all(|&id| self.subs.contains_key(&(self.next_tick, id))) {
-            if let Some(failure) = self.sync.advance(&ids, self.next_tick + 1) {
-                self.broadcast(&Msg::SyncFailure { failure });
-                return;
-            }
-            // Waiting uses live seats; accepted input survives its sender leaving.
-            let mut senders: Vec<_> = self.subs.keys().filter_map(|&(tick, id)| (tick == self.next_tick).then_some(id)).collect();
-            senders.sort_unstable();
-            let mut entries = std::mem::take(&mut self.bootstrap);
-            for id in senders {
-                let mut commands = self.subs.remove(&(self.next_tick, id)).unwrap();
-                if let Some((_, initial)) = entries.iter_mut().find(|(player, _)| *player == id) {
-                    initial.append(&mut commands);
-                } else {
-                    entries.push((id, commands));
+    fn show_lobby(&self) {
+        self.tell_all(&Msg::Lobby(self.lobby()));
+    }
+
+    fn take_seat(&mut self, control: Control, name: String, faction: Faction, team: u8) -> u64 {
+        let player = self.next_player;
+        self.next_player += 1;
+        let ready = control != Control::Human;
+        let setup = SeatSetup { player, name, faction, team: team.min(MAX_TEAMS - 1), control };
+        self.seats.push(Seat {
+            lobby: LobbySeat { setup, ready },
+            token: 0,
+            mailbox: None,
+            digest: None,
+            dropped_at: None,
+            stewarded: false,
+        });
+        player
+    }
+
+    fn start(&mut self) {
+        let setup = self.lobby().setup();
+        self.seq.control(PlayerCommand::Begin(setup.clone()));
+        let players: Vec<u64> = self.present().map(|s| s.lobby.setup.player).collect();
+        players.into_iter().for_each(|p| self.seq.join(p, 0));
+        self.tell_all(&Msg::Welcome { setup: setup.clone() });
+        self.setup = Some(setup);
+    }
+
+    /// Nothing is played until every machine has laid the same ground.
+    fn compare_ground(&mut self) {
+        if self.agreed || !self.started() {
+            return;
+        }
+        let digests: Vec<Option<u64>> = self.present().map(|s| s.digest).collect();
+        let known: Vec<u64> = digests.iter().flatten().copied().collect();
+        if known.windows(2).any(|w| w[0] != w[1]) {
+            self.tell_all(&Msg::Reject { reason: RejectReason::GroundDiffers });
+            return;
+        }
+        self.agreed = !known.is_empty() && known.len() == digests.len();
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        if !self.agreed {
+            return;
+        }
+        loop {
+            let now = self.seq.next_tick();
+            for s in &mut self.seats {
+                if s.dropped_at.is_some_and(|t| now >= t + STEWARD_AFTER) && !s.stewarded {
+                    s.stewarded = true;
+                    self.seq.control(PlayerCommand::Steward { player: s.lobby.setup.player });
                 }
             }
-            entries.sort_unstable_by_key(|(id, _)| *id);
-            self.broadcast(&Msg::Batch { tick: self.next_tick, entries });
-            self.next_tick += 1;
+            let Some((tick, batch)) = self.seq.close() else { break };
+            self.tell_all(&Msg::Batch { tick, batch });
+        }
+        if let Some(failure) = self.seq.failure() {
+            self.tell_all(&Msg::SyncFailure { failure: failure.clone() });
         }
     }
 
-    fn permits(&self, sender: u64, command: &PlayerCommand) -> bool {
-        if command.issuer() != sender { return false; }
-        match command {
-            PlayerCommand::Join { .. } | PlayerCommand::AddAi { .. } => false,
-            PlayerCommand::Pause { .. } | PlayerCommand::Resume { .. } => false,
-            _ => true,
-        }
-    }
-
-    fn all_ready(&self) -> bool {
-        self.humans().all(|s| s.player.ready)
+    /// The match so far, to one mailbox.
+    fn catch_up(&self, mailbox: &Sender<Msg>) {
+        let Some(setup) = &self.setup else { return };
+        let _ = mailbox.send(Msg::Welcome { setup: setup.clone() });
+        let _ = mailbox.send(Msg::History { until: self.seq.next_tick(), batches: self.seq.log().to_vec() });
     }
 }
 
-/// All rooms on one relay. `Direct` joins land in the unnamed default room
-/// (the LAN host/join path); `CreateRoom`/`JoinRoom` use coded rooms.
+/// All rooms of one relay.
+#[derive(Default)]
 pub struct Rooms {
     rooms: Mutex<HashMap<String, Arc<Mutex<Room>>>>,
-    code_nonce: AtomicU64,
-}
-
-impl Default for Rooms {
-    fn default() -> Self {
-        Rooms { rooms: Mutex::new(HashMap::new()), code_nonce: AtomicU64::new(0) }
-    }
+    nonce: AtomicU64,
 }
 
 impl Rooms {
-    /// Room codes only need to be unguessable-ish and unique per relay; this is
-    /// not sim code, so wall clock is fine as entropy.
+    /// Hard to guess, for codes and seat tokens. Never sim state, so the
+    /// system's own randomness is fine here.
+    fn secret(&self) -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(self.nonce.fetch_add(1, Ordering::Relaxed));
+        h.finish().max(1)
+    }
+
     fn fresh_code(&self, taken: &HashMap<String, Arc<Mutex<Room>>>) -> String {
         loop {
-            let nonce = self.code_nonce.fetch_add(1, Ordering::Relaxed);
-            let t = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-            let mut x = t ^ nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut x = self.secret();
             let mut code = String::with_capacity(ROOM_CODE_LEN);
             for _ in 0..ROOM_CODE_LEN {
-                x ^= x >> 33;
-                x = x.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-                x ^= x >> 33;
                 code.push(ROOM_CODE_ALPHABET[(x % ROOM_CODE_ALPHABET.len() as u64) as usize] as char);
+                x /= ROOM_CODE_ALPHABET.len() as u64;
             }
             if !taken.contains_key(&code) {
                 return code;
@@ -168,394 +192,306 @@ impl Rooms {
         }
     }
 
-    /// Process a handshake. On success the seat is created, the client gets
-    /// `RoomInfo` + `Roster`, and the caller receives a handle for the rest of
-    /// the connection's life.
-    pub fn join(
-        self: &Arc<Self>,
-        hello: &Msg,
-        mailbox: Sender<Msg>,
-    ) -> Result<ClientHandle, RejectReason> {
-        let Msg::Hello { name, intent } = hello else {
-            return Err(RejectReason::BadHandshake);
-        };
-
+    /// Answer a handshake. The handle speaks for the connection from then on.
+    pub fn join(self: &Arc<Self>, hello: &Msg, mailbox: Sender<Msg>) -> Result<ClientHandle, RejectReason> {
+        let Msg::Hello { name, intent } = hello else { return Err(RejectReason::BadHandshake) };
         let mut rooms = self.rooms.lock().unwrap();
-        let (code, room_arc) = match intent {
+        let find = |code: &str| {
+            let code = normalize_room_code(code);
+            rooms.get(&code).cloned().map(|r| (code, r)).ok_or(RejectReason::RoomNotFound)
+        };
+        let (code, room) = match intent {
             JoinIntent::Direct => {
-                let r = rooms.entry(String::new()).or_insert_with(|| Arc::new(Mutex::new(Room::new(1))));
-                (String::new(), r.clone())
+                let room = rooms.entry(String::new()).or_insert_with(|| Arc::new(Mutex::new(Room::new(1))));
+                (String::new(), room.clone())
             }
             JoinIntent::CreateRoom => {
                 let code = self.fresh_code(&rooms);
-                let r = Arc::new(Mutex::new(Room::new(1)));
-                rooms.insert(code.clone(), r.clone());
-                (code, r)
+                let room = Arc::new(Mutex::new(Room::new(1)));
+                rooms.insert(code.clone(), room.clone());
+                (code, room)
             }
-            JoinIntent::JoinRoom { code } => {
-                let code = normalize_room_code(code);
-                match rooms.get(&code) {
-                    Some(r) => (code, r.clone()),
-                    None => return Err(RejectReason::RoomNotFound),
+            JoinIntent::JoinRoom { code } | JoinIntent::Rejoin { code, .. } | JoinIntent::Spectate { code } => {
+                find(code)?
+            }
+        };
+
+        let mut r = room.lock().unwrap();
+        let handle = |who| ClientHandle { rooms: self.clone(), room: room.clone(), code: code.clone(), who };
+        match intent {
+            JoinIntent::Spectate { .. } => {
+                if r.watchers.len() >= MAX_WATCHERS {
+                    return Err(RejectReason::RoomFull);
                 }
+                let key = self.secret();
+                let _ = mailbox.send(Msg::Seated { code: code.clone(), player: 0, token: 0 });
+                r.catch_up(&mailbox);
+                r.watchers.push(Watcher { key, mailbox });
+                if !r.started() {
+                    r.show_lobby();
+                }
+                Ok(handle(Who::Watcher(key)))
             }
-        };
-        drop(rooms);
-
-        let id = {
-            let mut room = room_arc.lock().unwrap();
-            if room.started {
-                return Err(RejectReason::MatchStarted);
+            JoinIntent::Rejoin { token, .. } => {
+                let seat = r.seats.iter_mut().find(|s| s.token == *token && *token != 0 && s.mailbox.is_none());
+                let seat = seat.ok_or(RejectReason::NotYourSeat)?;
+                let player = seat.lobby.setup.player;
+                seat.mailbox = Some(mailbox.clone());
+                let _ = mailbox.send(Msg::Seated { code: code.clone(), player, token: *token });
+                r.catch_up(&mailbox);
+                Ok(handle(Who::Player(player)))
             }
-            if room.seats.len() >= MAX_ROOM_PLAYERS {
-                return Err(RejectReason::RoomFull);
+            _ => {
+                if r.started() {
+                    return Err(RejectReason::MatchStarted);
+                }
+                if r.seats.len() >= MAX_PLAYERS {
+                    return Err(RejectReason::RoomFull);
+                }
+                let team = r.lobby().free_team();
+                let shown = match name.trim() {
+                    "" => format!("Player {}", r.next_player),
+                    n => n.chars().take(MAX_NAME).collect(),
+                };
+                let player = r.take_seat(Control::Human, shown, Faction::default(), team);
+                if r.present().next().is_none() {
+                    r.host = player;
+                }
+                let token = self.secret();
+                let seat = r.seat(player).expect("just seated");
+                (seat.token, seat.mailbox) = (token, Some(mailbox.clone()));
+                let _ = mailbox.send(Msg::Seated { code: code.clone(), player, token });
+                r.show_lobby();
+                Ok(handle(Who::Player(player)))
             }
-            let id = room.next_player;
-            room.next_player += 1;
-            if room.humans().count() == 0 {
-                room.host = id;
-            }
-            let display = if name.trim().is_empty() { format!("Player {id}") } else { name.trim().to_string() };
-            room.seats.push(Seat {
-                player: LobbyPlayer {
-                    id,
-                    name: display,
-                    faction: Faction::Ayyubid,
-                    ready: false,
-                    is_ai: false,
-                    ai_difficulty: AiDifficulty::Normal,
-                },
-                mailbox: Some(mailbox.clone()),
-            });
-            let _ = mailbox.send(Msg::RoomInfo { code: code.clone() });
-            room.broadcast_roster();
-            println!("room '{code}': player {id} joined ({} seats)", room.seats.len());
-            id
-        };
-
-        Ok(ClientHandle { rooms: self.clone(), room: room_arc, code, id })
+        }
     }
 }
 
-/// One connected client's view into its room. The socket loop calls `handle`
-/// per decoded frame and `disconnect` when the socket dies.
+#[derive(Clone, Copy)]
+enum Who {
+    Player(u64),
+    Watcher(u64),
+}
+
+/// One connection's part in its room.
 pub struct ClientHandle {
     rooms: Arc<Rooms>,
     room: Arc<Mutex<Room>>,
     code: String,
-    id: u64,
+    who: Who,
 }
 
 impl ClientHandle {
     pub fn handle(&self, msg: Msg) {
-        let mut room = self.room.lock().unwrap();
+        let Who::Player(me) = self.who else { return };
+        let mut r = self.room.lock().unwrap();
+        if r.started() {
+            self.in_match(&mut r, me, msg);
+        } else {
+            self.in_lobby(&mut r, me, msg);
+        }
+    }
+
+    fn in_lobby(&self, r: &mut Room, me: u64, msg: Msg) {
+        let host = r.host == me;
         match msg {
-            Msg::SetFaction { faction } => {
-                if room.started { return; }
-                if let Some(s) = room.seats.iter_mut().find(|s| s.player.id == self.id) {
-                    s.player.faction = faction;
+            Msg::SetSeat { faction, team } => {
+                if let Some(s) = r.seat(me) {
+                    (s.lobby.setup.faction, s.lobby.setup.team) = (faction, team.min(MAX_TEAMS - 1));
                 }
-                room.broadcast_roster();
             }
             Msg::SetReady { ready } => {
-                if room.started { return; }
-                if let Some(s) = room.seats.iter_mut().find(|s| s.player.id == self.id) {
-                    s.player.ready = ready;
-                }
-                room.broadcast_roster();
-            }
-            Msg::AddAi { difficulty, faction } => {
-                if room.host == self.id && !room.started && room.seats.len() < MAX_ROOM_PLAYERS {
-                    let id = room.next_ai;
-                    room.next_ai += 1;
-                    room.seats.push(Seat {
-                        player: LobbyPlayer {
-                            id,
-                            name: format!("AI {}", id - AI_ID_BASE + 1),
-                            faction,
-                            ready: true,
-                            is_ai: true,
-                            ai_difficulty: difficulty,
-                        },
-                        mailbox: None,
-                    });
-                    room.broadcast_roster();
+                if let Some(s) = r.seat(me) {
+                    s.lobby.ready = ready;
                 }
             }
-            Msg::RemoveAi { id } => {
-                if room.host == self.id && !room.started {
-                    room.seats.retain(|s| !(s.player.is_ai && s.player.id == id));
-                    room.broadcast_roster();
+            Msg::AddBot { difficulty, persona, faction, team } if host && r.seats.len() < MAX_PLAYERS => {
+                if r.next_player < FIRST_ID {
+                    r.take_seat(Control::Bot { difficulty, persona }, format!("{persona:?}"), faction, team);
                 }
             }
-            Msg::SetMap { seed, preset } => {
-                if room.host == self.id && !room.started {
-                    room.seed = seed;
-                    room.preset = preset;
-                    room.broadcast_roster();
-                }
+            Msg::RemoveBot { player } if host => {
+                r.seats.retain(|s| !(s.lobby.is_bot() && s.lobby.setup.player == player));
             }
-            Msg::Start => {
-                if room.host == self.id && !room.started && room.all_ready() {
-                    room.started = true;
-                    room.bootstrap = room.seats.iter().map(|s| {
-                        let p = &s.player;
-                        let command = if p.is_ai {
-                            PlayerCommand::AddAi { player_id: p.id, host: room.host,
-                                difficulty: p.ai_difficulty, faction: p.faction, match_id: 1 }
-                        } else {
-                            PlayerCommand::Join { player_id: p.id, name: p.name.clone(), faction: p.faction, match_id: 1 }
-                        };
-                        (p.id, vec![command])
-                    }).collect();
-                    room.bootstrap.sort_unstable_by_key(|(id, _)| *id);
-                    let m = Msg::Welcome { seed: room.seed, preset: room.preset, players: room.roster() };
-                    println!(
-                        "room '{}': match started, seed {} preset {} ({} seats)",
-                        self.code, room.seed, room.preset, room.seats.len()
-                    );
-                    room.broadcast(&m);
-                }
+            Msg::SetMap { seed, theatre, rules } if host => {
+                (r.seed, r.theatre, r.rules) = (seed, theatre, rules);
+                // What they agreed to has changed.
+                r.seats.iter_mut().filter(|s| !s.lobby.is_bot()).for_each(|s| s.lobby.ready = false);
             }
-            Msg::Submit { tick, player_id, mut cmds } => {
-                if !room.started || room.sync.failure().is_some() || player_id != self.id || tick < room.next_tick
-                    || tick > room.next_tick.saturating_add(crate::net::MAX_INPUT_DELAY)
-                    || !room.humans().any(|s| s.player.id == self.id) {
-                    return;
+            Msg::Start if host && r.lobby().may_start() => return r.start(),
+            Msg::Say { text } => return say(r, me, text),
+            _ => return,
+        }
+        r.show_lobby();
+    }
+
+    fn in_match(&self, r: &mut Room, me: u64, msg: Msg) {
+        match msg {
+            Msg::MapReady { digest } => {
+                if let Some(s) = r.seat(me) {
+                    s.digest.get_or_insert(digest);
                 }
-                cmds.retain(|command| room.permits(self.id, command));
-                room.subs.entry((tick, self.id)).or_insert(cmds);
-                room.flush_batches();
+                r.compare_ground();
+            }
+            Msg::Submit { tick, commands } => {
+                r.seq.submit(me, tick, commands);
+                r.flush();
             }
             Msg::StateReport { completed_tick, hash } => {
-                if !room.started { return; }
-                let live: Vec<_> = room.humans().map(|s| s.player.id).collect();
-                let next_tick = room.next_tick;
-                if let Some(failure) = room.sync.report(self.id, completed_tick, hash, &live, next_tick) {
-                    room.broadcast(&Msg::SyncFailure { failure });
+                if let Some(failure) = r.seq.report(me, completed_tick, hash) {
+                    r.tell_all(&Msg::SyncFailure { failure });
                 }
             }
+            Msg::Resume if !r.seq.is_live(me) => {
+                // Late enough for the news to reach him and his answer to return.
+                let tick = r.seq.next_tick() + crate::net::DELAY_MAX;
+                r.seq.join(me, tick);
+                let Some(s) = r.seat(me) else { return };
+                s.dropped_at = None;
+                if let Some(tx) = &s.mailbox {
+                    let _ = tx.send(Msg::ActiveFrom { tick });
+                }
+                let minded = std::mem::take(&mut s.stewarded);
+                if minded {
+                    r.seq.control(PlayerCommand::Return { player: me });
+                }
+                r.tell_all(&Msg::PeerBack { player: me });
+            }
+            Msg::Pause { on } => r.seq.control(PlayerCommand::Pause(on)),
+            Msg::Say { text } => say(r, me, text),
             _ => {}
         }
     }
 
     pub fn disconnect(&self) {
-        let empty = {
-            let mut room = self.room.lock().unwrap();
-            room.seats.retain(|s| s.player.id != self.id);
-            println!("room '{}': player {} left ({} seats remain)", self.code, self.id, room.seats.len());
-            if !room.started {
-                if room.host == self.id {
-                    let next_host = room.humans().next().map(|s| s.player.id).unwrap_or(0);
-                    room.host = next_host;
+        let mut rooms = self.rooms.rooms.lock().unwrap();
+        let mut r = self.room.lock().unwrap();
+        match self.who {
+            Who::Watcher(key) => r.watchers.retain(|w| w.key != key),
+            Who::Player(me) if r.started() => {
+                let now = r.seq.next_tick();
+                r.seq.leave(me);
+                if let Some(s) = r.seat(me) {
+                    s.mailbox = None;
+                    s.dropped_at = Some(now);
                 }
-                room.broadcast_roster();
-            } else {
-                // remaining players' ticks complete without the leaver
-                room.broadcast(&Msg::PeerLeft { id: self.id });
-                let live: Vec<_> = room.humans().map(|s| s.player.id).collect();
-                let next_tick = room.next_tick;
-                if let Some(failure) = room.sync.advance(&live, next_tick) {
-                    room.broadcast(&Msg::SyncFailure { failure });
-                }
-                room.flush_batches();
+                r.tell_all(&Msg::PeerLeft { player: me });
+                r.compare_ground();
+                r.flush();
             }
-            room.humans().count() == 0
-        };
-        if empty {
-            let mut rooms = self.rooms.rooms.lock().unwrap();
-            // re-check under the registry lock: someone may have joined between
-            let still_empty =
-                self.room.lock().unwrap().humans().count() == 0;
-            if still_empty {
-                rooms.remove(&self.code);
-                println!("room '{}' closed", self.code);
+            Who::Player(me) => {
+                r.seats.retain(|s| s.lobby.setup.player != me);
+                if r.host == me {
+                    let next = r.present().next().map_or(0, |s| s.lobby.setup.player);
+                    r.host = next;
+                }
+                r.show_lobby();
             }
         }
+        if r.present().next().is_none() {
+            rooms.remove(&self.code);
+        }
+    }
+}
+
+fn say(r: &Room, from: u64, text: String) {
+    let text: String = text.chars().filter(|c| !c.is_control()).take(MAX_CHAT).collect();
+    if !text.trim().is_empty() {
+        r.tell_all(&Msg::Said { from, text });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc::{Receiver, channel};
 
-    fn join(rooms: &Arc<Rooms>, name: &str) -> (ClientHandle, Receiver<Msg>) {
-        let (send, recv) = mpsc::channel();
-        let client = rooms.join(&Msg::Hello { name: name.into(), intent: JoinIntent::Direct }, send).unwrap();
-        (client, recv)
+    fn enter(rooms: &Arc<Rooms>, name: &str, intent: JoinIntent) -> Result<(ClientHandle, Receiver<Msg>), RejectReason> {
+        let (tx, rx) = channel();
+        rooms.join(&Msg::Hello { name: name.into(), intent }, tx).map(|h| (h, rx))
     }
 
-    fn started() -> (Arc<Rooms>, ClientHandle, ClientHandle, Receiver<Msg>, Receiver<Msg>) {
+    fn state(rx: &Receiver<Msg>) -> LobbyState {
+        let mut s = LobbyState { connected: true, ..Default::default() };
+        rx.try_iter().for_each(|m| s.apply(m));
+        s
+    }
+
+    #[test]
+    fn rooms_are_found_by_code_and_do_not_mix() {
         let rooms = Arc::new(Rooms::default());
-        let (a, ar) = join(&rooms, "Salama");
-        let (b, br) = join(&rooms, "Opponent");
+        let (_a, ra) = enter(&rooms, "Salama", JoinIntent::CreateRoom).unwrap();
+        let (_b, rb) = enter(&rooms, "Salama", JoinIntent::CreateRoom).unwrap();
+        let (a, b) = (state(&ra), state(&rb));
+        assert_ne!(a.room_code, b.room_code);
+        let code = a.room_code.unwrap().to_lowercase();
+        let (_c, rc) = enter(&rooms, "", JoinIntent::JoinRoom { code }).unwrap();
+        assert_eq!(state(&rc).lobby.unwrap().seats.len(), 2);
+        assert_eq!(state(&rb).lobby, None, "news crossed between rooms");
+        let none = enter(&rooms, "", JoinIntent::JoinRoom { code: "NOPE22".into() });
+        assert_eq!(none.err(), Some(RejectReason::RoomNotFound));
+    }
+
+    #[test]
+    fn bots_and_people_share_the_seats_and_only_the_host_decides() {
+        let rooms = Arc::new(Rooms::default());
+        let (host, rh) = enter(&rooms, "Salama", JoinIntent::Direct).unwrap();
+        let (guest, rg) = enter(&rooms, "Guest", JoinIntent::Direct).unwrap();
+        let bot = || Msg::AddBot {
+            difficulty: Default::default(),
+            persona: Default::default(),
+            faction: Faction::Crusader,
+            team: 3,
+        };
+        guest.handle(bot());
+        assert_eq!(state(&rg).lobby.unwrap().seats.len(), 2);
+        for _ in 0..10 {
+            host.handle(bot());
+        }
+        let l = state(&rh).lobby.unwrap();
+        assert_eq!(l.seats.len(), MAX_PLAYERS);
+        let mut ids: Vec<u64> = l.seats.iter().map(|s| s.setup.player).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), MAX_PLAYERS);
+        assert_eq!(enter(&rooms, "", JoinIntent::Direct).err(), Some(RejectReason::RoomFull));
+        host.handle(Msg::Start);
+        assert!(state(&rh).setup.is_none(), "started with nobody ready");
+        host.handle(Msg::SetReady { ready: true });
+        guest.handle(Msg::SetReady { ready: true });
+        guest.handle(Msg::Start);
+        assert!(state(&rh).setup.is_none(), "a guest started the match");
+        host.handle(Msg::Start);
+        assert!(state(&rh).setup.unwrap().sound());
+    }
+
+    #[test]
+    fn a_match_does_not_begin_on_different_ground() {
+        let rooms = Arc::new(Rooms::default());
+        let (a, ra) = enter(&rooms, "Salama", JoinIntent::Direct).unwrap();
+        let (b, _rb) = enter(&rooms, "Guest", JoinIntent::Direct).unwrap();
         a.handle(Msg::SetReady { ready: true });
         b.handle(Msg::SetReady { ready: true });
         a.handle(Msg::Start);
-        ar.try_iter().for_each(drop);
-        br.try_iter().for_each(drop);
-        (rooms, a, b, ar, br)
-    }
-
-    #[test]
-    fn a_connection_cannot_submit_another_players_tick_or_orders() {
-        let (_, a, b, ar, _) = started();
-        a.handle(Msg::Submit { tick: 0, player_id: b.id, cmds: vec![] });
-        a.handle(Msg::Submit { tick: 0, player_id: a.id, cmds: vec![PlayerCommand::AutoGather { player_id: b.id }] });
-        assert!(!ar.try_iter().any(|m| matches!(m, Msg::Batch { .. })), "a forged submission completed the other player's tick");
-        b.handle(Msg::Submit { tick: 0, player_id: b.id, cmds: vec![] });
-        let batch = ar.try_iter().find_map(|m| if let Msg::Batch { entries, .. } = m { Some(entries) } else { None }).unwrap();
-        assert_eq!(batch.len(), 2);
-        assert!(batch.iter().all(|(id, cmds)| matches!(cmds.as_slice(),
-            [PlayerCommand::Join { player_id, .. }] if player_id == id)),
-            "only canonical identities may survive the forged input");
-    }
-
-    #[test]
-    fn flushed_inputs_are_released_and_late_duplicates_are_ignored() {
-        let (_, a, b, ar, _) = started();
-        for tick in 0..100 {
-            a.handle(Msg::Submit { tick, player_id: a.id, cmds: vec![] });
-            b.handle(Msg::Submit { tick, player_id: b.id, cmds: vec![] });
-            if (tick + 1).is_multiple_of(crate::net::HASH_INTERVAL) {
-                a.handle(Msg::StateReport { completed_tick: tick + 1, hash: tick });
-                b.handle(Msg::StateReport { completed_tick: tick + 1, hash: tick });
-            }
+        for h in [&a, &b] {
+            h.handle(Msg::Submit { tick: 0, commands: vec![] });
         }
-        assert_eq!(ar.try_iter().filter(|m| matches!(m, Msg::Batch { .. })).count(), 100);
-        assert!(a.room.lock().unwrap().subs.is_empty(), "completed ticks must not accumulate for the whole match");
-        a.handle(Msg::Submit { tick: 0, player_id: a.id, cmds: vec![] });
-        assert!(a.room.lock().unwrap().subs.is_empty());
+        assert!(!ra.try_iter().any(|m| matches!(m, Msg::Batch { .. })), "played before the ground was compared");
+        a.handle(Msg::MapReady { digest: 1 });
+        b.handle(Msg::MapReady { digest: 2 });
+        let told: Vec<Msg> = ra.try_iter().collect();
+        assert!(told.iter().any(|m| matches!(m, Msg::Reject { reason: RejectReason::GroundDiffers })));
+        assert!(!told.iter().any(|m| matches!(m, Msg::Batch { .. })));
     }
 
     #[test]
-    fn a_running_room_keeps_its_roster_and_bounds_future_submissions() {
-        let (_, a, b, ar, _) = started();
-        a.handle(Msg::Submit { tick: 0, player_id: a.id, cmds: vec![] });
-        b.handle(Msg::Submit { tick: 0, player_id: b.id, cmds: vec![] });
-        ar.try_iter().for_each(drop);
-        a.handle(Msg::SetFaction { faction: Faction::Crusader });
-        a.handle(Msg::SetReady { ready: false });
-        a.handle(Msg::Submit { tick: u64::MAX, player_id: a.id, cmds: vec![] });
-        {
-            let room = a.room.lock().unwrap();
-            assert_eq!(room.seats[0].player.faction, Faction::Ayyubid);
-            assert!(room.seats[0].player.ready);
-            assert!(room.subs.is_empty());
-        }
-        a.handle(Msg::Submit { tick: 1, player_id: a.id, cmds: vec![
-            PlayerCommand::Pause { player_id: a.id },
-            PlayerCommand::AddAi { player_id: 1000, host: a.id, difficulty: AiDifficulty::Hard, faction: Faction::Ayyubid, match_id: 1 },
-            PlayerCommand::AutoGather { player_id: a.id },
-        ] });
-        b.handle(Msg::Submit { tick: 1, player_id: b.id, cmds: vec![] });
-        let commands: Vec<_> = ar.try_iter().filter_map(|m| if let Msg::Batch { entries, .. } = m { Some(entries) } else { None })
-            .flatten().flat_map(|(_, commands)| commands).collect();
-        assert!(matches!(commands.as_slice(), [PlayerCommand::AutoGather { player_id: 1 }]));
-    }
-
-    #[test]
-    fn human_and_ai_seats_share_the_map_player_limit() {
+    fn an_empty_room_closes_and_the_host_passes_on() {
         let rooms = Arc::new(Rooms::default());
-        let (host, _) = join(&rooms, "Salama");
-        for _ in 1..MAX_ROOM_PLAYERS {
-            host.handle(Msg::AddAi { difficulty: AiDifficulty::Normal, faction: Faction::Ayyubid });
-        }
-        let (send, _) = mpsc::channel();
-        let result = rooms.join(&Msg::Hello { name: "Opponent".into(), intent: JoinIntent::Direct }, send);
-        assert!(matches!(result, Err(RejectReason::RoomFull)));
-        assert_eq!(host.room.lock().unwrap().seats.len(), MAX_ROOM_PLAYERS);
-    }
-
-    #[test]
-    fn the_last_disconnect_closes_a_running_room_without_flushing_empty_ticks() {
-        let (rooms, a, b, _, _) = started();
+        let (a, _ra) = enter(&rooms, "Salama", JoinIntent::Direct).unwrap();
+        let (b, rb) = enter(&rooms, "Guest", JoinIntent::Direct).unwrap();
         a.disconnect();
-        let (done, recv) = mpsc::channel();
-        std::thread::spawn(move || { b.disconnect(); done.send(()).unwrap(); });
-        recv.recv_timeout(std::time::Duration::from_secs(2)).expect("the last disconnect must terminate");
+        assert!(state(&rb).is_host());
+        b.disconnect();
         assert!(rooms.rooms.lock().unwrap().is_empty());
     }
-
-    #[test]
-    fn accepted_orders_survive_a_disconnect_before_the_guest_catches_up() {
-        let rooms = Arc::new(Rooms::default());
-        let (host, hr) = join(&rooms, "Salama");
-        let (guest, gr) = join(&rooms, "Opponent");
-        host.handle(Msg::AddAi { difficulty: AiDifficulty::Hard, faction: Faction::Crusader });
-        host.handle(Msg::SetReady { ready: true });
-        guest.handle(Msg::SetReady { ready: true });
-        host.handle(Msg::Start);
-        hr.try_iter().for_each(drop); gr.try_iter().for_each(drop);
-        for tick in 0..2 { host.handle(Msg::Submit { tick, player_id: host.id, cmds: vec![] }); }
-        host.handle(Msg::Submit { tick: 2, player_id: host.id, cmds: vec![
-            PlayerCommand::AutoGather { player_id: host.id },
-            PlayerCommand::Train { player_id: host.id, kind: saladin_sim::UnitKind::Peasant },
-        ] });
-        host.disconnect();
-        for tick in 0..5 { guest.handle(Msg::Submit { tick, player_id: guest.id, cmds: vec![] }); }
-        let batches: Vec<_> = gr.try_iter().filter_map(|m| match m {
-            Msg::Batch { tick, entries } => Some((tick, entries)), _ => None,
-        }).collect();
-        assert_eq!(batches.len(), 5, "the departed host must not block later ticks");
-        let entries = &batches.iter().find(|(tick, _)| *tick == 2).unwrap().1;
-        assert_eq!(entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [host.id, guest.id]);
-        assert!(matches!(&entries[0].1[..], [PlayerCommand::AutoGather { player_id: 1 }, PlayerCommand::Train { player_id: 1, kind: saladin_sim::UnitKind::Peasant }]),
-            "accepted orders disappeared with the host");
-        assert!(host.room.lock().unwrap().subs.is_empty(), "delivered leaver input was retained");
-        host.handle(Msg::Submit { tick: 5, player_id: host.id, cmds: vec![PlayerCommand::AutoGather { player_id: host.id }] });
-        assert!(host.room.lock().unwrap().subs.is_empty(), "a departed connection submitted new input");
-    }
-
-
-    #[test]
-    fn frozen_roster_bootstraps_when_the_host_leaves_before_submitting() {
-        let rooms = Arc::new(Rooms::default());
-        let (host, _) = join(&rooms, "Salama");
-        let (guest, received) = join(&rooms, "Opponent");
-        host.handle(Msg::AddAi { difficulty: AiDifficulty::Hard, faction: Faction::Crusader });
-        host.handle(Msg::SetReady { ready: true }); guest.handle(Msg::SetReady { ready: true });
-        host.handle(Msg::Start);
-        host.disconnect();
-        for tick in 0..4 { guest.handle(Msg::Submit { tick, player_id: guest.id, cmds: vec![] }); }
-        let messages: Vec<_> = received.try_iter().collect();
-        let welcome = messages.iter().position(|m| matches!(m, Msg::Welcome { .. })).unwrap();
-        let first = messages.iter().position(|m| matches!(m, Msg::Batch { tick: 0, .. })).unwrap();
-        assert!(welcome < first, "simulation arrived before the frozen roster");
-        let bootstrap: Vec<_> = messages.iter().filter_map(|m| if let Msg::Batch { entries, .. } = m { Some(entries) } else { None })
-            .flatten().flat_map(|(_, commands)| commands.iter()).collect();
-        assert!(matches!(bootstrap.as_slice(), [
-            PlayerCommand::Join { player_id: 1, .. }, PlayerCommand::Join { player_id: 2, .. },
-            PlayerCommand::AddAi { player_id: 1000, host: 1, .. },
-        ]), "the first batch must initialize the whole frozen roster exactly once: {bootstrap:?}");
-    }
-
-
-    #[test]
-    fn clients_cannot_reinitialize_the_frozen_roster() {
-        let rooms = Arc::new(Rooms::default());
-        let (host, received) = join(&rooms, "Salama");
-        let (guest, _) = join(&rooms, "Opponent");
-        host.handle(Msg::AddAi { difficulty: AiDifficulty::Hard, faction: Faction::Crusader });
-        host.handle(Msg::SetReady { ready: true }); guest.handle(Msg::SetReady { ready: true });
-        host.handle(Msg::Start);
-        let repeated = vec![
-            PlayerCommand::Join { player_id: host.id, name: "Salama".into(), faction: Faction::Crusader, match_id: 1 },
-            PlayerCommand::AddAi { player_id: 1000, host: host.id, difficulty: AiDifficulty::Hard, faction: Faction::Crusader, match_id: 1 },
-        ];
-        for tick in 0..2 {
-            host.handle(Msg::Submit { tick, player_id: host.id, cmds: repeated.clone() });
-            guest.handle(Msg::Submit { tick, player_id: guest.id, cmds: vec![] });
-        }
-        let commands: Vec<_> = received.try_iter().filter_map(|m| match m {
-            Msg::Batch { entries, .. } => Some(entries), _ => None,
-        }).flatten().flat_map(|(_, commands)| commands).collect();
-        assert!(matches!(commands.as_slice(), [
-            PlayerCommand::Join { player_id: 1, faction: Faction::Ayyubid, .. },
-            PlayerCommand::Join { player_id: 2, faction: Faction::Ayyubid, .. },
-            PlayerCommand::AddAi { player_id: 1000, host: 1, difficulty: AiDifficulty::Hard, faction: Faction::Crusader, .. },
-        ]), "client input changed or repeated the canonical roster: {commands:?}");
-    }
-
 }

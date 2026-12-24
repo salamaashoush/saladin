@@ -12,6 +12,7 @@
 //!   (none)     the full audit; add --nodes for the node census, --per-seed for rows
 
 use saladin_sim::*;
+use saladin_sim::{biomes::*, constants::*, content::*, presets::*, terrain::*};
 use std::collections::BTreeMap;
 
 const N: usize = WORLD_SIZE as usize;

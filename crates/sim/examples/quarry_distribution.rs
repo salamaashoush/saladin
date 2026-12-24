@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{biomes::*, content::*, terrain::*};
 use std::collections::BTreeMap;
 
 fn main() {

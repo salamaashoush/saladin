@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{terrain::*};
 
 fn seed(base: u64, preset: u8) -> u64 {
     (compose_seed(base, preset) & u32::MAX as u64) | (5u64 << 32)

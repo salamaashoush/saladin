@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{terrain::*};
 fn center(i: usize) -> V2 {
     V2::new(
         Fx::from_num(i % 384) + fx!("0.5"),
@@ -109,5 +110,5 @@ fn point_domains_match_the_authoritative_coverage_in_every_grid_cell() {
 }
 
 fn hydrology_seed(base: u64, preset: u8) -> u64 {
-    (saladin_sim::compose_seed(base, preset) & u32::MAX as u64) | (3u64 << 32)
+    (saladin_sim::terrain::compose_seed(base, preset) & u32::MAX as u64) | (3u64 << 32)
 }

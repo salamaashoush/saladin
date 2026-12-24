@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{biomes::*, terrain::*};
 
 #[test]
 fn archipelago_uplands_preserve_islands_that_require_a_fleet() {
@@ -13,7 +14,7 @@ fn eroded_archipelagos_preserve_islands_that_require_a_fleet() {
 fn check_islands(generation: u64) {
     let mut multiple_islands = 0;
     let mut separate_opponents = 0;
-    let footprint = building_def(BuildingKind::Keep).footprint;
+    let footprint = KEEP_FOOTPRINT;
     for base in 1..=20 {
         let seed = (compose_seed(base, 3) & u32::MAX as u64) | (generation << 32);
         multiple_islands += usize::from(start_regions(seed).len() >= 2);

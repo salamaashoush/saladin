@@ -1,4 +1,5 @@
 use saladin_sim::{biomes::Biome, worldgrid::world_grid, *};
+use saladin_sim::{biomes::*, terrain::*};
 
 #[test]
 fn upland_lakes_have_local_level_surfaces() {

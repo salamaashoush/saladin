@@ -1,4 +1,4 @@
-use crate::{Fx, V2, WORLD_SIZE, fx, hash2, math::fx_sqrt, plates::Plates, seed_bias};
+use crate::{Fx, V2, WORLD_SIZE, fx, hash2, math::fx_sqrt, plates::Plates, terrain::seed_bias};
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, VecDeque},
@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn erosion_preserves_submerged_straits_and_separates_ridges_from_valleys() {
-        let seed = (crate::compose_seed(1, 0) & u32::MAX as u64) | (5u64 << 32);
+        let seed = (crate::terrain::compose_seed(1, 0) & u32::MAX as u64) | (5u64 << 32);
         let mut source = island();
         let width = WORLD_SIZE as usize + 1;
         for y in 0..width {
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn independent_erosion_runs_are_identical_and_seeded() {
         let source = island();
-        let seed = (crate::compose_seed(1, 0) & u32::MAX as u64) | (5u64 << 32);
+        let seed = (crate::terrain::compose_seed(1, 0) & u32::MAX as u64) | (5u64 << 32);
         let first = form(seed, &source);
         assert_eq!(first, form(seed, &source));
         assert_ne!(first, form(seed ^ 1, &source));

@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{pathfinding::*};
 #[test]
 fn a_validated_route_never_visits_an_unsearched_start_tile_center() {
  let from=V2::new(fx!("10.8"),fx!("10.8"));let to=V2::new(fx!("11.5"),fx!("11.5"));

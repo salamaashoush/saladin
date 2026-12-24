@@ -1,16 +1,22 @@
-//! Deterministic lockstep core. The transport ships only `PlayerCommand`s; every
-//! peer applies the same ordered batch each tick and re-simulates — so a match of
-//! any unit count costs `players × inputs` on the wire, never `entities`. This is
-//! the model the whole port is built for. The driver is transport-agnostic; an
-//! in-memory transport proves it in tests, a TCP one (net_tcp) plays it for real.
+//! Deterministic lockstep. Only commands cross the wire; every peer applies the
+//! same batch on the same tick and simulates the rest, so a match costs its
+//! inputs and never its armies.
 
-use crate::{CommandQueue, PlayerCommand, StateHash, step};
+use crate::commands::RELAY;
+use crate::{CommandQueue, PlayerCommand, Replay, StateHash, step};
 use bevy_ecs::prelude::World;
-use std::collections::{BTreeMap, HashMap};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-/// Out-of-band connection news for the client UI (never sim state).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub type Batch = Vec<(u64, Vec<PlayerCommand>)>;
+
+pub const MAX_INPUT_DELAY: u64 = 64;
+pub const HASH_INTERVAL: u64 = 20;
+/// Commands one player may send for one tick.
+pub const MAX_COMMANDS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SyncFailure {
     Mismatch { completed_tick: u64, reports: Vec<(u64, u64)> },
     MissingReports { completed_tick: u64, players: Vec<u64> },
@@ -27,243 +33,442 @@ impl NetFailure {
         match self {
             Self::Sync(SyncFailure::Mismatch { .. }) => "The players' games no longer agree. The match has stopped.",
             Self::Sync(SyncFailure::MissingReports { .. }) => "The match stopped because synchronization could not be verified.",
-            Self::Disconnected(_) => "The connection to the relay was lost. The match has stopped.",
+            Self::Disconnected(_) => "The connection to the relay was lost.",
         }
     }
 }
 
+/// News of the connection for the interface. Never sim state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetEvent {
     PeerLeft(u64),
+    PeerBack(u64),
+    Chat { from: u64, text: String },
     Fatal(NetFailure),
 }
 
-/// Carries each peer's inputs for a future tick and returns the complete,
-/// deterministically-ordered batch for a tick once every peer has submitted.
+/// Carries one peer's input to a future tick and brings back complete batches.
 pub trait Transport {
-    fn submit(&mut self, tick: u64, player_id: u64, cmds: Vec<PlayerCommand>);
-    /// All peers' inputs for `tick` (sorted by player id) if everyone submitted,
-    /// else `None` (the sim must stall — never advance on partial input).
-    fn batch(&mut self, tick: u64) -> Option<Vec<(u64, Vec<PlayerCommand>)>>;
+    fn submit(&mut self, tick: u64, player: u64, commands: Vec<PlayerCommand>);
+    /// The whole batch for `tick`, or `None` until it is complete.
+    fn batch(&mut self, tick: u64) -> Option<Batch>;
+    /// First tick whose batch has not arrived.
+    fn head(&self) -> u64;
+    /// A peer that came back submits from here. `None` while it only watches.
+    fn active_from(&self) -> Option<u64> {
+        Some(0)
+    }
+    /// Ask to take the seat again, once caught up.
+    fn resume(&mut self) {}
     fn report_state(&mut self, _completed_tick: u64, _hash: u64) {}
-    fn failure(&mut self) -> Option<NetFailure> { None }
-    /// Drain connection events (peer drops etc.) for UI banners.
+    fn failure(&mut self) -> Option<NetFailure> {
+        None
+    }
     fn take_events(&mut self) -> Vec<NetEvent> {
         Vec::new()
     }
 }
 
-/// Drives one client through lockstep ticks. Local input is buffered and shipped
-/// `delay` ticks ahead so the batch for the current tick is usually already in.
-pub const MAX_INPUT_DELAY: u64 = 64;
-pub const HASH_INTERVAL: u64 = 20;
+// Hash agreement
+
+/// A peer whose input counts, and the first tick it counts for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Live {
+    pub player: u64,
+    pub from: u64,
+}
 
 #[derive(Default)]
-pub(crate) struct HashVerifier {
+struct HashVerifier {
     verified: u64,
     pending: BTreeMap<u64, BTreeMap<u64, u64>>,
     failure: Option<SyncFailure>,
 }
 
 impl HashVerifier {
-    pub(crate) fn failure(&self) -> Option<&SyncFailure> { self.failure.as_ref() }
-
     fn fail(&mut self, failure: SyncFailure) -> Option<SyncFailure> {
         self.failure = Some(failure.clone());
         Some(failure)
     }
 
-    pub(crate) fn report(&mut self, player: u64, completed_tick: u64, hash: u64, live: &[u64], next_tick: u64) -> Option<SyncFailure> {
-        if self.failure.is_some() || !live.contains(&player) || completed_tick <= self.verified
-            || completed_tick > next_tick || !completed_tick.is_multiple_of(HASH_INTERVAL)
+    fn report(&mut self, player: u64, tick: u64, hash: u64, live: &[Live], next: u64) -> Option<SyncFailure> {
+        if self.failure.is_some()
+            || !live.iter().any(|l| l.player == player)
+            || tick <= self.verified
+            || tick > next
+            || !tick.is_multiple_of(HASH_INTERVAL)
         {
             return None;
         }
-        let reports = self.pending.entry(completed_tick).or_default();
+        let reports = self.pending.entry(tick).or_default();
         reports.entry(player).or_insert(hash);
-        if reports.values().any(|value| *value != *reports.values().next().unwrap()) {
+        let first = reports.values().next().copied();
+        if reports.values().any(|v| Some(*v) != first) {
             let reports = reports.iter().map(|(&id, &hash)| (id, hash)).collect();
-            return self.fail(SyncFailure::Mismatch { completed_tick, reports });
+            return self.fail(SyncFailure::Mismatch { completed_tick: tick, reports });
         }
-        self.advance(live, next_tick)
+        self.advance(live, next)
     }
 
-    pub(crate) fn advance(&mut self, live: &[u64], next_tick: u64) -> Option<SyncFailure> {
-        if self.failure.is_some() || live.is_empty() { return None; }
+    fn advance(&mut self, live: &[Live], next: u64) -> Option<SyncFailure> {
+        if self.failure.is_some() || live.is_empty() {
+            return None;
+        }
         loop {
-            let expected = self.verified + HASH_INTERVAL;
-            if !self.pending.get(&expected).is_some_and(|reports| live.iter().all(|id| reports.contains_key(id))) { break; }
-            self.pending.remove(&expected);
-            self.verified = expected;
-        }
-        let expected = self.verified + HASH_INTERVAL;
-        // An honest delayed peer cannot be farther behind than its input lead.
-        // Expiring unverified evidence would hide a missing report indefinitely.
-        if next_tick > expected.saturating_add(MAX_INPUT_DELAY) {
-            let reports = self.pending.get(&expected);
-            let mut players: Vec<_> = live.iter().copied().filter(|id| reports.is_none_or(|r| !r.contains_key(id))).collect();
-            players.sort_unstable();
-            return self.fail(SyncFailure::MissingReports { completed_tick: expected, players });
-        }
-        None
-    }
-}
-
-pub struct LockstepDriver {
-    pub local_player: u64,
-    pub delay: u64,
-    pub tick: u64,
-    pending: Vec<PlayerCommand>,
-    primed: bool,
-    submitted: Option<u64>,
-    failure: Option<NetFailure>,
-}
-
-impl LockstepDriver {
-    pub fn new(local_player: u64, delay: u64) -> Self {
-        LockstepDriver { local_player, delay: delay.clamp(1, MAX_INPUT_DELAY), tick: 0, pending: Vec::new(), primed: false, submitted: None, failure: None }
-    }
-
-    /// Queue a local intent for the next outgoing submission.
-    pub fn push(&mut self, cmd: PlayerCommand) {
-        if !self.is_halted() { self.pending.push(cmd); }
-    }
-
-    pub fn failure(&self) -> Option<&NetFailure> { self.failure.as_ref() }
-
-    pub fn is_halted(&self) -> bool { self.failure.is_some() }
-
-    fn halted_by(&mut self, transport: &mut dyn Transport) -> bool {
-        if self.failure.is_none() { self.failure = transport.failure(); }
-        self.is_halted()
-    }
-
-    pub fn submission_tick(&self) -> u64 {
-        let tick = self.tick + self.delay;
-        tick + u64::from(self.submitted == Some(tick))
-    }
-
-    /// Try to advance one lockstep tick. Submits local input for `tick+delay`,
-    /// then applies + steps the batch for `tick` if it is complete. Returns false
-    /// (stall) when the batch hasn't arrived yet.
-    pub fn advance(&mut self, world: &mut World, transport: &mut dyn Transport) -> bool {
-        if self.halted_by(transport) { return false; }
-        if !self.primed {
-            // seed the first `delay` ticks (nobody submits for them) so their
-            // batches complete immediately
-            for t in 0..self.delay {
-                if self.halted_by(transport) { return false; }
-                transport.submit(t, self.local_player, Vec::new());
+            let due = self.verified + HASH_INTERVAL;
+            if due > next {
+                return None;
             }
-            self.primed = true;
-        }
-        let submit_tick = self.tick + self.delay;
-        if self.submitted != Some(submit_tick) {
-            if self.halted_by(transport) { return false; }
-            let local = std::mem::take(&mut self.pending);
-            transport.submit(submit_tick, self.local_player, local);
-            self.submitted = Some(submit_tick);
-        }
-        if self.halted_by(transport) { return false; }
-
-        match transport.batch(self.tick) {
-            Some(batch) => {
-                if self.halted_by(transport) { return false; }
-                let cq = &mut world.resource_mut::<CommandQueue>().0;
-                for (_pid, cmds) in batch {
-                    cq.extend(cmds);
+            // Somebody still catching up owes no report for the past.
+            let got = self.pending.get(&due);
+            let missing: Vec<u64> = live
+                .iter()
+                .filter(|l| l.from < due && !got.is_some_and(|r| r.contains_key(&l.player)))
+                .map(|l| l.player)
+                .collect();
+            if !missing.is_empty() {
+                // An honest peer is never further behind than its input lead.
+                if next > due + MAX_INPUT_DELAY {
+                    return self.fail(SyncFailure::MissingReports { completed_tick: due, players: missing });
                 }
-                step(world);
-                self.tick += 1;
-                if self.tick.is_multiple_of(HASH_INTERVAL) {
-                    transport.report_state(self.tick, world.resource::<StateHash>().0);
-                    self.halted_by(transport);
-                }
-                true
+                return None;
             }
-            None => false,
+            self.pending.remove(&due);
+            self.verified = due;
         }
     }
 }
 
-// ── in-memory transport (tests + single-process hotseat) ─────────────────────
+// Ordering
 
+/// Turns submissions into one agreed series of batches and remembers it, so
+/// anybody may be brought up to date from the start. The network relay and a
+/// match on one machine share this.
 #[derive(Default)]
-pub struct RelayState {
-    players: Vec<u64>,
-    subs: HashMap<(u64, u64), Vec<PlayerCommand>>,
-    delivered: HashMap<u64, std::collections::HashSet<u64>>,
-    next_tick: u64,
+pub struct Sequencer {
+    live: Vec<Live>,
+    waiting: BTreeMap<(u64, u64), Vec<PlayerCommand>>,
+    control: Vec<PlayerCommand>,
+    next: u64,
+    log: Vec<(u64, Batch)>,
     sync: HashVerifier,
 }
 
-impl RelayState {
-    pub fn new(players: Vec<u64>) -> Self {
-        RelayState { players, subs: HashMap::new(), delivered: HashMap::new(), next_tick: 0, sync: HashVerifier::default() }
+impl Sequencer {
+    pub fn next_tick(&self) -> u64 {
+        self.next
     }
 
-    fn submit(&mut self, tick: u64, pid: u64, cmds: Vec<PlayerCommand>) {
-        self.subs.entry((tick, pid)).or_insert(cmds);
+    /// Every batch that was not empty, in order.
+    pub fn log(&self) -> &[(u64, Batch)] {
+        &self.log
     }
 
-    fn batch(&mut self, tick: u64, player: u64) -> Option<Vec<(u64, Vec<PlayerCommand>)>> {
-        if self.sync.failure().is_some() || !self.players.contains(&player) || self.delivered.get(&tick).is_some_and(|ids| ids.contains(&player)) {
+    pub fn failure(&self) -> Option<&SyncFailure> {
+        self.sync.failure.as_ref()
+    }
+
+    pub fn is_live(&self, player: u64) -> bool {
+        self.live.iter().any(|l| l.player == player)
+    }
+
+    pub fn anyone(&self) -> bool {
+        !self.live.is_empty()
+    }
+
+    /// Wait for this player's input from tick `from` on.
+    pub fn join(&mut self, player: u64, from: u64) {
+        if player != RELAY && !self.is_live(player) {
+            self.live.push(Live { player, from: from.max(self.next) });
+            self.live.sort_unstable_by_key(|l| l.player);
+        }
+    }
+
+    /// Stop waiting for him. What he already sent still counts.
+    pub fn leave(&mut self, player: u64) {
+        self.live.retain(|l| l.player != player);
+    }
+
+    /// The relay's own word, given on the next tick to complete.
+    pub fn control(&mut self, command: PlayerCommand) {
+        self.control.push(command);
+    }
+
+    pub fn submit(&mut self, player: u64, tick: u64, mut commands: Vec<PlayerCommand>) {
+        let Some(live) = self.live.iter().find(|l| l.player == player) else { return };
+        if tick < self.next || tick < live.from || tick > self.next + MAX_INPUT_DELAY {
+            return;
+        }
+        commands.truncate(MAX_COMMANDS);
+        commands.retain(|c| !c.relay_only());
+        self.waiting.entry((tick, player)).or_insert(commands);
+    }
+
+    /// The next batch, if everyone it waits for has spoken.
+    pub fn close(&mut self) -> Option<(u64, Batch)> {
+        let tick = self.next;
+        let ready = self.live.iter().all(|l| l.from > tick || self.waiting.contains_key(&(tick, l.player)));
+        if self.failure().is_some() || !self.anyone() || !ready {
             return None;
         }
-        let mut out = Vec::with_capacity(self.players.len());
-        for &p in &self.players {
-            out.push((p, self.subs.get(&(tick, p))?.clone()));
+        if self.sync.advance(&self.live, tick + 1).is_some() {
+            return None;
         }
-        let next = self.next_tick.max(tick + 1);
-        if self.sync.advance(&self.players, next).is_some() { return None; }
-        self.next_tick = next;
-        out.sort_by_key(|(p, _)| *p);
-        let delivered = self.delivered.entry(tick).or_default();
-        delivered.insert(player);
-        if delivered.len() == self.players.len() {
-            for &id in &self.players { self.subs.remove(&(tick, id)); }
-            self.delivered.remove(&tick);
+        self.next += 1;
+        let later = self.waiting.split_off(&(tick + 1, 0));
+        let mut batch: Batch = Vec::new();
+        if !self.control.is_empty() {
+            batch.push((RELAY, std::mem::take(&mut self.control)));
         }
-        Some(out)
+        let sent = std::mem::replace(&mut self.waiting, later);
+        batch.extend(sent.into_iter().filter(|(_, c)| !c.is_empty()).map(|((_, player), c)| (player, c)));
+        if !batch.is_empty() {
+            self.log.push((tick, batch.clone()));
+        }
+        Some((tick, batch))
+    }
+
+    pub fn report(&mut self, player: u64, completed_tick: u64, hash: u64) -> Option<SyncFailure> {
+        self.sync.report(player, completed_tick, hash, &self.live, self.next)
+    }
+
+    fn past(&self, tick: u64) -> Option<Batch> {
+        (tick < self.next).then(|| {
+            self.log.binary_search_by_key(&tick, |l| l.0).map_or(Vec::new(), |i| self.log[i].1.clone())
+        })
     }
 }
 
-pub type SharedRelay = Arc<Mutex<RelayState>>;
+// The driver
 
-pub fn shared_relay(players: Vec<u64>) -> SharedRelay {
-    Arc::new(Mutex::new(RelayState::new(players)))
+/// Input delay bounds the governor keeps to, in ticks.
+pub const DELAY_MIN: u64 = 2;
+pub const DELAY_MAX: u64 = 12;
+/// Ticks without a stall, and with ticks to spare, before trying a shorter delay.
+const CALM: u64 = 400;
+
+/// Drives one machine through the agreed ticks, sending its input `delay` ticks
+/// ahead.
+pub struct LockstepDriver {
+    pub local_player: u64,
+    pub tick: u64,
+    delay: u64,
+    /// Lets the delay follow the connection.
+    pub adaptive: bool,
+    next_submit: u64,
+    pending: Vec<PlayerCommand>,
+    stalled: bool,
+    calm: u64,
+    asked_back: bool,
+    failure: Option<NetFailure>,
+    recording: Option<Replay>,
 }
 
-/// A transport backed by a shared in-process relay — every peer in the test (or
-/// a hotseat) holds one cloned handle.
+impl LockstepDriver {
+    pub fn new(local_player: u64, delay: u64) -> LockstepDriver {
+        LockstepDriver {
+            local_player,
+            tick: 0,
+            delay: delay.clamp(1, MAX_INPUT_DELAY),
+            adaptive: false,
+            next_submit: 0,
+            pending: Vec::new(),
+            stalled: false,
+            calm: 0,
+            asked_back: false,
+            failure: None,
+            recording: None,
+        }
+    }
+
+    /// Keep a replay of everything this driver applies from here on.
+    pub fn record(&mut self, replay: Replay) {
+        self.recording = Some(replay);
+    }
+
+    pub fn recording(&self) -> Option<&Replay> {
+        self.recording.as_ref()
+    }
+
+    pub fn delay(&self) -> u64 {
+        self.delay
+    }
+
+    pub fn set_delay(&mut self, delay: u64) {
+        self.delay = delay.clamp(1, MAX_INPUT_DELAY);
+    }
+
+    pub fn push(&mut self, command: PlayerCommand) {
+        if !self.is_halted() {
+            self.pending.push(command);
+        }
+    }
+
+    pub fn failure(&self) -> Option<&NetFailure> {
+        self.failure.as_ref()
+    }
+
+    pub fn is_halted(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    /// The tick a command pushed now will be applied on.
+    pub fn submission_tick(&self) -> u64 {
+        self.next_submit.max(self.tick + self.delay)
+    }
+
+    /// Ticks known to be complete and not yet played here.
+    pub fn behind(&self, transport: &dyn Transport) -> u64 {
+        transport.head().saturating_sub(self.tick)
+    }
+
+    /// Play one tick, or return false when its batch has not arrived.
+    pub fn advance(&mut self, world: &mut World, transport: &mut dyn Transport) -> bool {
+        if self.halted_by(transport) {
+            return false;
+        }
+        self.speak(transport);
+        if self.halted_by(transport) {
+            return false;
+        }
+        let Some(batch) = transport.batch(self.tick) else {
+            self.stalled = true;
+            return false;
+        };
+        self.govern(transport);
+        if let Some(r) = &mut self.recording {
+            r.note(self.tick, &batch);
+        }
+        let queue = &mut world.resource_mut::<CommandQueue>().0;
+        for (sender, commands) in batch {
+            queue.extend(commands.into_iter().map(|c| (sender, c)));
+        }
+        step(world);
+        self.tick += 1;
+        if self.tick.is_multiple_of(HASH_INTERVAL) {
+            let hash = world.resource::<StateHash>().0;
+            if let Some(r) = &mut self.recording {
+                r.seal(self.tick, hash);
+            }
+            transport.report_state(self.tick, hash);
+            self.halted_by(transport);
+        }
+        true
+    }
+
+    fn halted_by(&mut self, transport: &mut dyn Transport) -> bool {
+        if self.failure.is_none() {
+            self.failure = transport.failure();
+        }
+        self.is_halted()
+    }
+
+    /// Send every tick up to the delay, exactly once each. Waiting orders go in
+    /// the earliest of them.
+    fn speak(&mut self, transport: &mut dyn Transport) {
+        let Some(from) = transport.active_from() else {
+            if !self.asked_back && self.behind(transport) <= DELAY_MIN {
+                self.asked_back = true;
+                transport.resume();
+            }
+            return;
+        };
+        self.next_submit = self.next_submit.max(from);
+        while self.next_submit <= self.tick + self.delay {
+            let commands = std::mem::take(&mut self.pending);
+            transport.submit(self.next_submit, self.local_player, commands);
+            self.next_submit += 1;
+        }
+    }
+
+    /// A steady delay beats a varying one, so it moves one tick at a time.
+    fn govern(&mut self, transport: &dyn Transport) {
+        let stalled = std::mem::take(&mut self.stalled);
+        if !self.adaptive {
+            return;
+        }
+        if stalled {
+            self.calm = 0;
+            self.delay = (self.delay + 1).min(DELAY_MAX.max(self.delay));
+        } else if self.behind(transport) >= 2 {
+            self.calm += 1;
+            if self.calm >= CALM && self.delay > DELAY_MIN {
+                self.calm = 0;
+                self.delay -= 1;
+            }
+        } else {
+            self.calm = 0;
+        }
+    }
+}
+
+// One machine
+
+pub type LocalRelay = Arc<Mutex<Sequencer>>;
+
+/// A relay in memory for these players, with the match's first word in it.
+pub fn local_relay(players: &[u64], begin: Option<PlayerCommand>) -> LocalRelay {
+    let mut s = Sequencer::default();
+    players.iter().for_each(|&p| s.join(p, 0));
+    s.control.extend(begin);
+    Arc::new(Mutex::new(s))
+}
+
+/// A transport over a relay in the same process: single player, and tests.
 pub struct MemTransport {
-    relay: SharedRelay,
-    player: Option<u64>,
+    relay: LocalRelay,
+    player: u64,
+    taken: VecDeque<u64>,
 }
 
 impl MemTransport {
-    pub fn new(relay: SharedRelay) -> Self {
-        MemTransport { relay, player: None }
+    pub fn new(relay: LocalRelay, player: u64) -> MemTransport {
+        MemTransport { relay, player, taken: VecDeque::new() }
+    }
+
+    /// A second reader of the same relay, from the first tick.
+    pub fn again(&self) -> MemTransport {
+        MemTransport::new(self.relay.clone(), self.player)
+    }
+
+    pub fn control(&self, command: PlayerCommand) {
+        self.relay.lock().unwrap().control(command);
     }
 }
 
 impl Transport for MemTransport {
-    fn submit(&mut self, tick: u64, player_id: u64, cmds: Vec<PlayerCommand>) {
-        let player = self.player.get_or_insert(player_id);
-        if *player == player_id { self.relay.lock().unwrap().submit(tick, player_id, cmds); }
+    fn submit(&mut self, tick: u64, player: u64, commands: Vec<PlayerCommand>) {
+        if player == self.player {
+            let mut relay = self.relay.lock().unwrap();
+            relay.submit(player, tick, commands);
+            while relay.close().is_some() {}
+        }
     }
-    fn batch(&mut self, tick: u64) -> Option<Vec<(u64, Vec<PlayerCommand>)>> {
-        self.relay.lock().unwrap().batch(tick, self.player?)
-    }
-    fn report_state(&mut self, completed_tick: u64, hash: u64) {
-        let Some(player) = self.player else { return };
+
+    fn batch(&mut self, tick: u64) -> Option<Batch> {
+        if self.taken.contains(&tick) {
+            return None;
+        }
         let mut relay = self.relay.lock().unwrap();
-        let live = relay.players.clone();
-        let next_tick = relay.next_tick;
-        relay.sync.report(player, completed_tick, hash, &live, next_tick);
+        while relay.close().is_some() {}
+        let batch = relay.past(tick)?;
+        self.taken.push_back(tick);
+        if self.taken.len() > 8 {
+            self.taken.pop_front();
+        }
+        Some(batch)
     }
+
+    fn head(&self) -> u64 {
+        self.relay.lock().unwrap().next
+    }
+
+    fn report_state(&mut self, completed_tick: u64, hash: u64) {
+        self.relay.lock().unwrap().report(self.player, completed_tick, hash);
+    }
+
     fn failure(&mut self) -> Option<NetFailure> {
-        self.relay.lock().unwrap().sync.failure().cloned().map(NetFailure::Sync)
+        self.relay.lock().unwrap().failure().cloned().map(NetFailure::Sync)
     }
 }
 
@@ -271,61 +476,106 @@ impl Transport for MemTransport {
 mod tests {
     use super::*;
 
+    fn seq(players: &[u64]) -> Sequencer {
+        let mut s = Sequencer::default();
+        players.iter().for_each(|&p| s.join(p, 0));
+        s
+    }
+
+    fn alarm() -> Vec<PlayerCommand> {
+        vec![PlayerCommand::Alarm { on: true }]
+    }
+
     #[test]
-    fn in_memory_batches_live_until_every_peer_has_consumed_them() {
-        let mut relay = RelayState::new(vec![1, 2]);
-        for tick in 0..200 {
-            relay.submit(tick, 1, vec![PlayerCommand::AutoGather { player_id: 1 }]);
-            relay.submit(tick, 2, vec![]);
-            let first = relay.batch(tick, 1).unwrap();
-            assert_eq!(first[0].1.len(), 1);
-            assert!(relay.batch(tick, 1).is_none());
-            assert_eq!(relay.subs.len(), 2);
-            let second = relay.batch(tick, 2).unwrap();
-            assert_eq!(second[0].1.len(), 1);
-            assert!(relay.subs.is_empty());
-            assert!(relay.delivered.is_empty());
-            if (tick + 1).is_multiple_of(HASH_INTERVAL) {
-                relay.sync.report(1, tick + 1, tick, &[1, 2], tick + 1);
-                relay.sync.report(2, tick + 1, tick, &[1, 2], tick + 1);
+    fn a_tick_waits_for_everyone_and_comes_out_in_player_order() {
+        let mut s = seq(&[2, 1]);
+        s.submit(2, 0, alarm());
+        assert!(s.close().is_none(), "a tick closed on partial input");
+        s.submit(1, 0, alarm());
+        let (tick, batch) = s.close().unwrap();
+        assert_eq!((tick, batch.iter().map(|b| b.0).collect::<Vec<_>>()), (0, vec![1, 2]));
+        assert!(s.close().is_none());
+    }
+
+    #[test]
+    fn late_double_and_far_input_changes_nothing() {
+        let mut s = seq(&[1]);
+        s.submit(1, 0, vec![]);
+        s.close().unwrap();
+        s.submit(1, 0, alarm());
+        s.submit(1, 1, vec![]);
+        s.submit(1, 1, alarm());
+        s.submit(1, 2 + MAX_INPUT_DELAY, alarm());
+        s.submit(9, 2, alarm());
+        assert_eq!(s.close(), Some((1, vec![])));
+        assert!(s.waiting.is_empty() && s.log.is_empty());
+    }
+
+    #[test]
+    fn nobody_can_speak_for_the_relay() {
+        let mut s = seq(&[1]);
+        s.submit(1, 0, vec![PlayerCommand::Pause(true), PlayerCommand::Capitulate]);
+        assert_eq!(s.close().unwrap().1, vec![(1, vec![PlayerCommand::Capitulate])]);
+        s.control(PlayerCommand::Pause(true));
+        s.submit(1, 1, vec![]);
+        assert_eq!(s.close().unwrap().1, vec![(RELAY, vec![PlayerCommand::Pause(true)])]);
+    }
+
+    #[test]
+    fn what_a_player_sent_counts_after_he_is_gone() {
+        let mut s = seq(&[1, 2]);
+        s.submit(2, 0, alarm());
+        s.leave(2);
+        s.submit(1, 0, vec![]);
+        assert_eq!(s.close().unwrap().1, vec![(2, alarm())]);
+    }
+
+    #[test]
+    fn a_wrong_hash_and_a_missing_one_both_stop_the_match() {
+        let mut s = seq(&[1, 2]);
+        let play = |s: &mut Sequencer, ticks: u64| {
+            for _ in 0..ticks {
+                let t = s.next;
+                s.submit(1, t, vec![]);
+                s.submit(2, t, vec![]);
+                s.close();
             }
-        }
+        };
+        play(&mut s, 20);
+        assert_eq!(s.report(1, 20, 7), None);
+        assert_eq!(s.report(2, 20, 7), None);
+        play(&mut s, 20);
+        s.report(1, 40, 1);
+        s.leave(1);
+        let failure = SyncFailure::Mismatch { completed_tick: 40, reports: vec![(1, 1), (2, 2)] };
+        assert_eq!(s.report(2, 40, 2), Some(failure), "a leaver's last word must still count");
+
+        let mut s = seq(&[1, 2]);
+        play(&mut s, 20);
+        s.report(1, 20, 7);
+        play(&mut s, 100);
+        assert_eq!(s.failure(), Some(&SyncFailure::MissingReports { completed_tick: 20, players: vec![2] }));
+        assert!(s.sync.pending.len() <= 5, "unverified history grew without bound");
     }
 
     #[test]
-    fn matching_hash_checkpoints_release_history_even_when_one_peer_lags() {
-        let mut verifier = HashVerifier::default();
-        for completed in (HASH_INTERVAL..=2000).step_by(HASH_INTERVAL as usize) {
-            let next = completed + MAX_INPUT_DELAY;
-            assert!(verifier.report(1, completed, completed, &[1, 2], next).is_none());
-            assert_eq!(verifier.pending.len(), 1);
-            assert!(verifier.report(2, completed, completed, &[1, 2], next).is_none());
-            assert!(verifier.pending.is_empty());
-            assert_eq!(verifier.verified, completed);
+    fn a_returning_player_owes_nothing_for_the_past() {
+        let mut s = seq(&[1]);
+        for t in 0..50 {
+            s.submit(1, t, vec![]);
+            s.close().unwrap();
         }
-    }
-
-    #[test]
-    fn unverified_hash_history_cannot_grow_past_the_input_window() {
-        let mut verifier = HashVerifier::default();
-        let bound = HASH_INTERVAL + MAX_INPUT_DELAY;
-        for completed in (HASH_INTERVAL..=bound).step_by(HASH_INTERVAL as usize) {
-            assert!(verifier.report(1, completed, completed, &[1, 2], bound).is_none());
+        s.report(1, 20, 1);
+        s.report(1, 40, 1);
+        s.join(2, 60);
+        for t in 50..60 {
+            s.submit(1, t, vec![]);
+            assert!(s.close().is_some(), "the others waited for him before he was back");
         }
-        assert!(verifier.pending.len() <= (MAX_INPUT_DELAY / HASH_INTERVAL + 2) as usize);
-        assert!(verifier.advance(&[1, 2], bound).is_none());
-        assert_eq!(verifier.advance(&[1, 2], bound + 1), Some(SyncFailure::MissingReports {
-            completed_tick: HASH_INTERVAL, players: vec![2],
-        }));
+        s.submit(1, 60, vec![]);
+        assert!(s.close().is_none());
+        s.submit(2, 60, vec![]);
+        assert!(s.close().is_some());
+        assert!(s.report(1, 60, 1).is_none() && s.failure().is_none());
     }
-
-    #[test]
-    fn a_departed_peers_accepted_hash_remains_comparable() {
-        let mut verifier = HashVerifier::default();
-        assert!(verifier.report(1, HASH_INTERVAL, 7, &[1, 2], HASH_INTERVAL).is_none());
-        assert!(verifier.advance(&[2], HASH_INTERVAL).is_none());
-        assert_eq!(verifier.report(2, HASH_INTERVAL, 8, &[2], HASH_INTERVAL),
-            Some(SyncFailure::Mismatch { completed_tick: HASH_INTERVAL, reports: vec![(1, 7), (2, 8)] }));
-    }
-
 }
