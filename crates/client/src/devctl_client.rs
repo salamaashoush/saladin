@@ -12,7 +12,7 @@ use saladin_protocol::devctl::{self, CameraSpec, ShotJob};
 
 use crate::camera::{self, CameraState, GameCamera};
 use crate::terrain::{HeightField, height_at};
-use crate::{LocalInput, Net};
+use crate::game::{LocalInput, session::Session};
 
 /// Env: seconds of game time each rendered frame advances. With it set, the
 /// whole app is a function of FRAME COUNT — the fixed-update sim runs exactly
@@ -31,7 +31,7 @@ pub fn register(app: &mut App) {
             std::time::Duration::from_secs_f32(secs),
         ));
     }
-    app.add_plugins(saladin_protocol::DevctlPlugin);
+    app.add_plugins(devctl::DevctlPlugin);
     if !app.world().contains_resource::<devctl::DevctlLink>() {
         return; // SALADIN_DEVCTL unset: the plugin added nothing
     }
@@ -51,8 +51,8 @@ pub fn register(app: &mut App) {
 }
 
 /// Where a command queued right now will land, and what this host can do.
-fn publish_clock(net: Res<Net>, mut link: ResMut<devctl::DevctlLink>) {
-    link.submit_tick = net.driver.submission_tick();
+fn publish_clock(session: Option<Res<Session>>, mut link: ResMut<devctl::DevctlLink>) {
+    link.submit_tick = session.map_or(0, |session| session.driver.submission_tick());
     link.may_step = false;
     link.renders = true;
 }

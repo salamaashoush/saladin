@@ -3,6 +3,7 @@
 Every wall tile gets one `wall_top` (the walkway) raised to the wall's height and,
 for each of its edges:
     wall_side    where the neighbour is not wall; authored on the -Y edge
+    wall_broken  where the neighbour has fallen: the core laid open in ragged steps
     wall_end     where the neighbour is a gate or tower: closes the core, leaves the walkway open
     wall_corner  where two such edges meet; authored at (+X, -Y)
     wall_inner   where both neighbours are wall but the diagonal is not; same corner,
@@ -13,7 +14,7 @@ Pieces turn in quarter steps. A stair is a tile of its own that climbs from its
 
 import math
 
-from kit import TIMBER, WOOD, Kit, Plane, mixed, scaled
+from kit import TIMBER, VOID, WOOD, Kit, Plane, mixed, scaled
 
 from .style import STYLES, edges, loop_corners
 
@@ -23,16 +24,37 @@ RAIL_DEPTH, RAIL, MERLON = 0.10, 0.12, 0.20
 PIER = 0.12
 
 
-def wall_side(faction, height, low):
+def wall_side(faction, height, low, cut="a"):
+    """`cut` a has an arrow loop, b a pier and putlog holes, c a mended patch and a drain."""
     top = HEIGHTS[height]
-    kit = Kit(f"wall_side_{height}_{faction}", STYLES[faction], low, seed=41)
+    kit = Kit(f"wall_side_{height}_{cut}_{faction}", STYLES[faction], low, seed=41 + 100 * (ord(cut) - 97))
     a, b = (-0.5, -FACE), (0.5, -FACE)
     deep = 0.013 if faction == "ayyubid" else 0.010
     kit.masonry(Plane(a, b, 0, TALUS, FACE - 0.5, 0, mitre=0), course=0.17, brick=0.33, relief=0.007, shade=0.94)
     face = Plane(a, b, TALUS, top, mitre=0)
     kit.masonry(face, course=0.15, brick=0.27, relief=deep)
     kit.string_course(face, TALUS - 0.01, count=4, reach=0.035, height=0.045)
-    kit.loop(face, 0.5, TALUS + (top - TALUS) * 0.55, tall=0.24)
+    if cut == "a":
+        kit.loop(face, 0.5, TALUS + (top - TALUS) * 0.55, tall=0.24)
+    elif cut == "b":
+        kit.block((-0.24, -FACE - 0.012, (TALUS + top) / 2 - 0.06), (0.21, 0.085, top - TALUS - 0.16), taper=0.008)
+        kit.block((-0.24, -FACE - 0.018, TALUS + 0.02), (0.25, 0.11, 0.09))
+        if not low:
+            for u, z in ((0.62, 0.36), (0.86, 0.36), (0.62, 0.74), (0.86, 0.74)):
+                at = TALUS + (top - TALUS) * z
+                kit.add([face.at(u + du, at + dz, 0.0155) for du, dz in ((-0.025, -0.025), (0.025, -0.025), (0.025, 0.025), (-0.025, 0.025))], [(0, 1, 2, 3)], VOID)
+    else:
+        if not low:
+            middle = TALUS + (top - TALUS) * 0.42
+            for i in range(9):
+                u, z = 0.66 + kit.random.uniform(-0.17, 0.17), middle + kit.random.uniform(-0.17, 0.17)
+                w, h = kit.random.uniform(0.04, 0.075), kit.random.uniform(0.03, 0.05)
+                kit.add([face.at(u + a * w, z + b * h, 0.0150 + 0.0006 * i) for a, b in ((-1, -1), (1, -0.8), (0.9, 1), (-0.9, 0.9))], [(0, 1, 2, 3)], scaled(mixed(kit.warm, kit.stone, kit.random.random()), kit.random.uniform(0.86, 1.10)))
+        kit.block((-0.20, -FACE - 0.045, top - 0.16), (0.10, 0.17, 0.08))
+        if not low:
+            for i in range(6):
+                z1 = top - 0.20 - i * 0.12
+                kit.add([face.at(u, z, 0.0165) for u, z in ((0.27 + 0.004 * i, z1 - 0.12), (0.335 - 0.006 * i, z1 - 0.12), (0.335, z1), (0.27, z1))], [(0, 1, 2, 3)], scaled(kit.mortar, 0.62 + 0.05 * i))
     kit.string_course(face, top - 0.05, count=4, reach=0.045, height=0.06)
     y = -FACE + RAIL_DEPTH / 2 - 0.045
     kit.block((0, y, top + RAIL / 2), (1.0, RAIL_DEPTH, RAIL))
@@ -46,7 +68,32 @@ def wall_end(faction, height, low):
     top = HEIGHTS[height]
     kit = Kit(f"wall_end_{height}_{faction}", STYLES[faction], low, seed=50)
     kit.masonry(Plane((-0.5, -0.485), (0.5, -0.485), 0, TALUS, mitre=0), course=0.17, brick=0.30, relief=0.007, shade=0.94)
-    kit.masonry(Plane((-FACE, -0.485), (FACE, -0.485), TALUS, top, mitre=0), course=0.15, brick=0.27)
+    kit.masonry(Plane((-0.5, -0.485), (0.5, -0.485), TALUS, top, mitre=0), course=0.15, brick=0.27)
+    return kit
+
+
+def wall_broken(faction, height, low):
+    """Torn end facing a breach on the -Y edge: face stones still in place, rubble core spilling between."""
+    top = HEIGHTS[height]
+    kit = Kit(f"wall_broken_{height}_{faction}", STYLES[faction], low, seed=51)
+    core = scaled(mixed(kit.mortar, kit.warm, 0.35), 0.95)
+    rows = round(top / 0.15)
+    kit.add([(-0.5, -0.36, 0), (0.5, -0.36, 0), (0.5, -0.36, top), (-0.5, -0.36, top)], [(0, 1, 2, 3)], scaled(core, 0.8))
+    for row in range(rows):
+        z = (row + 0.5) / rows * top
+        slope = 0.20 * (1 - z / top) ** 1.3
+        for side in (-1, 1):
+            long = 0.15 + slope + kit.placement.uniform(-0.05, 0.06)
+            kit.block((side * 0.405, -0.36 - long / 2 + 0.03, z), (0.17, long, top / rows - 0.008), spread=0.08)
+        kit.detail = 1
+        for i in range(5):
+            x, size = -0.27 + i * 0.135 + kit.placement.uniform(-0.03, 0.03), kit.placement.uniform(0.10, 0.17)
+            deep = slope + kit.placement.uniform(0.02, 0.12)
+            kit.block((x, -0.36 - deep / 2 + 0.03, z + kit.placement.uniform(-0.03, 0.03)), (size, deep, size * 0.85), yaw=kit.placement.uniform(-0.5, 0.5), color=scaled(mixed(core, kit.stone, kit.placement.random()), kit.placement.uniform(0.8, 1.08)), chamfer=0.016)
+        kit.detail = 0
+    kit.merlon((-0.41, -0.41, top), 0.2, 0.15, 0.10, MERLON * 0.8)
+    kit.block((0.40, -0.42, top + 0.05), (0.16, 0.12, 0.10), yaw=0.4)
+    kit.block((0.12, -0.43, top + 0.03), (0.14, 0.11, 0.08), yaw=1.0)
     return kit
 
 
@@ -195,6 +242,9 @@ BUILDERS = {}
 for faction in STYLES:
     for piece in (wall_inner, wall_top, breach, palisade, palisade_arm, stakes):
         BUILDERS[f"{piece.__name__}_{faction}"] = lambda low=False, piece=piece, faction=faction: piece(faction, low)
-    for piece in (wall_side, wall_end, wall_corner, stair):
+    for piece in (wall_side, wall_broken, wall_end, wall_corner, stair):
         for height in HEIGHTS:
             BUILDERS[f"{piece.__name__}_{height}_{faction}"] = lambda low=False, piece=piece, faction=faction, height=height: piece(faction, height, low)
+    for cut in "bc":
+        for height in HEIGHTS:
+            BUILDERS[f"wall_side_{height}_{cut}_{faction}"] = lambda low=False, faction=faction, height=height, cut=cut: wall_side(faction, height, low, cut)

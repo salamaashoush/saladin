@@ -2,7 +2,7 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
 import package::render::shaders::lib::{
     frame::FrameParams,
-    noise::{fbm, value_noise},
+    noise::{fbm, hash21, value_noise},
     palette::{INK, PARCHMENT, ground_tint, luminance},
     world::{Water, world_heights, world_map, world_normal, world_site, world_water},
 };
@@ -56,6 +56,28 @@ fn mist(world: vec3<f32>, ray: vec3<f32>, water: Water, level: f32) -> f32 {
     return frame.weather.w * low * hollow * smoothstep(0.52, 0.80, wisp) * 0.16;
 }
 
+// Falling rain in three depths, leaning with the wind across the view.
+fn streaks(uv: vec2<f32>, aspect: f32) -> f32 {
+    let right = normalize(view.world_from_view[0].xz);
+    let lean = dot(frame.wind.xy, right) * frame.wind.z * 0.30;
+    var total = 0.0;
+    for (var k = 0; k < 3; k += 1) {
+        let depth = f32(k);
+        let scale = 34.0 + depth * 30.0;
+        var p = vec2<f32>(uv.x * aspect + uv.y * lean, uv.y) * scale;
+        let column = floor(p.x * 2.0);
+        let own = hash21(vec2<f32>(column, depth * 17.0 + 3.0));
+        let fall = p.y * 0.16 - frame.time.x * (2.6 + own * 0.9) + own * 31.0;
+        let drop = floor(fall);
+        let along = fract(fall);
+        let there = step(0.62, hash21(vec2<f32>(column, drop + depth * 57.0)));
+        let across = abs(fract(p.x * 2.0) - 0.5);
+        let line = (1.0 - smoothstep(0.02, 0.11, across)) * smoothstep(0.0, 0.5, along) * (1.0 - smoothstep(0.72, 0.80, along));
+        total += line * there * (1.0 - depth * 0.24);
+    }
+    return total;
+}
+
 fn inspect(kind: i32, world: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
     let size = frame.focus.w;
     let p = world.xz;
@@ -105,6 +127,17 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let haze = frame.haze.w * smoothstep(0.05, 0.75, beyond);
     color = mix(color, frame.haze.rgb * view.exposure, haze);
 
+    // Rain greys the distance; dust closes on the whole view in drifting banks.
+    if frame.air.x + frame.air.y > 0.0 {
+        let banks = fbm((world.xz - frame.wind.xy * frame.time.x * 5.5) * vec2<f32>(0.016, 0.022), 4, 0.0);
+        let near = smoothstep(-0.35, 0.8, beyond);
+        let murk = frame.air.x * (0.05 + near * 0.16) + frame.air.y * (0.08 + near * 0.26) * (0.35 + smoothstep(0.30, 0.72, banks) * 1.3);
+        color = mix(color, frame.sky_horizon.rgb * mix(0.62, 0.80, frame.air.y) * view.exposure, clamp(murk, 0.0, 0.75));
+    }
+    if frame.air.x > 0.0 {
+        color += streaks(in.uv, view.viewport.z / view.viewport.w) * frame.air.x * frame.sky_horizon.rgb * view.exposure * 0.10;
+    }
+
     let veil = mist(world, ray, water, heights.y);
     let glow = mix(frame.sky_horizon.rgb, frame.sun_color.rgb * luminance(frame.sky_horizon.rgb), 0.35);
     color = mix(color, glow * 1.15 * view.exposure, veil);
@@ -132,9 +165,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let outside = -min(min(world.x, world.z), min(size - world.x, size - world.z));
     if outside > -1.0 {
         let billow = (fbm(world.xz * 0.045 + frame.wind.xy * frame.time.x * 0.01, 3, footprint * 0.045) - 0.5) * 12.0;
-        let quiet = smoothstep(-0.5, 4.0, outside);
-        color = mix(color, vec3<f32>(luminance(color)), quiet * 0.2);
-        let far = smoothstep(1.0, 26.0, outside + billow * smoothstep(3.0, 12.0, outside));
+        let quiet = smoothstep(-0.5, 3.0, outside);
+        color = mix(color, vec3<f32>(luminance(color)), quiet * 0.35) * (1.0 - quiet * 0.16);
+        let depth_of_air = max(outside + billow * smoothstep(8.0, 30.0, outside), 0.0);
+        let far = 1.0 - exp(-pow(depth_of_air / 105.0, 1.35));
         let air = frame.haze.rgb * view.exposure * frame.balance.rgb * (0.78 + billow * 0.016);
         color = mix(color, air, max(far, select(0.0, 1.0, depth <= 0.0)));
     }

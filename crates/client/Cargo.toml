@@ -10,6 +10,7 @@ name = "saladin-client"
 path = "src/main.rs"
 
 [dependencies]
+saladin-bridge.workspace = true
 saladin-protocol.workspace = true
 saladin-sim.workspace = true
 # The protocol's headless Bevy subcrates unify with this umbrella.
@@ -23,8 +24,6 @@ wgpu-types = "30"
 serde.workspace = true
 serde_json.workspace = true
 toml = "1.2.3"
-# Baked-model GLB parsing (scripts/bake_models). utils-only: GLB blobs are
-# embedded, so no image/import machinery.
 gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -3,98 +3,71 @@ use bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel as OcclusionLevel;
 use bevy::prelude::*;
 use bevy::pbr::decal::clustered::clustered_decals_are_usable;
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
-use serde::{Deserialize, Serialize};
 
 use super::overrides::RenderOverrides;
-use crate::config::UserConfig;
+use saladin_bridge::{GraphicsQuality, Settings};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GraphicsQuality {
-    Low,
-    Medium,
-    High,
-    Ultra,
+pub fn tier_for(adapter: wgpu_types::DeviceType) -> GraphicsQuality {
+    use wgpu_types::DeviceType;
+    match adapter {
+        DeviceType::DiscreteGpu => GraphicsQuality::High,
+        DeviceType::IntegratedGpu | DeviceType::VirtualGpu | DeviceType::Other => GraphicsQuality::Medium,
+        DeviceType::Cpu => GraphicsQuality::Low,
+    }
 }
 
-impl GraphicsQuality {
-    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Low => "Low",
-            Self::Medium => "Medium",
-            Self::High => "High",
-            Self::Ultra => "Ultra",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tier| tier.label().eq_ignore_ascii_case(name))
-    }
-
-    pub fn for_adapter(kind: wgpu_types::DeviceType) -> Self {
-        use wgpu_types::DeviceType;
-        match kind {
-            DeviceType::DiscreteGpu => Self::High,
-            DeviceType::IntegratedGpu | DeviceType::VirtualGpu | DeviceType::Other => Self::Medium,
-            DeviceType::Cpu => Self::Low,
-        }
-    }
-
-    pub fn settings(self) -> QualitySettings {
-        let medium = QualitySettings {
+pub fn settings_of(tier: GraphicsQuality) -> QualitySettings {
+    let medium = QualitySettings {
+        shadows: ShadowSettings {
+            cascades: 2,
+            resolution: 2048,
+            filter: ShadowFilteringMethod::Gaussian,
+        },
+        occlusion: Some(OcclusionLevel::Low),
+        cloud_shadows: true,
+        antialiasing: Antialiasing::Spatial,
+        screen_space_reflections: false,
+        volumetric_light: false,
+        grass_density: 0.5,
+        particle_budget: 4096,
+        fire_lights: 12,
+    };
+    match tier {
+        GraphicsQuality::Low => QualitySettings {
             shadows: ShadowSettings {
-                cascades: 2,
-                resolution: 2048,
-                filter: ShadowFilteringMethod::Gaussian,
+                cascades: 1,
+                filter: ShadowFilteringMethod::Hardware2x2,
+                ..medium.shadows
             },
-            occlusion: Some(OcclusionLevel::Low),
-            cloud_shadows: true,
-            antialiasing: Antialiasing::Spatial,
-            screen_space_reflections: false,
-            volumetric_light: false,
-            grass_density: 0.5,
-            particle_budget: 4096,
-            fire_lights: 12,
-        };
-        match self {
-            Self::Low => QualitySettings {
-                shadows: ShadowSettings {
-                    cascades: 1,
-                    filter: ShadowFilteringMethod::Hardware2x2,
-                    ..medium.shadows
-                },
-                occlusion: None,
-                cloud_shadows: false,
-                antialiasing: Antialiasing::Fast,
-                grass_density: 0.25,
-                particle_budget: 2048,
-                fire_lights: 4,
-                ..medium
-            },
-            Self::Medium => medium,
-            Self::High => QualitySettings {
-                shadows: ShadowSettings { cascades: 3, resolution: 4096, ..medium.shadows },
-                occlusion: Some(OcclusionLevel::High),
-                antialiasing: Antialiasing::Temporal,
-                grass_density: 1.0,
-                particle_budget: 8192,
-                fire_lights: 24,
-                ..medium
-            },
-            Self::Ultra => QualitySettings {
-                shadows: ShadowSettings { cascades: 4, resolution: 4096, ..medium.shadows },
-                occlusion: Some(OcclusionLevel::Ultra),
-                antialiasing: Antialiasing::Temporal,
-                screen_space_reflections: true,
-                volumetric_light: true,
-                grass_density: 1.5,
-                particle_budget: 8192,
-                fire_lights: 24,
-                ..medium
-            },
-        }
+            occlusion: None,
+            cloud_shadows: false,
+            antialiasing: Antialiasing::Fast,
+            grass_density: 0.25,
+            particle_budget: 2048,
+            fire_lights: 4,
+            ..medium
+        },
+        GraphicsQuality::Medium => medium,
+        GraphicsQuality::High => QualitySettings {
+            shadows: ShadowSettings { cascades: 3, resolution: 4096, ..medium.shadows },
+            occlusion: Some(OcclusionLevel::High),
+            antialiasing: Antialiasing::Temporal,
+            grass_density: 1.0,
+            particle_budget: 8192,
+            fire_lights: 24,
+            ..medium
+        },
+        GraphicsQuality::Ultra => QualitySettings {
+            shadows: ShadowSettings { cascades: 4, resolution: 4096, ..medium.shadows },
+            occlusion: Some(OcclusionLevel::Ultra),
+            antialiasing: Antialiasing::Temporal,
+            screen_space_reflections: true,
+            volumetric_light: true,
+            grass_density: 1.5,
+            particle_budget: 8192,
+            fire_lights: 24,
+            ..medium
+        },
     }
 }
 
@@ -137,7 +110,7 @@ impl ActiveQuality {
     /// without either the tier falls back to its spatial equivalent. The
     /// Gaussian filter needs no accumulation, the stochastic one does.
     pub fn resolve(tier: GraphicsQuality, temporal_allowed: bool, light_textures: bool) -> Self {
-        let mut settings = tier.settings();
+        let mut settings = settings_of(tier);
         if settings.antialiasing == Antialiasing::Temporal && !temporal_allowed {
             settings.antialiasing = Antialiasing::Spatial;
         }
@@ -164,7 +137,7 @@ impl Plugin for QualityPlugin {
 }
 
 fn select_quality(
-    config: Res<UserConfig>,
+    config: Res<Settings>,
     overrides: Res<RenderOverrides>,
     adapter: Option<Res<RenderAdapter>>,
     device: Option<Res<RenderDevice>>,
@@ -172,7 +145,7 @@ fn select_quality(
     mut commands: Commands,
 ) {
     let automatic = adapter.as_ref()
-        .map_or(GraphicsQuality::High, |adapter| GraphicsQuality::for_adapter(adapter.get_info().device_type));
+        .map_or(GraphicsQuality::High, |adapter| tier_for(adapter.get_info().device_type));
     let wanted = ActiveQuality::resolve(
         overrides.quality.or(config.graphics).unwrap_or(automatic),
         overrides.temporal_antialiasing.unwrap_or(config.temporal_antialiasing),
@@ -190,18 +163,18 @@ mod tests {
     #[test]
     fn adapters_start_on_a_tier_they_can_carry_and_never_on_ultra() {
         use wgpu_types::DeviceType::*;
-        assert_eq!(GraphicsQuality::for_adapter(DiscreteGpu), GraphicsQuality::High);
-        assert_eq!(GraphicsQuality::for_adapter(IntegratedGpu), GraphicsQuality::Medium);
-        assert_eq!(GraphicsQuality::for_adapter(Cpu), GraphicsQuality::Low);
+        assert_eq!(tier_for(DiscreteGpu), GraphicsQuality::High);
+        assert_eq!(tier_for(IntegratedGpu), GraphicsQuality::Medium);
+        assert_eq!(tier_for(Cpu), GraphicsQuality::Low);
         for kind in [Other, IntegratedGpu, DiscreteGpu, VirtualGpu, Cpu] {
-            assert!(GraphicsQuality::for_adapter(kind) < GraphicsQuality::Ultra);
+            assert!(tier_for(kind) < GraphicsQuality::Ultra);
         }
     }
 
     #[test]
     fn every_step_up_spends_at_least_as_much_on_each_feature() {
         for pair in GraphicsQuality::ALL.windows(2) {
-            let (low, high) = (pair[0].settings(), pair[1].settings());
+            let (low, high) = (settings_of(pair[0]), settings_of(pair[1]));
             let texels = |s: &QualitySettings| s.shadows.cascades * s.shadows.resolution * s.shadows.resolution;
             assert!(texels(&low) < texels(&high));
             assert!(low.occlusion.is_none() || high.occlusion.is_some());
@@ -229,13 +202,13 @@ mod tests {
     #[test]
     fn the_players_choice_outranks_the_adapter() {
         let mut app = App::new();
-        app.init_resource::<UserConfig>()
+        app.init_resource::<Settings>()
             .init_resource::<RenderOverrides>()
             .add_plugins(QualityPlugin);
         app.update();
         assert_eq!(app.world().resource::<ActiveQuality>().tier, GraphicsQuality::High);
         assert_eq!(app.world().resource::<DirectionalLightShadowMap>().size, 4096);
-        app.world_mut().resource_mut::<UserConfig>().graphics = Some(GraphicsQuality::Low);
+        app.world_mut().resource_mut::<Settings>().graphics = Some(GraphicsQuality::Low);
         app.update();
         assert_eq!(app.world().resource::<ActiveQuality>().tier, GraphicsQuality::Low);
         assert_eq!(app.world().resource::<DirectionalLightShadowMap>().size, 2048);

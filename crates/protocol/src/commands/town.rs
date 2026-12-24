@@ -157,6 +157,14 @@ pub fn check_build(world: &World, player: u64, kind: BuildingKind, at: Tile, fac
     placement::check(world.resource::<Map>(), &Plot::read(world, player), kind, at, facing)
 }
 
+/// The same question for every tile of a line, with one look at the town. A
+/// line's own tiles cannot collide.
+pub fn check_line(world: &World, player: u64, kind: BuildingKind, tiles: &[Tile]) -> Vec<Result<(), Fault>> {
+    let plot = Plot::read(world, player);
+    let map = world.resource::<Map>();
+    tiles.iter().map(|&t| placement::check(map, &plot, kind, t, 0)).collect()
+}
+
 fn fresh_work(batch: u64) -> Raising {
     Raising { done: Fx::ZERO, paid: Goods::NONE, batch, turn: 1 }
 }
@@ -187,20 +195,11 @@ fn draw(world: &mut World, player: u64, kind: BuildingKind, corners: &[Tile], th
     if corners.is_empty() || corners.len() > placement::LINE_CORNERS || corners.iter().any(|&t| !map.contains(t)) {
         return Err(Why::TooMany);
     }
-    // One look at the town serves the whole line; its own tiles cannot collide.
-    let plot = Plot::read(world, player);
-    let mut fault = None;
-    let fits: Vec<Tile> = placement::line_tiles(corners, thick)
-        .into_iter()
-        .filter(|&t| match placement::check(map, &plot, kind, t, 0) {
-            Ok(()) => true,
-            // A gap where a cliff or an older wall already stands is the wish.
-            Err(f) => {
-                fault.get_or_insert(f);
-                false
-            }
-        })
-        .collect();
+    let tiles = placement::line_tiles(corners, thick);
+    let verdicts = check_line(world, player, kind, &tiles);
+    let fault = verdicts.iter().find_map(|v| v.err());
+    // A gap where a cliff or an older wall already stands is the wish.
+    let fits: Vec<Tile> = tiles.into_iter().zip(&verdicts).filter(|(_, v)| v.is_ok()).map(|(t, _)| t).collect();
     if fits.is_empty() {
         return Err(fault.map_or(Why::Nothing, Why::Place));
     }

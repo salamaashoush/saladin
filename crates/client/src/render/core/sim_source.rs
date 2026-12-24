@@ -4,9 +4,11 @@
 use bevy::prelude::*;
 use saladin_sim::channels::ChannelField;
 use saladin_sim::worldgrid::{WorldGrid, tile_index, world_grid};
-use saladin_sim::{Biome, Fx, V2, WORLD_SIZE, hash2, sample_terrain, seed_base, seed_bias, surface_height};
+use saladin_sim::terrain::{compose_seed, sample_terrain, seed_base, seed_bias, surface_height};
+use saladin_sim::{Biome, Fx, GameMap, V2, WORLD_SIZE, hash2};
 
 pub use super::ground_kind::GroundKind;
+use super::streams::Stream;
 
 /// Edge of the playable square.
 pub const PLAY: usize = WORLD_SIZE as usize;
@@ -38,7 +40,8 @@ pub struct Road {
 /// playable square and its apron, so sample zero lies at world -`APRON`.
 #[derive(Clone)]
 pub struct WorldFields {
-    pub seed: u64,
+    /// Digest of the map this was read from.
+    pub digest: u64,
     /// `LATTICE`^2 heights of dry land and of the bed under water.
     pub ground: Vec<f32>,
     /// `LATTICE`^2 water surface heights, meaningful where `shore` is negative.
@@ -46,6 +49,10 @@ pub struct WorldFields {
     /// `LATTICE`^2, negative in water. Its zero contour is the shoreline;
     /// magnitudes away from it are not distances.
     pub shore: Vec<f32>,
+    /// `LATTICE`^2, the same without the streams, whose lines are finer than
+    /// the lattice.
+    pub banks: Vec<f32>,
+    pub streams: Vec<Stream>,
     /// `LATTICE`^2 current in tiles per second. Still where the water is sea.
     pub flow: Vec<Vec2>,
     /// `(LATTICE - 1)`^2: whether a cell splits from its low corner to its high
@@ -195,7 +202,16 @@ impl Old<'_> {
     }
 }
 
-pub fn read_world(seed: u64) -> WorldFields {
+const ROAD_WIDTH: f32 = 1.0;
+
+/// A place of the simulation's on the drawn plane.
+pub fn flat(at: V2) -> Vec2 {
+    Vec2::new(at.x.to_num(), at.y.to_num())
+}
+
+pub fn read_world(map: &GameMap) -> WorldFields {
+    let spec = map.spec();
+    let seed = compose_seed(spec.seed, spec.theatre as u8);
     let grid = world_grid(seed);
     let old = Old { seed, grid, channels: grid.channels() };
     let count = LATTICE * LATTICE;
@@ -235,10 +251,12 @@ pub fn read_world(seed: u64) -> WorldFields {
     let tiles = (0..TILES * TILES).map(|i| (i % TILES, i / TILES));
     let index = |(x, z): (usize, usize)| inside(z) * PLAY + inside(x);
     WorldFields {
-        seed,
+        digest: map.digest(),
         split: natural_split(&ground),
         ground,
         water,
+        banks: shore.clone(),
+        streams: Vec::new(),
         shore,
         flow,
         kind: tiles
@@ -259,15 +277,23 @@ pub fn read_world(seed: u64) -> WorldFields {
                 }
             })
             .collect(),
-        roads: Vec::new(),
-        seats: (0..saladin_sim::constants::MAX_PLAYERS)
-            .map(|slot| saladin_sim::start_point(seed, slot))
-            .map(|seat| Vec2::new(seat.x.to_num(), seat.y.to_num()))
+        roads: map
+            .plan()
+            .roads
+            .iter()
+            .map(|line| Road { points: line.iter().map(|t| flat(t.centre())).collect(), width: ROAD_WIDTH })
             .collect(),
+        seats: map.seats().iter().map(|seat| flat(seat.keep.centre())).collect(),
         climate: grid.climate.id,
         wind: Vec2::new(grid.wind.0 as f32, grid.wind.1 as f32).try_normalize().unwrap_or(Vec2::X),
         identity: base,
     }
+}
+
+#[cfg(test)]
+pub fn laid(seed: u64, theatre: u8) -> GameMap {
+    let theatre = saladin_sim::Theatre::from_u8(theatre).unwrap();
+    GameMap::generate(saladin_sim::MapSpec { seed, theatre, players: 2 })
 }
 
 #[cfg(test)]
@@ -308,7 +334,7 @@ mod tests {
 
     #[test]
     fn the_land_goes_on_past_the_border() {
-        let fields = read_world(saladin_sim::compose_seed(11, 1));
+        let fields = read_world(&laid(11, 1));
         assert_eq!(fields.ground.len(), LATTICE * LATTICE);
         assert_eq!(fields.kind.len(), TILES * TILES);
         let step = fields

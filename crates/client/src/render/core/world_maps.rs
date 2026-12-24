@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::ground_kind::{GroundKind, SWARD_TALL, Sward};
 use super::palette::{self, Palette};
+use super::streams::{self, Near};
 use super::sim_source::{APRON, LATTICE, PLAY, Road, TILES, WorldFields, lattice_at};
 use crate::terrain::HeightField;
 
@@ -115,17 +116,19 @@ pub struct BakedWorld {
     pub palette: Palette,
     pub wind: Vec2,
     pub identity: u64,
+    climate: &'static str,
 }
 
 /// Facts about the current world that the render systems read on the CPU.
 #[derive(Clone, Debug)]
 pub struct WorldFacts {
-    pub seed: u64,
+    pub digest: u64,
     pub relief: Relief,
     pub snow_line: f32,
     pub palette: Palette,
     pub wind: Vec2,
     pub identity: u64,
+    pub climate: &'static str,
 }
 
 #[derive(Resource, Default)]
@@ -139,8 +142,8 @@ impl WorldMaps {
         self.current.as_ref()
     }
 
-    pub fn ready(&self, seed: u64) -> bool {
-        self.current.as_ref().is_some_and(|facts| facts.seed == seed)
+    pub fn ready(&self, digest: u64) -> bool {
+        self.current.as_ref().is_some_and(|facts| facts.digest == digest)
     }
 }
 
@@ -164,7 +167,7 @@ impl Plugin for WorldMapsPlugin {
             images.insert(handle, map_image(size, format, texel.repeat(size * size))).expect("a uuid handle always has a slot");
         }
         app.init_resource::<WorldMaps>()
-            .add_systems(Update, bake.run_if(in_state(crate::GameState::Playing)));
+            .add_systems(Update, bake.run_if(super::land_is_drawn));
     }
 }
 
@@ -197,8 +200,8 @@ pub fn write_vision(images: &mut Assets<Image>, texels: Vec<u8>) {
 }
 
 fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images: ResMut<Assets<Image>>) {
-    if let Some((seed, task)) = &mut maps.baking {
-        let seed = *seed;
+    if let Some((digest, task)) = &mut maps.baking {
+        let digest = *digest;
         let Some(baked) = block_on(poll_once(task)) else { return };
         maps.baking = None;
         for (handle, size, format, data) in [
@@ -215,24 +218,26 @@ fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images
             images.insert(handle, map_image(size, format, data)).expect("a uuid handle always has a slot");
         }
         maps.current = Some(WorldFacts {
-            seed,
+            digest,
             relief: baked.relief,
             snow_line: baked.snow_line,
             palette: baked.palette,
             wind: baked.wind,
             identity: baked.identity,
+            climate: baked.climate,
         });
     }
     let Some(fields) = field.map(|field| Arc::clone(field.fields())) else { return };
-    let seed = fields.seed;
-    if !maps.ready(seed) && maps.baking.is_none() {
+    let digest = fields.digest;
+    if !maps.ready(digest) && maps.baking.is_none() {
         let task = AsyncComputeTaskPool::get().spawn(async move { bake_world(&fields) });
-        maps.baking = Some((seed, task));
+        maps.baking = Some((digest, task));
     }
 }
 
 pub fn bake_world(fields: &WorldFields) -> BakedWorld {
-    let shoreline = Shoreline::trace(&fields.shore);
+    let near = streams::chart(&fields.streams, WATER_MAP, 1.0);
+    let shoreline = Shoreline::trace(&fields.banks, &near);
     let (cover_a, cover_b) = cover_bytes(fields);
     BakedWorld {
         height: height_bytes(fields, &shoreline),
@@ -249,6 +254,7 @@ pub fn bake_world(fields: &WorldFields) -> BakedWorld {
         palette: Palette::for_climate(fields.climate).unwrap_or_default(),
         wind: fields.wind,
         identity: fields.identity,
+        climate: fields.climate,
     }
 }
 
@@ -273,11 +279,11 @@ struct Shoreline {
 const FAR: Vec2 = Vec2::splat(1e6);
 
 impl Shoreline {
-    fn trace(shore: &[f32]) -> Self {
+    fn trace(banks: &[f32], streams: &[Near]) -> Self {
         let n = WATER_MAP;
         let step = (LATTICE - 1) as f32 / (n - 1) as f32;
         let signed: Vec<f32> = (0..n * n)
-            .map(|i| lattice(shore, (i % n) as f32 * step, (i / n) as f32 * step))
+            .map(|i| lattice(banks, (i % n) as f32 * step, (i / n) as f32 * step).min(streams[i].outside))
             .collect();
         let mut offset = vec![FAR; n * n];
         let mut seed = |i: usize, v: Vec2| {
@@ -630,7 +636,7 @@ fn snow_line(fields: &WorldFields) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::sim_source::{Site, natural_split, read_world};
+    use super::super::sim_source::{Site, laid, natural_split, read_world};
 
     /// A straight coast at x = 100: water to the west, land rising eastward.
     fn coast() -> WorldFields {
@@ -638,11 +644,13 @@ mod tests {
         let x = |i: usize| lattice_at(i % LATTICE);
         let ground: Vec<f32> = (0..count).map(|i| (x(i) - 100.0) * 0.1).collect();
         WorldFields {
-            seed: 7,
+            digest: 7,
             split: natural_split(&ground),
             ground,
             water: vec![0.0; count],
             shore: (0..count).map(|i| x(i) - 100.2).collect(),
+            banks: (0..count).map(|i| x(i) - 100.2).collect(),
+            streams: Vec::new(),
             flow: vec![Vec2::new(0.5, -0.25); count],
             kind: (0..TILES * TILES)
                 .map(|i| if i % TILES < 100 + APRON { GroundKind::Seabed } else { GroundKind::Snow })
@@ -684,7 +692,7 @@ mod tests {
         let shore: Vec<f32> = (0..LATTICE * LATTICE)
             .map(|i| ((i % LATTICE) as f32 + (i / LATTICE) as f32) * 0.5 - 300.0)
             .collect();
-        let line = Shoreline::trace(&shore);
+        let line = Shoreline::trace(&shore, &vec![Near::NONE; WATER_MAP * WATER_MAP]);
         for (x, z) in [(100.0, 180.0), (140.0, 150.0), (160.0, 150.0), (170.0, 150.0f32)] {
             let i = (z * 4.0) as usize * WATER_MAP + (x * 4.0) as usize;
             let truth = (x + z - 300.0) / std::f32::consts::SQRT_2;
@@ -734,14 +742,14 @@ mod tests {
 
     #[test]
     fn a_real_world_bakes_to_the_sizes_the_shaders_expect() {
-        for seed in [saladin_sim::compose_seed(11, 1), 1] {
-            let fields = read_world(seed);
+        for map in [laid(11, 1), laid(1, 0)] {
+            let fields = read_world(&map);
             let baked = bake_world(&fields);
             assert_eq!(baked.height.len(), LATTICE * LATTICE * 8);
             assert_eq!(baked.cover_a.len(), LATTICE * LATTICE * 4);
             assert_eq!(baked.water.len(), WATER_MAP * WATER_MAP * 8);
             let wet = fields.shore.iter().filter(|v| **v < 0.0).count();
-            assert!(wet > LATTICE && wet < LATTICE * LATTICE / 10 * 9, "seed {seed}: {wet} wet samples");
+            assert!(wet > LATTICE && wet < LATTICE * LATTICE / 10 * 9, "{:?}: {wet} wet samples", map.spec());
             let stray = (0..WATER_MAP * WATER_MAP)
                 .filter(|&i| {
                     let (x, z) = (i % WATER_MAP, i / WATER_MAP);

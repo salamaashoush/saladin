@@ -104,8 +104,8 @@ def mill_crusader(low=False):
     p.door(kit, porch[0], 0.28, 0.26, 0.46)
     _sails(kit, hub)
     for x, y in ((0.62, -0.40), (0.76, -0.30), (0.70, -0.52)):
-        p.sack(kit, x, y, color=scaled(CREAM, 0.68))
-    p.sack(kit, 0.69, -0.40, 0.15, color=scaled(CREAM, 0.72))
+        p.flour(kit, x, y)
+    p.flour(kit, 0.69, -0.40, 0.17)
     _millstone(kit, -0.66, -0.36)
     handcart(kit, -0.72, 0.30, "sacks")
     kit.cloth((0.47, -0.02, 1.34), (0.38, 0.92, 0), (0.92, -0.38, 0), 0.20, 0.50, cross)
@@ -178,7 +178,7 @@ def mill_ayyubid(low=False):
         kit.add([v + side for v in quad], [(3, 2, 1, 0)], color, CLOTH)
     kit.part = "Body"
     for x, y in ((-0.44, -0.48), (-0.28, -0.46), (-0.38, -0.60)):
-        p.sack(kit, x, y, color=scaled(CREAM, 0.68))
+        p.flour(kit, x, y)
     _millstone(kit, 0.52, -0.62)
     handcart(kit, -0.80, -0.30, "sacks")
     return kit
@@ -232,7 +232,7 @@ def bakery(faction, low):
     kit.block((0.845, 0.17, 0.90), (0.11, 0.02, 0.15), color=scaled(TIMBER, 1.6), surface=WOOD)
     p.logs(kit, 0.62, -0.28, 0.42, 3, 0.036, axis="x")
     for x, y in ((-0.86, -0.62), (-0.72, -0.70)):
-        p.sack(kit, x, y, r=0.075, color=scaled(CREAM, 0.68), open_=scaled(CREAM, 1.0))
+        p.flour(kit, x, y, r=0.075, open_=True)
     return kit
 
 

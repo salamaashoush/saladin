@@ -2,11 +2,13 @@
 
 import math
 
+from landmarks.city import layout
+
 HEIGHT = {"low": 1.05, "high": 1.70}
 TURNS = ((0, -1), (1, 0), (0, 1), (-1, 0))
 
 
-def thick_wall(tiles, height, faction, origin, place, joins=()):
+def thick_wall(tiles, height, faction, origin, place, joins=(), fallen=()):
     """Dress a set of (x, y) wall tiles with the tile kit. `joins` are tiles of other castle pieces."""
     solid = tiles | set(joins)
     for x, y in tiles:
@@ -18,8 +20,11 @@ def thick_wall(tiles, height, faction, origin, place, joins=()):
             here, after = (x + dx, y + dy) in solid, (x + nx, y + ny) in solid
             if (x + dx, y + dy) in joins:
                 place(f"wall_end_{height}_{faction}", at, yaw)
-            if not here:
-                place(f"wall_side_{height}_{faction}", at, yaw)
+            if (x + dx, y + dy) in fallen:
+                place(f"wall_broken_{height}_{faction}", at, yaw)
+            elif not here:
+                cut = ("", "_b", "", "_c", "_b")[(x * 7 + y * 3 + turn) % 5]
+                place(f"wall_side_{height}{cut}_{faction}", at, yaw)
             if not here and not after:
                 place(f"wall_corner_{height}_{faction}", at, yaw)
             if here and after and (x + dx + nx, y + dy + ny) not in solid:
@@ -28,8 +33,8 @@ def thick_wall(tiles, height, faction, origin, place, joins=()):
 
 def castle(faction, origin, place, unit):
     line = {(x, 0) for x in (-3, -2, 1, 2, 3, 4)} | {(5, y) for y in range(0, 5)} | {(4, 1), (4, 2), (4, 3), (4, 4)}
-    thick_wall(line, "high", faction, origin, place, joins={(-1, 0), (0, 0), (5, -1), (6, 0)})
-    thick_wall({(-6, 0), (-7, 0)}, "low", faction, origin, place)
+    thick_wall(line, "high", faction, origin, place, joins={(-1, 0), (0, 0), (5, -1), (6, 0)}, fallen={(-4, 0)})
+    thick_wall({(-6, 0), (-7, 0)}, "low", faction, origin, place, fallen={(-5, 0)})
     place(f"gatehouse_wide_{faction}", (origin.x - 0.5, origin.y))
     place(f"tower_large_{faction}", (origin.x + 5.5, origin.y - 0.5))
     place(f"breach_{faction}", (origin.x - 4, origin.y))
@@ -57,4 +62,16 @@ def town(faction, origin, place, unit):
     unit(f"knight_{faction}", (origin.x + 5.4, origin.y - 1.4))
 
 
-SCENES = {"castle": castle, "town": town}
+def holy_city(faction, origin, place, unit):
+    for piece, x, y, turn in layout():
+        place(f"{piece}_{faction}", (origin.x + x, origin.y + y), math.radians(turn))
+
+
+def bridge(faction, origin, place, unit):
+    for i in (-1, 0, 1):
+        place(f"bridge_span_{faction}", (origin.x + 2 * i, origin.y))
+    for side in (-1, 1):
+        place(f"bridge_end_{faction}", (origin.x + 3.8 * side, origin.y), 0 if side < 0 else math.pi)
+
+
+SCENES = {"holy_city": holy_city, "bridge": bridge, "castle": castle, "town": town}

@@ -1,0 +1,194 @@
+//! The library file as data, and the questions the loaders ask it.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use bevy::prelude::*;
+use serde::Deserialize;
+
+use super::clips::Motion;
+use super::scene::{FigureLook, Side, StructureLook};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kit {
+    #[default]
+    None,
+    /// Tools in the hand and goods on the shoulder.
+    Worker,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FigureSpec {
+    file: String,
+    /// Whose weapons it borrows.
+    lend: Option<String>,
+    #[serde(default)]
+    pub join: Vec<String>,
+    pub motion: Motion,
+    /// Share of the owner's colour in cloth.
+    #[serde(default)]
+    pub tunic: f32,
+    /// The same for a horse's trappings.
+    #[serde(default)]
+    pub caparison: f32,
+    #[serde(default)]
+    pub kit: Kit,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StructureSpec {
+    pub file: String,
+    /// Drawn from the centre toward each linked neighbour.
+    pub arm: Option<String>,
+    /// Suffix of the walkway tile set, for walls that have one.
+    pub tiles: Option<String>,
+    pub instead: Option<String>,
+    /// Tiles along the front.
+    pub size: f32,
+    /// Tiles from front to back, when that differs.
+    pub depth: Option<f32>,
+    /// Tiles along the front of the model file, when it was made for a smaller
+    /// plot and has to be stretched.
+    pub authored: Option<f32>,
+    pub height: f32,
+    /// Height men stand at when they are on top.
+    #[serde(default)]
+    pub deck: f32,
+    /// Chimney output while it works.
+    #[serde(default)]
+    pub smoke: f32,
+    /// Turns per second of its rotor while it works.
+    #[serde(default)]
+    pub turn: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropSpec {
+    #[serde(default)]
+    pub sway: f32,
+    /// The upright drum a pointer has to hit, in tiles; nothing can be picked
+    /// that leaves these out.
+    #[serde(default)]
+    pub tall: f32,
+    #[serde(default)]
+    pub wide: f32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalogue {
+    figures: BTreeMap<FigureLook, FigureSpec>,
+    structures: BTreeMap<StructureLook, StructureSpec>,
+    pub props: BTreeMap<String, PropSpec>,
+}
+
+pub static CATALOGUE: LazyLock<Catalogue> =
+    LazyLock::new(|| toml::from_str(include_str!("library.toml")).unwrap_or_else(|error| panic!("library.toml: {error}")));
+
+pub fn sided(path: &str, side: Side) -> String {
+    let priest = match side {
+        Side::Ayyubid => "imam",
+        Side::Crusader => "chaplain",
+    };
+    path.replace("{side}", side.key()).replace("{priest}", priest)
+}
+
+impl Catalogue {
+    pub fn figure(&self, look: FigureLook) -> &FigureSpec {
+        &self.figures[&look]
+    }
+
+    pub fn structure(&self, look: StructureLook) -> &StructureSpec {
+        &self.structures[&look]
+    }
+
+    pub fn prop(&self, name: &str) -> &PropSpec {
+        &self.props[name]
+    }
+}
+
+impl StructureSpec {
+    pub fn stretch(&self) -> f32 {
+        self.authored.map_or(1.0, |authored| self.size / authored)
+    }
+
+    pub fn half(&self) -> Vec2 {
+        Vec2::new(self.size, self.depth.unwrap_or(self.size)) * 0.5
+    }
+}
+
+impl FigureSpec {
+    pub fn file(&self, side: Side) -> String {
+        sided(&self.file, side)
+    }
+
+    pub fn lend(&self, side: Side) -> Option<String> {
+        self.lend.as_ref().map(|path| sided(path, side))
+    }
+}
+
+pub const TILE_PIECES: [&str; 4] = ["wall_top", "wall_side", "wall_corner", "wall_inner"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIGURES: [FigureLook; 19] = [
+        FigureLook::Settler,
+        FigureLook::Levy,
+        FigureLook::Sergeant,
+        FigureLook::SpearGuard,
+        FigureLook::Archer,
+        FigureLook::Crossbowman,
+        FigureLook::Naffatun,
+        FigureLook::Priest,
+        FigureLook::Knight,
+        FigureLook::Turcopole,
+        FigureLook::Turkmen,
+        FigureLook::Mamluk,
+        FigureLook::Ram,
+        FigureLook::Mangonel,
+        FigureLook::Barge,
+        FigureLook::Skiff,
+        FigureLook::Deer,
+        FigureLook::Boar,
+        FigureLook::Gull,
+    ];
+
+    #[test]
+    fn every_look_has_an_entry_and_every_figure_a_file() {
+        let root = crate::asset_root();
+        for look in FIGURES {
+            let spec = CATALOGUE.figure(look);
+            for side in [Side::Ayyubid, Side::Crusader] {
+                let files = [Some(spec.file(side)), spec.lend(side)].into_iter().flatten().chain(spec.join.clone());
+                for file in files {
+                    assert!(root.join(format!("{file}.glb")).is_file(), "{look:?} has no {file}");
+                }
+            }
+        }
+        for name in CATALOGUE.props.keys() {
+            assert!(root.join(format!("models/props/{name}.glb")).is_file(), "no {name}");
+        }
+        assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
+        assert_eq!(CATALOGUE.structures.len(), 25);
+    }
+
+    #[test]
+    fn a_building_without_its_own_file_yet_names_one_that_exists() {
+        let root = crate::asset_root().join("models_v2/buildings");
+        for (look, spec) in &CATALOGUE.structures {
+            for side in ["ayyubid", "crusader"] {
+                let there = |name: &str| root.join(format!("{name}_{side}.glb")).is_file();
+                assert!(
+                    there(&spec.file) || spec.instead.as_deref().is_some_and(there),
+                    "{look:?} can draw nothing for {side}"
+                );
+            }
+        }
+    }
+}

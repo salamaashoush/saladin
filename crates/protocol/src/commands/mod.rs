@@ -283,7 +283,6 @@ fn team_of(world: &World, player: u64) -> u8 {
     get::<Realm>(world, player).map_or(works::NEUTRAL, |r| r.team)
 }
 
-pub use army::{men_of, strength_led};
-pub(crate) use army::place_of_subject;
+pub use army::{men_of, place_of_subject, stations, strength_led};
 pub(crate) use town::raze;
-pub use town::check_build;
+pub use town::{check_build, check_line};

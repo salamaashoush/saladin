@@ -128,7 +128,14 @@ class Arch:
         return left + right[1:]
 
 
+CHARRED = linear(0x2A211C)
+
+
 class Kit:
+    """Mesh collector. `state` is None, "frame" (walls up, roof timbers bare) or "burnt"."""
+
+    state = None
+
     def __init__(self, name, style, low=False, seed=7):
         self.name, self.style, self.low = name, style, low
         self.stone, self.mortar, self.warm = (linear(style[k]) for k in ("stone", "mortar", "warm"))
@@ -136,12 +143,18 @@ class Kit:
         self.vertices, self.faces, self.colors = [], [], []
         self.classes, self.smooth, self.details, self.parts = [], [], [], []
         self.launch, self.marks, self.pivots = [], {}, {}
+        self.wreck = random.Random(seed + 2)
         self.detail, self.part = 0, "Body"
 
     # -- raw geometry -----------------------------------------------------
 
     def add(self, vertices, faces, color, surface=STONE, smooth=False):
         """`color` is one colour or one per vertex."""
+        if self.state and surface == CLOTH:
+            return
+        if self.state == "burnt":
+            colors = color if isinstance(color[0], (tuple, list)) else [color] * len(vertices)
+            color = [self._scorch(p, c, surface) for p, c in zip(vertices, colors)]
         offset = len(self.vertices)
         self.vertices += [tuple(v) for v in vertices]
         self.colors += list(color) if isinstance(color[0], (tuple, list)) else [color] * len(vertices)
@@ -151,6 +164,13 @@ class Kit:
             self.smooth.append(smooth)
             self.details.append(self.detail)
             self.parts.append(self.part)
+
+    def _scorch(self, point, color, surface):
+        p = Vector(point)
+        if surface == WOOD:
+            return scaled(mixed(CHARRED, color, 0.10), 0.8 + 0.5 * noise.noise(p * 5))
+        soot = max(0.0, min(0.86, 0.30 + 0.62 * noise.noise(p * 1.7 + Vector((4, 1, 0))) + 0.28 * p.z))
+        return mixed(tuple(color[:3]), CHARRED, soot)
 
     def tone(self, point, spread=0.05):
         """Stone colour at a point: per-stone drift, broad staining, damp foot."""
@@ -395,6 +415,16 @@ class Kit:
     def tiles(self, eave0, eave1, ridge0, ridge1, color, row=0.11, tile=0.09, thick=0.022):
         """One roof slope, eave edge up to ridge edge (which may be a point)."""
         e0, e1, r0, r1 = map(Vector, (eave0, eave1, ridge0, ridge1))
+        if self.state and not self._bare_rafters(e0, e1, r0, r1):
+            return
+        if self.state == "burnt":
+            # What is left of the covering clings to one end of the eaves.
+            share, high = self.wreck.uniform(0.25, 0.5), self.wreck.uniform(0.35, 0.65)
+            if self.wreck.random() < 0.5:
+                e1, r1 = e0.lerp(e1, share), r0.lerp(r1, share)
+            else:
+                e0, r0 = e1.lerp(e0, share), r1.lerp(r0, share)
+            r0, r1 = e0.lerp(r0, high), e1.lerp(r1, high)
         normal = (e1 - e0).cross((r0 + r1) / 2 - e0).normalized()
         upright = normal.z > 0
         normal = normal if upright else -normal
@@ -422,6 +452,34 @@ class Kit:
                     faces = [tuple(reversed(f)) for f in faces]
                 self.add(points, faces, [scaled(c, k) for k in (0.92, 0.92, 0.74, 0.74, 1.18, 0.86, 0.4, 0.4)])
 
+    def _bare_rafters(self, e0, e1, r0, r1):
+        """Roof timbers. False when no covering should follow."""
+        burnt, fresh = self.state == "burnt", scaled(TIMBER, 1.45)
+        count = max(1, round((e1 - e0).length / 0.24))
+        for i in range(count + 1):
+            foot, head = e0.lerp(e1, i / count), r0.lerp(r1, i / count)
+            reach = self.wreck.choice((1.0, 1.0, 0.55, 0.3, 0.0)) if burnt else 1.0
+            if reach:
+                self.beam(foot, foot.lerp(head, reach), 0.042, fresh)
+        if not burnt:
+            for t in (0.03, 0.5, 0.97):
+                self.beam(e0.lerp(r0, t), e1.lerp(r1, t), 0.034, fresh)
+        return burnt and (r1 - r0).length > 0.2 and (e1 - e0).length > 0.4
+
+    def litter(self, x0, y0, x1, y1, z):
+        """Closes a building whose roof is off: joists and boards, or fallen charred ones."""
+        burnt = self.state == "burnt"
+        x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        self.floor(x0, y0, x1, y1, z, color=CHARRED if burnt else scaled(TIMBER, 1.7), tile=0.16)
+        count = max(2, round((x1 - x0) / 0.3))
+        for i in range(count):
+            x = x0 + (x1 - x0) * (i + 0.5) / count
+            if burnt:
+                lean = self.wreck.uniform(-0.3, 0.3) * (y1 - y0)
+                self.beam((max(x0, min(x1, x + lean)), y0 + 0.05, z + self.wreck.uniform(0.0, 0.16)), (x, y1 - 0.05, z + self.wreck.uniform(0.0, 0.10)), 0.045)
+            else:
+                self.beam((x, y0, z + 0.02), (x, y1, z + 0.02), 0.040, scaled(TIMBER, 1.3))
+
     def cone_roof(self, x, y, r, z, height, color, sides=12):
         ring = [(x + math.cos(i * math.tau / sides) * r, y + math.sin(i * math.tau / sides) * r, z) for i in range(sides)]
         for i in range(sides):
@@ -430,6 +488,16 @@ class Kit:
     def dome(self, x, y, r, z, color, ribs=12, rise=1.0, finial=False):
         """Pointed dome with shallow ribs; the gilt finial is for shrines and seats of power."""
         profile = [(1.0, 0.0), (1.02, 0.16), (0.97, 0.38), (0.83, 0.62), (0.60, 0.84), (0.30, 1.02), (0.05, 1.16)]
+        if self.state == "frame":
+            for i in range(10):
+                a = i * math.tau / 10
+                ribs_at = [(x + math.cos(a) * r * k, y + math.sin(a) * r * k, z + h * r * rise) for k, h in ((0.98, 0.0), (0.92, 0.45), (0.62, 0.82), (0.0, 1.12))]
+                for low_end, high_end in zip(ribs_at, ribs_at[1:]):
+                    self.beam(low_end, high_end, 0.036, scaled(TIMBER, 1.45))
+            return
+        if self.state == "burnt":
+            profile, finial = profile[:4], False
+            self.disc(x, y, r * 0.95, z + 0.30 * r * rise, color=CHARRED, segments=12)
         around = 22 if self.low else ribs * 6
         points, colors = [], []
         base = linear(color)
@@ -442,7 +510,8 @@ class Kit:
                 colors.append(scaled(base, 0.90 + 0.12 * height + rib * 2.5 + 0.05 * noise.noise(Vector(points[-1]) * 4)))
         faces = [(j * around + i, j * around + (i + 1) % around, (j + 1) * around + (i + 1) % around, (j + 1) * around + i)
                  for j in range(len(profile) - 1) for i in range(around)]
-        faces.append(tuple((len(profile) - 1) * around + i for i in range(around)))
+        if self.state != "burnt":
+            faces.append(tuple((len(profile) - 1) * around + i for i in range(around)))
         self.add(points, faces, colors, smooth=True)
         if not finial:
             return
@@ -476,7 +545,9 @@ class Kit:
             self.add([wall.at(u, z) for u, z in quad], [(0, 1, 2, 3)], VOID, WOOD)
 
     def cloth(self, top, along, out, width, height, emblem=None, swallow=False):
-        """Hanging banner in team colour. `emblem(x, y)` with x in -1..1, y in 0..1 marks cream areas."""
+        """Hanging banner in team colour, struck while a building is raised or once it has burnt.  `emblem(x, y)` with x in -1..1, y in 0..1 marks cream areas."""
+        if self.state:
+            return
         top, along, out = Vector(top), Vector(along).normalized(), Vector(out).normalized()
         nx, ny = (4, 6) if self.low else (36, 60)
 
@@ -493,6 +564,8 @@ class Kit:
         self.beam(top - along * width * 0.58 + out * 0.012, top + along * width * 0.58 + out * 0.012, 0.030)
 
     def flag(self, x, y, z, height=0.7, width=0.5, drop=0.26):
+        if self.state:
+            return
         self.beam((x, y, z), (x, y, z + height), 0.028)
         self.block((x, y, z + height + 0.015), (0.05, 0.05, 0.05), color=GOLD, surface=METAL)
         steps, points = (5 if self.low else 16), []

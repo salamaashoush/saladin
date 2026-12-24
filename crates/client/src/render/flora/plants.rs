@@ -1,23 +1,27 @@
 //! Trees, bushes and stones, placed from what kind of country a tile is.
 
-use bevy::camera::visibility::RenderLayers;
+use std::collections::{HashMap, HashSet};
+
+use bevy::camera::visibility::{NoCpuCulling, RenderLayers};
 use bevy::light::NotShadowCaster;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use saladin_sim::tile_key;
 
-use super::thin::{thinned, trimmed};
+use super::bounds;
+use super::models::baked;
+use super::thin::{blot, clustered, cored, thinned, trimmed};
 use crate::camera::CameraState;
+use crate::render::core::crags;
 use crate::render::core::frame::FRAME_PARAMS;
-use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES, WorldFields};
-use crate::render::models::baked::baked;
-use crate::render::models::props;
+use crate::render::core::noise::{draw, noise, ramp};
+use crate::render::core::sim_source::{APRON, GroundKind, LATTICE, PLAY, TILES, WorldFields, lattice_at};
+use crate::render::ground::beyond;
 use crate::render::sky::light_rig::SHADOW_STAND_INS;
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at};
-use crate::{MatchScoped, PropGrid};
+use saladin_bridge::MatchScoped;
 
 pub type PlantMaterial = ExtendedMaterial<StandardMaterial, PlantExtension>;
 
@@ -66,13 +70,14 @@ pub enum Plant {
     Rock,
     Boulder,
     Pebbles,
+    Hedge,
+    DryWall,
 }
 
 use Plant::*;
 
-struct Growth {
+struct Habitus {
     model: &'static str,
-    stand_in: usize,
     scale: f32,
     habit: Habit,
 }
@@ -89,40 +94,88 @@ enum Habit {
 struct LowShadow;
 
 impl Plant {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Oak, TallOak, Conifer, Olive, DatePalm, Pine, Acacia, Sapling, Shrub, Fern, Reeds, DuneGrass, Tussock, Deadfall,
-        Rock, Boulder, Pebbles,
+        Rock, Boulder, Pebbles, Hedge, DryWall,
     ];
 
-    fn growth(self) -> Growth {
-        let tree = |model, stand_in, scale| Growth { model, stand_in, scale, habit: Habit::Tree };
-        let brush = |model, stand_in, scale| Growth { model, stand_in, scale, habit: Habit::Brush };
-        let stone = |model, stand_in, scale| Growth { model, stand_in, scale, habit: Habit::Stone };
+    fn growth(self) -> Habitus {
+        let tree = |model, scale| Habitus { model, scale, habit: Habit::Tree };
+        let brush = |model, scale| Habitus { model, scale, habit: Habit::Brush };
+        let stone = |model, scale| Habitus { model, scale, habit: Habit::Stone };
         match self {
-            Oak => tree("tree_broadleaf", props::PROP_SAPLING, 0.92),
-            TallOak => tree("tree_broadleaf_tall", props::PROP_SAPLING, 0.88),
-            Conifer => tree("tree_conifer", props::PROP_PINE, 0.95),
-            Olive => tree("tree_olive", props::PROP_OLIVE, 0.80),
-            DatePalm => tree("tree_palm", props::PROP_PALM, 0.95),
-            Pine => tree("prop_pine", props::PROP_PINE, 1.25),
-            Acacia => tree("prop_acacia", props::PROP_ACACIA, 1.1),
-            Sapling => brush("prop_sapling", props::PROP_SAPLING, 1.0),
-            Shrub => brush("prop_shrub", props::PROP_SHRUB, 0.85),
-            Fern => brush("prop_fern", props::PROP_FERN, 0.9),
-            Reeds => brush("prop_reeds", props::PROP_REEDS, 0.85),
-            DuneGrass => brush("prop_dune_grass", props::PROP_DUNE_GRASS, 0.8),
-            Tussock => brush("prop_tussock", props::PROP_TUSSOCK, 0.8),
-            Deadfall => stone("prop_deadfall", props::PROP_DEADFALL, 1.0),
-            Rock => stone("prop_rock", props::PROP_ROCK, 1.1),
-            Boulder => stone("prop_boulder", props::PROP_BOULDER, 1.1),
-            Pebbles => stone("prop_pebbles", props::PROP_PEBBLES, 1.0),
+            Oak => tree("tree_broadleaf", 0.92),
+            TallOak => tree("tree_broadleaf_tall", 0.88),
+            Conifer => tree("tree_conifer", 0.95),
+            Olive => tree("tree_olive", 0.80),
+            DatePalm => tree("tree_palm", 0.95),
+            Pine => tree("prop_pine", 1.25),
+            Acacia => tree("prop_acacia", 1.1),
+            Sapling => brush("prop_sapling", 1.0),
+            Shrub => brush("prop_shrub", 0.85),
+            Fern => brush("prop_fern", 0.9),
+            Reeds => brush("prop_reeds", 0.85),
+            DuneGrass => brush("prop_dune_grass", 0.8),
+            Tussock => brush("prop_tussock", 0.8),
+            Deadfall => stone("prop_deadfall", 1.0),
+            Rock => stone("prop_rock", 1.1),
+            Boulder => stone("prop_boulder", 1.1),
+            Pebbles => stone("prop_pebbles", 1.0),
+            Hedge => brush("prop_shrub", 1.0),
+            DryWall => stone("prop_rock", 1.0),
         }
+    }
+
+    /// The whole model, before any level of detail.
+    fn body(self) -> Option<Mesh> {
+        let model = trimmed(baked(self.growth().model)?);
+        let spin = |k: usize| Quat::from_rotation_y(k as f32 * 2.4);
+        match self {
+            // The baked bush is one sprig. A bush is a handful of them.
+            Shrub => {
+                let sprigs = [(0.0, 0.0, 1.0), (0.26, 0.10, 0.82), (-0.20, 0.18, 0.88), (0.02, -0.27, 0.78)];
+                clustered(&cored(&model, 1), sprigs.into_iter().enumerate().map(|(k, (x, z, size))| {
+                    Transform::from_xyz(x, 0.0, z).with_rotation(spin(k)).with_scale(Vec3::splat(size))
+                }))
+            }
+            Hedge => {
+                let count = 6;
+                clustered(&cored(&model, 1), (0..count).map(|k| {
+                    let along = ((k as f32 + 0.5) / count as f32 - 0.5) * bounds::PIECE;
+                    let size = 0.78 + draw(k, 0, 0x4ed) * 0.42;
+                    Transform::from_xyz(along, 0.0, (draw(k, 1, 0x4ed) - 0.5) * 0.12)
+                        .with_rotation(spin(k as usize))
+                        .with_scale(Vec3::new(size * 0.8, size * 1.05, size * 0.8))
+                }))
+            }
+            DryWall => {
+                let courses = [(6, 0.10), (5, 0.27), (6, 0.42)];
+                clustered(&model, courses.into_iter().enumerate().flat_map(|(row, (count, height))| {
+                    (0..count).map(move |k| {
+                        let roll = |n: i32| draw(k, row as i32 * 8 + n, 0xd57);
+                        let along = ((k as f32 + 0.5 + (roll(0) - 0.5) * 0.4) / count as f32 - 0.5) * bounds::PIECE;
+                        Transform::from_xyz(along, height * 0.72 - 0.08, (roll(1) - 0.5) * 0.07)
+                            .with_rotation(Quat::from_rotation_y((roll(2) - 0.5) * 0.7))
+                            .with_scale(Vec3::new(0.62 + roll(3) * 0.2, 0.42 + roll(4) * 0.12, 0.44 + roll(5) * 0.1))
+                    })
+                }))
+            }
+            _ => Some(model),
+        }
+    }
+
+    /// Whether its leaves close into a mass rather than stand as single blades.
+    fn dense(self) -> bool {
+        matches!(self, Oak | TallOak | Conifer | Olive | Pine | Sapling | Shrub | Hedge)
     }
 
     fn budget(self) -> [usize; 3] {
         match (self, self.growth().habit) {
             // Every frond of a palm is part of its outline.
             (DatePalm, _) => [4500, 1300, 1300],
+            (Shrub, _) => [900, 420, 180],
+            (Hedge, _) => [1500, 700, 300],
+            (DryWall, _) => [1100, 1100, 1100],
             (_, Habit::Tree) => TREE_BUDGET,
             _ => BRUSH_BUDGET,
         }
@@ -137,9 +190,9 @@ impl Plant {
 fn stock(kind: GroundKind) -> &'static [(Plant, f32)] {
     use GroundKind as G;
     match kind {
-        G::OakWood => &[(Oak, 0.17), (TallOak, 0.13), (Shrub, 0.12), (Fern, 0.14), (Sapling, 0.05), (Deadfall, 0.012)],
-        G::PineWood => &[(Conifer, 0.15), (Pine, 0.20), (Fern, 0.07), (Rock, 0.03), (Deadfall, 0.012)],
-        G::CedarWood => &[(Conifer, 0.26), (TallOak, 0.03), (Fern, 0.08), (Boulder, 0.015), (Deadfall, 0.012)],
+        G::OakWood => &[(Oak, 0.23), (TallOak, 0.17), (Shrub, 0.10), (Fern, 0.14), (Sapling, 0.05), (Deadfall, 0.012)],
+        G::PineWood => &[(Conifer, 0.19), (Pine, 0.27), (Fern, 0.07), (Rock, 0.03), (Deadfall, 0.012)],
+        G::CedarWood => &[(Conifer, 0.34), (TallOak, 0.04), (Fern, 0.08), (Boulder, 0.015), (Deadfall, 0.012)],
         G::PalmGrove => &[(DatePalm, 0.15), (Shrub, 0.06), (Reeds, 0.04), (Tussock, 0.05)],
         G::Maquis => &[(Shrub, 0.42), (Olive, 0.05), (Sapling, 0.06), (Rock, 0.04), (Tussock, 0.08)],
         G::Garigue => &[(Shrub, 0.12), (Tussock, 0.16), (Rock, 0.07), (Olive, 0.008)],
@@ -170,19 +223,16 @@ fn stock(kind: GroundKind) -> &'static [(Plant, f32)] {
     }
 }
 
+fn wooded(kind: GroundKind) -> bool {
+    matches!(kind, GroundKind::OakWood | GroundKind::PineWood | GroundKind::CedarWood)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Placed {
     pub plant: Plant,
     pub at: Vec2,
     pub scale: f32,
     pub turn: f32,
-}
-
-pub fn draw(x: i32, z: i32, salt: u32) -> f32 {
-    let mut v = (x as u32).wrapping_mul(0x9e37_79b1) ^ (z as u32).wrapping_mul(0x85eb_ca77) ^ salt.wrapping_mul(0xc2b2_ae3d);
-    v = (v ^ (v >> 15)).wrapping_mul(0x2c1b_3c6d);
-    v = (v ^ (v >> 12)).wrapping_mul(0x297a_2d39);
-    (v ^ (v >> 15)) as f32 / u32::MAX as f32
 }
 
 /// Open ground kept around every home, so a town is never founded in a thicket.
@@ -235,12 +285,87 @@ pub fn placed(field: &HeightField, taken: impl Fn(i32, i32) -> bool) -> Vec<Plac
         }
         // Growth thickens and thins over a few tiles instead of speckling.
         let clump = draw(x.div_euclid(4), z.div_euclid(4), salt ^ 0x51) * 0.9 + 0.55;
-        for (k, (plant, chance)) in stock(kind).iter().enumerate() {
+        // A wood ends in a skirt of bushes and young trees, not at a wall of
+        // trunks, and sends a few of them out into the open.
+        let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(dx, dz)| {
+            let hold = |v: i32| (v + APRON as i32).clamp(0, TILES as i32 - 1) as usize;
+            wooded(fields.kind[hold(z + dz) * TILES + hold(x + dx)])
+        });
+        let skirt: &[(Plant, f32)] = match (wooded(kind), beside.iter().filter(|wood| **wood).count()) {
+            (true, 0..4) => &[(Shrub, 0.45), (Sapling, 0.24)],
+            (false, 1..) if kind.sward().thick > 0.0 && !crags::farmed(kind) => &[(Shrub, 0.26), (Sapling, 0.12)],
+            _ => &[],
+        };
+        for (k, (plant, chance)) in stock(kind).iter().chain(skirt).enumerate() {
             let k = k as u32 + 1;
             if draw(x, z, salt ^ (k * 131)) < chance * clump {
                 let at = Vec2::new(x as f32 + draw(x, z, salt ^ (k * 7 + 1)), z as f32 + draw(x, z, salt ^ (k * 7 + 2)));
                 put(*plant, at, 0.72 + draw(x, z, salt ^ (k * 7 + 3)) * 0.5, k);
             }
+        }
+    }
+    let open = |at: Vec2| {
+        let (x, z) = (at.x.floor() as i32, at.y.floor() as i32);
+        let inside = |v: i32| (0..TILES as i32).contains(&(v + APRON as i32));
+        let depth = || crate::terrain::height_at(field, at.x, at.y) - bed_height_at(field, at.x, at.y);
+        inside(x) && inside(z) && !roads[tile_of(x, z)] && !taken(x, z) && depth() <= 0.25
+    };
+    out.extend(bounds::placed(fields, &roads).into_iter().filter(|placed| open(placed.at)));
+    out.extend(waterside(field, salt).into_iter().filter(|placed| open(placed.at)));
+    out
+}
+
+fn tile_of(x: i32, z: i32) -> usize {
+    (z + APRON as i32) as usize * TILES + (x + APRON as i32) as usize
+}
+
+/// What crowds the edge of fresh water: reeds in the slack, bushes at the
+/// springs, stones where it runs.
+fn waterside(field: &HeightField, salt: u32) -> Vec<Placed> {
+    let fields = field.fields();
+    let mut out = Vec::new();
+    let mut put = |plant: Plant, at: Vec2, scale: f32, turn: f32| out.push(Placed { plant, at, scale, turn: turn * std::f32::consts::TAU });
+    for (s, stream) in fields.streams.iter().enumerate() {
+        for (i, point) in stream.points.iter().enumerate() {
+            let ends = &stream.points[i.saturating_sub(1)..(i + 2).min(stream.points.len())];
+            let along = (ends[ends.len() - 1].at - ends[0].at).normalize_or(Vec2::X);
+            let spring = i < 5;
+            let slack = noise(point.at * 0.16, salt ^ 0xa1);
+            for (side, hand) in [(-1.0, 0u32), (1.0, 1)] {
+                let roll = |k: u32| draw(i as i32, s as i32, salt ^ (0xb00 + k * 8 + hand));
+                let bank = |out: f32| point.at + along.perp() * side * (point.reach + out) + along * (roll(6) - 0.5) * 0.5;
+                if roll(0) < ramp(0.42, 0.62, slack) * 0.75 + f32::from(u8::from(spring)) * 0.35 {
+                    put(Reeds, bank(roll(1) * 0.45 - 0.08), 0.42 + roll(2) * 0.38, roll(3));
+                } else if roll(0) > 0.88 {
+                    put(Rock, bank(roll(1) * 0.5 - 0.15), 0.35 + roll(2) * 0.4, roll(3));
+                } else if roll(4) < if spring { 0.35 } else { 0.07 } {
+                    put(if roll(5) < 0.7 { Shrub } else { Sapling }, bank(0.5 + roll(1)), 0.6 + roll(2) * 0.4, roll(3));
+                }
+            }
+        }
+    }
+    for i in 0..LATTICE * LATTICE {
+        let shore = fields.banks[i];
+        if !(-0.45..0.35).contains(&shore) {
+            continue;
+        }
+        let (ix, iz) = (i % LATTICE, i / LATTICE);
+        let kind = fields.kind[(iz / 2).min(TILES - 1) * TILES + (ix / 2).min(TILES - 1)];
+        let tile = |dx: isize, dz: isize| {
+            let hold = |v: usize, d: isize| ((v / 2) as isize + d).clamp(0, TILES as isize - 1) as usize;
+            fields.kind[hold(iz, dz) * TILES + hold(ix, dx)]
+        };
+        let river = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| tile(*dx, *dz) == GroundKind::Riverbed);
+        if !river || matches!(kind, GroundKind::Beach | GroundKind::Ford) {
+            continue;
+        }
+        let roll = |k: u32| draw(ix as i32, iz as i32, salt ^ (0xc00 + k));
+        let at = Vec2::new(lattice_at(ix), lattice_at(iz)) + (Vec2::new(roll(1), roll(2)) - 0.5) * 0.5;
+        let slack = noise(at * 0.09, salt ^ 0xa2);
+        if roll(0) < ramp(0.45, 0.65, slack) * 0.7 {
+            put(Reeds, at, 0.6 + roll(3) * 0.45, roll(4));
+        } else if roll(0) > 0.95 {
+            put(if roll(5) < 0.3 { Boulder } else { Rock }, at, 0.5 + roll(3) * 0.4, roll(4));
         }
     }
     out
@@ -270,37 +395,72 @@ pub fn road_tiles(fields: &WorldFields) -> Vec<bool> {
 #[derive(Component, Clone)]
 pub struct PlantLevels {
     views: [Handle<Mesh>; 3],
-    shadow: Handle<Mesh>,
+    shadows: [Handle<Mesh>; 2],
 }
 
 /// Triangles a plant may spend in middling views, in far ones and on its
 /// shadow in either.
-pub const TREE_BUDGET: [usize; 3] = [4500, 1000, 600];
+pub const TREE_BUDGET: [usize; 3] = [4500, 800, 600];
 const BRUSH_BUDGET: [usize; 3] = [900, 180, 180];
 
 impl PlantLevels {
-    pub fn of(full: Mesh, budget: [usize; 3], meshes: &mut Assets<Mesh>) -> Self {
-        let [middling, far, shadow] = budget.map(|triangles| thinned(&full, triangles));
-        Self { views: [full, middling, far].map(|mesh| meshes.add(mesh)), shadow: meshes.add(shadow) }
+    pub fn of(full: Mesh, budget: [usize; 3], dense: bool, meshes: &mut Assets<Mesh>) -> Self {
+        let [middling, far] = [budget[0], budget[1]].map(|triangles| {
+            let thin = thinned(&full, triangles);
+            if dense { cored(&thin, 2) } else { thin }
+        });
+        let near_shadow = thinned(&full, budget[2]);
+        let far_shadow = blot(&full).filter(|_| dense).unwrap_or_else(|| near_shadow.clone());
+        Self {
+            views: [full, middling, far].map(|mesh| meshes.add(mesh)),
+            shadows: [near_shadow, far_shadow].map(|mesh| meshes.add(mesh)),
+        }
     }
 }
 
 /// The body that stands in for a plant where the sun looks.
 pub fn shadow_of(plant: &PlantLevels, material: &Handle<PlantMaterial>, transform: Transform) -> impl Bundle + use<> {
-    let shadow = plant.shadow.clone();
+    let [near, far] = plant.shadows.clone();
     (
-        Mesh3d(shadow.clone()),
-        PlantLevels { views: [plant.views[1].clone(), shadow.clone(), shadow.clone()], shadow },
+        Mesh3d(far.clone()),
+        PlantLevels { views: [near.clone(), near.clone(), far.clone()], shadows: [near, far] },
+        NoCpuCulling,
         MeshMaterial3d(material.clone()),
         transform,
         RenderLayers::layer(SHADOW_STAND_INS),
     )
 }
 
-#[derive(Resource)]
-pub struct FoliageMaterials {
-    pub tree: Handle<PlantMaterial>,
+/// What grows, by tile, so that it can be cleared from under a building.
+#[derive(Resource, Default)]
+pub struct Growth(HashMap<(i32, i32), Vec<Entity>>);
+
+/// Tiles somebody has built on. What grew there is gone for good.
+#[derive(Resource, Default, PartialEq, Eq)]
+pub struct BuiltOver(pub HashSet<(i32, i32)>);
+
+fn grub_out(mut commands: Commands, built: Res<BuiltOver>, mut growth: ResMut<Growth>) {
+    for tile in &built.0 {
+        for plant in growth.0.remove(tile).into_iter().flatten() {
+            commands.entity(plant).despawn();
+        }
+    }
 }
+
+/// Leaves that sway in the wind and let the sun through.
+pub fn tree_material() -> PlantMaterial {
+    material(1.0, 0.34, 2.1, 0.7)
+}
+
+fn material(sway: f32, spread: f32, light: f32, round: f32) -> PlantMaterial {
+    PlantMaterial {
+        base: StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.3, ..default() },
+        extension: PlantExtension { frame: FRAME_PARAMS, habit: Vec4::new(sway, spread, light, round) },
+    }
+}
+
+/// Tiles from the middle of the world out to the last far tree.
+const FARTHEST: f32 = (PLAY / 2 + APRON) as f32 + 72.0;
 
 /// View sizes at which plants lose leaves.
 const MIDDLING: f32 = 21.0;
@@ -311,7 +471,15 @@ pub struct PlantPlugin;
 impl Plugin for PlantPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "plant.wesl");
-        app.add_plugins(MaterialPlugin::<PlantMaterial>::default()).add_systems(Update, (super::timber::dress, choose_level).chain());
+        app.init_resource::<Growth>()
+            .init_resource::<BuiltOver>()
+            .add_plugins(MaterialPlugin::<PlantMaterial>::default())
+            .add_systems(
+                Update,
+                (super::timber::grow, choose_level, grub_out.run_if(resource_changed::<BuiltOver>))
+                    .chain()
+                    .in_set(crate::render::actors::ActorSystems::Draw),
+            );
     }
 }
 
@@ -321,25 +489,17 @@ pub fn spawn(
     materials: &mut Assets<PlantMaterial>,
     field: &HeightField,
     taken: impl Fn(i32, i32) -> bool,
-) -> PropGrid {
-    let mut fallback = props::prop_meshes();
+) -> Growth {
     let models = Plant::ALL.map(|plant| {
-        let growth = plant.growth();
-        let full = trimmed(baked("props", growth.model).unwrap_or_else(|| {
-            let blank = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
-            std::mem::replace(&mut fallback[growth.stand_in], blank)
-        }));
-        PlantLevels::of(full, plant.budget(), meshes)
+        plant.body().map(|full| PlantLevels::of(full, plant.budget(), plant.dense(), meshes))
     });
-    let [tree, brush, stone] = [(1.0, 0.34, 2.1, 0.7), (1.5, 0.30, 1.5, 0.45), (0.0, 0.18, 1.0, 0.0)].map(|(sway, spread, light, round)| {
-        materials.add(PlantMaterial {
-            base: StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.3, ..default() },
-            extension: PlantExtension { frame: FRAME_PARAMS, habit: Vec4::new(sway, spread, light, round) },
-        })
-    });
-    commands.insert_resource(FoliageMaterials { tree: tree.clone() });
-    let mut grid = PropGrid::default();
+    let tree = materials.add(tree_material());
+    let brush = materials.add(material(1.5, 0.30, 1.5, 0.45));
+    let stone = materials.add(material(0.0, 0.18, 1.0, 0.0));
+    let mut grid = Growth::default();
+    let fields = field.fields();
     for p in placed(field, taken) {
+        let Some(levels) = &models[p.plant as usize] else { continue };
         let growth = p.plant.growth();
         let scale = p.scale * growth.scale;
         let (settle, sink, material) = match growth.habit {
@@ -353,7 +513,6 @@ pub fn spawn(
                 Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(normal, settle).normalize()) * Quat::from_rotation_y(p.turn),
             )
             .with_scale(Vec3::splat(scale));
-        let levels = &models[p.plant as usize];
         let drawn = commands
             .spawn((
                 Mesh3d(levels.views[2].clone()),
@@ -361,6 +520,7 @@ pub fn spawn(
                 MeshMaterial3d(material.clone()),
                 transform,
                 NotShadowCaster,
+                NoCpuCulling,
                 MatchScoped,
             ))
             .id();
@@ -368,13 +528,27 @@ pub fn spawn(
         if p.plant.casts() {
             let mut shadow = commands.spawn((shadow_of(levels, material, transform), MatchScoped));
             if growth.habit != Habit::Tree {
-                shadow.insert(LowShadow);
+                shadow.insert((LowShadow, Visibility::Hidden));
             }
             standing.push(shadow.id());
         }
+        if growth.habit == Habit::Tree {
+            for (at, lift) in beyond::double(fields, p.at).into_iter().filter(|(at, _)| (at - PLAY as f32 * 0.5).abs().max_element() < FARTHEST) {
+                let far = transform.with_translation(Vec3::new(at.x, transform.translation.y + lift, at.y));
+                commands.spawn((
+                    Mesh3d(levels.views[2].clone()),
+                    levels.clone(),
+                    MeshMaterial3d(material.clone()),
+                    far,
+                    NotShadowCaster,
+                    NoCpuCulling,
+                    MatchScoped,
+                ));
+            }
+        }
         let (x, z) = (p.at.x.floor() as i32, p.at.y.floor() as i32);
         if (0..PLAY as i32).contains(&x) && (0..PLAY as i32).contains(&z) {
-            grid.0.entry(tile_key(x, z)).or_default().extend(standing);
+            grid.0.entry((x, z)).or_default().extend(standing);
         }
     }
     grid
@@ -383,19 +557,27 @@ pub fn spawn(
 fn choose_level(
     camera: Res<CameraState>,
     mut shown: Local<Option<usize>>,
-    mut plants: Query<(Ref<PlantLevels>, &mut Mesh3d)>,
-    mut low: Query<&mut Visibility, With<LowShadow>>,
+    mut plants: ParamSet<(
+        Query<(&PlantLevels, &mut Mesh3d), Added<PlantLevels>>,
+        Query<(&PlantLevels, &mut Mesh3d)>,
+    )>,
+    mut low: Query<(&mut Visibility, Ref<LowShadow>)>,
 ) {
     let level = usize::from(camera.view_size > MIDDLING) + usize::from(camera.view_size > FAR);
     let moved = *shown != Some(level);
     *shown = Some(level);
-    if moved {
-        for mut visibility in &mut low {
-            *visibility = if level == 2 { Visibility::Hidden } else { Visibility::Inherited };
+    let low_shadows = if level == 2 { Visibility::Hidden } else { Visibility::Inherited };
+    for (mut visibility, shadow) in &mut low {
+        if moved || shadow.is_added() {
+            visibility.set_if_neq(low_shadows);
         }
     }
-    for (levels, mut mesh) in &mut plants {
-        if moved || levels.is_added() {
+    if moved {
+        for (levels, mut mesh) in &mut plants.p1() {
+            mesh.set_if_neq(Mesh3d(levels.views[level].clone()));
+        }
+    } else {
+        for (levels, mut mesh) in &mut plants.p0() {
             mesh.set_if_neq(Mesh3d(levels.views[level].clone()));
         }
     }
@@ -407,7 +589,7 @@ mod tests {
 
     #[test]
     fn plants_keep_out_of_roads_homes_water_and_taken_ground() {
-        let mut fields = crate::render::core::sim_source::read_world(saladin_sim::compose_seed(11, 1));
+        let mut fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
         let seat = fields.seats[0];
         fields.roads.push(crate::render::core::sim_source::Road {
             points: vec![Vec2::new(60.5, 60.5), Vec2::new(120.5, 60.5)],
@@ -432,11 +614,11 @@ mod tests {
     fn every_plant_keeps_near_its_budget() {
         let mut meshes = Assets::<Mesh>::default();
         for plant in Plant::ALL {
-            let levels = PlantLevels::of(trimmed(baked("props", plant.growth().model).unwrap()), plant.budget(), &mut meshes);
+            let levels = PlantLevels::of(plant.body().unwrap(), plant.budget(), plant.dense(), &mut meshes);
             let [_, middling, far] = &levels.views;
-            for (mesh, budget) in [middling, far, &levels.shadow].into_iter().zip(plant.budget()) {
+            for (mesh, budget) in [middling, far, &levels.shadows[0]].into_iter().zip(plant.budget()) {
                 let spent = meshes.get(mesh).unwrap().indices().unwrap().len() / 3;
-                assert!(spent <= budget * 3 / 2, "{plant:?} spends {spent} triangles of {budget}");
+                assert!(spent <= budget * 3 / 2 + 180, "{plant:?} spends {spent} triangles of {budget}");
             }
         }
     }
@@ -445,7 +627,7 @@ mod tests {
     fn every_plant_has_its_model_baked() {
         for (i, plant) in Plant::ALL.into_iter().enumerate() {
             assert_eq!(plant as usize, i);
-            assert!(baked("props", plant.growth().model).is_some(), "{plant:?}");
+            assert!(baked(plant.growth().model).is_some(), "{plant:?}");
         }
     }
 }

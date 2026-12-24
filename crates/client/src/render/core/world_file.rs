@@ -26,7 +26,7 @@ impl Reader<'_> {
     }
 }
 
-pub fn parse(bytes: &[u8], seed: u64) -> Option<TileWorld> {
+pub fn parse(bytes: &[u8], digest: u64) -> Option<TileWorld> {
     let mut reader = Reader(bytes);
     let climate = saladin_sim::climate::CLIMATES.get(reader.number()? as usize)?.id;
     let mut grid = || reader.grid(TILES * TILES);
@@ -44,7 +44,7 @@ pub fn parse(bytes: &[u8], seed: u64) -> Option<TileWorld> {
         .map(|_| Some(Vec2::new(reader.number()?, reader.number()?)))
         .collect::<Option<_>>()?;
     Some(TileWorld {
-        seed,
+        digest,
         ground,
         water,
         shore,
@@ -66,10 +66,10 @@ pub fn parse(bytes: &[u8], seed: u64) -> Option<TileWorld> {
 }
 
 /// The land `SALADIN_WORLD_FILE` names, if it names any.
-pub fn from_env(seed: u64) -> Option<WorldFields> {
+pub fn from_env(digest: u64) -> Option<WorldFields> {
     let path = std::env::var_os("SALADIN_WORLD_FILE")?;
     let bytes = std::fs::read(&path).map_err(|error| error!("{}: {error}", path.display())).ok()?;
-    let world = parse(&bytes, seed);
+    let world = parse(&bytes, digest);
     if world.is_none() {
         error!("{} is not a world of {TILES} tiles", path.display());
     }

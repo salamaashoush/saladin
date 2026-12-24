@@ -2,7 +2,7 @@
 //! churned mud, and the worked yard around every building. The map is only a
 //! picture. Nothing in the simulation reads it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::core_pipeline::schedule::camera_driver;
@@ -16,10 +16,13 @@ use bevy::render::renderer::{RenderContext, RenderDevice, RenderGraph, RenderQue
 use bevy::render::texture::GpuImage;
 use bevy::render::{ExtractSchedule, MainWorld, RenderApp, RenderStartup};
 use bytemuck::{Pod, Zeroable};
-use saladin_protocol::{Building, GameId, Pos, Tick, Unit};
-use saladin_sim::{BuildState, BuildingKind, Domain, WORLD_SIZE, building_def, unit_def};
+use saladin_bridge::Screen;
+use saladin_protocol::Tick;
+use saladin_sim::WORLD_SIZE;
 
-use crate::GameState;
+use crate::render::actors::ActorSystems;
+use crate::render::actors::catalogue::CATALOGUE;
+use crate::render::actors::scene::{ActorId, ActorScene, FigureLook, GroundLook, Stage, StructureLook};
 use crate::terrain::HeightField;
 
 /// Rgba8Unorm over the playable square: wear, scorch, churned mud, yard.
@@ -110,12 +113,15 @@ impl Plugin for StampPlugin {
             .expect("a uuid handle always has a slot");
         app.init_resource::<StampLog>()
             .init_resource::<Outbox>()
-            .add_systems(OnEnter(GameState::Playing), |mut log: ResMut<StampLog>| {
+            .add_systems(OnEnter(Screen::Playing), |mut log: ResMut<StampLog>| {
                 *log = StampLog { cleared: true, ..default() };
             })
             .add_systems(
                 Update,
-                (press_feet, mark_losses, lay_yards, fade, post).chain().run_if(in_state(GameState::Playing)),
+                (press_feet, scorch, lay_yards, fade, post)
+                    .chain()
+                    .after(ActorSystems::Draw)
+                    .run_if(in_state(Screen::Playing)),
             );
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
@@ -143,101 +149,109 @@ fn blank_map() -> Image {
 
 struct Walker {
     marked: Vec2,
+    at: Vec2,
     seen: u64,
 }
 
-/// Feet, hooves and wheels each wear the turf where they pass.
+/// How broad a track it leaves; nothing for what swims or flies.
+fn girth(look: FigureLook) -> Option<f32> {
+    use FigureLook::*;
+    match look {
+        Barge | Skiff | Gull => None,
+        Knight | Turcopole | Turkmen | Mamluk => Some(0.38),
+        Ram | Mangonel => Some(0.5),
+        _ => Some(0.26),
+    }
+}
+
+/// Feet, hooves and wheels each wear the turf where they pass, and churn it
+/// where they fall.
 fn press_feet(
-    tick: Res<Tick>,
+    scene: Res<ActorScene>,
     field: Option<Res<HeightField>>,
-    units: Query<(&GameId, &Pos, &Unit)>,
     mut log: ResMut<StampLog>,
-    mut walkers: Local<HashMap<u64, Walker>>,
+    mut walkers: Local<HashMap<ActorId, Walker>>,
     mut last: Local<u64>,
 ) {
     let Some(field) = field else { return };
-    if *last == tick.0 {
+    if *last == scene.revision {
         return;
     }
-    *last = tick.0;
-    for (id, pos, unit) in &units {
-        let def = unit_def(unit.kind);
-        if unit.hp <= 0 || unit.garrisoned_in != 0 || def.domain != Domain::Land {
-            continue;
+    *last = scene.revision;
+    for id in &scene.fallen {
+        if let Some(walker) = walkers.get(id) {
+            log.press(Stamp::churn(walker.at, 0.71, 0.35));
         }
-        let at = Vec2::new(pos.pos.x.to_num(), pos.pos.y.to_num());
-        let walker = walkers.entry(id.0).or_insert(Walker { marked: at, seen: tick.0 });
-        walker.seen = tick.0;
+    }
+    for draw in &scene.figures {
+        let Some(girth) = girth(draw.look) else { continue };
+        let at = draw.at.xz();
+        let walker = walkers.entry(draw.id).or_insert(Walker { marked: at, at, seen: 0 });
+        (walker.at, walker.seen) = (at, scene.revision);
         let gone = walker.marked.distance(at);
         if gone < STRIDE {
             continue;
         }
         walker.marked = at;
-        let wading = crate::terrain::height_at(&field, at.x, at.y) > crate::terrain::bed_height_at(&field, at.x, at.y);
+        let ground = crate::terrain::bed_height_at(&field, at.x, at.y);
+        let wading = crate::terrain::height_at(&field, at.x, at.y) > ground;
+        let aloft = draw.at.y > ground + 0.4;
         // A jump is a landing or a restore, not a walk.
-        if gone < 4.0 && !wading {
-            let girth = def.radius.to_num::<f32>();
+        if gone < 4.0 && !wading && !aloft {
             log.press(Stamp::wear(at, girth + 0.28, (girth * 0.09).clamp(0.02, 0.10)));
         }
     }
-    let now = tick.0;
-    walkers.retain(|_, walker| walker.seen == now);
+    walkers.retain(|_, walker| walker.seen == scene.revision);
 }
 
-/// The ground remembers where men died and where buildings burned down. A
-/// building taken down in good repair leaves no scorch.
-fn mark_losses(
-    tick: Res<Tick>,
-    units: Query<(&GameId, &Pos, &Unit)>,
-    buildings: Query<(&GameId, &Pos, &Building)>,
-    mut log: ResMut<StampLog>,
-    mut standing: Local<HashMap<u64, Option<Stamp>>>,
-    mut last: Local<u64>,
-) {
-    if tick.0 < *last || log.cleared {
-        standing.clear();
-    } else if *last == tick.0 {
+/// A building that burned down leaves its scorch.
+fn scorch(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut marked: Local<HashSet<ActorId>>) {
+    if !scene.is_changed() {
         return;
     }
-    *last = tick.0;
-    let place = |pos: &Pos| Vec2::new(pos.pos.x.to_num(), pos.pos.y.to_num());
-    let mut now = HashMap::with_capacity(standing.len());
-    for (id, pos, unit) in &units {
-        let def = unit_def(unit.kind);
-        let at = place(pos);
-        let afoot = unit.garrisoned_in == 0 && def.domain == Domain::Land;
-        now.insert(id.0, afoot.then(|| Stamp::churn(at, def.radius.to_num::<f32>() + 0.45, 0.35)));
-    }
-    for (id, pos, building) in &buildings {
-        let def = building_def(building.kind);
-        let at = place(pos);
-        let burning = building.state != BuildState::Site && building.hp * 2 < def.max_hp;
-        now.insert(id.0, burning.then(|| Stamp::scorch(at, def.footprint as f32 * 0.5 + 0.9, 0.9)));
-    }
-    for (id, mark) in standing.drain() {
-        if !now.contains_key(&id) && let Some(stamp) = mark {
-            log.press(stamp);
+    let burnt = scene.structures.iter().filter(|draw| draw.stage == Stage::Rubble && draw.health < 0.5);
+    let mut now = HashSet::new();
+    for draw in burnt {
+        now.insert(draw.id);
+        if !marked.contains(&draw.id) {
+            log.press(Stamp::scorch(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + 0.9, 0.9));
         }
     }
-    *standing = now;
+    *marked = now;
 }
 
-/// Yards are stamped from the building rows, so a restored match has them all.
-fn lay_yards(buildings: Query<(&GameId, &Pos, &Building)>, mut log: ResMut<StampLog>, mut known: Local<Vec<(u64, u8)>>) {
-    let mut now: Vec<_> = buildings.iter().map(|(id, _, building)| (id.0, building.kind as u8)).collect();
+/// Nobody treads a yard round a field or along a wall.
+fn has_yard(look: StructureLook) -> bool {
+    use StructureLook::*;
+    !matches!(look, Farm | Palisade | Wall | HighWall | Stair | HighStair | Stakes)
+}
+
+/// Yards are stamped from what stands, so a restored match has them all.
+fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local<Vec<ActorId>>) {
+    if !scene.is_changed() && !log.cleared {
+        return;
+    }
+    let trodden = || {
+        let up = |stage| matches!(stage, Stage::Standing | Stage::Rising(_));
+        scene.structures.iter().filter(move |draw| up(draw.stage) && has_yard(draw.look))
+    };
+    let mut now: Vec<ActorId> = trodden().map(|draw| draw.id).collect();
+    now.extend(scene.grounds.iter().map(|dug| (dug.look as u64) << 40 | (dug.at.y as u64) << 20 | dug.at.x as u64));
     now.sort_unstable();
     if *known == now && !log.cleared {
         return;
     }
     *known = now;
-    log.yards = buildings
-        .iter()
-        .filter(|(_, _, building)| building.kind != BuildingKind::Farm)
-        .map(|(_, pos, building)| {
-            let skirt = if building.kind == BuildingKind::Keep { 3.0 } else { 1.7 };
-            let half = building_def(building.kind).footprint as f32 * 0.5 + skirt;
-            Stamp::yard(Vec2::new(pos.pos.x.to_num(), pos.pos.y.to_num()), half)
+    log.yards = trodden()
+        .map(|draw| {
+            let skirt = if draw.look == StructureLook::Keep { 3.0 } else { 1.7 };
+            Stamp::yard(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + skirt)
         })
+        .chain(scene.grounds.iter().map(|dug| match dug.look {
+            GroundLook::Road => Stamp::yard(dug.at, 0.62),
+            GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 1.0, 1.0), ..Stamp::yard(dug.at, 0.6) },
+            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.9, 0.0, 0.6), ..Stamp::yard(dug.at, 0.55) },
+        }))
         .collect();
     log.yards_changed = true;
 }
@@ -429,27 +443,32 @@ mod tests {
 
     #[test]
     fn only_the_fallen_and_the_burnt_leave_a_mark() {
-        let mut world = World::new();
-        world.init_resource::<StampLog>();
-        world.insert_resource(Tick(1));
-        let at = |x: i32| Pos { pos: saladin_sim::V2 { x: saladin_sim::Fx::from_num(x), y: saladin_sim::Fx::from_num(9) }, facing: saladin_sim::Fx::ZERO };
-        let rally = at(0).pos;
-        let mut row = |id: u64, x: i32, kind: BuildingKind, hp: i32| {
-            world.spawn((GameId(id), at(x), Building::new(kind, hp, rally))).id()
+        use crate::render::actors::scene::{FigureDraw, Livery, StructureDraw};
+        let mut app = App::new();
+        let map = crate::render::core::sim_source::laid(11, 1);
+        let field = HeightField::new(std::sync::Arc::new(crate::render::core::sim_source::read_world(&map)));
+        app.insert_resource(field)
+            .init_resource::<StampLog>()
+            .init_resource::<ActorScene>()
+            .add_systems(Update, (press_feet, scorch).chain());
+        let man = |id: u64, x: f32| FigureDraw::new(id, FigureLook::Archer, Livery::default(), Vec3::new(x, 0.0, 9.0), 0.0);
+        let house = |id: u64, health: f32, stage| {
+            let at = Vec3::new(id as f32, 0.0, 30.0);
+            StructureDraw { health, stage, ..StructureDraw::new(id, StructureLook::House, Livery::default(), at, 0.0) }
         };
-        let burnt = row(1, 10, BuildingKind::House, 1);
-        let sound = row(2, 20, BuildingKind::House, building_def(BuildingKind::House).max_hp);
-        let still_up = row(3, 30, BuildingKind::House, 1);
-        let mut losses = IntoSystem::into_system(mark_losses);
-        losses.initialize(&mut world);
-        losses.run((), &mut world).unwrap();
-        assert!(world.resource::<StampLog>().pending.is_empty());
-        world.despawn(burnt);
-        world.despawn(sound);
-        world.insert_resource(Tick(2));
-        losses.run((), &mut world).unwrap();
-        let marks: Vec<_> = world.resource::<StampLog>().pending.iter().map(|stamp| (stamp.centre.x, stamp.amount.y > 0.0)).collect();
-        assert_eq!(marks, [(10.0, true)]);
-        assert!(world.get_entity(still_up).is_ok());
+        let mut scene = app.world_mut().resource_mut::<ActorScene>();
+        scene.begin(0.05);
+        scene.figures.extend([man(1, 10.0), man(2, 20.0)]);
+        scene.structures.extend([house(50, 0.1, Stage::Standing), house(60, 1.0, Stage::Standing)]);
+        app.update();
+        assert!(app.world().resource::<StampLog>().pending.is_empty());
+        let mut scene = app.world_mut().resource_mut::<ActorScene>();
+        scene.begin(0.05);
+        scene.fallen.push(1);
+        scene.structures.extend([house(50, 0.1, Stage::Rubble), house(60, 1.0, Stage::Rubble)]);
+        app.update();
+        let marks: Vec<_> =
+            app.world().resource::<StampLog>().pending.iter().map(|m| (m.centre.x, m.amount.y > 0.0)).collect();
+        assert_eq!(marks, [(10.0, false), (50.0, true)], "stepping out of sight and being pulled down leave nothing");
     }
 }

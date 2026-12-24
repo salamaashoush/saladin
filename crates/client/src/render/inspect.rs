@@ -7,7 +7,7 @@
 //! drawn thing, plus the sums that make a leak obvious.
 //!
 //! `{"query": "clock"}` freezes and advances the animation clock. Every pose in
-//! `animate_units` is a function of wall time, so two screenshots of one
+//! the renderer is a function of wall time, so two screenshots of one
 //! unchanged world are never the same image and a pixel diff means nothing.
 //! Paused, they are identical; advanced by an exact amount, they are
 //! reproducible — which is what makes a baseline worth keeping.
@@ -17,10 +17,11 @@ use bevy::time::Virtual;
 use saladin_protocol::devctl::ClientAsk;
 use serde_json::{Value, json};
 
-use crate::render::sync::{
-    AnimState, AnimalNode, BuildingSelRing, FishNode, HpBar, RallyFlag, RenderMap, RenderRoot,
-    UnitBody,
-};
+use crate::render::actors::figures::{Cast, Figure};
+use crate::render::actors::scene::ActorScene;
+use crate::render::actors::structures::Town;
+use crate::render::core::sim_source::flat;
+use crate::render::sync::row_of;
 
 pub fn answer(world: &mut World, ask: ClientAsk) {
     match ask.query.clone().as_str() {
@@ -32,8 +33,100 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = clock(world, &ask);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (render-side names: render, clock)")),
+        "hand" => {
+            let steps = ask.req.get("do").cloned().unwrap_or(json!([]));
+            match crate::control::script::take(world, &steps) {
+                Ok(v) => ask.ok(v),
+                Err(why) => ask.err(why),
+            }
+        }
+        "client" => {
+            let v = client(world);
+            ask.ok(v);
+        }
+        "act" => match act(world, &ask) {
+            Ok(v) => ask.ok(v),
+            Err(why) => ask.err(why),
+        },
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, hand, act)")),
     }
+}
+
+/// Starts and leaves matches, and picks up a building to place, the way the
+/// interface would.
+fn act(world: &mut World, ask: &ClientAsk) -> Result<Value, String> {
+    use saladin_bridge::{Act, Mode, Plan, Shell};
+    let word = |key: &str| ask.req.get(key).and_then(Value::as_str);
+    let act = match word("name").unwrap_or_default() {
+        "skirmish" => {
+            let number = |key: &str| ask.req.get(key).and_then(Value::as_u64);
+            let theatre = number("theatre").and_then(|n| saladin_sim::Theatre::from_u8(n as u8)).unwrap_or_default();
+            let faction = number("faction").and_then(|n| saladin_sim::Faction::from_u8(n as u8));
+            let faction = faction.unwrap_or(saladin_sim::Faction::Ayyubid);
+            Act::Shell(Shell::Skirmish(crate::dev::skirmish(number("seed").unwrap_or(1), theatre, faction)))
+        }
+        "host" => Act::Shell(Shell::Host),
+        "join" => Act::Shell(Shell::Join {
+            address: word("address").ok_or("join needs an address")?.into(),
+            intent: match word("code") {
+                Some(code) => saladin_protocol::JoinIntent::JoinRoom { code: code.into() },
+                None if ask.flag("room").unwrap_or(false) => saladin_protocol::JoinIntent::CreateRoom,
+                None => saladin_protocol::JoinIntent::Direct,
+            },
+        }),
+        // A lobby word as it goes on the wire.
+        "tell" => {
+            let word = ask.req.get("word").cloned().ok_or("tell needs a word")?;
+            Act::Shell(Shell::Tell(serde_json::from_value(word).map_err(|why| why.to_string())?))
+        }
+        "leave" => Act::Shell(Shell::Leave),
+        "save" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Save)),
+        "load" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Load)),
+        "pause" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Pause(ask.flag("on").unwrap_or(true)))),
+        "quit" => Act::Shell(Shell::Quit),
+        "build" => {
+            let kind = word("kind").unwrap_or_default();
+            let found = saladin_sim::BuildingKind::ALL.iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(kind));
+            Act::Mode(Mode::Build(Plan::of(*found.ok_or_else(|| format!("no building is called {kind}"))?)))
+        }
+        "select" => Act::Mode(Mode::Select),
+        other => return Err(format!("no act is called {other}")),
+    };
+    world.write_message(act);
+    Ok(json!({}))
+}
+
+/// What this window holds: its screen, the selection and the plan in hand.
+fn client(world: &World) -> Value {
+    let selection = world.resource::<saladin_bridge::Selection>();
+    let hint = world.resource::<saladin_bridge::BuildHint>();
+    let hover = world.resource::<saladin_bridge::Hover>();
+    let loading = world.resource::<saladin_bridge::Loading>();
+    let shown = world.resource::<super::readiness::MatchPresentation>();
+    json!({
+        "screen": format!("{:?}", world.resource::<State<saladin_bridge::Screen>>().get()),
+        "loading": { "share": loading.share, "doing": loading.doing },
+        "ready": shown.ready,
+        "player": world.resource::<saladin_bridge::LocalPlayer>().id,
+        "selection": {
+            "companies": selection.companies,
+            "men": selection.men,
+            "settlers": selection.settlers,
+            "commander": selection.commander,
+            "building": selection.building,
+            "other": selection.other,
+        },
+        "mode": format!("{:?}", world.resource::<saladin_bridge::Mode>()),
+        "hint": {
+            "tiles": hint.tiles,
+            "refused": hint.refused,
+            "cost": hint.cost.0,
+            "affordable": hint.affordable,
+            "fault": hint.fault.map(|fault| fault.to_string()),
+        },
+        "hover": { "id": hover.id, "company": hover.company },
+        "script_left": crate::control::script::left(world),
+    })
 }
 
 /// When the world should stop of its own accord. Asking over the socket and
@@ -87,6 +180,10 @@ fn clock(world: &mut World, ask: &ClientAsk) -> Value {
             disarm = true;
         }
     }
+    let speed = ask.number("speed", 0.0);
+    if speed > 0.0 {
+        time.set_relative_speed(speed.min(16.0));
+    }
     let advance = ask.number("advance", 0.0);
     if advance > 0.0 {
         time.advance_by(std::time::Duration::from_secs_f32(advance));
@@ -111,255 +208,172 @@ fn xyz(v: Vec3) -> Value {
 }
 
 /// How far a drawn thing may sit from the row it is drawing before it is a bug
-/// rather than an ease. `interpolate` chases the sim position over a few
-/// frames, and a unit at full speed covers well under a tile in that time.
+/// rather than an ease. A figure glides to its place over one tick, and at full
+/// speed covers well under a tile in that time.
 const DRIFT_MAX: f32 = 3.0;
 
+struct Placed {
+    at: Vec2,
+    afloat: bool,
+    aboard: bool,
+    /// Whether this side should be looking at it.
+    shown: bool,
+}
+
 fn inventory(world: &mut World) -> Value {
-    let ids: Vec<u64> = world.resource::<RenderMap>().0.keys().copied().collect();
-    let sim: std::collections::HashSet<u64> = {
-        let mut q = world.query::<&saladin_protocol::GameId>();
-        q.iter(world).map(|g| g.0).collect()
-    };
-    // where the SIM says each drawn thing is, and what it is
-    let seed = world.resource::<saladin_protocol::WorldConfig>().seed;
-    let mut placed: std::collections::HashMap<u64, (Vec2, bool, bool)> = Default::default();
-    let mut adrift: Vec<(u64, Vec2, saladin_sim::BuildingKind)> = Vec::new();
-    {
-        let mut q = world.query::<(
-            &saladin_protocol::GameId,
-            &saladin_protocol::Pos,
-            Option<&saladin_protocol::Unit>,
-            Option<&saladin_protocol::Building>,
-        )>();
-        for (g, p, u, b) in q.iter(world) {
-            let afloat = u.is_some_and(|u| saladin_sim::unit_def(u.kind).afloat());
-            let at = Vec2::new(p.pos.x.to_num::<f32>(), p.pos.y.to_num::<f32>());
-            placed.insert(g.0, (at, u.is_some(), afloat));
-            // A hall standing in the sea. `check_place` refuses this outright,
-            // so in a real match it cannot happen — which is exactly why it is
-            // worth checking: it means something bypassed the placement rules.
-            if let Some(b) = b
-                && !saladin_sim::is_buildable_tile(
-                    seed,
-                    p.pos.x.to_num::<i32>(),
-                    p.pos.y.to_num::<i32>(),
-                )
-            {
-                adrift.push((g.0, at, b.kind));
-            }
-        }
+    use bevy::ecs::system::SystemState;
+    use saladin_protocol::{Body, Building, GameId, Housed, Node, Owner, Realm, Soldier};
+    if !world.contains_resource::<saladin_protocol::Map>() {
+        return json!({ "clean": true, "problems": [], "audio": crate::audio::music::inspect(world) });
     }
+    let map = world.resource::<saladin_protocol::Map>().clone();
+    let mut placed: std::collections::BTreeMap<u64, Placed> = Default::default();
     let mut problems: Vec<Value> = Vec::new();
     let mut note = |id: u64, rule: &str, detail: String| {
         problems.push(json!({ "id": id, "rule": rule, "detail": detail }));
     };
-    for (id, at, kind) in adrift {
-        note(
-            id,
-            "building on ground it could never be founded on",
-            format!("{kind:?} at {:.0},{:.0}", at.x, at.y),
-        );
+    let mut teams = world.query::<(&GameId, &Realm)>();
+    let teams: std::collections::HashMap<u64, u8> = teams.iter(world).map(|(id, realm)| (id.0, realm.team)).collect();
+    let mut rows = world.query::<(&GameId, &Owner, &Body, Has<Housed>, Option<&Soldier>)>();
+    let mut buildings = world.query::<(&GameId, &Owner, &Building)>();
+    let mut nodes = world.query::<(&GameId, &Node)>();
+    let mut eyes: SystemState<crate::game::sight::Eyes> = SystemState::new(world);
+    let eyes = eyes.get(world).expect("the match has eyes while its map is here");
+    let own = |owner: &Owner| eyes.all() || teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
+    for (id, owner, body, aboard, soldier) in rows.iter(world) {
+        placed.insert(id.0, Placed {
+            at: flat(body.pos),
+            afloat: soldier.is_some_and(|s| saladin_sim::company_def(s.kind).domain == saladin_sim::Domain::Sea),
+            aboard,
+            shown: own(owner),
+        });
+    }
+    for (id, owner, building) in buildings.iter(world) {
+        // Placement refuses a hall in the sea outright, so one here means
+        // something went round the rules.
+        if saladin_sim::placement::covered(building.kind, building.at, building.facing).any(|t| !map.contains(t)) {
+            note(id.0, "building off the map", format!("{:?} at {:?}", building.kind, building.at));
+        }
+        let drawn = crate::render::sync::structure_look(building.kind, building.level).is_some();
+        placed.insert(id.0, Placed {
+            at: crate::render::sync::drawn_centre(building.kind, building.at, building.facing),
+            afloat: false,
+            aboard: false,
+            shown: drawn && own(owner),
+        });
+    }
+    for (id, node) in nodes.iter(world) {
+        placed.insert(id.0, Placed { at: flat(node.at), afloat: false, aboard: false, shown: false });
     }
 
-    // A root whose sim row is gone is a leak: it keeps drawing, it keeps its
-    // meshes alive, and nothing will ever despawn it.
-    let orphans: Vec<u64> = {
-        let mut out: Vec<u64> = ids.iter().copied().filter(|id| !sim.contains(id)).collect();
-        out.sort_unstable();
-        out
-    };
-
-    let mut roots: Vec<(u64, Value)> = Vec::new();
-    let mut mapped: Vec<(u64, Entity)> =
-        world.resource::<RenderMap>().0.iter().map(|(k, v)| (*k, *v)).collect();
-    mapped.sort_by_key(|(id, _)| *id);
-    for (id, e) in mapped {
-        let Ok(tf) = world.query::<&Transform>().get(world, e) else {
-            roots.push((id, json!({ "id": id, "problem": "root has no transform" })));
+    let field = world.get_resource::<crate::terrain::HeightField>();
+    let scene = world.resource::<ActorScene>();
+    let mut figures: Vec<(u64, Entity)> = world.resource::<Cast>().figures.iter().map(|(k, v)| (*k, *v)).collect();
+    let mut structures: Vec<(u64, Entity)> = world.resource::<Town>().structures.iter().map(|(k, v)| (*k, *v)).collect();
+    figures.sort_unstable();
+    structures.sort_unstable();
+    let mut roots: Vec<Value> = Vec::new();
+    for (id, entity) in &figures {
+        let (Some(figure), Some(place)) = (world.get::<Figure>(*entity), world.get::<Transform>(*entity)) else {
+            note(*id, "drawn thing without its parts", "the entity is gone or bare".into());
             continue;
         };
-        let pos = tf.translation;
-        let vis = world.get::<Visibility>(e).map(|v| format!("{v:?}"));
-        let anim = world.get::<AnimState>(e).map(|a| {
-            json!({
-                "kind": format!("{:?}", a.kind),
-                "moving": a.moving,
-                "combat": a.combat,
-                "attack_cd": a.attack_cd,
-                "routing": a.routing,
-                "harvest": a.harvest,
-            })
-        });
-        // rig parts are children; a unit with none is an invisible unit
-        let mut parts: Vec<String> = Vec::new();
-        let mut meshes = 0usize;
-        let mut rig_pose=Vec::new();
-        let mut deformations=Vec::new();
-        if let Some(kids) = world.get::<Children>(e).map(|c| c.iter().collect::<Vec<_>>()) {
-            for k in kids {
-                if let Some(b) = world.get::<UnitBody>(k) {
-                    parts.push(format!("{:?}", b.group));
-                    if let Some(transform)=world.get::<Transform>(k) {
-                        rig_pose.push(json!({"group":format!("{:?}",b.group),"pos":xyz(transform.translation),
-                            "rotation":transform.rotation.to_array()}));
-                    }
-                }
-                if let Some(part) = world.get::<super::animal_render::AnimalPart>(k) {
-                    parts.push(part.name().to_owned());
-                }
-                if let Some(bevy::mesh::morph::MeshMorphWeights::Value { weights })=world.get::<bevy::mesh::morph::MeshMorphWeights>(k) {
-                    deformations.push(json!({"group":world.get::<UnitBody>(k).map(|b|format!("{:?}",b.group)),"weights":weights}));
-                }
-                if world.get::<Mesh3d>(k).is_some() {
-                    meshes += 1;
-                }
-            }
-        }
-        if let Some(bevy::mesh::morph::MeshMorphWeights::Value { weights })=world.get::<bevy::mesh::morph::MeshMorphWeights>(e) {
-            deformations.push(json!({"group":"root","weights":weights}));
-        }
-        if world.get::<Mesh3d>(e).is_some() {
-            meshes += 1;
-        }
-        if let Some((at, is_unit, afloat)) = placed.get(&id).copied() {
-            let drift = Vec2::new(pos.x, pos.z).distance(at);
+        let at = place.translation;
+        if let Some(row) = placed.get(&row_of(*id)) {
+            let drift = at.xz().distance(row.at);
             if drift > DRIFT_MAX {
-                note(
-                    id,
-                    "drawn away from the row it draws",
-                    format!("{drift:.1} tiles from the sim at {at:?}"),
-                );
+                note(*id, "drawn away from the row it draws", format!("{drift:.1} tiles from {:.1}", row.at));
             }
-            if let Some(field) = world.get_resource::<crate::terrain::HeightField>() {
-                let expected = if afloat {
-                    crate::render::sync::float_y(field, seed, pos.x, pos.z)
-                } else {
-                    crate::terrain::height_at(field, pos.x, pos.z)
-                };
-                if afloat && (pos.y - expected).abs() > 0.35 {
-                    note(id, "hull off the waterline", format!("y {:.3}, water {:.3}", pos.y, expected));
+            if row.aboard {
+                note(*id, "drawn while inside something", "a housed man stands in the open".into());
+            }
+            if let Some(field) = field {
+                let water = crate::terrain::water_height_at(field, at.x, at.z);
+                let ground = crate::terrain::bed_height_at(field, at.x, at.z);
+                if row.afloat && (at.y - water).abs() > 0.35 {
+                    note(*id, "hull off the waterline", format!("y {:.3}, water {water:.3}", at.y));
                 }
-                if is_unit && !afloat && pos.y < expected - 0.35 {
-                    note(id, "unit drawn below its ground", format!("y {:.3}, ground {:.3}", pos.y, expected));
+                if !row.afloat && at.y < ground - 0.35 {
+                    note(*id, "unit drawn below its ground", format!("y {:.3}, ground {ground:.3}", at.y));
                 }
             }
         }
-        if meshes == 0 {
-            note(id, "drawing nothing", "no mesh anywhere in its tree".into());
-        }
-        if !sim.contains(&id) {
-            note(id, "root outliving its row", "nothing will ever despawn it".into());
-        }
-        roots.push((
-            id,
-            json!({
-                "id": id,
-                "pos": xyz(pos),
-                "yaw": tf.rotation.to_euler(EulerRot::YXZ).0,
-                "scale": xyz(tf.scale),
-                "visibility": vis,
-                "meshes": meshes,
-                "parts": parts,
-                "rig_pose":rig_pose,
-                "deformations":deformations,
-                "anim": anim,
-                "animal": world.get::<AnimalNode>(e).map(|animal| json!({
-                    "species": format!("{:?}", animal.species),
-                    "anchor": xyz(animal.anchor),
-                    "carcass": animal.carcass,
-                    "remaining": animal.remaining,
-                    "gait": animal.gait,
-                    "feeding": animal.feeding,
-                    "phase": animal.phase,
-                })),
-                "in_sim": sim.contains(&id),
-            }),
-        ));
+        roots.push(json!({
+            "id": id,
+            "look": format!("{:?}", figure.draw.look),
+            "pos": xyz(at),
+            "yaw": figure.draw.facing,
+            "activity": format!("{:?}", figure.draw.activity),
+            "clip": format!("{:?}", figure.clip()),
+            "speed": figure.speed(),
+            "health": figure.draw.health,
+            "load": figure.draw.load.map(|good| format!("{good:?}")),
+        }));
+    }
+    for draw in &scene.structures {
+        roots.push(json!({
+            "id": draw.id,
+            "look": format!("{:?}", draw.look),
+            "pos": xyz(draw.at),
+            "yaw": draw.facing,
+            "stage": format!("{:?}", draw.stage),
+            "health": draw.health,
+            "fire": draw.fire,
+            "links": draw.links,
+        }));
+    }
+    for draw in &scene.props {
+        roots.push(json!({ "id": draw.id, "look": draw.look, "pos": xyz(draw.at), "scale": xyz(draw.scale) }));
     }
 
-    // things with no mesh anywhere in their tree draw nothing at all
-    let invisible: Vec<u64> = roots
-        .iter()
-        .filter(|(_, v)| v["meshes"].as_u64() == Some(0))
-        .map(|(id, _)| *id)
-        .collect();
-
-    // A row the sim has and the renderer does not is a thing you cannot see.
-    // Nodes and players are not all drawn, so only units and buildings count.
-    {
-        let drawn: std::collections::HashSet<u64> =
-            world.resource::<RenderMap>().0.keys().copied().collect();
-        let mut q = world.query_filtered::<
-            &saladin_protocol::GameId,
-            bevy::ecs::query::Or<(
-                With<saladin_protocol::Unit>,
-                With<saladin_protocol::Building>,
-            )>,
-        >();
-        let mut undrawn: Vec<u64> =
-            q.iter(world).map(|g| g.0).filter(|id| !drawn.contains(id)).collect();
-        undrawn.sort_unstable();
-        for id in undrawn.iter().take(16) {
-            note(*id, "row with nothing drawing it", "the sim has it, the screen does not".into());
-        }
+    // Described but not drawn, and drawn but no longer described.
+    let drawn: std::collections::HashSet<u64> = figures.iter().chain(&structures).map(|(id, _)| *id).collect();
+    let told: std::collections::HashSet<u64> =
+        scene.figures.iter().map(|d| d.id).chain(scene.structures.iter().chain(&scene.plans).map(|d| d.id)).collect();
+    let mut invisible: Vec<u64> = told.difference(&drawn).copied().collect();
+    let mut orphans: Vec<u64> = drawn.difference(&told).copied().collect();
+    invisible.sort_unstable();
+    orphans.sort_unstable();
+    for id in invisible.iter().take(16) {
+        note(*id, "described but not drawn", "its model is missing or still loading".into());
     }
-
-    let count = |world: &mut World, name: &str| -> usize {
-        match name {
-            "hp_bars" => world.query::<&HpBar>().iter(world).count(),
-            "sel_rings" => world.query::<&BuildingSelRing>().iter(world).count(),
-            "rally_flags" => world.query::<&RallyFlag>().iter(world).count(),
-            "fish" => world.query::<&FishNode>().iter(world).count(),
-            "animals" => world.query::<&AnimalNode>().iter(world).count(),
-            "terrain_chunks" => world.query::<&super::ground::GroundChunk>().iter(world).count(),
-            "visible_terrain_chunks" => world.query_filtered::<&ViewVisibility, With<super::ground::GroundChunk>>()
-                .iter(world).filter(|visible| visible.get()).count(),
-            _ => 0,
-        }
-    };
+    for id in orphans.iter().take(16) {
+        note(*id, "drawn but no longer described", "nothing will ever take it away".into());
+    }
+    let answered: std::collections::HashSet<u64> = told.iter().map(|id| row_of(*id)).collect();
+    for (id, _) in placed.iter().filter(|(id, row)| {
+        row.shown && !row.aboard && !answered.contains(*id)
+    }) {
+        note(*id, "row with nothing drawing it", "the sim has it, the screen does not".into());
+    }
     let tallies = json!({
         "roots": roots.len(),
-        "sim_rows": sim.len(),
+        "figures": figures.len(),
+        "structures": structures.len(),
+        "props": scene.props.len(),
+        "banners": scene.banners.len(),
+        "rings": scene.rings.len(),
+        "sim_rows": placed.len(),
         "orphans": orphans.len(),
         "invisible": invisible.len(),
-        "hp_bars": count(world, "hp_bars"),
-        "sel_rings": count(world, "sel_rings"),
-        "rally_flags": count(world, "rally_flags"),
-        "fish": count(world, "fish"),
-        "animals": count(world, "animals"),
-        "terrain_chunks": count(world, "terrain_chunks"),
-        "visible_terrain_chunks": count(world, "visible_terrain_chunks"),
         "meshes_loaded": world.resource::<Assets<Mesh>>().len(),
         "materials_loaded": world.resource::<Assets<StandardMaterial>>().len(),
-        "render_roots_total": world.query::<&RenderRoot>().iter(world).count(),
     });
-
-    let main_terrain_chunks = world.query_filtered::<&bevy::camera::visibility::VisibleEntities, With<crate::camera::GameCamera>>()
-        .single(world).map_or(0, |visible| visible.get(std::any::TypeId::of::<Mesh3d>()).iter()
-            .filter(|entity| world.get::<super::ground::GroundChunk>(**entity).is_some()).count());
-    for (entity, node, text, visibility) in world.query_filtered::<(Entity, Ref<ComputedNode>, &Text, &InheritedVisibility), With<crate::ui::command_center::CommandHeading>>().iter(world) {
-        if !node.is_added() && visibility.get() && !text.0.is_empty() && node.size().x <= 0.0 && ui_displayed(world, entity) {
-            problems.push(json!({ "rule": "ui_zero_width_heading", "detail": text.0 }));
-        }
-    }
+    let ground_chunks = world.query::<&super::ground::GroundChunk>().iter(world).count();
+    let visible_ground_chunks = world
+        .query_filtered::<&ViewVisibility, With<super::ground::GroundChunk>>()
+        .iter(world)
+        .filter(|visible| visible.get())
+        .count();
     json!({
         "tally": tallies,
-        "main_terrain_chunks": main_terrain_chunks,
+        "ground_chunks": ground_chunks,
+        "visible_ground_chunks": visible_ground_chunks,
         "clean": problems.is_empty(),
         "problems": problems,
         "audio": crate::audio::music::inspect(world),
         "orphans": orphans,
         "invisible": invisible,
-        "roots": roots.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        "roots": roots,
     })
-}
-
-fn ui_displayed(world: &World, entity: Entity) -> bool {
-    let mut current = Some(entity);
-    while let Some(entity) = current {
-        if world.get::<Node>(entity).is_some_and(|node| node.display == Display::None) { return false; }
-        current = world.get::<ChildOf>(entity).map(ChildOf::parent);
-    }
-    true
 }

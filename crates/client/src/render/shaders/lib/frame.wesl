@@ -13,6 +13,8 @@ struct FrameParams {
     sky_horizon: vec4<f32>,
     // wetness, snow line (world height), snow amount, valley mist amount
     weather: vec4<f32>,
+    // rain, blown dust, sheet cloud
+    air: vec4<f32>,
     // rows from world position to cloud pattern coordinates, zero for a clear sky
     cloud_u: vec4<f32>,
     cloud_v: vec4<f32>,

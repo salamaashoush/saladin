@@ -119,12 +119,12 @@ fn scale_occlusion(state: Res<CameraState>, mut cameras: Query<&mut ScreenSpaceA
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::UserConfig;
-    use crate::render::core::quality::{GraphicsQuality, QualityPlugin};
+    use saladin_bridge::{GraphicsQuality, Settings};
+    use crate::render::core::quality::QualityPlugin;
 
     fn app() -> (App, Entity) {
         let mut app = App::new();
-        app.init_resource::<UserConfig>()
+        app.init_resource::<Settings>()
             .init_resource::<RenderOverrides>()
             .add_plugins((QualityPlugin, CameraStackPlugin));
         crate::camera::spawn_camera(app.world_mut());
@@ -137,7 +137,7 @@ mod tests {
     fn switching_antialiasing_keeps_occlusion_prepasses_and_disables_msaa() {
         let (mut app, camera) = app();
         for want in [true, false, true] {
-            app.world_mut().resource_mut::<UserConfig>().temporal_antialiasing = want;
+            app.world_mut().resource_mut::<Settings>().temporal_antialiasing = want;
             app.update();
             let world = app.world();
             assert_eq!(world.get::<TemporalAntiAliasing>(camera).is_some(), want);
@@ -157,7 +157,7 @@ mod tests {
         let (mut app, camera) = app();
         use GraphicsQuality::*;
         for tier in [Low, Ultra, Medium, High, Low, Medium] {
-            app.world_mut().resource_mut::<UserConfig>().graphics = Some(tier);
+            app.world_mut().resource_mut::<Settings>().graphics = Some(tier);
             app.update();
             let world = app.world();
             let filters = [

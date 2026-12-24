@@ -1,6 +1,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::NoAutoAabb;
+use bevy::camera::visibility::{NoAutoAabb, NoCpuCulling};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -9,7 +9,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
-use crate::MatchScoped;
+use saladin_bridge::MatchScoped;
 use crate::camera::CameraState;
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::ground_kind::SWARD_TALL;
@@ -24,6 +24,9 @@ use crate::render::stamps::STAMP_MAP;
 const PATCH: usize = 8;
 /// Blades to a tile and segments to a blade, by how near the view is.
 const LEVELS: [(f32, usize, usize); 3] = [(15.0, 52, 3), (30.0, 44, 2), (f32::MAX, 18, 1)];
+/// Tiles a blade may stray from its even place. From high up evenly spaced
+/// tufts read as a printed pattern, so there they fall as they please.
+const STRAY: [f32; 3] = [0.12, 0.7, 1.2];
 /// No blade is drawn from here up; the shader has shrunk them all by then.
 const GONE: f32 = 74.0;
 
@@ -109,13 +112,14 @@ fn draws(i: u32) -> Vec2 {
 
 /// Blades spread by a low-discrepancy sequence, so any share of them taken
 /// from the front covers the patch evenly. Rank rises along the sequence.
-fn patch_mesh(per_tile: usize, segments: usize) -> Mesh {
+fn patch_mesh(per_tile: usize, segments: usize, stray: f32) -> Mesh {
     let blades = per_tile * PATCH * PATCH;
     let (mut positions, mut uv, mut uv_b, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in 0..blades {
         let draw = draws(i as u32);
         let foot = Vec2::new((i as f32 * 0.754_877_7).fract(), (i as f32 * 0.569_840_3).fract()) * PATCH as f32
-            + (draws(i as u32 + 77_777) - 0.5) * 0.12;
+            + (draws(i as u32 + 77_777) - 0.5) * stray;
+        let foot = if stray > 0.5 { foot.rem_euclid(Vec2::splat(PATCH as f32)) } else { foot };
         let rank = (i as f32 + 0.5) / blades as f32;
         let first = positions.len() as u32;
         for k in 0..=segments {
@@ -163,8 +167,16 @@ fn growth(fields: &WorldFields, px: usize, pz: usize) -> Option<(f32, f32)> {
     })
 }
 
+/// Neighbouring patches lie at different quarter turns, so the eye finds no
+/// repeat between them.
+fn quarter_turned(x: f32, z: f32, quarters: usize) -> Transform {
+    let turn = Quat::from_rotation_y((quarters % 4) as f32 * std::f32::consts::FRAC_PI_2);
+    let middle = Vec3::new(PATCH as f32 * 0.5, 0.0, PATCH as f32 * 0.5);
+    Transform::from_translation(Vec3::new(x, 0.0, z) + middle - turn * middle).with_rotation(turn)
+}
+
 pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<GrassMaterial>, fields: &WorldFields) {
-    let levels = LEVELS.map(|(_, blades, segments)| meshes.add(patch_mesh(blades, segments)));
+    let levels = [0, 1, 2].map(|k| meshes.add(patch_mesh(LEVELS[k].1, LEVELS[k].2, STRAY[k])));
     let material = materials.add(GrassMaterial {
         base: StandardMaterial { cull_mode: None, double_sided: false, ..default() },
         extension: GrassExtension {
@@ -189,9 +201,10 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
                 GrassPatch,
                 Mesh3d(levels[2].clone()),
                 MeshMaterial3d(material.clone()),
-                Transform::from_xyz(corner(px), 0.0, corner(pz)),
+                quarter_turned(corner(px), corner(pz), px * 7 + pz * 13),
                 Aabb::from_min_max(Vec3::new(-1.0, low, -1.0), Vec3::new(reach, high + SWARD_TALL, reach)),
                 NoAutoAabb,
+                NoCpuCulling,
                 NotShadowCaster,
                 MatchScoped,
             ));
@@ -233,7 +246,7 @@ mod tests {
 
     #[test]
     fn a_thinned_patch_still_covers_all_of_its_ground() {
-        let mesh = patch_mesh(18, 1);
+        let mesh = patch_mesh(18, 1, STRAY[2]);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
         assert_eq!(positions.len(), 18 * PATCH * PATCH * 3);
         // The front third of the ranks must leave no bare quarter-patch cell.
@@ -248,7 +261,7 @@ mod tests {
 
     #[test]
     fn grass_is_only_spent_where_something_grows() {
-        let fields = crate::render::core::sim_source::read_world(saladin_sim::compose_seed(11, 1));
+        let fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
         let side = TILES / PATCH;
         let grown = (0..side * side).filter(|i| growth(&fields, i % side, i / side).is_some()).count();
         assert!(grown > side * side / 8 && grown < side * side * 9 / 10, "{grown} of {}", side * side);

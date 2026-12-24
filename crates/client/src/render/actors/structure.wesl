@@ -1,0 +1,267 @@
+// Buildings: baked textures plus everything one instance adds to its type,
+// owner's colour, building progress, damage, fire, weather, moving parts.
+
+import bevy_pbr::render::{
+    mesh_bindings::mesh,
+    mesh_functions,
+    mesh_view_bindings::view,
+    pbr_fragment::pbr_input_from_standard_material,
+    view_transformations::position_world_to_clip,
+};
+import package::render::shaders::lib::{
+    frame::FrameParams,
+    noise::{hash31, interleaved_gradient_noise},
+};
+
+@if(PREPASS_PIPELINE)
+import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
+@if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
+import bevy_pbr::{
+    prepass::io::FragmentOutput,
+    deferred::functions::deferred_output,
+};
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::{
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+};
+
+struct Structure {
+    colour: u32,
+    flags: u32,
+    seed: f32,
+    // share built, 1 once finished
+    built: f32,
+    // share of its health gone, and how fiercely it burns
+    damage: f32,
+    fire: f32,
+    // height of the wall head, half the footprint
+    head: f32,
+    reach: f32,
+    // open share before, now, when it changed, how long it takes
+    gate: vec4<f32>,
+    // cycles gone at start, start, cycles per second
+    turn: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> frame: FrameParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var<storage, read> structures: array<Structure>;
+
+const FLAG_PLAN: u32 = 1u;
+const FLAG_RUBBLE: u32 = 2u;
+
+const PART_LEAF_LEFT: f32 = 1.0;
+const PART_LEAF_RIGHT: f32 = 2.0;
+const PART_SAILS: f32 = 3.0;
+const PART_TURNTABLE: f32 = 4.0;
+
+fn since(start: f32, seconds: f32) -> f32 {
+    let gone = seconds - start;
+    return select(gone, gone + 3600.0, gone < -1800.0);
+}
+
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let e = vec2<f32>(0.0, 1.0);
+    return mix(
+        mix(mix(hash31(i), hash31(i + e.yxx), u.x), mix(hash31(i + e.xyx), hash31(i + e.yyx), u.x), u.y),
+        mix(mix(hash31(i + e.xxy), hash31(i + e.yxy), u.x), mix(hash31(i + e.xyy), hash31(i + e.yyy), u.x), u.y),
+        u.z,
+    );
+}
+
+fn about_y(p: vec3<f32>, angle: f32) -> vec3<f32> {
+    let s = sin(angle);
+    let c = cos(angle);
+    return vec3<f32>(p.x * c + p.z * s, p.y, p.z * c - p.x * s);
+}
+
+fn about_z(p: vec3<f32>, angle: f32) -> vec3<f32> {
+    let s = sin(angle);
+    let c = cos(angle);
+    return vec3<f32>(p.x * c - p.y * s, p.x * s + p.y * c, p.z);
+}
+
+// Turns a moving part; `pivot.w` says which kind it is.
+fn swung(row: Structure, pivot: vec4<f32>, p: vec3<f32>, seconds: f32) -> vec3<f32> {
+    if pivot.w < 0.5 { return p; }
+    let part = floor(pivot.w + 0.5);
+    if part <= PART_LEAF_RIGHT {
+        let open = mix(row.gate.x, row.gate.y, smoothstep(0.0, 1.0, since(row.gate.z, seconds) / row.gate.w));
+        let angle = 1.5707963 * open * select(-1.0, 1.0, part == PART_LEAF_LEFT);
+        return about_y(p, angle);
+    }
+    let angle = 6.2831853 * fract(row.turn.x + since(row.turn.y, seconds) * row.turn.z);
+    if part == PART_SAILS { return about_z(p, angle); }
+    return about_y(p, angle);
+}
+
+fn placed(row: Structure, pivot: vec4<f32>, p: vec3<f32>, seconds: f32) -> vec3<f32> {
+    var out = p;
+    if pivot.w > 0.5 { out = swung(row, pivot, p - pivot.xyz, seconds) + pivot.xyz; }
+    if (row.flags & FLAG_RUBBLE) != 0u {
+        // What stood tallest falls furthest and rolls outward.
+        let lump = noise3(out * vec3<f32>(3.1, 0.0, 3.1) + row.seed * 17.0);
+        let fall = 0.03 + 0.11 * lump;
+        out = vec3<f32>(out.x, 0.0, out.z) * (1.0 + 0.10 * smoothstep(0.0, row.head, out.y)) + vec3<f32>(0.0, out.y * fall, 0.0);
+    }
+    return out;
+}
+
+@vertex
+fn vertex(packed: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let instance = packed.instance_index;
+    let input = decompress_vertex(packed, instance);
+    let row = structures[mesh[instance].tag];
+    let model = mesh_functions::get_world_from_local(instance);
+    let local = placed(row, input.color, input.position, frame.time.x);
+    out.world_position = mesh_functions::mesh_position_local_to_world(model, vec4<f32>(local, 1.0));
+    out.position = position_world_to_clip(out.world_position.xyz);
+    out.uv = input.uv;
+    // Height above the foot, before anything moved.
+    out.uv_b = vec2<f32>(input.position.y, 0.0);
+    out.color = vec4<f32>(1.0);
+
+@if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+    out.unclipped_depth = out.position.z;
+    out.position.z = min(out.position.z, 1.0);
+}
+@if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+    let normal = swung(row, vec4<f32>(0.0, 0.0, 0.0, input.color.w), input.normal, frame.time.x);
+    let tangent = swung(row, vec4<f32>(0.0, 0.0, 0.0, input.color.w), input.tangent.xyz, frame.time.x);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(normal, instance);
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(model, vec4<f32>(tangent, input.tangent.w), instance);
+}
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+    let old_model = mesh_functions::get_previous_world_from_local(instance);
+    let old = placed(row, input.color, input.position, frame.time.y);
+    out.previous_world_position = mesh_functions::mesh_position_local_to_world(old_model, vec4<f32>(old, 1.0));
+}
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = instance;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(instance, model[3]);
+    return out;
+}
+
+// True where this instance has no wall: not built yet, or knocked out.
+fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
+    if (row.flags & FLAG_PLAN) != 0u {
+        return interleaved_gradient_noise(pixel + frame.time.xx * 517.0) > 0.62;
+    }
+    if (row.flags & FLAG_RUBBLE) != 0u {
+        // Most of it is broken small and buried; a few slabs stay whole.
+        return noise3(vec3<f32>(world.xz * 2.3, height * 1.5 + row.seed * 13.0)) < 0.62;
+    }
+    if row.built < 1.0 {
+        // Courses go up a few stones at a time, never as a level cut.
+        let course = floor(height / 0.075);
+        let stone = floor(vec3<f32>(world.x / 0.17 + course * 0.5, course, world.z / 0.17 + course * 0.5));
+        let ragged = hash31(stone) * 0.17 + noise3(vec3<f32>(world.xz * 0.9, row.seed * 9.0)) * 0.3;
+        return height > row.built * (row.head + 0.45) - ragged + 0.04;
+    }
+    if row.damage > 0.45 {
+        let bite = noise3(world * 2.6 + row.seed * 23.0) * 0.72 + noise3(world * 7.0) * 0.28;
+        let high = smoothstep(0.18, 1.0, height / row.head);
+        return bite > 1.18 - (row.damage - 0.45) * (0.45 + 0.75 * high);
+    }
+    return false;
+}
+
+@if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    if missing(structures[mesh[in.instance_index].tag], in.world_position.xyz, in.uv_b.x, in.position.xy) { discard; }
+}
+
+@if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    let row = structures[mesh[in.instance_index].tag];
+    let world = in.world_position.xyz;
+    let height = in.uv_b.x;
+@if(MAY_DISCARD) {
+    if missing(row, world, height, in.position.xy) { discard; }
+}
+    var pbr = pbr_input_from_standard_material(in, is_front);
+    let mask = pbr.material.base_color.a;
+    var color = pbr.material.base_color.rgb;
+    var roughness = pbr.material.perceptual_roughness;
+    let broad = noise3(world * 1.7 + row.seed * 11.0);
+    let mid = noise3(world * 6.3);
+    let fine = noise3(world * 23.0);
+
+    // Dyed cloth and painted shields keep the shading that was baked in.
+    let team = unpack4x8unorm(row.colour).rgb;
+    let shade = clamp(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)) * 2.2, 0.35, 1.25);
+    color = mix(color, team * shade, mask);
+
+    // No two of a kind weather alike.
+    color *= mix(vec3<f32>(0.90, 0.92, 0.95), vec3<f32>(1.08, 1.03, 0.95), row.seed) * (0.90 + 0.20 * broad);
+    let splash = smoothstep(0.42, 0.0, height + (mid - 0.5) * 0.24) * (1.0 - mask);
+    color = mix(color, color * vec3<f32>(0.62, 0.55, 0.46), splash * 0.7);
+    pbr.diffuse_occlusion *= 0.62 + 0.38 * smoothstep(0.0, 0.22, height);
+
+    let inside = !is_front;
+    if inside {
+        // Rubble core and bare timber, seen only where the skin is gone.
+        color = mix(vec3<f32>(0.25, 0.20, 0.15), vec3<f32>(0.42, 0.36, 0.28), fine) * (0.55 + 0.5 * mid);
+        roughness = 0.95;
+    }
+    if row.built < 1.0 {
+        // Fresh mortar near the working edge.
+        let edge = smoothstep(0.45, 0.0, row.built * (row.head + 0.45) - height);
+        color = mix(color, color * 1.18 + 0.03, edge * 0.6);
+    }
+
+    let hurt = row.damage;
+    let soot = smoothstep(1.05 - hurt * 0.75, 1.25 - hurt * 0.55, broad * 0.75 + height / max(row.head, 0.1) * 0.45);
+    let crack = smoothstep(0.030, 0.0, abs(noise3(world * 4.1 + row.seed * 5.0) - 0.5)) * smoothstep(0.25, 0.7, hurt);
+    color = mix(color, vec3<f32>(0.030, 0.026, 0.024), clamp(soot * hurt * 1.35 + crack * 0.7, 0.0, 0.93));
+    if (row.flags & FLAG_RUBBLE) != 0u {
+        color = mix(color, vec3<f32>(0.20, 0.175, 0.15), 0.45 + 0.3 * mid) * (0.6 + 0.5 * fine);
+        roughness = 0.97;
+    }
+
+    var glow = vec3<f32>(0.0);
+    if row.fire > 0.0 {
+        // Coals creep along the char and breathe.
+        let breath = 0.75 + 0.25 * sin(frame.time.x * 3.1 + broad * 20.0);
+        let vein = smoothstep(0.66, 0.84, noise3(world * vec3<f32>(15.0, 11.0, 15.0) - vec3<f32>(0.0, frame.time.x * 0.22, 0.0)));
+        let char_ = clamp(row.fire * 1.3 * smoothstep(0.35, 0.75, broad + height * 0.18), 0.0, 1.0);
+        color = mix(color, vec3<f32>(0.022, 0.018, 0.016), char_ * 0.85);
+        glow = mix(vec3<f32>(1.0, 0.12, 0.01), vec3<f32>(1.0, 0.30, 0.04), vein) * vein * smoothstep(0.35, 0.9, char_) * breath * 3200.0;
+    }
+    if (row.flags & FLAG_PLAN) != 0u {
+        color = mix(vec3<f32>(dot(color, vec3<f32>(0.33))) * 1.2, team, 0.62);
+        glow = color * 1500.0;
+        roughness = 1.0;
+    }
+
+    let up = pbr.N.y;
+    let wet = frame.weather.x;
+    color *= 1.0 - wet * 0.30;
+    roughness = mix(roughness, roughness * mix(0.62, 0.30, smoothstep(0.6, 0.95, up)), wet * 0.8);
+    let snow = frame.weather.z * smoothstep(0.45, 0.75, up + (mid - 0.5) * 0.35)
+        * smoothstep(-0.5, 0.5, world.y - frame.weather.y) * (1.0 - clamp(row.fire * 2.0, 0.0, 1.0));
+    color = mix(color, frame.palette[7].rgb, snow);
+    roughness = mix(roughness, 0.75, snow);
+
+    pbr.material.base_color = vec4<f32>(color, 1.0);
+    pbr.material.perceptual_roughness = clamp(roughness, 0.12, 1.0);
+    pbr.material.metallic *= 1.0 - max(snow, soot * hurt);
+    // The G-buffer stores this as already exposed.
+    pbr.material.emissive = vec4<f32>(glow * view.exposure, 0.0);
+
+    var out: FragmentOutput;
+@if(PREPASS_PIPELINE) {
+    out = deferred_output(in, pbr);
+} @else {
+    out.color = apply_pbr_lighting(pbr);
+    out.color = main_pass_post_lighting_processing(pbr, out.color);
+}
+    return out;
+}

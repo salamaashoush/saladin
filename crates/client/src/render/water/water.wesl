@@ -148,15 +148,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let footprint = max(length(dpdx(p)), length(dpdy(p)));
     let here = water_at(p);
     let land = land_at(p);
-    if here.shore > 0.8 { discard; }
-    let fresh = smoothstep(0.35, 0.65, land.fresh);
-    let off = max(-here.shore, 0.0);
+    // A stream keeps to its own banks across the beach: no surf breaks in it.
+    let fresh = max(smoothstep(0.35, 0.65, land.fresh), smoothstep(0.05, 0.25, length(here.flow)));
+    // Fresh water finds its edge among stones and roots, not along the mesh.
+    let nibble = (value_noise(p * 2.3) - 0.5) * 0.22 + (value_noise(p * 6.1) - 0.5) * 0.10;
+    let edge = here.shore + nibble * fresh;
+    if edge > mix(0.8, 0.0, fresh) { discard; }
+    let off = max(-edge, 0.0);
 
     let ring = rings(p);
     let open = sea(p, footprint);
     let running = river(p, here.flow, footprint);
     let shoaling = mix(0.35, 1.0, smoothstep(0.0, 3.0, off));
-    let slope = mix(open.slope * shoaling, running.slope, fresh) + ring.xy;
+    var slope = mix(open.slope * shoaling, running.slope, fresh) + ring.xy;
+    if frame.air.x > 0.0 {
+        // Drops land everywhere at once; from this height they only roughen it.
+        let hop = floor(frame.time.x * 9.0);
+        let drops = value_noise_gradient(p * 6.5 + vec2<f32>(hop * 7.31, hop * 3.77));
+        slope += drops.yz * 0.10 * frame.air.x * (1.0 - smoothstep(0.05, 0.25, footprint));
+    }
     let normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
 
     // How much water the eye looks through. A bent ray that lands on something
@@ -172,17 +182,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     else if struck.w > 0.0 { thickness = max(world.y - struck.y, 0.0); }
 
     // A stream too shallow to colour itself still has to read as water.
-    let channel = 0.62 * smoothstep(0.0, 0.7, off);
+    let channel = 0.16 * smoothstep(0.0, 0.5, off);
     let depth = mix(thickness, max(thickness, channel), fresh);
     let fade_in = smoothstep(0.0, 0.10, thickness);
 
-    let green = vec3<f32>(0.86, 1.04, 0.80);
-    let shoal = mix(shallow_water(frame), shallow_water(frame) * green * 0.72, fresh);
-    let deep = mix(deep_water(frame), mix(deep_water(frame), shallow_water(frame), 0.28) * green, fresh);
-    let murk = smoothstep(mix(0.5, 0.2, fresh), mix(5.0, 1.8, fresh), depth);
+    // Snowmelt and spring water over stones: olive where it runs thin, bottle
+    // green in the pools, never the blue of the sea.
+    let shoal = mix(shallow_water(frame), vec3<f32>(0.105, 0.150, 0.092), fresh);
+    let deep = mix(deep_water(frame), mix(vec3<f32>(0.012, 0.062, 0.058), deep_water(frame), 0.25), fresh);
+    let murk = smoothstep(mix(0.5, 0.15, fresh), mix(5.0, 1.1, fresh), depth);
     let swirl = 1.0 + (value_noise(p * 0.045 + frame.time.x * 0.01) - 0.5) * 0.22;
     let body = mix(shoal, deep, murk) * swirl;
-    let clarity = exp(-depth * mix(vec3<f32>(0.78, 0.42, 0.40), vec3<f32>(2.3, 1.5, 1.7), fresh));
+    let clarity = exp(-depth * mix(vec3<f32>(0.78, 0.42, 0.40), vec3<f32>(3.0, 1.9, 2.3), fresh));
 
     var sun = vec3<f32>(0.0);
     if view_bindings::lights.n_directional_lights > 0u {
@@ -197,6 +208,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     pbr.clearcoat_N = normal;
     let glancing = pow(1.0 - clamp(dot(normal, pbr.V), 0.0, 1.0), 5.0);
     let mirrored = 0.02 + 0.98 * glancing;
+    // From above a stream shows mostly the bright sky lying on it.
+    let sheen = fresh * (0.02 + smoothstep(0.5, 0.8, running.crest) * 0.10 * smoothstep(0.1, 0.4, length(here.flow))) * smoothstep(0.0, 0.25, off);
     pbr.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     pbr.material.specular_transmission = 0.0;
     pbr.material.reflectance = vec3<f32>(0.35);
@@ -207,6 +220,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let through = body * (1.0 + open.crest * 0.25 * (1.0 - fresh));
     var color = scene_color(bent) * clarity + through * light * (1.0 - clarity);
     color = color * (1.0 - mirrored * fade_in) + gleam * fade_in;
+    color = mix(color, frame.sky_zenith.rgb * vec3<f32>(0.78, 0.95, 1.0) * view_bindings::view.exposure, sheen);
 
     let foam = max(mix(surf(p, off, land.rock, open.crest), rapids(p, here.flow, thickness, off), fresh), ring.z);
     let lather = vec3<f32>(0.86, 0.90, 0.90) * light;

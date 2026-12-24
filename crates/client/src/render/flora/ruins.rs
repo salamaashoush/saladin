@@ -3,11 +3,13 @@
 
 use bevy::prelude::*;
 
-use super::plants::{draw, road_tiles};
-use crate::MatchScoped;
+use super::plants::road_tiles;
+use crate::render::core::noise::draw;
+use saladin_bridge::MatchScoped;
 use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES};
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at, height_at};
 
+const MODELS: [&str; 3] = ["ruin_columns", "ruin_arch", "ruin_circle"];
 const CELL: usize = 48;
 const CHANCE: f32 = 0.45;
 /// Homes are not founded beside a ruin.
@@ -64,7 +66,7 @@ fn placed(field: &HeightField, variants: usize) -> Vec<Ruin> {
 
 pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, stone: Handle<StandardMaterial>, field: &HeightField) {
     let models: Vec<Handle<Mesh>> =
-        crate::render::models::baked::landmark_meshes().into_iter().map(|mesh| meshes.add(mesh)).collect();
+        MODELS.into_iter().filter_map(super::models::baked).map(|mesh| meshes.add(mesh)).collect();
     for ruin in placed(field, models.len()) {
         let normal = bed_normal_at(field, ruin.at.x, ruin.at.y);
         commands.spawn((
@@ -87,7 +89,7 @@ mod tests {
 
     #[test]
     fn ruins_stand_dry_and_away_from_every_home() {
-        let fields = crate::render::core::sim_source::read_world(saladin_sim::compose_seed(11, 1));
+        let fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
         let seats = fields.seats.clone();
         let field = HeightField::new(std::sync::Arc::new(fields));
         let ruins = placed(&field, 6);

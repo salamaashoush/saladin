@@ -1,16 +1,12 @@
 use bevy::prelude::*;
 use std::sync::Arc;
 
-use crate::render::core::sim_source::{APRON, LATTICE, WorldFields, read_world};
+use crate::render::core::sim_source::{APRON, LATTICE, WorldFields};
 
 /// The land as it is drawn, for everything that has to stand on it.
 #[derive(Resource, Clone)]
 pub struct HeightField {
     fields: Arc<WorldFields>,
-}
-
-pub fn build_height_field(seed: u64) -> HeightField {
-    HeightField::new(Arc::new(read_world(seed)))
 }
 
 /// A lattice cell and the weights of its corners under the triangle a point
@@ -70,6 +66,11 @@ pub fn bed_height_at(field: &HeightField, x: f32, z: f32) -> f32 {
     field.foot(x, z).blend(&field.fields.ground)
 }
 
+/// Level of the water at (x, z), also where a beach rises out of it.
+pub fn water_height_at(field: &HeightField, x: f32, z: f32) -> f32 {
+    field.foot(x, z).blend(&field.fields.water)
+}
+
 fn slope_normal(height: impl Fn(f32, f32) -> f32, x: f32, z: f32) -> Vec3 {
     let e = 0.6;
     let dx = height(x + e, z) - height(x - e, z);
@@ -88,10 +89,11 @@ pub fn bed_normal_at(field: &HeightField, x: f32, z: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::core::sim_source::{laid, read_world};
 
     #[test]
     fn a_boat_floats_on_the_surface_and_wades_on_the_bed() {
-        let field = build_height_field(saladin_sim::compose_seed(1, 1));
+        let field = HeightField::new(Arc::new(read_world(&laid(1, 1))));
         let fields = field.fields();
         let mut wet = 0;
         for i in (0..LATTICE * LATTICE).step_by(37) {
@@ -106,7 +108,7 @@ mod tests {
 
     #[test]
     fn heights_between_samples_lie_on_the_drawn_triangles() {
-        let field = build_height_field(saladin_sim::compose_seed(4, 0));
+        let field = HeightField::new(Arc::new(read_world(&laid(4, 0))));
         let ground = &field.fields().ground;
         for i in 0..4000usize {
             let (cx, cz) = (i * 7 % (LATTICE - 1), i * 31 % (LATTICE - 1));

@@ -1,8 +1,8 @@
 use bevy::audio::{AudioPlayer, AudioSink, AudioSource, PlaybackMode, PlaybackSettings, Volume};
 use bevy::prelude::*;
 use crate::camera::CameraState;
-use crate::render::sync::AnimState;
-use crate::GameState;
+use crate::render::actors::scene::{Activity, ActorScene};
+use saladin_bridge::Screen;
 
 pub const MUSIC_GAIN: f32 = 0.65;
 
@@ -42,26 +42,25 @@ pub fn bake_music(mut commands: Commands, mut sources: ResMut<Assets<AudioSource
 pub fn sequence_music(
     mut commands: Commands,
     time: Res<Time<Real>>,
-    cfg: Res<crate::config::UserConfig>,
-    game: Res<State<GameState>>,
+    cfg: Res<saladin_bridge::Settings>,
+    game: Res<State<Screen>>,
     cam: Res<CameraState>,
     bank: Option<Res<MusicBank>>,
     state: Option<ResMut<MusicState>>,
-    activity: Query<(&AnimState, &Transform)>,
+    scene: Option<Res<ActorScene>>,
     mut playing: Query<(Entity, &mut MusicPhrase, &mut PlaybackSettings, Option<&mut AudioSink>)>,
 ) {
     let (Some(bank), Some(mut state)) = (bank, state) else { return };
     let now = time.elapsed_secs_f64();
     if now >= state.assess_at {
         state.assess_at = now + 0.5;
-        if *game.get() == GameState::Playing && activity.iter().any(|(unit, transform)|
-            unit.combat && Vec2::new(transform.translation.x - cam.center.x,
-                transform.translation.z - cam.center.z).length_squared() < 46.0 * 46.0)
+        if *game.get() == Screen::Playing && scene.is_some_and(|scene| scene.figures.iter().any(|draw|
+            draw.activity == Activity::Fight && draw.at.xz().distance_squared(cam.center.xz()) < 46.0 * 46.0))
         {
             state.battle_until = now + 18.0;
         }
     }
-    let cue = if *game.get() == GameState::Playing && now < state.battle_until {
+    let cue = if *game.get() == Screen::Playing && now < state.battle_until {
         Cue::Battle
     } else { Cue::Settlement };
     if state.cue != Some(cue) {
@@ -104,8 +103,8 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<AudioSource>>().init_resource::<Time<Real>>()
             .init_resource::<CameraState>()
-            .insert_resource(crate::config::UserConfig { master_volume: 0.0, ..default() })
-            .insert_resource(State::new(GameState::Playing))
+            .insert_resource(saladin_bridge::Settings { master_volume: 0.0, ..default() })
+            .insert_resource(State::new(Screen::Playing))
             .add_systems(Startup, bake_music).add_systems(Update, sequence_music);
         app.update();
         for battle in [true, false, true, false] {

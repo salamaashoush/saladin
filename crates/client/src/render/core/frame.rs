@@ -4,9 +4,9 @@ use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
 
 use super::palette::Palette;
-use super::quality::{ActiveQuality, GraphicsQuality};
+use super::quality::ActiveQuality;
 use crate::camera::CameraState;
-use crate::input::InputMode;
+use saladin_bridge::{GraphicsQuality, Mode};
 
 /// Bind this at `@binding(100)` with `#[storage(100, read_only)]`. The buffer
 /// behind the handle never changes identity, so a material binds it once.
@@ -30,6 +30,8 @@ pub struct FrameParams {
     pub sky_horizon: Vec4,
     /// Wetness, snow line (world height), snow amount, valley mist amount.
     pub weather: Vec4,
+    /// Rain, blown dust and sheet cloud, each 0 to 1.
+    pub air: Vec4,
     /// Rows that take a world position to the cloud pattern's texture
     /// coordinates; both zero while there are no cloud shadows.
     pub cloud_u: Vec4,
@@ -60,6 +62,7 @@ impl Default for FrameParams {
             sky_zenith: Vec4::splat(400.0),
             sky_horizon: Vec4::splat(400.0),
             weather: Vec4::new(0.0, f32::MAX, 0.0, 0.0),
+            air: Vec4::ZERO,
             cloud_u: Vec4::ZERO,
             cloud_v: Vec4::ZERO,
             haze: Vec4::ZERO,
@@ -130,9 +133,9 @@ fn follow_view(camera: Res<CameraState>, quality: Res<ActiveQuality>, mut frame:
 
 /// While a field is being sited the ground itself answers where crops grow. A
 /// quarter-second wash reads as an answer; an instant switch reads as a fault.
-fn fade_soil_survey(mode: Res<InputMode>, time: Res<Time>, mut frame: ResMut<Frame>) {
+fn fade_soil_survey(mode: Res<Mode>, time: Res<Time>, mut frame: ResMut<Frame>) {
     let wanted = match *mode {
-        InputMode::Build(kind) => f32::from(saladin_sim::building_def(kind).min_fertility > saladin_sim::ZERO),
+        Mode::Build(plan) => f32::from(plan.kind == saladin_sim::BuildingKind::Farm),
         _ => 0.0,
     };
     let step = time.delta_secs() * 4.0;
@@ -165,8 +168,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "weather", "cloud_u",
-                "cloud_v", "haze", "focus", "overlay", "grade", "balance", "palette", "flags",
+                "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "weather", "air",
+                "cloud_u", "cloud_v", "haze", "focus", "overlay", "grade", "balance", "palette", "flags",
             ]
         );
         let vectors: usize = fields
@@ -187,7 +190,7 @@ mod tests {
             .init_asset::<ShaderBuffer>()
             .init_resource::<CameraState>()
             .init_resource::<ActiveQuality>()
-            .insert_resource(InputMode::Build(saladin_sim::BuildingKind::Farm))
+            .insert_resource(Mode::Build(saladin_bridge::Plan::of(saladin_sim::BuildingKind::Farm)))
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)))
             .add_plugins(FrameParamsPlugin);
         app.world_mut().resource_mut::<CameraState>().view_size = 45.0;

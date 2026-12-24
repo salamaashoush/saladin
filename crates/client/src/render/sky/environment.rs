@@ -1,5 +1,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::light::EnvironmentMapLight;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
@@ -7,10 +8,11 @@ use bevy::render::render_resource::{
 };
 use half::f16;
 
-use super::light_rig::{LightRig, LightSetup};
-use crate::GameState;
+use super::light_rig::{LightRig, LightSetup, LightSystems};
 use crate::camera::GameCamera;
+use crate::render::core::land_is_drawn;
 use crate::render::core::palette::linear;
+use crate::terrain::HeightField;
 
 /// Mean colour of lit ground, bounced back up into walls and eaves.
 const GROUND_BOUNCE: u32 = 0xA88E66;
@@ -18,16 +20,31 @@ const DIFFUSE_FACE: usize = 8;
 const SPECULAR_FACE: usize = 32;
 const LOBE_SAMPLES: usize = 192;
 
-/// Marks the sky fill as this module's, so the title scene's own is left alone.
+/// Seconds between two paintings of a sky that is slowly changing.
+const REPAINT: f32 = 3.0;
+
 #[derive(Component)]
 struct SkyFill;
+
+/// The sky the maps in use were painted from, and the one being painted.
+#[derive(Default)]
+struct Painting {
+    shown: Option<LightRig>,
+    at: f32,
+    task: Option<(LightRig, Task<(Image, Image)>)>,
+}
 
 pub struct SkyFillPlugin;
 
 impl Plugin for SkyFillPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, light_from_sky.run_if(in_state(GameState::Playing)))
-            .add_systems(OnExit(GameState::Playing), remove_sky);
+        app.add_systems(
+            Update,
+            (
+                light_from_sky.after(LightSystems).run_if(land_is_drawn),
+                remove_sky.run_if(resource_removed::<HeightField>),
+            ),
+        );
     }
 }
 
@@ -148,25 +165,50 @@ fn sky_maps(setup: &LightSetup, direction: Vec3) -> (Image, Image) {
 fn light_from_sky(
     mut commands: Commands,
     rig: Res<LightRig>,
+    time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
-    cameras: Query<(Entity, Has<SkyFill>), With<GameCamera>>,
+    mut painting: Local<Painting>,
+    mut cameras: Query<(Entity, Option<&mut EnvironmentMapLight>, Has<SkyFill>), With<GameCamera>>,
 ) {
-    for (entity, lit) in &cameras {
-        if lit && !rig.is_changed() {
-            continue;
+    let now = time.elapsed_secs();
+    let mut finished = None;
+    if let Some((_, task)) = &mut painting.task
+        && let Some(maps) = block_on(poll_once(task))
+    {
+        finished = Some(maps);
+        painting.shown = painting.task.take().map(|(rig, _)| rig);
+    }
+    for (entity, light, filled) in &mut cameras {
+        if !filled {
+            // Nothing lights the shade yet, so this once the frame waits.
+            finished = Some(sky_maps(&rig.setup, rig.direction));
+            painting.shown = Some(*rig);
+            painting.at = now;
         }
-        let (diffuse, specular) = sky_maps(&rig.setup, rig.direction);
-        commands.entity(entity).insert((
-            SkyFill,
-            EnvironmentMapLight {
-                diffuse_map: images.add(diffuse),
-                specular_map: images.add(specular),
-                intensity: rig.setup.fill,
-                ..default()
-            },
-            // The global default would add a second, uncoloured fill.
-            AmbientLight { brightness: 0.0, ..default() },
-        ));
+        if let Some((diffuse, specular)) = finished.take() {
+            commands.entity(entity).insert((
+                SkyFill,
+                EnvironmentMapLight {
+                    diffuse_map: images.add(diffuse),
+                    specular_map: images.add(specular),
+                    intensity: rig.setup.fill,
+                    ..default()
+                },
+                // The global default would add a second, uncoloured fill.
+                AmbientLight { brightness: 0.0, ..default() },
+            ));
+        } else if let Some(mut light) = light
+            && light.intensity != rig.setup.fill
+        {
+            light.intensity = rig.setup.fill;
+        }
+    }
+    let stale = painting.shown.is_none_or(|shown| shown.setup != rig.setup || shown.direction != rig.direction);
+    if stale && painting.task.is_none() && now - painting.at > REPAINT {
+        let wanted = *rig;
+        painting.at = now;
+        painting.task =
+            Some((wanted, AsyncComputeTaskPool::get().spawn(async move { sky_maps(&wanted.setup, wanted.direction) })));
     }
 }
 

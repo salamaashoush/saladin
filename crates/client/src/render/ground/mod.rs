@@ -1,5 +1,7 @@
 //! The land itself: its mesh, its layered material and its shadow stand-in.
 
+pub mod beyond;
+pub mod blocks;
 pub mod layers;
 pub mod material;
 pub mod mesh;
@@ -11,7 +13,7 @@ use bevy::prelude::*;
 use self::material::{GroundMaterial, ground_material};
 use self::mesh::CHUNKS;
 use super::sky::light_rig::SHADOW_STAND_INS;
-use crate::MatchScoped;
+use saladin_bridge::MatchScoped;
 use crate::camera::CameraState;
 use crate::terrain::HeightField;
 
@@ -44,6 +46,8 @@ pub fn spawn(
     let normals = mesh::normals(&fields.ground);
     let ground = grounds.add(ground_material());
     let shade = plain.add(StandardMaterial::default());
+    beyond::spawn_land(commands, meshes, &ground, fields, &normals);
+    blocks::spawn(commands, meshes, &ground, field);
     for cz in 0..CHUNKS {
         for cx in 0..CHUNKS {
             let levels = [1, 2].map(|step| meshes.add(mesh::chunk(fields, &normals, cx, cz, step)));

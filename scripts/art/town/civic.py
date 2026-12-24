@@ -285,15 +285,15 @@ def market_crusader(low=False):
     kit.block((0, 0.02, 1.18), (0.16, 0.16, 0.07))
     kit.block((0, 0.02, 1.34), (0.055, 0.055, 0.28), color=scaled(kit.stone, 1.1))
     kit.block((0, 0.02, 1.38), (0.22, 0.055, 0.055), color=scaled(kit.stone, 1.1))
-    _stall(kit, -0.56, 0.56, 0.56, 0.24, FRUIT)
-    _stall(kit, 0.52, 0.58, 0.60, 0.24, SPICE)
-    _stall(kit, -0.60, -0.42, 0.50, 0.24, FRUIT[1:])
+    _stall(kit, -0.52, 0.56, 0.56, 0.24, FRUIT)
+    _stall(kit, 0.50, 0.58, 0.58, 0.24, SPICE)
+    _stall(kit, -0.54, -0.42, 0.50, 0.24, FRUIT[1:])
     _stall(kit, 0.56, -0.40, 0.54, 0.24, (0x8A6B4A, 0xD8C49A, 0x9C4A34))
     for x, y in ((-0.10, 0.74), (0.04, 0.82), (0.92, -0.10)):
         p.barrel(kit, x, y)
     p.crate(kit, -0.18, -0.62, size=0.17, yaw=0.3)
     p.crate(kit, 0.14, -0.72, size=0.15, yaw=0.9)
-    p.sack(kit, -0.92, -0.10)
+    p.sack(kit, -0.90, -0.10)
     p.sack(kit, -0.90, 0.10, open_=scaled(p.STRAW, 1.0))
     return kit
 

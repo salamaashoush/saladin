@@ -5085,6 +5085,7 @@ dependencies = [
  "half",
  "local-ip-address",
  "naga",
+ "saladin-bridge",
  "saladin-protocol",
  "saladin-sim",
  "serde",

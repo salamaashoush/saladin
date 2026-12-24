@@ -5,7 +5,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::light_rig::{LightRig, SunLight};
-use crate::GameState;
 use crate::render::core::frame::{Frame, FrameSystems};
 use crate::render::core::overrides::RenderOverrides;
 use crate::render::core::quality::ActiveQuality;
@@ -36,7 +35,7 @@ impl Plugin for CloudPlugin {
             drift_clouds
                 .before(TransformSystems::Propagate)
                 .in_set(FrameSystems::Write)
-                .run_if(in_state(GameState::Playing)),
+                .run_if(crate::render::core::land_is_drawn),
         );
     }
 }

@@ -13,7 +13,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::WorldView;
 use super::fullscreen::FullscreenPass;
-use crate::GameState;
+use crate::terrain::HeightField;
 use crate::camera::CameraState;
 use crate::render::core::frame::{FRAME_PARAMS, Frame, FrameParams, FrameSystems};
 use crate::render::core::overrides::RenderOverrides;
@@ -70,18 +70,17 @@ fn preview_fog(camera: Res<CameraState>, mut images: ResMut<Assets<Image>>, mut 
 }
 
 fn publish(
-    state: Option<Res<State<GameState>>>,
+    field: Option<Res<HeightField>>,
     fog: Res<FogOfWar>,
     overrides: Res<RenderOverrides>,
     mut frame: ResMut<Frame>,
 ) {
-    let playing = state.is_some_and(|state| matches!(state.get(), GameState::Playing | GameState::GameOver));
-    let shown = f32::from(playing);
+    let shown = f32::from(field.is_some());
     frame.overlay.y = fog.0.clamp(0.0, 1.0) * shown;
     frame.overlay.z = shown;
     frame.overlay.w = overrides.map_view as f32 * shown;
     let horizon = frame.sky_horizon.truncate();
-    frame.haze = horizon.extend(HAZE * shown);
+    frame.haze = horizon.extend((HAZE + frame.air.x * 0.10 + frame.air.y * 0.22) * shown);
 }
 
 #[derive(Resource)]

@@ -15,7 +15,7 @@ use super::core::frame::FRAME_PARAMS;
 use super::core::world_maps::{LAND_MAP, WATER_FIELD};
 use super::ground::mesh::CHUNKS;
 use super::sky::clouds::CLOUD_PATTERN;
-use crate::MatchScoped;
+use saladin_bridge::MatchScoped;
 use crate::terrain::HeightField;
 
 const MARKS: Handle<ShaderBuffer> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a23");
@@ -136,6 +136,7 @@ pub fn spawn(
     let fields = field.fields();
     let levels = mesh::levels(fields);
     let material = materials.add(water_material());
+    super::ground::beyond::spawn(commands, meshes, &material, None, |cx, cz| mesh::sheet(fields, &levels, cx, cz));
     for cz in 0..CHUNKS {
         for cx in 0..CHUNKS {
             let Some(sheet) = mesh::sheet(fields, &levels, cx, cz) else { continue };
