@@ -11,11 +11,12 @@ path = "src/main.rs"
 
 [dependencies]
 saladin-bridge.workspace = true
+saladin-interface.workspace = true
 saladin-protocol.workspace = true
 saladin-sim.workspace = true
 # The protocol's headless Bevy subcrates unify with this umbrella.
 bevy = { version = "0.20.1", features = [
-    "x11", "wayland", "wav",
+    "x11", "wayland", "wav", "system_clipboard",
     "pbr_clustered_decals", "pbr_light_textures", "bluenoise_texture",
 ] }
 bytemuck = { version = "1.25", features = ["derive"] }

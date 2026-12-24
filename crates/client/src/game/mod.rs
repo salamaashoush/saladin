@@ -2,7 +2,9 @@
 //! clock, saving, and the way in and out.
 
 pub mod lay;
+pub mod reel;
 pub mod session;
+pub mod shelf;
 pub mod shell;
 pub mod sight;
 
@@ -38,6 +40,8 @@ impl Plugin for GamePlugin {
             .init_resource::<Happenings>()
             .init_resource::<Pace>()
             .init_resource::<shell::Waiting>()
+            .add_systems(OnEnter(Screen::Menu), shelf::look)
+            .add_systems(Last, shell::on_exit.run_if(on_message::<AppExit>))
             .configure_sets(
                 Update,
                 (FrameSet::Interface, FrameSet::Control, FrameSet::Advance, FrameSet::Publish, ActorSystems::Describe)
@@ -46,10 +50,11 @@ impl Plugin for GamePlugin {
             .add_systems(
                 Update,
                 (
-                    shell::carry_out.in_set(FrameSet::Control),
+                    (shell::carry_out, reel::hear).chain().in_set(FrameSet::Control),
                     shell::watch_room.in_set(FrameSet::Advance).run_if(in_state(Screen::Lobby)),
                     lay::settle.in_set(FrameSet::Advance).run_if(in_state(Screen::Loading)),
                     session::advance.in_set(FrameSet::Advance).run_if(resource_exists::<session::Session>),
+                    reel::advance.in_set(FrameSet::Advance).run_if(resource_exists::<reel::Reel>),
                     (sight::publish, session::judge)
                         .in_set(FrameSet::Publish)
                         .run_if(resource_exists::<saladin_protocol::Map>),

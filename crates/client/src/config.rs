@@ -1,50 +1,72 @@
 //! Settings kept in `~/.config/saladin/config.toml` (XDG). A field missing from
 //! an older file takes its default.
 
+use bevy::prelude::*;
 use saladin_bridge::Settings;
+use saladin_interface::state::Preferences;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn config_path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(
-        || {
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-            home.join(".config")
-        },
-    );
-    base.join("saladin/config.toml")
+fn path(file: &str) -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        home.join(".config")
+    });
+    base.join("saladin").join(file)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load() -> Settings {
-    std::fs::read_to_string(config_path())
-        .ok()
-        .and_then(|s| toml::from_str(&s).ok())
-        .unwrap_or_default()
+fn read<T: serde::de::DeserializeOwned + Default>(file: &str) -> T {
+    let Ok(text) = std::fs::read_to_string(path(file)) else { return T::default() };
+    toml::from_str(&text).unwrap_or_else(|problem| {
+        eprintln!("{file} is not understood and the usual settings are used: {problem}");
+        T::default()
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save(cfg: &Settings) {
-    let path = config_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match toml::to_string_pretty(cfg) {
-        Ok(s) => {
-            if let Err(e) = std::fs::write(&path, s) {
-                eprintln!("config save failed: {e}");
-            }
-        }
-        Err(e) => eprintln!("config serialize failed: {e}"),
+fn write(file: &str, value: &impl serde::Serialize) {
+    let path = path(file);
+    let written = toml::to_string_pretty(value).map_err(std::io::Error::other).and_then(|text| {
+        std::fs::create_dir_all(path.parent().expect("a file in a folder"))?;
+        std::fs::write(&path, text)
+    });
+    if let Err(problem) = written {
+        eprintln!("{} was not written: {problem}", path.display());
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load() -> Settings {
-    Settings::default()
+fn read<T: Default>(_file: &str) -> T {
+    T::default()
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save(_cfg: &Settings) {}
+fn write<T>(_file: &str, _value: &T) {}
+
+pub fn load() -> Settings {
+    read("config.toml")
+}
+
+pub fn save(settings: &Settings) {
+    write("config.toml", settings);
+}
+
+pub fn load_preferences() -> Preferences {
+    read("interface.toml")
+}
+
+/// Writes the interface's own settings once they have stopped changing, for a
+/// slider passes through many values.
+pub fn keep_preferences(preferences: Res<Preferences>, time: Res<Time<Real>>, mut due: Local<Option<f32>>) {
+    let now = time.elapsed_secs();
+    if preferences.is_changed() && !preferences.is_added() {
+        *due = Some(now + 0.6);
+    }
+    if due.is_some_and(|due| now >= due) {
+        *due = None;
+        write("interface.toml", &*preferences);
+    }
+}
 
 /// Non-loopback IPv4 addresses of this machine, for the "read this to your
 /// friend" line on the LAN host screen.
@@ -104,6 +126,16 @@ mod tests {
         assert_eq!(back.master_volume, 0.4);
         assert!(!back.temporal_antialiasing);
         assert_eq!(back.graphics, Some(GraphicsQuality::Ultra));
+    }
+
+    #[test]
+    fn moved_keys_and_volumes_come_back() {
+        use saladin_interface::keys::Binding;
+        let mut kept = Preferences { music: 0.25, learned: vec!["bread".into()], ..Default::default() };
+        kept.keys.set(Binding::PanUp, KeyCode::KeyI);
+        let back: Preferences = toml::from_str(&toml::to_string_pretty(&kept).unwrap()).unwrap();
+        assert_eq!(back, kept);
+        assert_eq!(back.keys.key(Binding::PanUp), KeyCode::KeyI);
     }
 
     #[test]

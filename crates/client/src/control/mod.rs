@@ -7,7 +7,6 @@ pub mod feedback;
 pub mod ghost;
 pub mod keys;
 pub mod orders;
-pub mod panel;
 pub mod pointer;
 pub mod script;
 pub mod select;
@@ -30,12 +29,12 @@ impl Plugin for ControlPlugin {
             .init_resource::<feedback::Echo>()
             .init_resource::<script::Script>()
             .init_resource::<keys::Alert>()
-            .add_plugins(panel::PanelPlugin)
+            .init_resource::<keys::Kept>()
             .add_systems(PreUpdate, script::play.after(bevy::input::InputSystems))
             .add_systems(Startup, select::spawn_box)
             .add_systems(
                 Update,
-                (pointer::read, keys::acts, keys::press, pointer::drive, build::measure)
+                (keys::keep, pointer::read, keys::acts, keys::press, pointer::drive, build::measure)
                     .chain()
                     .in_set(FrameSet::Control)
                     .before(crate::game::shell::carry_out)

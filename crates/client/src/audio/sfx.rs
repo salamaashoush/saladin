@@ -317,7 +317,7 @@ fn one_shot(commands: &mut Commands, h: Handle<AudioSource>, vol: f32, speed: f3
 pub fn projectile_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     cam: Res<CameraState>,
     scene: Res<ActorScene>,
     time: Res<Time>,
@@ -325,7 +325,7 @@ pub fn projectile_sfx(
     mut flip: Local<u32>,
 ) {
     let Some(bank) = bank else { return };
-    let m = super::master(&cfg);
+    let m = volumes.effects();
     let now = time.elapsed_secs();
     for a in &scene.shots {
         let Some(vol) = earshot(&cam, a.from.x, a.from.z).map(|v| v * m) else { continue };
@@ -353,7 +353,7 @@ pub struct Heard {
 pub fn death_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     cam: Res<CameraState>,
     scene: Res<ActorScene>,
     mut heard: Local<Heard>,
@@ -364,7 +364,7 @@ pub fn death_sfx(
         return;
     }
     heard.revision = scene.revision;
-    let m = super::master(&cfg);
+    let m = volumes.effects();
     for at in scene.fallen.iter().filter_map(|id| heard.figures.get(id)) {
         let Some(vol) = earshot(&cam, at.x, at.z).map(|v| v * m) else { continue };
         *flip = flip.wrapping_add(1);
@@ -384,7 +384,7 @@ pub fn death_sfx(
 pub fn combat_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     cam: Res<CameraState>,
     scene: Res<ActorScene>,
     mut swings: Local<HashMap<ActorId, f32>>,
@@ -410,7 +410,7 @@ pub fn combat_sfx(
     for &(volume, _) in strikes.iter().take(4) {
         let handle = bank.clash[*variant % bank.clash.len()].clone();
         *variant = variant.wrapping_add(1);
-        one_shot(&mut commands, handle, volume * super::master(&cfg) * balance, 1.0);
+        one_shot(&mut commands, handle, volume * volumes.effects() * balance, 1.0);
     }
 }
 
@@ -418,7 +418,7 @@ pub fn combat_sfx(
 pub fn crowd_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     cam: Res<CameraState>,
     time: Res<Time>,
     scene: Res<ActorScene>,
@@ -427,7 +427,7 @@ pub fn crowd_sfx(
     mut flip: Local<u32>,
 ) {
     let Some(bank) = bank else { return };
-    let m = super::master(&cfg);
+    let m = volumes.effects();
     let now = time.elapsed_secs();
     let (mut chops, mut reaps) = (0.0_f32, 0.0_f32);
     let (mut cv, mut rv) = (0.0_f32, 0.0_f32);
@@ -480,7 +480,7 @@ pub fn stop_ambience(mut commands: Commands, q: Query<Entity, Or<(With<WindLoop>
 pub fn ambience(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     cam: Res<CameraState>,
     shore: Option<Res<ShoreList>>,
     time: Res<Time>,
@@ -490,7 +490,7 @@ pub fn ambience(
     mut rng_state: Local<u32>,
 ) {
     let Some(bank) = bank else { return };
-    let m = super::master(&cfg);
+    let m = volumes.effects();
     if *rng_state == 0 {
         *rng_state = 0x5EED;
     }
@@ -566,6 +566,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<AudioSource>>().init_resource::<CameraState>()
             .init_resource::<saladin_bridge::Settings>()
+            .init_resource::<saladin_interface::state::Preferences>()
             .add_systems(Startup, bake_sfx).add_systems(Update, combat_sfx);
         app.init_resource::<ActorScene>();
         let center = app.world().resource::<CameraState>().center;
@@ -625,6 +626,7 @@ fn chop(rng: &mut Rng32) -> Vec<f32> {
             .init_resource::<Time>()
             .init_resource::<CameraState>()
             .insert_resource(saladin_bridge::Settings { master_volume: 0.0, ..default() })
+            .init_resource::<saladin_interface::state::Preferences>()
             .add_systems(Startup, bake_sfx)
             .add_systems(Update, ambience);
         for _ in 0..12 { app.update(); }
