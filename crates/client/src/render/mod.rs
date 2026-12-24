@@ -14,6 +14,7 @@ pub mod shaders;
 pub mod sky;
 pub mod readiness;
 pub mod inspect;
+pub mod landmarks;
 pub mod sync;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};

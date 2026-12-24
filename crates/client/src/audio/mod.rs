@@ -97,7 +97,7 @@ mod tests {
     fn a_scripted_run_is_silent_unless_it_asks_for_sound() {
         assert!(heard(|_| false, None), "a player hears his game");
         assert!(heard(|_| false, Some("0")));
-        for name in ["SALADIN_CAPTURE", "SALADIN_AUTO", "SALADIN_SHOT_PATH", "SALADIN_DEVCTL"] {
+        for name in ["SALADIN_CAPTURE", "SALADIN_AUTO", "SALADIN_DEVCTL"] {
             assert!(!heard(|asked| asked == name, None), "{name}");
             assert!(!heard(|asked| asked == name, Some("0")), "{name}");
             assert!(heard(|asked| asked == name, Some("1")), "{name}");

@@ -139,10 +139,8 @@ fn fire_shots(mut commands: Commands, mut pending: ResMut<PendingShots>, capture
     pending.0 = waiting;
 }
 
-/// Save the capture, THEN answer. The write is synchronous on native, so
-/// completing the reply inside the observer is what makes "the file is on
-/// disk" true by the time the caller reads the line — the race `shot.sh`
-/// survives only by `rm -f`ing the stale file first.
+/// Saves the capture and only then answers, so the file is whole by the time
+/// the caller reads the line.
 fn save_and_answer(
     path: String,
     job: ShotJob,

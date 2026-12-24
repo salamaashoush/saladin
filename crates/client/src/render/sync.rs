@@ -8,9 +8,9 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use saladin_bridge::Selection;
 use saladin_protocol::{
-    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Map,
-    Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
-    Yard,
+    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map,
+    Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Site, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
+    Yard, systems::LADDER_SECS,
 };
 use saladin_sim::companies::Role;
 use saladin_sim::constants::FARM_RIPE_GRACE as RIPE_GRACE;
@@ -28,6 +28,7 @@ use super::actors::catalogue::CATALOGUE;
 use super::actors::figures::seed;
 use super::actors::scene::*;
 use super::flora::plants::BuiltOver;
+use super::landmarks;
 use crate::environment::{self, Flock};
 use crate::game::sight::Eyes;
 use crate::game::{Happenings, Pace};
@@ -43,8 +44,16 @@ const ROUTE: u32 = 0xE8C46A;
 /// How long a ruin lies before the ground is clear again.
 const RUIN_TICKS: u64 = 600;
 const STAGGER_TICKS: u64 = 7;
-/// How fast a man climbs to a wall walk, in tiles a tick.
-const CLIMB: f32 = 0.16;
+/// How fast a man climbs a ladder, in tiles a tick, and how fast he takes the
+/// stairs inside a wall or a tower.
+const CLIMB: f32 = 0.09;
+const STAIRS: f32 = 0.24;
+/// Lift a man has yet to make at which he is on a ladder rather than a stair.
+const HANGING: f32 = 0.3;
+/// How far out from the middle of a wall a ladder touches it, and how far out
+/// it stands.
+const LADDER_HEAD: f32 = 0.46;
+const LADDER_FOOT: f32 = 0.95;
 
 /// Ids the renderer needs for things the simulation keeps in one row, held
 /// clear of the simulation's own small, sequential ones.
@@ -65,6 +74,8 @@ struct Man {
     reels_until: u64,
     at: Vec2,
     lift: f32,
+    /// Where he left the ground, until he is up.
+    from: Option<Vec2>,
 }
 
 /// Where somebody who moves in long steps is drawn between two of them.
@@ -156,7 +167,9 @@ pub struct SimRows<'w, 's> {
         Without<Housed>,
     >,
     buildings: Query<'w, 's, Piece>,
+    ladders: Query<'w, 's, (&'static GameId, &'static Building, &'static Ladder)>,
     nodes: Query<'w, 's, (&'static GameId, &'static Node)>,
+    sites: Query<'w, 's, (&'static GameId, &'static Owner, &'static Site)>,
 }
 
 fn tile(at: Vec2) -> Tile {
@@ -260,8 +273,12 @@ pub fn foresee(
         return;
     }
     if let Some(look) = structure_look(BuildingKind::ALL[done.1 % count], 1 + (done.1 / count) as u8) {
-        for piece in models.pieces(look, side, 0) {
-            models.get(&piece.file, side);
+        let livery = Livery { side, colour: 0 };
+        let whole = StructureDraw::new(0, look, livery, Vec3::ZERO, 0.0);
+        for stage in [Stage::Standing, Stage::Rising(0.0)] {
+            for piece in super::actors::structures::pieces(&StructureDraw { stage, ..whole }).0 {
+                models.get(&piece.file, side);
+            }
         }
     }
     done.1 += 1;
@@ -578,12 +595,20 @@ impl Describer<'_> {
             let before = self.memory.men.get(&id.0).copied();
             let still = before.is_none_or(|b| b.at.distance_squared(at) < 1e-5);
             let wanted = self.lift(body);
-            let lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-CLIMB, CLIMB));
+            let rungs = before.and_then(|b| if b.lift < 0.05 { Some(b.at) } else { b.from });
+            let rungs = rungs.filter(|_| before.is_some_and(|b| wanted - b.lift > HANGING));
+            let pace = if rungs.is_some() { CLIMB } else { STAIRS };
+            let lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
             let mut foot = self.ground(at);
             if def.domain == Domain::Sea {
                 foot.y = water_height_at(self.field, at.x, at.y);
             }
             foot.y += lift;
+            // He hangs on the rungs until he is up, whatever tile he counts as on.
+            if let Some(from) = rungs {
+                let on = from.lerp(at, 0.45 * lift / wanted);
+                (foot.x, foot.z) = (on.x, on.y);
+            }
             let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
             let look = match soldier.kind {
                 _ if bearer => FigureLook::Bearer,
@@ -613,6 +638,7 @@ impl Describer<'_> {
                 reels_until: before.map_or(0, |b| b.reels_until),
                 at,
                 lift,
+                from: rungs,
             };
             if let Some(before) = before {
                 if health.hp < before.hp && def.role != Role::Hull {
@@ -654,6 +680,23 @@ impl Describer<'_> {
         if soldier.kind == CompanyKind::Ram {
             self.burst(BurstLook::Debris, short, draw.at - there, 2.0);
             self.burst(BurstLook::Dust, short, draw.at - there, 2.0);
+        }
+    }
+
+    fn ladders(&mut self, rows: &SimRows) {
+        for (id, building, ladder) in &rows.ladders {
+            let (wall, foot) = (flat(building.at.centre()), flat(ladder.foot.centre()));
+            let out = (foot - wall).normalize_or_zero();
+            if !self.eyes.sees(ladder.foot.centre()) {
+                continue;
+            }
+            let walk = deck(building.kind, building.level, building.facing, building.at, wall);
+            self.scene.ladders.push(LadderDraw {
+                id: id.0,
+                foot: self.ground(wall + out * LADDER_FOOT),
+                head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * walk,
+                up: (ladder.done / LADDER_SECS).to_num(),
+            });
         }
     }
 
@@ -818,6 +861,27 @@ impl Describer<'_> {
         }
         self.scene.structures.extend(self.memory.ruins.iter().map(|ruin| ruin.draw));
         self.built = built.into_iter().map(|t| (t.tx, t.ty)).collect();
+    }
+
+    /// Places everybody knows of from the start; the marches name them.
+    fn sites(&mut self, rows: &SimRows) {
+        for (id, owner, site) in &rows.sites {
+            let middle = flat(site.at.centre());
+            let (livery, _) = self.livery(owner.0);
+            for (n, part) in (0u64..).zip(landmarks::parts(site.kind, id.0, owner.0 != 0)) {
+                let foot = self.ground(middle + part.at);
+                let mut draw = StructureDraw::new(id.0 | n << EXTRA, part.look, livery, foot, part.yaw);
+                draw.busy = true;
+                draw.selected = self.selection.other == Some(id.0);
+                self.scene.structures.push(draw);
+            }
+            let clear = landmarks::clearing(site.kind);
+            for (x, z) in (-clear..=clear).flat_map(|x| (-clear..=clear).map(move |z| (x, z))) {
+                if x * x + z * z <= clear * clear {
+                    self.built.insert((site.at.tx + x, site.at.ty + z));
+                }
+            }
+        }
     }
 
     fn crops(&mut self, rows: &SimRows) {
@@ -1075,9 +1139,11 @@ pub fn describe(
         scene: &mut scene,
     };
     describer.men(&rows, &happened);
+    describer.ladders(&rows);
     describer.leaders(&rows);
     describer.settlers(&rows);
     describer.structures(&rows);
+    describer.sites(&rows);
     describer.crops(&rows);
     describer.deposits(&rows);
     describer.marks(&rows);

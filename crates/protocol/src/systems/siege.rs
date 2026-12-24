@@ -36,7 +36,7 @@ const ROOF: Fx = fx!("0.9");
 /// Mantlets keep this much of what is shot down at men who stand before a wall.
 /// On the move, or against another who stands on the ground, they have none.
 const MANTLET: Fx = fx!("0.6");
-const LADDER_SECS: Fx = fx!("25");
+pub const LADDER_SECS: Fx = fx!("25");
 /// Men who can carry and raise one ladder.
 const RUNGS: Fx = fx!("4");
 /// Seconds of raising one man on top undoes in a beat: he holds off a whole crew,

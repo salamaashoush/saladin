@@ -497,8 +497,10 @@ fn buildings(set: &mut Set) {
             building.busy = true;
             if row == 1 {
                 building.stage = match i % 5 {
+                    0 => Stage::Rising(0.1),
                     1 => Stage::Rising(0.35),
                     3 => Stage::Rising(0.7),
+                    4 => Stage::Rubble,
                     _ => Stage::Standing,
                 };
                 building.health = [1.0, 1.0, 0.45, 1.0, 0.18][i % 5];
