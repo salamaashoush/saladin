@@ -125,6 +125,10 @@ Build before running `shot.sh`; it executes the existing binary without rebuildi
 Prefix the command with `SALADIN_NATIVE=1` to capture the native window and its
 configured antialiasing, or `SALADIN_BIN=target/release/saladin-client` to use a release build.
 
+A run started by a script (`SALADIN_CAPTURE`, `SALADIN_AUTO`, `SALADIN_SHOT_PATH`
+or `SALADIN_DEVCTL` set) opens no window and no sound device. `SALADIN_NATIVE=1`
+gives it a window and `SALADIN_SOUND=1` gives it sound.
+
 New worlds arrange connected land regions, coastlines and gulfs from the seed,
 with varied orientations, widths and bends. Tectonics supply the relief; rivers
 and lakes have local elevations. Resources follow habitat and exposed geology,
