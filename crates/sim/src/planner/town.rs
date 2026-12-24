@@ -1,0 +1,469 @@
+//! What to build next and where. A town has a high street that is never built on,
+//! trades next to those they live off, stores at the work, and its homes inside
+//! the line of the wall.
+
+use super::castle::{Piece, RAYS};
+use super::character::Character;
+use super::ground::Ground;
+use crate::enums::{Faction, Persona};
+use crate::fortress::STAIR_FOOT;
+use crate::goods::{Good, Goods};
+use crate::labour::CALLINGS;
+use crate::map::{GameMap, NodeKind, Tile};
+use crate::math::{Fx, V2, dist, dist2};
+use crate::placement::{self, Site};
+use crate::structures::{BuildingKind, structure_def};
+
+pub const KINDS: usize = BuildingKind::ALL.len();
+/// How far the high street runs from the Keep both ways.
+const STREET: i32 = 30;
+/// Tiles from the Keep it looks for a lot.
+const LOOK: i32 = 27;
+
+/// What a taller Keep takes, by the level it rises to.
+pub fn keep_price(level: u8) -> Goods {
+    match level {
+        2 => Goods::of(&[(Good::Wood, 200), (Good::Stone, 200)]),
+        _ => Goods::of(&[(Good::Stone, 300), (Good::Gold, 150)]),
+    }
+}
+
+/// How a town stands when the steward looks at it.
+#[derive(Clone, Copy, Debug)]
+pub struct State {
+    pub side: Faction,
+    pub persona: Persona,
+    /// Standing, rising and planned.
+    pub have: [u8; KINDS],
+    pub standing: [u8; KINDS],
+    pub heads: i32,
+    /// Companies that eat from the same stores.
+    pub led: i32,
+    pub beds: i32,
+    pub keep_level: u8,
+    /// Deposits it can reach.
+    pub stone: bool,
+    pub iron: bool,
+    pub pitch: bool,
+    pub herds: i32,
+    pub fish: i32,
+    /// Stores are nearly full.
+    pub crammed: bool,
+    pub secs: u64,
+}
+
+use BuildingKind::*;
+
+/// What every town needs before it can call itself one, then what this lord
+/// cares about, each as the number he wants to have by then.
+fn milestones(persona: Persona) -> &'static [(BuildingKind, u8)] {
+    match persona {
+        Persona::Steward => &[
+            (Farm, 1), (House, 1), (Store, 1), (Farm, 2), (Barracks, 1), (House, 3), (Mill, 1), (Bakery, 1), (Farm, 3),
+            (Market, 1), (Store, 2), (House, 5), (Shrine, 1), (Smithy, 1), (Farm, 4), (Stable, 1), (House, 7), (Workshop, 1),
+            (Farm, 5), (Store, 3), (Mill, 2), (Bakery, 2),
+        ],
+        Persona::Besieger => &[
+            (Farm, 1), (House, 1), (Store, 1), (Barracks, 1), (Farm, 2), (House, 3), (Mill, 1), (Bakery, 1), (Smithy, 1),
+            (Farm, 3), (Market, 1), (Store, 2), (House, 5), (Workshop, 1), (Stable, 1), (Shrine, 1), (Barracks, 2), (Farm, 4),
+            (House, 7), (Store, 3),
+        ],
+        Persona::Raider => &[
+            (Farm, 1), (House, 1), (Barracks, 1), (Store, 1), (Farm, 2), (House, 2), (Stable, 1), (Mill, 1), (Bakery, 1),
+            (House, 4), (Farm, 3), (Market, 1), (Smithy, 1), (Store, 2), (House, 6), (Workshop, 1), (Stable, 2), (Shrine, 1),
+            (Farm, 4),
+        ],
+        Persona::Zealot => &[
+            (Farm, 1), (Barracks, 1), (House, 1), (Store, 1), (Farm, 2), (House, 2), (Shrine, 1), (Mill, 1), (Bakery, 1),
+            (House, 4), (Smithy, 1), (Farm, 3), (Stable, 1), (Barracks, 2), (Store, 2), (House, 6), (Workshop, 1), (Market, 1),
+            (Farm, 4),
+        ],
+    }
+}
+
+/// Buildings wanted now, the most pressing first. A few only: what cannot be
+/// placed or paid yet lets the next one go ahead when it is no rival for it.
+pub fn wants(s: &State) -> Vec<BuildingKind> {
+    let mut out: Vec<BuildingKind> = Vec::with_capacity(4);
+    let mut ask = |k: BuildingKind| {
+        let ready = structure_def(k).requires.is_none_or(|r| s.standing[r as usize] > 0);
+        if ready && out.len() < 4 && !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    let have = |k: BuildingKind| i32::from(s.have[k as usize]);
+    // While a house is raised people go on arriving.
+    if have(Farm) > 0 && s.beds - s.heads <= 2 + s.heads / 6 && s.heads < 100 {
+        ask(House);
+    }
+    if s.crammed && have(Store) < 5 {
+        ask(Store);
+    }
+    // Stone that cannot be cut has to be bought.
+    if !s.stone && have(Market) == 0 && have(Farm) > 1 {
+        ask(if have(Store) == 0 { Store } else { Market });
+    }
+    for &(k, n) in milestones(s.persona) {
+        let pointless = k == Smithy && !s.iron && s.secs < 600;
+        if have(k) < i32::from(n) && !pointless {
+            ask(k);
+        }
+    }
+    if s.pitch && s.side == Faction::Ayyubid && have(PitchWorks) == 0 && have(Smithy) > 0 {
+        ask(PitchWorks);
+    }
+    if s.heads / 7 + s.led / 3 > have(Farm) && have(Farm) < 11 {
+        ask(Farm);
+    }
+    if have(Farm) > have(Mill) * 4 && have(Mill) > 0 {
+        ask(Mill);
+    }
+    if have(Mill) > have(Bakery) {
+        ask(Bakery);
+    }
+    if s.heads > 34 && have(Barracks) < 2 {
+        ask(Barracks);
+    }
+    out
+}
+
+/// How many of a hundred hands each calling should have.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Labour {
+    pub heads: i32,
+    pub farms: i32,
+    pub shops: i32,
+    pub sites: i32,
+    /// What the next things it wants are short of, and what lies in store.
+    pub short: [i32; crate::goods::GOODS],
+    pub stock: Goods,
+    pub hungry: bool,
+}
+
+pub fn labour(l: &Labour) -> [u8; CALLINGS] {
+    let heads = l.heads.max(1);
+    let build = if l.sites == 0 { 0 } else { (l.sites * 2).min(heads / 3).max(1) };
+    let farm = (l.farms * 3).min(if l.hungry { heads * 2 / 3 } else { heads / 2 });
+    let craft = (l.shops * 2).min(heads / 5);
+    let rest = (heads - build - farm - craft).max(2);
+    // Hands go where a need is not yet covered by what lies in store.
+    let of = |g: Good, plenty: i32| l.short[g as usize].max(0) + (plenty - l.stock.get(g)).max(0) / 2;
+    let wood = of(Good::Wood, 240) + 30;
+    let rock = of(Good::Stone, 120) + of(Good::Iron, 0) * 2 + of(Good::Gold, 60) + 15;
+    let rocks = (rest * rock * 2 + wood + rock) / (2 * (wood + rock));
+    let rocks = rocks.clamp(i32::from(rest > 3), (rest - 1).max(1));
+    [farm, rest - rocks, rocks, craft, build].map(|n| n.clamp(0, 200) as u8)
+}
+
+/// A town as the mason sees it.
+pub struct Town<'a, S: Site> {
+    pub map: &'a GameMap,
+    pub ground: &'a Ground,
+    pub site: &'a S,
+    /// Middle tile of the Keep.
+    pub keep: Tile,
+    pub front: u8,
+    pub ring: &'a [u8],
+    /// Where the wall will run, sorted.
+    pub wall: &'a [Tile],
+    pub mine: &'a [Piece],
+    pub deposits: &'a [(NodeKind, V2)],
+}
+
+/// Whether a tile is on the high street, which stays clear from gate to gate.
+pub fn street(keep: Tile, front: u8, t: Tile) -> bool {
+    let (d, n) = (STAIR_FOOT[usize::from(front % 4)], STAIR_FOOT[usize::from((front + 1) % 4)]);
+    let (x, y) = (t.tx - keep.tx, t.ty - keep.ty);
+    let (along, across) = (x * d.0 + y * d.1, x * n.0 + y * n.1);
+    (-1..=2).contains(&across) && along.abs() <= STREET
+}
+
+/// Which ray of the wall a tile lies nearest to.
+pub fn ray_to(keep: Tile, t: Tile) -> usize {
+    let (x, y) = (t.tx - keep.tx, t.ty - keep.ty);
+    let quarter = (RAYS / 4) as i32;
+    for q in 0..4 {
+        let (d, n) = (STAIR_FOOT[q], STAIR_FOOT[(q + 1) % 4]);
+        let (a, b) = (x * d.0 + y * d.1, x * n.0 + y * n.1);
+        if a > 0 && b >= 0 {
+            let half = quarter / 2;
+            let k = if b <= a { b * half / a } else { quarter - a * half / b };
+            return (q as i32 * quarter + k) as usize % RAYS;
+        }
+    }
+    0
+}
+
+pub fn inside(keep: Tile, ring: &[u8], t: Tile) -> bool {
+    let (x, y) = (t.tx - keep.tx, t.ty - keep.ty);
+    ring.get(ray_to(keep, t)).is_some_and(|&r| x * x + y * y < i32::from(r) * i32::from(r))
+}
+
+impl<S: Site> Town<'_, S> {
+    fn all(&self, kind: BuildingKind) -> impl Iterator<Item = V2> + '_ {
+        self.mine.iter().filter(move |p| p.kind == kind).map(|p| placement::centre(p.kind, p.at, p.facing))
+    }
+
+    fn nearest(&self, kind: BuildingKind, p: V2) -> Option<Fx> {
+        self.all(kind).map(|q| dist(p, q)).min()
+    }
+
+    /// Work a new store of this kind would be raised for: what no other store
+    /// is close to.
+    fn loose(&self, kind: BuildingKind) -> Vec<V2> {
+        let kinds: &[NodeKind] = match kind {
+            Store => &[NodeKind::Timber, NodeKind::Stone, NodeKind::Gold, NodeKind::Iron, NodeKind::Herd],
+            Camp => &[NodeKind::Stone, NodeKind::Gold, NodeKind::Iron],
+            _ => return Vec::new(),
+        };
+        let stores: Vec<V2> =
+            self.mine.iter().filter(|m| structure_def(m.kind).store).map(|m| placement::centre(m.kind, m.at, m.facing)).collect();
+        let far = |q: &V2| stores.iter().all(|s| dist2(*s, *q) > 64);
+        self.deposits.iter().filter(|(k, _)| kinds.contains(k)).map(|d| d.1).filter(far).collect()
+    }
+
+    /// Mean walk from here to the nearest of these.
+    fn haul(&self, p: V2, works: &[V2]) -> Fx {
+        const COUNTED: usize = 8;
+        let mut near = [Fx::MAX; COUNTED];
+        for d in works.iter().map(|q| dist2(p, *q)).filter(|&d| d < 1600) {
+            if d < near[COUNTED - 1] {
+                near[COUNTED - 1] = d;
+                near.sort_unstable();
+            }
+        }
+        let far = Fx::from_num(30);
+        near.iter().map(|&d| if d == Fx::MAX { far } else { crate::math::fx_sqrt(d) }).sum::<Fx>() / COUNTED as i64
+    }
+
+    /// Nobody wants to live beside a forge or a stable.
+    fn stink(&self, p: V2, kinds: &[BuildingKind]) -> Fx {
+        let near = kinds.iter().filter_map(|&k| self.nearest(k, p)).any(|d| d < 9);
+        if near { Fx::from_num(9) } else { Fx::ZERO }
+    }
+
+    /// Lower is better.
+    fn score(&self, kind: BuildingKind, t: Tile, p: V2, works: &[V2]) -> Fx {
+        let home = dist(p, self.keep.centre());
+        let to = |k: BuildingKind| self.nearest(k, p).unwrap_or(home);
+        let sheltered = self.ring.is_empty() || inside(self.keep, self.ring, t);
+        let out = if sheltered { Fx::ZERO } else { Fx::from_num(12) };
+        match kind {
+            Farm => {
+                let soil = self.map.tile(t.step(2, 2)).soil;
+                let bank = self
+                    .mine
+                    .iter()
+                    .filter(|m| structure_def(m.kind).store)
+                    .map(|m| dist(p, placement::centre(m.kind, m.at, m.facing)))
+                    .min()
+                    .unwrap_or(home);
+                // Fields do not take the room homes want within the wall.
+                bank - soil * 12 + if sheltered && !self.ring.is_empty() { Fx::from_num(4) } else { Fx::ZERO }
+            }
+            Store | Camp => self.haul(p, works) + home / 8,
+            Mill => to(Farm) + home / 2 + out,
+            Bakery => to(Mill) * 2 + home / 2 + out,
+            Smithy => home + out + self.stink(p, &[House]),
+            House => to(Bakery) + home / 2 + out + self.stink(p, &[Smithy, Stable, PitchWorks]),
+            Shrine | Market => to(House) + home / 2 + out,
+            // Drill yards by the gate, on the side he comes from.
+            Barracks | Stable | Workshop => {
+                let d = STAIR_FOOT[usize::from(self.front % 4)];
+                let gate = self.keep.step(d.0 * 10, d.1 * 10).centre();
+                dist(p, gate) + out + if kind == Stable { self.stink(p, &[House]) } else { Fx::ZERO }
+            }
+            _ => home,
+        }
+    }
+
+    /// The best free lot for a building, with room to walk all round it.
+    pub fn lot(&self, kind: BuildingKind) -> Option<Tile> {
+        let works = self.loose(kind);
+        let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((LOOK + 1) * (LOOK + 1)) as usize);
+        for dy in (-LOOK..=LOOK).step_by(2) {
+            for dx in (-LOOK..=LOOK).step_by(2) {
+                let t = self.keep.step(dx, dy);
+                if self.map.contains(t) && self.map.buildable(t) {
+                    spots.push((self.score(kind, t, placement::centre(kind, t, 0), &works), t));
+                }
+            }
+        }
+        spots.sort_unstable();
+        spots.into_iter().map(|s| s.1).find(|&t| self.free(kind, t))
+    }
+
+    fn free(&self, kind: BuildingKind, at: Tile) -> bool {
+        let (w, d) = structure_def(kind).size;
+        let roomy = (-1..=d).all(|y| {
+            (-1..=w).all(|x| {
+                let t = at.step(x, y);
+                let core = (0..d).contains(&y) && (0..w).contains(&x);
+                let built = self.site.piece(t).is_some_and(|(k, _)| k != Road);
+                !(built || core && street(self.keep, self.front, t) || self.wall.binary_search(&t).is_ok())
+            })
+        });
+        roomy
+            && placement::covered(kind, at, 0).all(|t| !self.ground.deposit(t))
+            && placement::check(self.map, self.site, kind, at, 0).is_ok()
+    }
+}
+
+/// The quarter the high street should run to: toward the enemy where there is
+/// open ground for it, else wherever there is.
+pub fn front(map: &GameMap, keep: Tile, toward: V2) -> u8 {
+    let way = toward.sub(keep.centre());
+    (0..4u8)
+        .max_by_key(|&q| {
+            let (d, n) = (STAIR_FOOT[usize::from(q)], STAIR_FOOT[usize::from((q + 1) % 4)]);
+            let clear = (2..STREET)
+                .take_while(|&k| (-1..=1).all(|a| map.buildable(keep.step(d.0 * k + n.0 * a, d.1 * k + n.1 * a))))
+                .count() as i64;
+            let facing = way.x * i64::from(d.0) + way.y * i64::from(d.1);
+            let len = way.len().max(Fx::ONE);
+            (Fx::from_num(clear.min(22)) + facing / len * 10, std::cmp::Reverse(q))
+        })
+        .unwrap_or(0)
+}
+
+/// Radii he wants between Keep and wall: near, wanted, far.
+pub fn girth(c: &Character) -> (i32, i32, i32) {
+    let want = 13 + i32::from(c.stone) / 18;
+    (11, want, 24)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::character::character;
+    use super::super::castle;
+    use super::*;
+
+    struct Plot {
+        pieces: Vec<Piece>,
+        anchors: Vec<V2>,
+    }
+
+    impl Site for Plot {
+        fn piece(&self, t: Tile) -> Option<(BuildingKind, bool)> {
+            let on = |p: &&Piece| placement::covered(p.kind, p.at, p.facing).any(|c| c == t);
+            self.pieces.iter().find(on).map(|p| (p.kind, true))
+        }
+        fn deposit(&self, _: Tile) -> bool {
+            false
+        }
+        fn has(&self, kind: BuildingKind) -> bool {
+            self.pieces.iter().any(|p| p.kind == kind)
+        }
+        fn anchors(&self) -> &[V2] {
+            &self.anchors
+        }
+    }
+
+    const KEEP: Tile = Tile::new(48, 48);
+
+    fn state(persona: Persona) -> State {
+        State {
+            side: Faction::Crusader,
+            persona,
+            have: [0; KINDS],
+            standing: [0; KINDS],
+            heads: 8,
+            led: 1,
+            stone: true,
+            beds: 10,
+            keep_level: 1,
+            iron: true,
+            pitch: false,
+            herds: 0,
+            fish: 0,
+            crammed: false,
+            secs: 0,
+        }
+    }
+
+    /// Build a town of `n` pieces, everything finished at once.
+    fn grow(persona: Persona, n: usize) -> (Vec<Piece>, u8) {
+        let map = GameMap::from_ascii(&format!("{}\n", ".".repeat(96)).repeat(96));
+        let ground = Ground::lay(&map);
+        let ch = character(Faction::Crusader, persona);
+        let front = front(&map, KEEP, Tile::new(90, 48).centre());
+        let ring = castle::ring(KEEP, girth(ch), &[0; RAYS], |_| castle::Plot::Free).unwrap();
+        let works = castle::works(KEEP, front, &ring, |_| castle::Plot::Free);
+        let mut plot = Plot {
+            pieces: vec![Piece { kind: Keep, at: KEEP.step(-1, -1), facing: 0 }],
+            anchors: vec![KEEP.centre()],
+        };
+        let mut s = state(persona);
+        let deposits = [(NodeKind::Timber, Tile::new(70, 60).centre()), (NodeKind::Stone, Tile::new(30, 30).centre())];
+        for _ in 0..n {
+            s.have = [0; KINDS];
+            plot.pieces.iter().for_each(|p| s.have[p.kind as usize] += 1);
+            s.standing = s.have;
+            s.beds = 10 + 6 * i32::from(s.have[House as usize]);
+            s.heads = s.beds * 2 / 3;
+            let town = Town {
+                map: &map,
+                ground: &ground,
+                site: &plot,
+                keep: KEEP,
+                front,
+                ring: &ring,
+                wall: &works.bricks,
+                mine: &plot.pieces,
+                deposits: &deposits,
+            };
+            let Some(&kind) = wants(&s).first() else { break };
+            let at = town.lot(kind).unwrap_or_else(|| panic!("no lot for {kind:?}"));
+            plot.anchors.push(placement::centre(kind, at, 0));
+            plot.pieces.push(Piece { kind, at, facing: 0 });
+        }
+        (plot.pieces, front)
+    }
+
+    #[test]
+    fn the_high_street_stays_clear_and_every_house_can_be_walked_round() {
+        for &persona in Persona::ALL {
+            let (town, front) = grow(persona, 24);
+            let tiles: Vec<Tile> = town[1..].iter().flat_map(|p| placement::covered(p.kind, p.at, 0)).collect();
+            assert!(tiles.iter().all(|&t| !street(KEEP, front, t)), "{persona:?} built on the street");
+            for (i, p) in town[1..].iter().enumerate() {
+                for t in placement::border(p.kind, p.at, 0) {
+                    let other = town[1..].iter().enumerate().any(|(j, q)| j != i && placement::covered(q.kind, q.at, 0).any(|c| c == t));
+                    assert!(!other, "{persona:?}: {:?} touches a neighbour", p.kind);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_baker_lives_next_to_the_miller() {
+        let (town, _) = grow(Persona::Steward, 16);
+        let of = |k: BuildingKind| town.iter().find(|p| p.kind == k).map(|p| placement::centre(p.kind, p.at, 0)).unwrap();
+        assert!(dist(of(Mill), of(Bakery)) < 8);
+        assert!(dist(of(Mill), of(Farm)) < 16);
+    }
+
+    #[test]
+    fn lords_build_for_what_they_are() {
+        let at = |persona, kind| grow(persona, 16).0.iter().position(|p| p.kind == kind).unwrap_or(99);
+        assert!(at(Persona::Zealot, Barracks) < at(Persona::Steward, Barracks));
+        assert!(at(Persona::Raider, Stable) < at(Persona::Besieger, Stable));
+    }
+
+    #[test]
+    fn hands_go_where_something_is_short() {
+        let mut l = Labour { heads: 20, farms: 2, shops: 0, sites: 1, ..Labour::default() };
+        let even = labour(&l);
+        l.short[Good::Stone as usize] = 200;
+        let stone = labour(&l);
+        assert!(stone[2] > even[2] && stone[1] < even[1] && stone[1] >= 1);
+        assert_eq!(even.iter().map(|&n| i32::from(n)).sum::<i32>(), 20);
+    }
+
+    #[test]
+    fn inside_the_ring_means_inside() {
+        let ring = [15u8; RAYS];
+        assert!(inside(KEEP, &ring, KEEP.step(9, 9)) && !inside(KEEP, &ring, KEEP.step(12, 12)));
+        assert!(!inside(KEEP, &ring, KEEP.step(0, 16)) && inside(KEEP, &ring, KEEP.step(-14, 0)));
+    }
+}

@@ -1,0 +1,356 @@
+//! Where walls go. A line is drawn round the Keep that uses as little stone as
+//! the ground allows: cliffs and water stand in for wall wherever they can, so in
+//! a valley it closes the gap and on a plain it is a ring. Gates look down the
+//! high street, towers cover the gates and the long stretches.
+
+use crate::fortress::STAIR_FOOT;
+use crate::map::Tile;
+use crate::math::{Fx, V2, fx_sqrt};
+use crate::placement::line_tiles;
+use crate::structures::BuildingKind;
+
+/// Directions from the Keep the line is drawn on; the four quarters are multiples
+/// of twelve.
+pub const RAYS: usize = 48;
+const QUARTER: usize = RAYS / 4;
+/// Rays in one stretch, which is one order to the masons.
+const STRETCH: usize = 6;
+/// Half the straight piece a gate sits in.
+const GATE_HALF: i32 = 3;
+const TOWER_GAP: usize = 9;
+const BRICK: u32 = 10;
+/// Ground a man can cross and a mason cannot build on: a hole in any wall.
+const HOLE: u32 = 160;
+
+/// What a tile is to a mason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plot {
+    Free,
+    /// Nobody can cross it as it is: cliff, deep water, a solid house.
+    Shut,
+    /// Can be crossed and not built on.
+    Bad,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub kind: BuildingKind,
+    pub at: Tile,
+    pub facing: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Works {
+    /// Gate and towers of each stretch come before its wall.
+    pub gates: Vec<Piece>,
+    pub towers: Vec<Piece>,
+    /// Corners of each stretch, the one with the main gate first.
+    pub walls: Vec<Vec<Tile>>,
+    /// Tiles of wall it takes, gates and towers left out.
+    pub bricks: Vec<Tile>,
+}
+
+fn ray(i: usize) -> V2 {
+    let (q, k) = (i / QUARTER % 4, (i % QUARTER) as i64);
+    let (d, n) = (STAIR_FOOT[q], STAIR_FOOT[(q + 1) % 4]);
+    let half = QUARTER as i64 / 2;
+    let (a, b) = if k <= half { (Fx::ONE, Fx::from_num(k) / half) } else { (Fx::from_num(QUARTER as i64 - k) / half, Fx::ONE) };
+    let v = V2::new(a * d.0 as i64 + b * n.0 as i64, a * d.1 as i64 + b * n.1 as i64);
+    v.scale(Fx::ONE / fx_sqrt(v.len2()))
+}
+
+fn on_ray(keep: Tile, i: usize, r: i32) -> Tile {
+    along(keep, ray(i), r)
+}
+
+fn along(keep: Tile, way: V2, r: i32) -> Tile {
+    let v = way.scale(Fx::from_num(r));
+    keep.step(v.x.round().to_num(), v.y.round().to_num())
+}
+
+/// Radius of the cheapest closed line on every ray, between `near` and `far`
+/// tiles out and as close to `want` as costs nothing extra. `inside` gives the
+/// least radius a ray may have, for houses that must be within.
+pub fn ring(
+    keep: Tile,
+    (near, want, far): (i32, i32, i32),
+    inside: &[u8; RAYS],
+    plot: impl Fn(Tile) -> Plot,
+) -> Option<Vec<u8>> {
+    let span = (far - near + 1) as usize;
+    const TURN: i32 = 2;
+    let turns = (TURN * 2 + 1) as usize;
+    let mut price = vec![u32::MAX; RAYS * span * turns];
+    let rays: [V2; RAYS] = std::array::from_fn(ray);
+    // Lines cross the same ground many times over, so it is priced once.
+    let (reach, side) = (far + 1, far * 2 + 3);
+    let ground: Vec<u8> = (0..side * side)
+        .map(|k| match plot(keep.step(k % side - reach, k / side - reach)) {
+            Plot::Free => BRICK as u8,
+            Plot::Shut => 0,
+            Plot::Bad => HOLE as u8,
+        })
+        .collect();
+    let low = |i: usize| (i32::from(inside[i]) - near).clamp(0, span as i32 - 1) as usize;
+    for i in 0..RAYS {
+        for a in low(i)..span {
+            let from = along(keep, rays[i], near + a as i32);
+            for d in 0..turns {
+                let b = a as i32 + d as i32 - TURN;
+                if b < low((i + 1) % RAYS) as i32 || b >= span as i32 {
+                    continue;
+                }
+                let to = along(keep, rays[(i + 1) % RAYS], near + b);
+                let mut sum = (near + a as i32 - want).unsigned_abs();
+                walk(from, to, |t| {
+                    sum += u32::from(ground[((t.ty - keep.ty + reach) * side + t.tx - keep.tx + reach) as usize]);
+                });
+                price[(i * span + a) * turns + d] = sum;
+            }
+        }
+    }
+    let mut best: Option<(u32, usize, Vec<u8>)> = None;
+    let mut cost = vec![u32::MAX; (RAYS + 1) * span];
+    let mut came = vec![0u8; (RAYS + 1) * span];
+    for start in low(0)..span {
+        cost.fill(u32::MAX);
+        cost[start] = 0;
+        for i in 0..RAYS {
+            for a in 0..span {
+                let here = cost[i * span + a];
+                if here == u32::MAX {
+                    continue;
+                }
+                for d in 0..turns {
+                    let p = price[(i * span + a) * turns + d];
+                    if p == u32::MAX {
+                        continue;
+                    }
+                    let j = (i + 1) * span + (a + d - TURN as usize);
+                    if here + p < cost[j] {
+                        (cost[j], came[j]) = (here + p, a as u8);
+                    }
+                }
+            }
+        }
+        let total = cost[RAYS * span + start];
+        if total < best.as_ref().map_or(u32::MAX, |b| b.0) {
+            let mut line = vec![0u8; RAYS];
+            let mut a = start;
+            for i in (0..RAYS).rev() {
+                a = usize::from(came[(i + 1) * span + a]);
+                line[i] = (near + a as i32) as u8;
+            }
+            best = Some((total, start, line));
+        }
+    }
+    best.map(|b| b.2)
+}
+
+/// Every tile stepped on from `a` toward `b`, `b` itself left to the next leg,
+/// edge to edge as a drawn wall runs.
+fn walk(a: Tile, b: Tile, mut f: impl FnMut(Tile)) {
+    let (dx, dy) = ((b.tx - a.tx).abs(), (b.ty - a.ty).abs());
+    let (sx, sy) = ((b.tx - a.tx).signum(), (b.ty - a.ty).signum());
+    let (mut x, mut y, mut at) = (0, 0, a);
+    while at != b {
+        f(at);
+        if (2 * x + 1) * dy <= (2 * y + 1) * dx && x < dx || y == dy {
+            at.tx += sx;
+            x += 1;
+        } else {
+            at.ty += sy;
+            y += 1;
+        }
+    }
+}
+
+/// The pieces a ring is made of. `front` is the quarter the high street runs to;
+/// a second gate looks the other way when the line is long enough to need one.
+pub fn works(keep: Tile, front: u8, ring: &[u8], plot: impl Fn(Tile) -> Plot) -> Works {
+    let mut out = Works::default();
+    if ring.len() != RAYS {
+        return out;
+    }
+    let mut points: Vec<Tile> = (0..RAYS).map(|i| on_ray(keep, i, i32::from(ring[i]))).collect();
+    let long: i32 = ring.iter().map(|&r| i32::from(r)).sum();
+    let quarters = if long > 12 * RAYS as i32 { vec![front % 4, (front + 2) % 4] } else { vec![front % 4] };
+    let mut taken: Vec<Tile> = Vec::new();
+    for q in quarters {
+        let i = usize::from(q) * QUARTER;
+        let (d, n) = (STAIR_FOOT[usize::from(q)], STAIR_FOOT[(usize::from(q) + 1) % 4]);
+        let r = i32::from(ring[i]);
+        let middle = keep.step(d.0 * r, d.1 * r);
+        let along = |k: i32| middle.step(n.0 * k, n.1 * k);
+        let clear = (-GATE_HALF..=GATE_HALF).all(|k| plot(along(k)) == Plot::Free)
+            && (-2..=2).all(|k| plot(middle.step(d.0 * k, d.1 * k)) == Plot::Free);
+        if !clear {
+            continue;
+        }
+        // The wall runs straight past a gate, or the gate would leave a gap.
+        points[i] = middle;
+        points[(i + RAYS - 1) % RAYS] = along(-GATE_HALF);
+        points[(i + 1) % RAYS] = along(GATE_HALF);
+        let other = along(1);
+        let at = Tile::new(middle.tx.min(other.tx), middle.ty.min(other.ty));
+        out.gates.push(Piece { kind: BuildingKind::Gatehouse, at, facing: u8::from(d.0 != 0) });
+        taken.extend([middle, other]);
+        // A pair of towers whose bows reach the gate's own foot.
+        for k in [-GATE_HALF, GATE_HALF + 1] {
+            tower(&mut out.towers, &mut taken, along(k), &plot);
+        }
+    }
+    if out.gates.is_empty() {
+        return Works::default();
+    }
+    // Start behind the main gate's own stretch, so that stretch comes first.
+    let first = usize::from(front % 4) * QUARTER + RAYS - STRETCH / 2;
+    let count = RAYS / STRETCH;
+    for s in 0..count {
+        // Outward from the gate: 0, 1, -1, 2, -2 ...
+        let turn = if s % 2 == 1 { s.div_ceil(2) } else { count - s / 2 };
+        let from = first + turn % count * STRETCH;
+        let mut corners: Vec<Tile> = (0..=STRETCH).map(|k| points[(from + k) % RAYS]).collect();
+        corners.dedup();
+        let tiles = line_tiles(&corners, 1);
+        for (n, &t) in tiles.iter().enumerate() {
+            if n % TOWER_GAP == TOWER_GAP / 2 && plot(t) == Plot::Free {
+                tower(&mut out.towers, &mut taken, t, &plot);
+            }
+        }
+        let bricks = tiles.into_iter().filter(|t| plot(*t) == Plot::Free && !taken.contains(t));
+        let before = out.bricks.len();
+        out.bricks.extend(bricks);
+        if out.bricks.len() > before {
+            out.walls.push(corners);
+        }
+    }
+    out.bricks.sort_unstable();
+    out.bricks.dedup();
+    out.bricks.retain(|t| !taken.contains(t));
+    out
+}
+
+fn tower(out: &mut Vec<Piece>, taken: &mut Vec<Tile>, at: Tile, plot: &impl Fn(Tile) -> Plot) {
+    let tiles = [at, at.step(1, 0), at.step(0, 1), at.step(1, 1)];
+    let close = |p: &Piece| (p.at.tx - at.tx).abs().max((p.at.ty - at.ty).abs()) < 5;
+    if tiles.iter().any(|t| plot(*t) != Plot::Free || taken.contains(t)) || out.iter().any(close) {
+        return;
+    }
+    taken.extend(tiles);
+    out.push(Piece { kind: BuildingKind::Tower, at, facing: 0 });
+}
+
+/// Whether the finished line shuts the Keep in with its gates barred, and still
+/// lets people out with them open. A line is worth its stone only when both hold.
+pub fn holds(keep: Tile, w: &Works, plot: impl Fn(Tile) -> Plot, reach: i32) -> (bool, bool) {
+    let mut wall: Vec<Tile> = w.bricks.clone();
+    let covers = |p: &Piece| crate::placement::covered(p.kind, p.at, p.facing);
+    wall.extend(w.towers.iter().flat_map(covers));
+    wall.sort_unstable();
+    let gates: Vec<Tile> = w.gates.iter().flat_map(covers).collect();
+    let side = (reach * 2 + 1) as usize;
+    let out = |barred: bool| {
+        let index = |t: Tile| {
+            let (x, y) = (t.tx - keep.tx + reach, t.ty - keep.ty + reach);
+            (y as usize) * side + x as usize
+        };
+        let mut seen = vec![false; side * side];
+        let mut line: Vec<Tile> = (-2..=2)
+            .flat_map(|y| (-2..=2).map(move |x| (x, y)))
+            .filter(|&(x, y): &(i32, i32)| x.abs().max(y.abs()) == 2)
+            .map(|(x, y)| keep.step(x, y))
+            .filter(|&t| plot(t) != Plot::Shut)
+            .collect();
+        while let Some(t) = line.pop() {
+            if (t.tx - keep.tx).abs().max((t.ty - keep.ty).abs()) >= reach {
+                return true;
+            }
+            if std::mem::replace(&mut seen[index(t)], true) {
+                continue;
+            }
+            for (dx, dy) in STAIR_FOOT {
+                let n = t.step(dx, dy);
+                let gate = gates.contains(&n);
+                let shut = plot(n) == Plot::Shut || wall.binary_search(&n).is_ok() || (gate && barred);
+                if !shut {
+                    line.push(n);
+                }
+            }
+        }
+        false
+    };
+    (!out(true), out(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEEP: Tile = Tile::new(40, 40);
+
+    fn plain(_: Tile) -> Plot {
+        Plot::Free
+    }
+
+    /// A valley running east to west: cliffs above and below.
+    fn valley(t: Tile) -> Plot {
+        if (t.ty - 40).abs() > 9 { Plot::Shut } else { Plot::Free }
+    }
+
+    fn drawn(front: u8, plot: impl Fn(Tile) -> Plot + Copy) -> Works {
+        works(KEEP, front, &ring(KEEP, (13, 16, 24), &[0; RAYS], plot).unwrap(), plot)
+    }
+
+    #[test]
+    fn a_ring_on_a_plain_is_closed_and_never_a_prison() {
+        for front in 0..4 {
+            let w = drawn(front, plain);
+            assert_eq!(holds(KEEP, &w, plain, 30), (true, true), "front {front}");
+            assert_eq!(w.gates.len(), 2);
+            assert!((70..140).contains(&w.bricks.len()), "{} tiles", w.bricks.len());
+            assert!(w.towers.len() >= 6, "{} towers", w.towers.len());
+        }
+    }
+
+    #[test]
+    fn in_a_valley_the_wall_only_closes_the_two_ends() {
+        let w = drawn(1, valley);
+        assert_eq!(holds(KEEP, &w, valley, 30), (true, true));
+        assert!(w.bricks.len() < 45, "{} tiles to close two gaps of 19", w.bricks.len());
+        assert!(w.gates.iter().all(|g| g.facing == 1));
+    }
+
+    #[test]
+    fn towers_stand_within_bowshot_of_the_main_gate() {
+        let w = drawn(2, plain);
+        let gate = w.gates[0].at;
+        let near = |p: &&Piece| (p.at.tx - gate.tx).abs().max((p.at.ty - gate.ty).abs()) <= 5;
+        assert!(w.towers.iter().filter(near).count() >= 2);
+    }
+
+    #[test]
+    fn houses_that_must_be_inside_push_the_line_out() {
+        let mut inside = [0; RAYS];
+        inside[20] = 22;
+        let r = ring(KEEP, (13, 14, 24), &inside, plain).unwrap();
+        assert!(r[20] >= 22 && r[0] <= 16, "{r:?}");
+    }
+
+    #[test]
+    fn ground_that_cannot_be_built_on_is_gone_round() {
+        let marsh = |t: Tile| if t.tx > 52 && t.tx < 57 && (t.ty - 40).abs() < 5 { Plot::Bad } else { Plot::Free };
+        let w = drawn(3, marsh);
+        assert_eq!(holds(KEEP, &w, marsh, 30), (true, true), "the wall ran into the marsh");
+    }
+
+    #[test]
+    fn every_stretch_is_one_order_the_masons_accept() {
+        for w in [drawn(0, plain), drawn(1, valley)] {
+            for s in &w.walls {
+                assert!(s.len() <= crate::placement::LINE_CORNERS);
+                assert!(line_tiles(s, 1).len() <= crate::placement::LINE_TILES);
+            }
+        }
+    }
+}
