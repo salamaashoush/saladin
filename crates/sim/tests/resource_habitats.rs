@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{content::*, terrain::*};
 
 fn rows(nodes: &[ScatteredNode]) -> Vec<(V2, ResourceType, i32, i32)> {
     nodes.iter().map(|n| (n.pos, n.res_type, n.yield_, n.regen)).collect()

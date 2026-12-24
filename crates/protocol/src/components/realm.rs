@@ -1,0 +1,122 @@
+use crate::rows::Rows;
+use bevy_ecs::prelude::*;
+use saladin_sim::cause::CAUSE_START;
+use saladin_sim::labour::{CALLINGS, LABOUR_START};
+use saladin_sim::mind::{Plan, Sighting, Thought};
+use saladin_sim::mood::MOOD_START;
+use saladin_sim::{Call, Choice, Faction, Goods, Moment, Ration, Tax};
+use serde::{Deserialize, Serialize};
+
+pub(super) fn rows(r: &mut Rows) {
+    r.component::<Realm>();
+    r.component::<Treasury>();
+    r.component::<Policy>();
+    r.component::<Mood>();
+    r.component::<Cause>();
+    r.component::<Council>();
+    r.component::<Tally>();
+    r.component::<Mind>();
+}
+
+/// One player's side of the match. Its `GameId` is the player's id.
+#[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[require(Policy, Mood, Cause, Council, Tally)]
+pub struct Realm {
+    pub name: String,
+    pub faction: Faction,
+    pub team: u8,
+    pub colour: u8,
+    pub control: crate::Control,
+    /// A bot is minding it while its player is away.
+    pub stewarded: bool,
+    pub fallen_at: Option<u64>,
+    /// Companies raised so far, for numbering.
+    pub roll: u16,
+}
+
+impl Realm {
+    /// Whether a bot should think for it.
+    pub fn minded(&self) -> bool {
+        self.fallen_at.is_none() && (self.stewarded || self.control != crate::Control::Human)
+    }
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Treasury(pub Goods);
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    pub labour: [u8; CALLINGS],
+    pub ration: Ration,
+    pub tax: Tax,
+    /// Everyone to the Keep.
+    pub alarm: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy { labour: LABOUR_START, ration: Ration::Full, tax: Tax::Light, alarm: false }
+    }
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mood(pub i32);
+
+impl Default for Mood {
+    fn default() -> Mood {
+        Mood(MOOD_START)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub calls: [Call; 3],
+    pub until: u64,
+}
+
+#[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    /// In tenths.
+    pub left: i32,
+    pub offer: Option<Offer>,
+    /// Chosen but not yet come into effect.
+    pub answered: Option<Call>,
+    pub taken: Vec<(Call, u64)>,
+}
+
+impl Default for Cause {
+    fn default() -> Cause {
+        Cause { left: CAUSE_START, offer: None, answered: None, taken: Vec::new() }
+    }
+}
+
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Council {
+    pub open: Option<Moment>,
+    pub made: Vec<(Moment, Choice)>,
+}
+
+impl Council {
+    pub fn chose(&self, moment: Moment, choice: Choice) -> bool {
+        self.made.contains(&(moment, choice))
+    }
+}
+
+/// Totals for the page after the battle.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tally {
+    pub raised: u32,
+    pub lost: u32,
+    pub slain: u32,
+    pub built: u32,
+    pub gathered: u64,
+}
+
+/// What a bot remembers, wants and has decided. On a realm only while a bot
+/// thinks for it.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mind {
+    pub sightings: Vec<Sighting>,
+    pub plan: Option<Plan>,
+    pub journal: Vec<Thought>,
+}

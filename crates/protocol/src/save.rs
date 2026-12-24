@@ -1,191 +1,108 @@
-//! Save/load as a deterministic ECS snapshot (replaces the SpacetimeDB
-//! mirror-table save system). The snapshot captures every sim row plus the
-//! lockstep-critical resources (tick, id counter, rng, world seed); restoring
-//! rebuilds the world bit-identically, so a loaded single-player match
-//! continues exactly where it left off.
-
-use crate::components::*;
-use crate::{MatchStats, NextEntityId, PlayerStats, SimRng, Tick, WorldConfig};
+use crate::rows::{Apply, Rows};
+use crate::{GameId, Map, StateHash, Works};
 use bevy_ecs::prelude::*;
-use saladin_sim::Rng;
+use saladin_sim::{GameMap, MapSpec};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Only this version is read. Raise it whenever a row changes shape.
+pub const SAVE_VERSION: u16 = 14;
+const MAGIC: &[u8; 4] = b"SLDN";
 
 #[derive(Serialize, Deserialize)]
-struct SaveRow {
-    id: u64,
-    match_id: u64,
-    owner: Option<u64>,
-    pos: Option<Pos>,
-    unit: Option<Unit>,
-    building: Option<Building>,
-    node: Option<ResourceNode>,
-    field: Option<FieldOf>,
-    crop: Option<Crop>,
-    player: Option<Player>,
-    bot: Option<Bot>,
-    research: Option<Research>,
+struct Body {
+    map: MapSpec,
+    ground: u64,
+    hash: u64,
+    ids: Vec<u64>,
+    rows: Vec<(String, Vec<u8>)>,
 }
 
-/// The payload is not self-describing, so any change to a saved component must
-/// bump this. A save from another version is refused, never reinterpreted.
-pub const SAVE_VERSION: u32 = 13;
-
-const HEADER: [u8; 12] = {
-    let v = SAVE_VERSION.to_le_bytes();
-    [b'S', b'A', b'L', b'A', b'D', b'I', b'N', 0, v[0], v[1], v[2], v[3]]
-};
-
-#[derive(Serialize, Deserialize)]
-pub struct SaveGame {
-    pub seed: u64,
-    pub tick: u64,
-    pub next_id: u64,
-    rng: Rng,
-    matches: Vec<MatchInfo>,
-    rows: Vec<SaveRow>,
-    stats: Vec<(u64, PlayerStats)>,
-    entries: Vec<(u64, EnterTarget)>,
-    routes: Vec<(u64, PendingRoute)>,
-    growth: Vec<(u64, GrowthCredit)>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    NotASave,
+    Version(u16),
+    Damaged,
+    /// This build lays different ground for the same map.
+    Ground,
 }
 
-/// Capture the whole sim state. Render/UI state is derived, never saved.
-pub fn snapshot(world: &mut World) -> SaveGame {
-    let mut rows = Vec::new();
-    {
-        let mut q = world.query::<(
-            &GameId,
-            &MatchId,
-            Option<&Owner>,
-            Option<&Pos>,
-            Option<&Unit>,
-            Option<&Building>,
-            Option<&ResourceNode>,
-            Option<&FieldOf>,
-            Option<&Crop>,
-            Option<&Player>,
-            Option<&Bot>,
-            Option<&Research>,
-        )>();
-        for (g, m, owner, pos, unit, building, node, field, crop, player, bot, research) in
-            q.iter(world)
-        {
-            rows.push(SaveRow {
-                id: g.0,
-                match_id: m.0,
-                owner: owner.map(|o| o.0),
-                pos: pos.copied(),
-                unit: unit.cloned(),
-                building: building.copied(),
-                node: node.copied(),
-                field: field.copied(),
-                crop: crop.copied(),
-                player: player.cloned(),
-                bot: bot.copied(),
-                research: research.copied(),
-            });
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::NotASave => write!(f, "This is not a saved game"),
+            SaveError::Version(v) => write!(f, "Saved by another version of the game ({v})"),
+            SaveError::Damaged => write!(f, "The saved game is damaged"),
+            SaveError::Ground => write!(f, "The saved game was played on ground this version no longer makes"),
         }
     }
-    rows.sort_by_key(|r| r.id);
-    let mut matches: Vec<MatchInfo> = {
-        let mut q = world.query::<&MatchInfo>();
-        q.iter(world).cloned().collect()
+}
+
+impl std::error::Error for SaveError {}
+
+pub fn save(world: &mut World) -> Vec<u8> {
+    let rows = world.resource::<Rows>().clone();
+    let mut ids: Vec<u64> = world.query::<&GameId>().iter(world).map(|id| id.0).collect();
+    ids.sort_unstable();
+    let body = Body {
+        map: world.resource::<Map>().spec(),
+        ground: world.resource::<Map>().digest(),
+        hash: world.resource::<StateHash>().0,
+        ids,
+        rows: rows.0.iter().map(|r| (r.name.to_string(), (r.save)(world))).collect(),
     };
-    matches.sort_by_key(|m| m.match_id);
-    let mut stats: Vec<_> = world.resource::<MatchStats>().0.iter().map(|(&id, &totals)| (id, totals)).collect();
-    stats.sort_by_key(|(id, _)| *id);
-    let mut entries: Vec<_> = world.query::<(&GameId, &EnterTarget)>().iter(world)
-        .map(|(id, entry)| (id.0, *entry)).collect();
-    entries.sort_by_key(|(id, _)| *id);
-    let mut routes: Vec<_> = world.query::<(&GameId, &PendingRoute)>().iter(world)
-        .map(|(id, route)| (id.0, *route)).collect();
-    routes.sort_by_key(|(id, _)| *id);
-    let mut growth: Vec<_> = world.query::<(&GameId, &GrowthCredit)>().iter(world)
-        .map(|(id, credit)| (id.0, *credit)).collect();
-    growth.sort_by_key(|(id, _)| *id);
-    SaveGame {
-        seed: world.resource::<WorldConfig>().seed,
-        tick: world.resource::<Tick>().0,
-        next_id: world.resource::<NextEntityId>().0,
-        rng: world.resource::<SimRng>().0,
-        matches,
-        rows,
-        stats,
-        entries,
-        routes,
-        growth,
-    }
+    let mut out = MAGIC.to_vec();
+    out.extend(SAVE_VERSION.to_le_bytes());
+    out.extend(bitcode::serialize(&body).expect("sim state serializes"));
+    out
 }
 
-/// Replace the sim state with a snapshot. The caller is responsible for being
-/// between lockstep ticks (single-player load at match start).
-pub fn restore(world: &mut World, save: SaveGame) {
-    // tear down whatever sim rows exist
-    let old: Vec<Entity> = {
-        let mut q = world.query_filtered::<Entity, bevy_ecs::query::Or<(With<GameId>, With<MatchInfo>)>>();
-        q.iter(world).collect()
-    };
-    for e in old {
-        world.despawn(e);
+/// A save that has been read but not yet put into a world.
+pub struct Loaded(Body);
+
+impl Loaded {
+    pub fn read(bytes: &[u8]) -> Result<Loaded, SaveError> {
+        let rest = bytes.strip_prefix(MAGIC).ok_or(SaveError::NotASave)?;
+        let (version, body) = rest.split_first_chunk().ok_or(SaveError::Damaged)?;
+        let version = u16::from_le_bytes(*version);
+        if version != SAVE_VERSION {
+            return Err(SaveError::Version(version));
+        }
+        bitcode::deserialize(body).map(Loaded).map_err(|_| SaveError::Damaged)
     }
 
-    world.resource_mut::<WorldConfig>().seed = save.seed;
-    world.resource_mut::<Tick>().0 = save.tick;
-    world.resource_mut::<NextEntityId>().0 = save.next_id;
-    world.resource_mut::<SimRng>().0 = save.rng;
-    world.resource_mut::<MatchStats>().0 = save.stats.into_iter().collect();
-
-    for m in save.matches {
-        world.spawn(m);
+    /// Lay this first, off the render thread, then `restore`.
+    pub fn map(&self) -> MapSpec {
+        self.0.map
     }
-    let entries: bevy_platform::collections::HashMap<_, _> = save.entries.into_iter().collect();
-    let routes: bevy_platform::collections::HashMap<_, _> = save.routes.into_iter().collect();
-    let growth: bevy_platform::collections::HashMap<_, _> = save.growth.into_iter().collect();
-    for r in save.rows {
-        let mut e = world.spawn((GameId(r.id), MatchId(r.match_id)));
-        if let Some(entry) = entries.get(&r.id) { e.insert(*entry); }
-        if let Some(route) = routes.get(&r.id) { e.insert(*route); }
-        if let Some(credit) = growth.get(&r.id) { e.insert(*credit); }
-        if let Some(o) = r.owner {
-            e.insert(Owner(o));
+
+    /// Replace the world's match. On an error the world is untouched.
+    pub fn restore(self, world: &mut World, map: Arc<GameMap>) -> Result<(), SaveError> {
+        if map.digest() != self.0.ground {
+            return Err(SaveError::Ground);
         }
-        if let Some(p) = r.pos {
-            e.insert(p);
+        let rows = world.resource::<Rows>().clone();
+        if rows.0.len() != self.0.rows.len() {
+            return Err(SaveError::Damaged);
         }
-        if let Some(u) = r.unit {
-            e.insert(u);
+        let mut applies: Vec<Apply> = Vec::with_capacity(rows.0.len());
+        for (row, (name, bytes)) in rows.0.iter().zip(&self.0.rows) {
+            let apply = (row.name == name).then(|| (row.load)(bytes)).flatten();
+            applies.push(apply.ok_or(SaveError::Damaged)?);
         }
-        if let Some(b) = r.building {
-            e.insert(b);
+        let old: Vec<Entity> = world.query_filtered::<Entity, With<GameId>>().iter(world).collect();
+        for e in old {
+            world.despawn(e);
         }
-        if let Some(n) = r.node {
-            e.insert(n);
+        world.insert_resource(Map(map));
+        for id in self.0.ids {
+            world.spawn(GameId(id));
         }
-        if let Some(f) = r.field {
-            e.insert(f);
+        for apply in applies {
+            apply(world);
         }
-        if let Some(c) = r.crop {
-            e.insert(c);
-        }
-        if let Some(p) = r.player {
-            e.insert(p);
-        }
-        if let Some(b) = r.bot {
-            e.insert(b);
-        }
-        if let Some(rr) = r.research {
-            e.insert(rr);
-        }
+        world.insert_resource(StateHash(self.0.hash));
+        Works::rebuild(world);
+        Ok(())
     }
-}
-
-pub fn to_bytes(save: &SaveGame) -> Vec<u8> {
-    let mut bytes = HEADER.to_vec();
-    bytes.extend(bitcode::serialize(save).expect("savegame serializes"));
-    bytes
-}
-
-/// `None` for a foreign file, a damaged one, or a save from another build.
-pub fn from_bytes(bytes: &[u8]) -> Option<SaveGame> {
-    bitcode::deserialize(bytes.strip_prefix(&HEADER)?).ok()
 }

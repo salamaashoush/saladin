@@ -6,12 +6,26 @@
 //! result home. Two axes, one player input each, both already computed by the
 //! worldgen and both free.
 
-use crate::buildings::work_step;
 use crate::constants::{
+    BUILDER_RATE, MAX_BUILDERS,
     ECONOMY_DT, FARM_CAP_MAX, FARM_CAP_MIN, FARM_LODGE_DIVISOR, FARM_MIN_FERTILITY,
     FARM_REGEN_IDLE, FARM_SOIL_RICH, FARM_TEND_TIME,
 };
 use crate::math::Fx;
+
+/// Work per second from `builders`, with diminishing returns.
+pub fn build_rate(builders: i32) -> Fx {
+    let n = builders.clamp(0, MAX_BUILDERS) as usize;
+    Fx::from_num(BUILDER_RATE[n]) / Fx::from_num(100)
+}
+
+/// Fraction of a `build_time` job that `builders` finish in `dt` seconds.
+pub fn work_step(builders: i32, dt: Fx, build_time: Fx) -> Fx {
+    if build_time <= Fx::ZERO {
+        return Fx::ONE;
+    }
+    build_rate(builders) * dt / build_time
+}
 
 /// How much standing crop ground of this fertility carries at harvest.
 ///

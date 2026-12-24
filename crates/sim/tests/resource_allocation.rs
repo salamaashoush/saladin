@@ -1,5 +1,6 @@
 use saladin_sim::terrain::ScatterDomain;
 use saladin_sim::*;
+use saladin_sim::{content::*, terrain::*};
 use std::collections::BTreeSet;
 
 #[test]
@@ -27,11 +28,11 @@ fn modern_deposits_fill_each_budget_on_eligible_unique_cells_outside_keeps() {
             nodes.len(),
             rules.iter().map(|r| r.count as usize).sum::<usize>()
         );
-        let keep = building_def(BuildingKind::Keep).footprint;
+        let keep = KEEP_FOOTPRINT;
         let covered: BTreeSet<_> = (0..8)
             .flat_map(|slot| {
                 let p = find_keep_site(seed, slot, keep);
-                buildings::footprint_tiles(keep, p.x, p.y)
+                footprint_tiles(keep, p.x, p.y)
                     .into_iter()
                     .map(|t| (t.tx, t.ty))
             })

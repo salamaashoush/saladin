@@ -1,269 +1,288 @@
-use crate::components::*;
-use bevy_ecs::prelude::*;
-use saladin_sim::*;
-use std::collections::HashSet;
+//! The only way in. Everything a player, a bot or a script may do is a
+//! `PlayerCommand`, applied on an agreed tick by every machine.
 
-mod build_cmds;
-mod economy_cmds;
-mod garrison_cmds;
-mod match_ctl;
-mod spawn;
-mod unit_cmds;
+mod army;
+mod campaign;
+mod town;
 
-pub use spawn::scatter_world_nodes;
-
-pub(crate) use build_cmds::{
-    assign_builders, build_context, build_with, finish_building, repair, spawn_trained, train,
-    upgrade_building,
+use crate::*;
+use saladin_sim::labour::CALLINGS;
+use saladin_sim::placement::Fault;
+use saladin_sim::{
+    BuildingKind, Call, Choice, CompanyKind, Drill, GateStance, Good, Grant, Intent, Ration,
+    Standard, Tax, Tile, Trait,
 };
-pub(crate) use economy_cmds::{market_buy_cmd, market_trade, start_research};
-pub(crate) use garrison_cmds::{advance_entries, disembark, embark, garrison, ungarrison};
-pub(crate) use unit_cmds::{assign_idle_gatherers_in, group_attack, group_move, move_unit, stop};
-pub(crate) use unit_cmds::GROUP_PATHS_PER_TICK;
-pub use unit_cmds::path_to;
 
-/// Player intents. Under lockstep these are the ONLY thing shipped over the wire;
-/// every client applies the same ordered batch each tick and re-simulates. The
-/// network layer fills `CommandQueue` for tick T with all peers' inputs in a
-/// deterministic order before the sim runs.
-///
-/// Any change here bumps PROTOCOL_VERSION: peers of different builds never talk.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// Sender of the commands only the relay may give.
+pub const RELAY: u64 = 0;
+/// Longest list one command may carry.
+pub const MAX_LIST: usize = 256;
+
+/// Who gives a command is not in the command: the relay stamps every batch with
+/// its sender, so nobody can order another player's men about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerCommand {
-    Join { player_id: u64, name: String, faction: Faction, match_id: u64 },
-    AddAi { player_id: u64, host: u64, difficulty: AiDifficulty, faction: Faction, match_id: u64 },
-    Move { player_id: u64, unit: u64, target: V2 },
-    SetStance { player_id: u64, unit: u64, stance: Stance },
-    Train { player_id: u64, kind: UnitKind },
-    /// Found a construction site. `builders` are the peasants sent to raise it
-    /// (the client fills them from the selection, the bot from its spare hands).
-    Build { player_id: u64, kind: BuildingKind, pos: V2, facing: u8, builders: Vec<u64> },
-    Gather { player_id: u64, unit: u64, node: u64 },
-    Attack { player_id: u64, unit: u64, target: u64 },
-    SetRally { player_id: u64, building: u64, target: V2 },
-    Garrison { player_id: u64, unit: u64, building: u64 },
-    Ungarrison { player_id: u64, building: u64 },
-    Demolish { player_id: u64, building: u64 },
-    PlaceWall { player_id: u64, tiles: Vec<(i32, i32)>, builders: Vec<u64> },
-    MarketTrade { player_id: u64, res: ResourceType, amount: i32 },
-    MarketBuy { player_id: u64, res: ResourceType, amount: i32 },
-    StartResearch { player_id: u64, building: u64, tech: u8 },
-    AutoGather { player_id: u64 },
-    Pause { player_id: u64 },
-    Resume { player_id: u64 },
-    /// Put a peasant to work on a structure. ONE command covers founding
-    /// labour, repair and upgrade labour — they are the same loop.
-    Repair { player_id: u64, unit: u64, building: u64 },
-    CancelSite { player_id: u64, building: u64 },
-    UpgradeBuilding { player_id: u64, building: u64 },
-    TrainAt { player_id: u64, building: u64, kind: UnitKind },
-    CancelTrain { player_id: u64, building: u64 },
-    /// One click, one message, ONE path. `formation` indexes `FormationShape`;
-    /// anything outside it marches loose, every man on the destination.
-    GroupMove { player_id: u64, units: Vec<u64>, target: V2, formation: u8 },
-    /// March and fight what turns up; the march resumes when the fight ends.
-    AttackMove { player_id: u64, units: Vec<u64>, target: V2, formation: u8 },
-    GroupAttack { player_id: u64, units: Vec<u64>, target: u64 },
-    Stop { player_id: u64, units: Vec<u64> },
-    /// Load a landing party. Cargo is `Unit::garrisoned_in` pointed at a HULL
-    /// instead of a hall: already serialized, already hashed, already skipped by
-    /// movement and combat. Its own verb rather than `Garrison` because that one
-    /// demands a `Building` row and a kind the tower rules admit.
-    Embark { player_id: u64, units: Vec<u64>, boat: u64 },
-    /// Put the party ashore on the legal land nearest `target`. No harbour is
-    /// needed at the far end — that is the whole point of a beach landing.
-    Disembark { player_id: u64, boat: u64, target: V2 },
-    ReturnCargo { player_id: u64, units: Vec<u64> },
+    // Only the relay
+    Begin(MatchSetup),
+    /// A bot minds this absent player's realm.
+    Steward { player: u64 },
+    Return { player: u64 },
+    Pause(bool),
+
+    // Companies
+    Order { companies: Vec<u64>, intent: Intent, queued: bool },
+    Drill { companies: Vec<u64>, drill: Drill },
+    /// The rearmost men become a company of their own.
+    Split { company: u64, men: u8 },
+    /// These men, all of one company, become a company of their own.
+    Detach { men: Vec<u64> },
+    Merge { into: u64, from: Vec<u64> },
+    Raise { at: u64, kind: CompanyKind, count: u8 },
+    CancelRaise { at: u64, index: u8 },
+    Refill { companies: Vec<u64>, on: bool },
+    Disband { company: u64 },
+    /// Spend an honour on a trait.
+    Honour { company: u64, trait_: Trait },
+    Attach { company: u64, standard: Standard },
+    /// The commander rides with a company, or alone to a place.
+    Ride { with: u64, to: Option<V2> },
+    /// Settlers take up spears.
+    Levy { count: u8 },
+    /// Levied men go back to work.
+    Dismiss { company: u64 },
+    /// Everyone inside `host` comes out toward `to`.
+    Unload { host: u64, to: V2 },
+
+    // Town
+    Build { kind: BuildingKind, at: Tile, facing: u8 },
+    Draw { kind: BuildingKind, corners: Vec<Tile>, thick: u8, level: u8 },
+    /// Undo a blueprint or a site; `whole` takes everything drawn with it.
+    Cancel { building: u64, whole: bool },
+    Upgrade { building: u64 },
+    Demolish { building: u64 },
+    SetGate { building: u64, stance: GateStance },
+    Ignite { building: u64 },
+    Prioritise { building: u64, first: bool },
+    SetLabour { shares: [u8; CALLINGS] },
+    SetPolicy { ration: Ration, tax: Tax },
+    Assign { settlers: Vec<u64>, work: u64 },
+    Release { settlers: Vec<u64> },
+    Alarm { on: bool },
+    Rally { building: u64, at: Option<V2> },
+    Trade { sell: Good, amount: i32, buy: Good },
+    Halt { building: u64, paused: bool },
+
+    // Campaign
+    SetGrant { site: u64, grant: Grant },
+    Choose { choice: Choice },
+    Answer { call: Call },
+    OfferTerms { place: u64 },
+    AnswerTerms { place: u64, accept: bool },
+    Capitulate,
+    Tribute { to: u64, good: Good, amount: i32 },
+    Signal { at: V2, kind: SignalKind },
 }
 
 impl PlayerCommand {
-    pub fn issuer(&self) -> u64 {
+    pub fn relay_only(&self) -> bool {
+        matches!(
+            self,
+            PlayerCommand::Begin(_)
+                | PlayerCommand::Steward { .. }
+                | PlayerCommand::Return { .. }
+                | PlayerCommand::Pause(_)
+        )
+    }
+
+    fn longest_list(&self) -> usize {
         match self {
-            Self::AddAi { host, .. } => *host,
-            Self::Join { player_id, .. } | Self::Move { player_id, .. }
-            | Self::SetStance { player_id, .. } | Self::Train { player_id, .. }
-            | Self::Build { player_id, .. } | Self::Gather { player_id, .. }
-            | Self::Attack { player_id, .. } | Self::SetRally { player_id, .. }
-            | Self::Garrison { player_id, .. } | Self::Ungarrison { player_id, .. }
-            | Self::Demolish { player_id, .. } | Self::PlaceWall { player_id, .. }
-            | Self::MarketTrade { player_id, .. } | Self::MarketBuy { player_id, .. }
-            | Self::StartResearch { player_id, .. } | Self::AutoGather { player_id }
-            | Self::Pause { player_id } | Self::Resume { player_id }
-            | Self::Repair { player_id, .. } | Self::CancelSite { player_id, .. }
-            | Self::UpgradeBuilding { player_id, .. } | Self::TrainAt { player_id, .. }
-            | Self::CancelTrain { player_id, .. } | Self::GroupMove { player_id, .. }
-            | Self::AttackMove { player_id, .. } | Self::GroupAttack { player_id, .. }
-            | Self::Stop { player_id, .. } | Self::Embark { player_id, .. }
-            | Self::Disembark { player_id, .. } | Self::ReturnCargo { player_id, .. } => *player_id,
+            PlayerCommand::Order { companies: v, .. }
+            | PlayerCommand::Drill { companies: v, .. }
+            | PlayerCommand::Refill { companies: v, .. }
+            | PlayerCommand::Detach { men: v }
+            | PlayerCommand::Merge { from: v, .. }
+            | PlayerCommand::Assign { settlers: v, .. }
+            | PlayerCommand::Release { settlers: v } => v.len(),
+            PlayerCommand::Draw { corners, .. } => corners.len(),
+            _ => 0,
         }
     }
 }
 
+/// Why something cannot be done: one list for the ghost, the command and the bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    NotYours,
+    Gone,
+    NotNow,
+    Place(Fault),
+    Lacks(Good, i32),
+    /// No way for them to get there.
+    NoWay,
+    WrongKind,
+    TooFar,
+    TooMany,
+    TooFew,
+    StrengthCap,
+    QueueFull,
+    /// Already done, or nothing to do.
+    Nothing,
+    Broken,
+}
+
+impl std::fmt::Display for Why {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Why::NotYours => "Not yours to command",
+            Why::Gone => "It is no longer there",
+            Why::NotNow => "Not now",
+            Why::Place(fault) => return fault.fmt(f),
+            Why::Lacks(good, n) => return write!(f, "Need {n} more {}", format!("{good:?}").to_lowercase()),
+            Why::NoWay => "No way there",
+            Why::WrongKind => "They cannot do that",
+            Why::TooFar => "Too far away",
+            Why::TooMany => "Too many",
+            Why::TooFew => "Too few",
+            Why::StrengthCap => "You cannot lead more companies",
+            Why::QueueFull => "The queue is full",
+            Why::Nothing => "Nothing to do",
+            Why::Broken => "They are running and will not listen",
+        };
+        f.write_str(text)
+    }
+}
+
+/// Commands to apply on the coming tick, each with its sender.
 #[derive(Resource, Default)]
-pub struct CommandQueue(pub Vec<PlayerCommand>);
+pub struct CommandQueue(pub Vec<(u64, PlayerCommand)>);
 
-/// Drain and apply this tick's command batch. Exclusive (full `&mut World`) so
-/// it can spawn, query and pay in one deterministic, single-threaded pass —
-/// exactly the property lockstep needs.
-pub fn apply_commands(world: &mut World) {
-    world.resource_mut::<crate::CommandFeedback>().0.clear();
-    let cmds = std::mem::take(&mut world.resource_mut::<CommandQueue>().0);
-    let mut paths = unit_cmds::GROUP_PATHS_PER_TICK;
-    for cmd in cmds {
-        match cmd {
-            PlayerCommand::Join { player_id, name, faction, match_id } => {
-                spawn::found_player(world, player_id, &name, faction, match_id);
-            }
-            PlayerCommand::AddAi { player_id, host, difficulty, faction, match_id } => {
-                spawn::spawn_ai(world, player_id, host, difficulty, faction, match_id);
-            }
-            PlayerCommand::Move { player_id, unit, target } => {
-                unit_cmds::move_unit(world, player_id, unit, target)
-            }
-            PlayerCommand::SetStance { player_id, unit, stance } => {
-                unit_cmds::set_stance(world, player_id, unit, stance)
-            }
-            PlayerCommand::Train { player_id, kind } => {
-                build_cmds::train(world, player_id, kind);
-            }
-            PlayerCommand::Build { player_id, kind, pos, facing, builders } => {
-                if let Err(e) = build_cmds::build(world, player_id, kind, pos, facing, &builders) {
-                    world.resource_mut::<crate::CommandFeedback>().0.push((player_id, e));
-                }
-            }
-            PlayerCommand::Gather { player_id, unit, node } => {
-                unit_cmds::gather(world, player_id, unit, node)
-            }
-            PlayerCommand::Attack { player_id, unit, target } => {
-                unit_cmds::attack(world, player_id, unit, target)
-            }
-            PlayerCommand::SetRally { player_id, building, target } => {
-                build_cmds::set_rally(world, player_id, building, target)
-            }
-            PlayerCommand::Garrison { player_id, unit, building } => {
-                garrison_cmds::garrison(world, player_id, unit, building)
-            }
-            PlayerCommand::Ungarrison { player_id, building } => {
-                garrison_cmds::ungarrison(world, player_id, building)
-            }
-            PlayerCommand::Demolish { player_id, building } => {
-                build_cmds::demolish(world, player_id, building)
-            }
-            PlayerCommand::PlaceWall { player_id, tiles, builders } => {
-                build_cmds::place_wall(world, player_id, &tiles, &builders)
-            }
-            PlayerCommand::MarketTrade { player_id, res, amount } => {
-                economy_cmds::market_trade(world, player_id, res, amount)
-            }
-            PlayerCommand::MarketBuy { player_id, res, amount } => {
-                economy_cmds::market_buy_cmd(world, player_id, res, amount)
-            }
-            PlayerCommand::StartResearch { player_id, building, tech } => {
-                economy_cmds::start_research_at(world, player_id, building, tech);
-            }
-            PlayerCommand::AutoGather { player_id } => unit_cmds::auto_gather(world, player_id),
-            PlayerCommand::Pause { player_id } => {
-                match_ctl::set_match_status(world, player_id, MatchStatus::Paused)
-            }
-            PlayerCommand::Resume { player_id } => {
-                match_ctl::set_match_status(world, player_id, MatchStatus::Active)
-            }
-            PlayerCommand::Repair { player_id, unit, building } => {
-                build_cmds::repair(world, player_id, unit, building);
-            }
-            PlayerCommand::CancelSite { player_id, building } => {
-                build_cmds::cancel_site(world, player_id, building)
-            }
-            PlayerCommand::UpgradeBuilding { player_id, building } => {
-                build_cmds::upgrade_building(world, player_id, building);
-            }
-            PlayerCommand::TrainAt { player_id, building, kind } => {
-                build_cmds::train_at(world, player_id, building, kind);
-            }
-            PlayerCommand::CancelTrain { player_id, building } => {
-                build_cmds::cancel_train(world, player_id, building)
-            }
-            PlayerCommand::GroupMove { player_id, units, target, formation } => {
-                unit_cmds::group_move(world, player_id, &units, target, formation, &mut paths)
-            }
-            PlayerCommand::AttackMove { player_id, units, target, formation } => {
-                unit_cmds::attack_move(world, player_id, &units, target, formation, &mut paths)
-            }
-            PlayerCommand::GroupAttack { player_id, units, target } => {
-                unit_cmds::group_attack(world, player_id, &units, target, &mut paths, false)
-            }
-            PlayerCommand::Stop { player_id, units } => {
-                unit_cmds::stop(world, player_id, &units)
-            }
-            PlayerCommand::Embark { player_id, units, boat } => {
-                garrison_cmds::embark(world, player_id, &units, boat)
-            }
-            PlayerCommand::Disembark { player_id, boat, target } => {
-                garrison_cmds::disembark(world, player_id, boat, target)
-            }
-            PlayerCommand::ReturnCargo { player_id, units } => {
-                unit_cmds::return_cargo(world, player_id, &units)
-            }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub player: u64,
+    pub why: Why,
+    pub at: Option<V2>,
+}
+
+/// What was refused this tick, for whoever asked to hear. Never hashed.
+#[derive(Resource, Default)]
+pub struct Refusals(pub Vec<Refusal>);
+
+/// Apply the bots' orders from last tick, then the batch, in the order given.
+pub(crate) fn apply(world: &mut World) {
+    world.resource_mut::<Refusals>().0.clear();
+    world.resource_mut::<Chronicle>().0.clear();
+    let mut batch = std::mem::take(&mut world.resource_mut::<BotOrders>().0);
+    batch.append(&mut world.resource_mut::<CommandQueue>().0);
+    for (sender, command) in batch {
+        let at = place_of(&command);
+        if let Err(why) = carry_out(world, sender, command) {
+            world.resource_mut::<Refusals>().0.push(Refusal { player: sender, why, at });
         }
     }
 }
 
-// ── shared lookups ───────────────────────────────────────────────────────────
-
-pub(crate) fn tech_mask_of(world: &mut World, owner: u64) -> u64 {
-    let mut q = world.query::<&Player>();
-    q.iter(world).find(|p| p.player_id == owner).map(|p| p.tech_mask).unwrap_or(0)
-}
-
-/// What the owner can DO, not what stands on the ground: a site under
-/// construction unlocks nothing until it is finished.
-pub(crate) fn owned_building_kinds(world: &mut World, owner: u64) -> HashSet<BuildingKind> {
-    let mut q = world.query::<(&Owner, &Building)>();
-    q.iter(world)
-        .filter(|(o, b)| o.0 == owner && operational(b.state))
-        .map(|(_, b)| b.kind)
-        .collect()
-}
-
-pub(crate) fn building_occupancy(world: &World, include_passable: bool) -> HashSet<i32> {
-    occupancy_and_gates(world, include_passable).0
-}
-
-/// Occupancy plus the (tile, owner) list of standing gatehouses. A gate is a
-/// door in YOUR line, not a breach in it, so every pathing closure needs both:
-/// the tile is walkable, but only for the owner. Unfinished gates are just a
-/// foundation — they gate nobody.
-pub(crate) fn occupancy_and_gates(
-    world: &World,
-    include_passable: bool,
-) -> (HashSet<i32>, Vec<(i32, u64)>) {
-    let Some(mut q) = world.try_query::<(&Pos, &Building, Option<&Owner>)>() else {
-        return (HashSet::new(), Vec::new());
-    };
-    let mut occ = Vec::new();
-    let mut gates = Vec::new();
-    for (p, b, owner) in q.iter(world) {
-        occ.push(Occupant { kind: b.kind, pos: p.pos });
-        if building_def(b.kind).passable && operational(b.state) {
-            let key = tile_key(p.pos.x.to_num::<i32>(), p.pos.y.to_num::<i32>());
-            gates.push((key, owner.map(|o| o.0).unwrap_or(0)));
-        }
+fn place_of(command: &PlayerCommand) -> Option<V2> {
+    match command {
+        PlayerCommand::Order { intent, .. } => Some(intent.at),
+        PlayerCommand::Build { kind, at, facing } => Some(saladin_sim::placement::centre(*kind, *at, *facing)),
+        PlayerCommand::Draw { corners, .. } => corners.last().map(|t| t.centre()),
+        PlayerCommand::Unload { to, .. } => Some(*to),
+        _ => None,
     }
-    (occupancy_set(&occ, include_passable), gates)
 }
 
-/// The caller's entity for `id` — only if the caller owns it (the lockstep
-/// equivalent of the reducer's `ctx.sender` authority check).
-pub(crate) fn find_owned(world: &mut World, owner: u64, id: u64) -> Option<Entity> {
-    let mut q = world.query::<(Entity, &GameId, &Owner)>();
-    q.iter(world).find(|(_, g, o)| g.0 == id && o.0 == owner).map(|(e, _, _)| e)
+fn carry_out(world: &mut World, sender: u64, command: PlayerCommand) -> Result<(), Why> {
+    if command.relay_only() != (sender == RELAY) {
+        return Err(Why::NotYours);
+    }
+    if command.longest_list() > MAX_LIST {
+        return Err(Why::TooMany);
+    }
+    if sender == RELAY {
+        return control(world, command);
+    }
+    if get::<Realm>(world, sender).is_none_or(|r| r.fallen_at.is_some())
+        && !matches!(command, PlayerCommand::Signal { .. })
+    {
+        return Err(Why::NotNow);
+    }
+    if world.resource::<Match>().phase != Phase::Running {
+        return Err(Why::NotNow);
+    }
+    use PlayerCommand::*;
+    match command {
+        Begin(_) | Steward { .. } | Return { .. } | Pause(_) => Err(Why::NotYours),
+        Order { .. } | Drill { .. } | Split { .. } | Detach { .. } | Merge { .. } | Raise { .. }
+        | CancelRaise { .. } | Refill { .. } | Disband { .. } | Honour { .. } | Attach { .. }
+        | Ride { .. } | Levy { .. } | Dismiss { .. } | Unload { .. } => army::carry_out(world, sender, command),
+        Build { .. } | Draw { .. } | Cancel { .. } | Upgrade { .. } | Demolish { .. }
+        | SetGate { .. } | Ignite { .. } | Prioritise { .. } | SetLabour { .. } | SetPolicy { .. }
+        | Assign { .. } | Release { .. } | Alarm { .. } | Rally { .. } | Trade { .. } | Halt { .. } => {
+            town::carry_out(world, sender, command)
+        }
+        SetGrant { .. } | Choose { .. } | Answer { .. } | OfferTerms { .. } | AnswerTerms { .. }
+        | Capitulate | Tribute { .. } | Signal { .. } => campaign::carry_out(world, sender, command),
+    }
 }
 
-pub(crate) fn player_match(world: &mut World, owner: u64) -> Option<u64> {
-    let mut q = world.query::<(&Player, &MatchId)>();
-    q.iter(world).find(|(p, _)| p.player_id == owner).map(|(_, m)| m.0)
+fn control(world: &mut World, command: PlayerCommand) -> Result<(), Why> {
+    match command {
+        PlayerCommand::Begin(setup) => setup::begin(world, &setup),
+        PlayerCommand::Steward { player } => {
+            get_mut::<Realm>(world, player).ok_or(Why::Gone)?.stewarded = true;
+            let e = entity(world, player).ok_or(Why::Gone)?;
+            world.entity_mut(e).insert_if_new(Mind::default());
+            world.resource_mut::<Chronicle>().0.push(Event::Stewarded { player });
+            Ok(())
+        }
+        PlayerCommand::Return { player } => {
+            get_mut::<Realm>(world, player).ok_or(Why::Gone)?.stewarded = false;
+            let e = entity(world, player).ok_or(Why::Gone)?;
+            world.entity_mut(e).remove::<Mind>();
+            world.resource_mut::<Chronicle>().0.push(Event::Returned { player });
+            Ok(())
+        }
+        PlayerCommand::Pause(on) => {
+            let mut m = world.resource_mut::<Match>();
+            m.phase = match (m.phase, on) {
+                (Phase::Running, true) => Phase::Paused,
+                (Phase::Paused, false) => Phase::Running,
+                _ => return Err(Why::Nothing),
+            };
+            Ok(())
+        }
+        _ => Err(Why::NotYours),
+    }
 }
 
-pub(crate) fn clamp_world(v: Fx) -> Fx {
-    v.clamp(Fx::ZERO, Fx::from_num(WORLD_SIZE))
+/// The entity, if it is the player's own.
+fn own(world: &World, player: u64, id: u64) -> Result<Entity, Why> {
+    let e = entity(world, id).ok_or(Why::Gone)?;
+    match world.get::<Owner>(e) {
+        Some(Owner(o)) if *o == player => Ok(e),
+        _ => Err(Why::NotYours),
+    }
 }
+
+fn pay(world: &mut World, player: u64, price: &saladin_sim::Goods) -> Result<(), Why> {
+    let mut t = get_mut::<Treasury>(world, player).ok_or(Why::Gone)?;
+    if let Some((good, short)) = t.0.lacking(price) {
+        return Err(Why::Lacks(good, short));
+    }
+    t.0.pay(price);
+    Ok(())
+}
+
+fn refund(world: &mut World, player: u64, goods: &saladin_sim::Goods) {
+    if let Some(mut t) = get_mut::<Treasury>(world, player) {
+        t.0.add_all(goods);
+    }
+}
+
+fn team_of(world: &World, player: u64) -> u8 {
+    get::<Realm>(world, player).map_or(works::NEUTRAL, |r| r.team)
+}
+
+pub use army::{men_of, strength_led};
+pub(crate) use army::place_of_subject;
+pub use town::check_build;

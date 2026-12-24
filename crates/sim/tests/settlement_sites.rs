@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{biomes::*, terrain::*};
 
 #[test]
 fn mainland_starts_offer_connected_space_for_a_town() {
@@ -18,7 +19,7 @@ fn check_mainland_towns(generation: u64) {
             let regions = region_grid(seed);
             let mut sites = Vec::new();
             for slot in 0..8 {
-                let keep = find_keep_site(seed, slot, building_def(BuildingKind::Keep).footprint);
+                let keep = find_keep_site(seed, slot, KEEP_FOOTPRINT);
                 let (x, y) = (keep.x.to_num::<i32>(), keep.y.to_num::<i32>());
                 let region = region_at(seed, keep.x, keep.y);
                 let mut room = 0;
@@ -28,7 +29,7 @@ fn check_mainland_towns(generation: u64) {
                         if tx < 0 || ty < 0 || tx >= WORLD_SIZE || ty >= WORLD_SIZE { continue; }
                         let i = (ty * WORLD_SIZE + tx) as usize;
                         room += usize::from(regions[i] == region && biome_buildable(world.biome[i])
-                            && world.slope[i] <= buildings::BUILD_SLOPE_MAX);
+                            && world.slope[i] <= BUILD_SLOPE_MAX);
                     }
                 }
                 assert!(room >= 400, "seed{base}/{preset} slot{slot}: only{room}/625 usable town tiles at{x},{y}");

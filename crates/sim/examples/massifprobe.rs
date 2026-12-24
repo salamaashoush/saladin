@@ -3,6 +3,7 @@
 //! under a massif — the ones worth screenshotting.
 
 use saladin_sim::*;
+use saladin_sim::{terrain::*};
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "shore".into());

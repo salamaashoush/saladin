@@ -1,0 +1,313 @@
+use crate::enums::{ArmorClass, DamageType, Faction, u8_enum};
+use crate::goods::{Good, Goods};
+use crate::math::Fx;
+use crate::terrain::Domain;
+
+/// Fewest and most men one company may hold.
+pub const COMPANY_MIN: usize = 2;
+pub const COMPANY_MAX: usize = 24;
+/// Strength points a realm may field: at the first Keep, per further tier, and
+/// at the very most.
+pub const CAP_BASE: i32 = 4;
+pub const CAP_PER_TIER: i32 = 2;
+pub const CAP_MAX: i32 = 14;
+
+u8_enum!(CompanyKind {
+    Levy = 0,
+    Sergeants = 1,
+    Crossbows = 2,
+    Knights = 3,
+    Turcopoles = 4,
+    SpearGuard = 5,
+    Archers = 6,
+    Turkmens = 7,
+    Mamluks = 8,
+    Naffatun = 9,
+    Ram = 10,
+    Mangonel = 11,
+    Barge = 12,
+} default Levy);
+
+u8_enum!(Role { Foot = 0, Missile = 1, Horse = 2, Engine = 3, Hull = 4 } default Foot);
+
+u8_enum!(
+    /// A standard one company may carry.
+    Standard { None = 0, Preacher = 1, Relic = 2 } default None
+);
+
+u8_enum!(Trait { Steady = 0, HardRiders = 1, Frugal = 2 } default Steady);
+
+#[derive(Clone, Copy, Debug)]
+pub struct CompanyDef {
+    pub label: &'static str,
+    pub side: Option<Faction>,
+    pub role: Role,
+    pub domain: Domain,
+    /// Men in a full company, worth one strength point.
+    pub men: u8,
+    pub hp: i32,
+    pub attack: i32,
+    pub damage: DamageType,
+    pub armor: ArmorClass,
+    /// Combat ticks between blows.
+    pub strike_ticks: u8,
+    pub speed: Fx,
+    pub range: Fx,
+    pub radius: Fx,
+    pub sight: Fx,
+    /// Sets spears against a charge.
+    pub braces: bool,
+    /// Multiplies the first blow of a charge; one means it cannot charge.
+    pub charge: Fx,
+    /// Divides the nerve lost with every man.
+    pub resolve: Fx,
+    /// Price of a full company.
+    pub price: Goods,
+    pub raise_secs: Fx,
+    /// Companies carried across water.
+    pub cargo: u8,
+}
+
+const FOOT: CompanyDef = CompanyDef {
+    label: "",
+    side: None,
+    role: Role::Foot,
+    domain: Domain::Land,
+    men: 12,
+    hp: 60,
+    attack: 8,
+    damage: DamageType::Pierce,
+    armor: ArmorClass::Leather,
+    strike_ticks: 5,
+    speed: crate::fx!("2.2"),
+    range: crate::fx!("1.2"),
+    radius: crate::fx!("0.26"),
+    sight: crate::fx!("12"),
+    braces: false,
+    charge: Fx::ONE,
+    resolve: Fx::ONE,
+    price: Goods::NONE,
+    raise_secs: crate::fx!("30"),
+    cargo: 0,
+};
+
+const HORSE: CompanyDef = CompanyDef {
+    role: Role::Horse,
+    men: 8,
+    radius: crate::fx!("0.38"),
+    sight: crate::fx!("16"),
+    ..FOOT
+};
+
+const ENGINE: CompanyDef = CompanyDef {
+    role: Role::Engine,
+    men: 1,
+    damage: DamageType::Siege,
+    armor: ArmorClass::Unarmored,
+    radius: crate::fx!("0.5"),
+    ..FOOT
+};
+
+const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
+    CompanyDef {
+        label: "Levy spears",
+        men: 16,
+        hp: 45,
+        armor: ArmorClass::Unarmored,
+        resolve: crate::fx!("0.8"),
+        price: Goods::of(&[(Good::Wood, 40)]),
+        raise_secs: crate::fx!("8"),
+        ..FOOT
+    },
+    CompanyDef {
+        label: "Sergeants",
+        side: Some(Faction::Crusader),
+        hp: 110,
+        attack: 13,
+        damage: DamageType::Slash,
+        armor: ArmorClass::Mail,
+        speed: crate::fx!("2.0"),
+        range: crate::fx!("1.1"),
+        braces: true,
+        resolve: crate::fx!("1.2"),
+        price: Goods::of(&[(Good::Food, 150), (Good::Wood, 20), (Good::Gold, 70), (Good::Arms, 12)]),
+        ..FOOT
+    },
+    CompanyDef {
+        label: "Crossbowmen",
+        side: Some(Faction::Crusader),
+        role: Role::Missile,
+        hp: 52,
+        attack: 15,
+        strike_ticks: 12,
+        speed: crate::fx!("2.0"),
+        range: crate::fx!("5.5"),
+        price: Goods::of(&[(Good::Food, 120), (Good::Wood, 40), (Good::Gold, 50), (Good::Arms, 6)]),
+        ..FOOT
+    },
+    CompanyDef {
+        label: "Knights",
+        side: Some(Faction::Crusader),
+        hp: 140,
+        attack: 15,
+        damage: DamageType::Slash,
+        armor: ArmorClass::Mail,
+        speed: crate::fx!("3.4"),
+        charge: crate::fx!("3"),
+        resolve: crate::fx!("1.3"),
+        price: Goods::of(&[(Good::Food, 170), (Good::Wood, 20), (Good::Gold, 140), (Good::Arms, 16)]),
+        raise_secs: crate::fx!("45"),
+        ..HORSE
+    },
+    CompanyDef {
+        label: "Turcopoles",
+        side: Some(Faction::Crusader),
+        hp: 60,
+        speed: crate::fx!("3.9"),
+        range: crate::fx!("4"),
+        price: Goods::of(&[(Good::Food, 90), (Good::Wood, 40), (Good::Gold, 50)]),
+        ..HORSE
+    },
+    CompanyDef {
+        label: "Spear guard",
+        side: Some(Faction::Ayyubid),
+        hp: 65,
+        attack: 10,
+        braces: true,
+        price: Goods::of(&[(Good::Food, 100), (Good::Wood, 40), (Good::Gold, 20)]),
+        ..FOOT
+    },
+    CompanyDef {
+        label: "Foot archers",
+        side: Some(Faction::Ayyubid),
+        role: Role::Missile,
+        men: 14,
+        hp: 40,
+        attack: 9,
+        strike_ticks: 7,
+        armor: ArmorClass::Unarmored,
+        speed: crate::fx!("2.4"),
+        range: crate::fx!("5"),
+        price: Goods::of(&[(Good::Food, 100), (Good::Wood, 50), (Good::Gold, 15)]),
+        ..FOOT
+    },
+    CompanyDef {
+        label: "Turkmen horse",
+        side: Some(Faction::Ayyubid),
+        men: 10,
+        hp: 60,
+        attack: 9,
+        speed: crate::fx!("4"),
+        range: crate::fx!("4.5"),
+        price: Goods::of(&[(Good::Food, 100), (Good::Wood, 40), (Good::Gold, 60)]),
+        ..HORSE
+    },
+    CompanyDef {
+        label: "Mamluk askar",
+        side: Some(Faction::Ayyubid),
+        hp: 150,
+        attack: 18,
+        damage: DamageType::Slash,
+        armor: ArmorClass::Mail,
+        speed: crate::fx!("3.6"),
+        charge: crate::fx!("1.6"),
+        resolve: crate::fx!("1.4"),
+        price: Goods::of(&[(Good::Food, 180), (Good::Wood, 20), (Good::Gold, 150), (Good::Arms, 16)]),
+        raise_secs: crate::fx!("45"),
+        ..HORSE
+    },
+    CompanyDef {
+        label: "Naffatun",
+        side: Some(Faction::Ayyubid),
+        role: Role::Missile,
+        men: 8,
+        hp: 55,
+        attack: 12,
+        damage: DamageType::Siege,
+        speed: crate::fx!("2.1"),
+        range: crate::fx!("1.6"),
+        price: Goods::of(&[(Good::Food, 80), (Good::Wood, 40), (Good::Gold, 80), (Good::Pitch, 6)]),
+        ..FOOT
+    },
+    CompanyDef {
+        label: "Ram",
+        hp: 400,
+        attack: 40,
+        strike_ticks: 10,
+        speed: crate::fx!("1.2"),
+        range: crate::fx!("1.5"),
+        price: Goods::of(&[(Good::Wood, 140)]),
+        ..ENGINE
+    },
+    CompanyDef {
+        label: "Mangonel",
+        hp: 90,
+        attack: 30,
+        strike_ticks: 20,
+        speed: Fx::ONE,
+        range: crate::fx!("10"),
+        price: Goods::of(&[(Good::Wood, 140), (Good::Gold, 60), (Good::Arms, 4)]),
+        ..ENGINE
+    },
+    CompanyDef {
+        label: "Barge",
+        role: Role::Hull,
+        domain: Domain::Sea,
+        hp: 260,
+        attack: 0,
+        speed: crate::fx!("3"),
+        price: Goods::of(&[(Good::Wood, 120)]),
+        cargo: 1,
+        ..ENGINE
+    },
+];
+
+pub fn company_def(kind: CompanyKind) -> &'static CompanyDef {
+    &DEFS[kind as usize]
+}
+
+/// Strength points `men` of this kind take up. Splitting never changes the sum
+/// for a realm because it is counted over men, not banners.
+pub fn strength_of(kind: CompanyKind, men: i32) -> Fx {
+    if kind == CompanyKind::Barge {
+        return Fx::ZERO;
+    }
+    Fx::from_num(men.max(0)) / Fx::from_num(company_def(kind).men)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_side_can_field_every_role_that_fights() {
+        for side in [Faction::Ayyubid, Faction::Crusader] {
+            for role in [Role::Foot, Role::Missile, Role::Horse, Role::Engine] {
+                assert!(
+                    CompanyKind::ALL.iter().any(|&k| {
+                        let d = company_def(k);
+                        d.role == role && d.side.is_none_or(|s| s == side)
+                    }),
+                    "{side:?} has no {role:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_a_company_does_not_change_what_it_counts_for() {
+        let whole = strength_of(CompanyKind::Knights, 8);
+        let parts = strength_of(CompanyKind::Knights, 3) + strength_of(CompanyKind::Knights, 5);
+        assert_eq!(whole, Fx::ONE);
+        assert_eq!(parts, whole);
+    }
+
+    #[test]
+    fn only_hulls_swim_and_every_company_fits_its_limits() {
+        for &k in CompanyKind::ALL {
+            let d = company_def(k);
+            assert_eq!(d.domain == Domain::Sea, d.role == Role::Hull, "{}", d.label);
+            assert!(usize::from(d.men) <= COMPANY_MAX && d.hp > 0 && d.speed > Fx::ZERO);
+        }
+    }
+}

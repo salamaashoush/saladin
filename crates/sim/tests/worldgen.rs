@@ -3,6 +3,7 @@
 //! presence, determinism, and preset distinctness.
 
 use saladin_sim::*;
+use saladin_sim::{biomes::*, constants::*, content::*, terrain::*};
 
 fn passable_count(seed: u64) -> (u32, u32) {
     let grid = region_grid(seed);
@@ -933,11 +934,11 @@ fn a_snowfield_is_ground_a_snowy_crag_is_a_wall() {
 
 #[test]
 fn fair_resources_surround_the_keep_clear_of_its_footprint() {
-    let footprint = building_def(BuildingKind::Keep).footprint;
+    let footprint = KEEP_FOOTPRINT;
     for base in 1..=25u64 {
         for preset in 0..4u8 {
             let seed = compose_seed(base, preset);
-            let keeps: Vec<_> = (0..MAX_PLAYERS)
+            let keeps: Vec<_> = (0..saladin_sim::MAX_PLAYERS)
                 .map(|slot| find_keep_site(seed, slot, footprint))
                 .collect();
             let covered: std::collections::BTreeSet<_> = keeps
@@ -946,7 +947,7 @@ fn fair_resources_surround_the_keep_clear_of_its_footprint() {
                 .map(|t| (t.tx, t.ty))
                 .collect();
             let mut nodes = scatter_nodes(seed, &node_kinds());
-            let extra = fair_start_nodes(seed, &nodes, MAX_PLAYERS, TREE_WOOD, STONE_YIELD, FOOD_YIELD);
+            let extra = fair_start_nodes(seed, &nodes, saladin_sim::MAX_PLAYERS, TREE_WOOD, STONE_YIELD, FOOD_YIELD);
             for n in &extra {
                 assert!(
                     !covered.contains(&(n.pos.x.to_num::<i32>(), n.pos.y.to_num::<i32>())),

@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{biomes::*, terrain::*};
 use std::time::Instant;
 fn center(i: usize) -> V2 {
     V2::new(

@@ -2,6 +2,7 @@
 // Replicates the client's bilinear HeightField exactly (client/src/terrain.rs).
 fn main() {
     use saladin_sim::*;
+use saladin_sim::{terrain::*};
     use saladin_sim::terrain::ScatterDomain;
     let seed = compose_seed(1000, 3);
     let gain = seed_bias(seed).elev_gain;

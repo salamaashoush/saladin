@@ -7,12 +7,12 @@
 //! parses into a command and lands in `Devctl::outbox`, which the host drains
 //! into its lockstep driver alongside the local player's clicks. So an injected
 //! order is replicated, ordered and re-simulated on every peer exactly like a
-//! click — which is why a devctl-driven client stays hash-identical to one that
+//! click, which is why a devctl-driven client stays hash-identical to one that
 //! has never heard of devctl.
 //!
 //! **Reads never mutate.** Every query is a projection of the world as it
 //! stands. The one thing devctl keeps of its own is a mirror of
-//! `CommandFeedback` (already outside the state hash), because `apply_commands`
+//! `Refusals` (already outside the state hash), because the sim
 //! clears it every tick and a polling script would otherwise never see why its
 //! order was refused.
 //!
@@ -21,12 +21,11 @@
 mod state;
 mod wire;
 
-pub use wire::{COMMAND_NAMES, command_from_json, command_to_json};
+pub use wire::{command_from_json, readable};
 
-use crate::{CommandFeedback, PlayerCommand, StateHash, Tick};
+use crate::{PlayerCommand, Refusals, StateHash, Tick};
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
-use saladin_sim::place_error_text;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -39,7 +38,6 @@ pub const PORT_ENV: &str = "SALADIN_DEVCTL";
 /// that never polls must not grow the process.
 const FEEDBACK_CAP: usize = 256;
 
-// ── the socket ───────────────────────────────────────────────────────────────
 
 struct Job {
     line: String,
@@ -118,7 +116,6 @@ fn serve_conn(stream: TcpStream, jobs: Sender<Job>) {
     }
 }
 
-// ── resources ────────────────────────────────────────────────────────────────
 
 /// What the embedding app tells devctl about itself. The host owns the lockstep
 /// clock and the render surface; devctl only reports them.
@@ -126,7 +123,7 @@ fn serve_conn(stream: TcpStream, jobs: Sender<Job>) {
 pub struct DevctlLink {
     /// The tick a command queued right now will be applied on.
     pub submit_tick: u64,
-    /// May devctl advance ticks itself? Headless/single-player only — in a
+    /// May devctl advance ticks itself? Headless/single-player only: in a
     /// multiplayer match time belongs to the lockstep clock.
     pub may_step: bool,
     /// Is there a render surface, i.e. can a screenshot be taken?
@@ -158,7 +155,7 @@ impl ShotJob {
 }
 
 /// Where to look before the shutter. Floats because this is a camera, not the
-/// sim — nothing here ever reaches gameplay math.
+/// sim: nothing here ever reaches gameplay math.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CameraSpec {
     pub pos: Option<(f32, f32)>,
@@ -170,7 +167,7 @@ pub struct CameraSpec {
 ///
 /// Rendering questions belong to whoever owns the renderer, and that is never
 /// this crate. Rather than teach protocol about meshes, an unknown query goes
-/// to the host when there is one — so the client can add a query without
+/// to the host when there is one, so the client can add a query without
 /// touching the wire at all.
 pub struct ClientAsk {
     pub query: String,
@@ -211,7 +208,7 @@ pub struct Devctl {
     asks: Vec<ClientAsk>,
     steps: Vec<StepJob>,
     feedback: Vec<Value>,
-    /// Last tick whose `CommandFeedback` was mirrored — the same tick's batch
+    /// Last tick whose `Refusals` was mirrored: the same tick's batch
     /// must not be copied twice when the host renders faster than it simulates.
     mirrored: Option<u64>,
 }
@@ -245,14 +242,12 @@ impl Devctl {
 }
 
 /// Open the channel on `port` without consulting the environment, and answer
-/// with the port actually bound — pass 0 and the OS picks a free one, which is
-/// how tests run several of these at once.
+/// with the port actually bound (pass 0 and the OS picks a free one, which is
+/// how tests run several of these at once).
 pub fn attach(app: &mut App, port: u16) -> std::io::Result<u16> {
     let (devctl, bound) = Devctl::listen(port)?;
     app.insert_resource(devctl)
         .init_resource::<DevctlLink>()
-        // its mere existence is what makes the brain publish what it saw
-        .init_resource::<crate::BotDebug>()
         .add_systems(Update, serve);
     Ok(bound)
 }
@@ -309,8 +304,8 @@ pub fn finish_step(world: &World, job: StepJob) {
     job.reply.ok(json!({ "tick": tick, "hash": hash }));
 }
 
-/// Copy this tick's refusals into the mirror. `apply_commands` clears
-/// `CommandFeedback` every tick, so a host that simulates faster than it polls
+/// Copy this tick's refusals into the mirror. the sim clears
+/// `Refusals` every tick, so a host that simulates faster than it polls
 /// must call this after every `step` or the reason a command was refused is
 /// gone before anyone can ask.
 pub fn capture_feedback(world: &mut World) {
@@ -319,15 +314,16 @@ pub fn capture_feedback(world: &mut World) {
     }
     let tick = world.resource::<Tick>().0;
     let batch: Vec<Value> = world
-        .resource::<CommandFeedback>()
+        .resource::<Refusals>()
         .0
         .iter()
-        .map(|(pid, e)| {
+        .map(|r| {
             json!({
                 "tick": tick,
-                "player_id": pid,
-                "error": format!("{e:?}"),
-                "text": place_error_text(*e),
+                "player": r.player,
+                "why": r.why,
+                "text": r.why.to_string(),
+                "at": readable(json!(r.at)),
             })
         })
         .collect();
@@ -344,7 +340,6 @@ pub fn capture_feedback(world: &mut World) {
     d.feedback.drain(..overflow);
 }
 
-// ── the plugin ───────────────────────────────────────────────────────────────
 
 pub struct DevctlPlugin;
 

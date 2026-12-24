@@ -65,6 +65,7 @@ impl SurfaceSample {
     }
 }
 
+#[derive(Clone)]
 pub struct SurfaceGrid {
     side: usize,
     spacing: Fx,

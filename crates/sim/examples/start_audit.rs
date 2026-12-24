@@ -5,6 +5,7 @@
 //! cargo run --release -p saladin-sim --example start_audit [slots] [seeds]
 
 use saladin_sim::*;
+use saladin_sim::{constants::*, content::*, pathfinding::*, terrain::*};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

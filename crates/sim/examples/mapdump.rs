@@ -4,6 +4,7 @@
 //! Usage: `cargo run -p saladin-sim --example mapdump -- <base> <preset> [out.ppm]`
 
 use saladin_sim::*;
+use saladin_sim::{biomes::*, terrain::*};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,7 +54,7 @@ fn main() {
                 if tx < 0 || ty < 0 || tx >= n as i32 || ty >= n as i32 {
                     continue;
                 }
-                let c = PLAYER_COLORS[slot];
+                let c = rules::PLAYER_COLORS[slot];
                 let i = (ty as usize * n + tx as usize) * 3;
                 img[i] = (c >> 16) as u8;
                 img[i + 1] = (c >> 8) as u8;

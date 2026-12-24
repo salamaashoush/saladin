@@ -1,5 +1,5 @@
 use saladin_sim::{
-    Fx, compose_seed, fx,
+    Fx, terrain::compose_seed, fx,
     plates::{PlateSample, Plates},
 };
 

@@ -1,6 +1,7 @@
 use crate::biomes::{Biome, biome_passable};
 use crate::constants::{START_REGION_MIN, WORLD_SIZE};
-use crate::enums::ResourceType;
+use crate::content::ResourceType;
+use crate::map::{KEEP_FOOTPRINT, Tile};
 use crate::math::{Fx, V2, spline};
 use crate::noise::fbm;
 use crate::plates::{PlateSample, Plates};
@@ -325,9 +326,42 @@ pub fn is_coastal(seed: u64, x: Fx, y: Fx) -> bool {
     })
 }
 
+/// Tiles of an odd square footprint centred on the tile under (x, y).
+pub fn footprint_tiles(footprint: i32, x: Fx, y: Fx) -> Vec<Tile> {
+    let (cx, cy) = (x.floor().to_num::<i32>(), y.floor().to_num::<i32>());
+    let r = footprint / 2;
+    (0..footprint)
+        .flat_map(|i| (0..footprint).map(move |j| Tile::new(cx - r + i, cy - r + j)))
+        .collect()
+}
+
+/// Steepest ground a foundation may sit on. A third of the cliff threshold, so
+/// there is a real band that is walkable but not buildable.
+pub const BUILD_SLOPE_MAX: Fx = crate::fx!("0.35");
+/// How much the ground may rise across a whole footprint. A building has ONE
+/// foundation plane; past this the walls stand in mid-air on the low side.
+pub const FOUNDATION_RELIEF: Fx = crate::fx!("0.60");
+
+/// Rise from the lowest to the highest point of the meshed surface under a
+/// footprint — what a single foundation plane has to hide.
+pub fn footprint_relief(seed: u64, footprint: i32, x: Fx, y: Fx) -> Fx {
+    let g = crate::worldgrid::world_grid(seed);
+    let gain = crate::terrain::seed_bias(seed).elev_gain;
+    let half = crate::fx!("0.5");
+    let (mut lo, mut hi) = (Fx::MAX, Fx::MIN);
+    for t in footprint_tiles(footprint, x, y) {
+        let i = crate::worldgrid::tile_index(Fx::from_num(t.tx) + half, Fx::from_num(t.ty) + half);
+        let s = g.surface().map_or_else(||crate::terrain::surface_height(g.tile_h[i], gain),
+            |surface|surface.sample(V2::new(Fx::from_num(t.tx)+half,Fx::from_num(t.ty)+half)).ground);
+        lo = lo.min(s);
+        hi = hi.max(s);
+    }
+    if hi < lo { Fx::ZERO } else { hi - lo }
+}
+
 /// The two movement domains. A hull and a walker read the SAME A* over
 /// different passability grids; nothing else about them differs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Domain {
     Land,
     Sea,
@@ -1095,10 +1129,10 @@ fn scatter_weighted(seed: u64, rules: &[ScatterRule]) -> Vec<ScatteredNode> {
         })
         .collect();
     let mut covered = vec![false; n * n];
-    let keep = crate::building_def(crate::BuildingKind::Keep).footprint;
-    for slot in 0..crate::constants::MAX_PLAYERS {
+    let keep = KEEP_FOOTPRINT;
+    for slot in 0..crate::MAX_PLAYERS {
         let pos = find_keep_site(seed, slot, keep);
-        for tile in crate::buildings::footprint_tiles(keep, pos.x, pos.y) {
+        for tile in footprint_tiles(keep, pos.x, pos.y) {
             if tile.tx >= 0 && tile.ty >= 0 && tile.tx < WORLD_SIZE && tile.ty < WORLD_SIZE {
                 covered[(tile.ty * WORLD_SIZE + tile.tx) as usize] = true;
             }
@@ -1490,11 +1524,11 @@ pub fn start_regions(seed: u64) -> &'static [u16] {
 fn start_quota(seed: u64) -> Vec<u32> {
     let regions = start_regions(seed);
     if regions.len() < 2 {
-        return vec![crate::constants::MAX_PLAYERS as u32];
+        return vec![crate::MAX_PLAYERS as u32];
     }
     let sizes = region_sizes(region_grid(seed));
     let total: u64 = regions.iter().map(|&r| sizes[r as usize] as u64).sum();
-    let slots = crate::constants::MAX_PLAYERS as u64;
+    let slots = crate::MAX_PLAYERS as u64;
     regions
         .iter()
         .map(|&r| {
@@ -1542,7 +1576,7 @@ fn town_candidates(seed: u64) -> Vec<(V2, u16, i64)> {
             let i = y * n + x;
             row += i32::from(
                 is_buildable_tile(seed, x as i32, y as i32)
-                    && world.slope[i] <= crate::buildings::BUILD_SLOPE_MAX,
+                    && world.slope[i] <= BUILD_SLOPE_MAX,
             );
             prefix[(y + 1) * stride + x + 1] = prefix[y * stride + x + 1] + row;
         }
@@ -1565,9 +1599,9 @@ fn town_candidates(seed: u64) -> Vec<(V2, u16, i64)> {
                 Fx::from_num(y) + crate::fx!("0.5"),
             );
             let footprint =
-                crate::buildings_defs::building_def(crate::enums::BuildingKind::Keep).footprint;
-            if crate::buildings::footprint_relief(seed, footprint, pos.x, pos.y)
-                > crate::buildings::FOUNDATION_RELIEF
+                KEEP_FOOTPRINT;
+            if footprint_relief(seed, footprint, pos.x, pos.y)
+                > FOUNDATION_RELIEF
             {
                 continue;
             }
@@ -1597,13 +1631,13 @@ fn start_seats(seed: u64) -> &'static [V2] {
     let quota = start_quota(seed);
     let main = dominant_region(seed);
     let mut used = vec![0u32; regions.len()];
-    let mut out: Vec<V2> = Vec::with_capacity(crate::constants::MAX_PLAYERS);
+    let mut out: Vec<V2> = Vec::with_capacity(crate::MAX_PLAYERS);
     let towns = if seed_generation(seed) > 0 {
         town_candidates(seed)
     } else {
         Vec::new()
     };
-    for slot in 0..crate::constants::MAX_PLAYERS {
+    for slot in 0..crate::MAX_PLAYERS {
         let c = crate::content::spawn_corner(slot);
         let open = |r: u16| {
             regions
@@ -1649,7 +1683,7 @@ fn start_seats(seed: u64) -> &'static [V2] {
 /// landmass; on an archipelago the eight seats spread over the islands the sea
 /// connects, in proportion to how much land each one has.
 pub fn start_point(seed: u64, slot: usize) -> V2 {
-    start_seats(seed)[slot % crate::constants::MAX_PLAYERS]
+    start_seats(seed)[slot % crate::MAX_PLAYERS]
 }
 
 /// How far the keep scan looks before it loosens the flatness cap.
@@ -1685,7 +1719,7 @@ pub fn find_keep_site(seed: u64, slot: usize, footprint: i32) -> V2 {
         }
         (
             worst,
-            crate::buildings::footprint_relief(seed, footprint, c.x, c.y),
+            footprint_relief(seed, footprint, c.x, c.y),
         )
     };
     let ok = |cx: i32, cy: i32| -> bool {
@@ -1725,13 +1759,13 @@ pub fn find_keep_site(seed: u64, slot: usize, footprint: i32) -> V2 {
     // over the whole map — the fall-through must never be an unchecked tile
     let caps = [
         (
-            crate::buildings::BUILD_SLOPE_MAX,
-            crate::buildings::FOUNDATION_RELIEF,
+            BUILD_SLOPE_MAX,
+            FOUNDATION_RELIEF,
             KEEP_SCAN_R,
         ),
         (
-            crate::buildings::BUILD_SLOPE_MAX * crate::fx!("1.7"),
-            crate::buildings::FOUNDATION_RELIEF * crate::fx!("1.7"),
+            BUILD_SLOPE_MAX * crate::fx!("1.7"),
+            FOUNDATION_RELIEF * crate::fx!("1.7"),
             KEEP_SCAN_R,
         ),
         (Fx::MAX, Fx::MAX, WORLD_SIZE),
@@ -1780,7 +1814,7 @@ pub fn fair_start_nodes(
 ) -> Vec<ScatteredNode> {
     let mut extra: Vec<ScatteredNode> = Vec::new();
     let r2 = FAIR_RADIUS * FAIR_RADIUS;
-    let footprint = crate::building_def(crate::BuildingKind::Keep).footprint;
+    let footprint = KEEP_FOOTPRINT;
     let keeps: Vec<_> = if seed_generation(seed) > 0 {
         (0..slots)
             .map(|slot| find_keep_site(seed, slot, footprint))
@@ -1790,7 +1824,7 @@ pub fn fair_start_nodes(
     };
     let covered: std::collections::BTreeSet<_> = keeps
         .iter()
-        .flat_map(|p| crate::buildings::footprint_tiles(footprint, p.x, p.y))
+        .flat_map(|p| footprint_tiles(footprint, p.x, p.y))
         .map(|t| (t.tx, t.ty))
         .collect();
     let starts = (0..slots)

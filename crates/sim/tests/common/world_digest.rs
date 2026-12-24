@@ -1,4 +1,5 @@
 use saladin_sim::*;
+use saladin_sim::{content::*, terrain::*};
 
 pub fn digest(seed: u64) -> u64 {
     let grid = worldgrid::world_grid(seed);
