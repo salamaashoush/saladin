@@ -2,7 +2,7 @@ use crate::rows::Rows;
 use bevy_ecs::prelude::*;
 use saladin_sim::cause::CAUSE_START;
 use saladin_sim::labour::{CALLINGS, LABOUR_START};
-use saladin_sim::mind::{Plan, Sighting, Thought};
+use saladin_sim::mind::{Plan, Sighting, Thought, Wits};
 use saladin_sim::mood::MOOD_START;
 use saladin_sim::{Call, Choice, Faction, Goods, Moment, Ration, Tax};
 use serde::{Deserialize, Serialize};
@@ -119,4 +119,5 @@ pub struct Mind {
     pub sightings: Vec<Sighting>,
     pub plan: Option<Plan>,
     pub journal: Vec<Thought>,
+    pub wits: Wits,
 }
