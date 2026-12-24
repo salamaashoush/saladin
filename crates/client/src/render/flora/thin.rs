@@ -131,7 +131,7 @@ pub fn thinned(mesh: &Mesh, budget: usize) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::models::baked::baked;
+    use super::super::models::baked;
 
     fn size(mesh: &Mesh) -> (usize, Vec3) {
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn a_thinned_tree_keeps_its_outline() {
         for name in ["tree_broadleaf", "tree_conifer", "tree_olive"] {
-            let full = trimmed(baked("props", name).expect("the trees are baked"));
+            let full = trimmed(baked(name).expect("the trees are baked"));
             let thin = thinned(&full, 1000);
             let ((many, tall), (few, still_tall)) = (size(&full), size(&thin));
             assert!(few * 3 < many, "{name}: {few} of {many} triangles left");

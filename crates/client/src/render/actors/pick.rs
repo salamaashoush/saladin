@@ -1,0 +1,102 @@
+//! What lies under the pointer, answered from the descriptions alone.
+
+use bevy::prelude::*;
+
+use super::catalogue::CATALOGUE;
+use super::rig::Skeleton;
+use super::scene::{ActorId, ActorScene, FigureDraw, Stage};
+
+/// Half width and height of the box a figure fills, in tiles.
+fn figure_size(draw: &FigureDraw) -> (Vec2, f32) {
+    match CATALOGUE.figure(draw.look).motion.skeleton() {
+        Skeleton::Foot => (Vec2::new(0.17, 0.17), 0.95),
+        Skeleton::Mounted => (Vec2::new(0.24, 0.55), 1.45),
+        Skeleton::Cart => (Vec2::new(0.45, 0.8), 1.2),
+        Skeleton::Hull => (Vec2::new(0.5, 1.2), 1.1),
+        Skeleton::Beast => (Vec2::new(0.24, 0.55), 0.95),
+        Skeleton::Still | Skeleton::Bird => (Vec2::ZERO, 0.0),
+    }
+}
+
+/// How far along the ray an upright box is entered.
+fn enter(ray: Ray3d, foot: Vec3, facing: f32, half: Vec2, height: f32) -> Option<f32> {
+    let turn = Quat::from_rotation_y(-facing);
+    let from = turn * (ray.origin - foot);
+    let way = turn * *ray.direction;
+    let (low, high) = (Vec3::new(-half.x, 0.0, -half.y), Vec3::new(half.x, height, half.y));
+    let (mut near, mut far) = (0.0_f32, f32::INFINITY);
+    for axis in 0..3 {
+        if way[axis].abs() < 1e-6 {
+            if from[axis] < low[axis] || from[axis] > high[axis] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((low[axis] - from[axis]) / way[axis], (high[axis] - from[axis]) / way[axis]);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    (near <= far && height > 0.0).then_some(near)
+}
+
+fn nearest(hits: impl Iterator<Item = (f32, ActorId)>) -> Option<(f32, ActorId)> {
+    hits.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+}
+
+impl ActorScene {
+    pub fn figure_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
+        nearest(self.figures.iter().filter_map(|draw| {
+            let (half, height) = figure_size(draw);
+            Some((enter(ray, draw.at, draw.facing, half, height)?, draw.id))
+        }))
+    }
+
+    pub fn structure_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
+        nearest(self.structures.iter().filter(|draw| draw.stage != Stage::Rubble).filter_map(|draw| {
+            let spec = CATALOGUE.structure(draw.look);
+            Some((enter(ray, draw.at, draw.facing, Vec2::splat(spec.size * 0.5), spec.height)?, draw.id))
+        }))
+    }
+
+    pub fn prop_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
+        nearest(self.props.iter().filter_map(|draw| {
+            let spec = CATALOGUE.prop(draw.look);
+            let half = Vec2::splat(spec.wide * draw.scale.x * 0.8);
+            Some((enter(ray, draw.at, 0.0, half, spec.tall * draw.scale.y)?, draw.id))
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::scene::{FigureLook, Livery, PropDraw, StructureDraw, StructureLook};
+    use super::*;
+
+    fn down_at(target: Vec3) -> Ray3d {
+        let eye = target + Vec3::new(3.0, 6.0, 7.0);
+        Ray3d::new(eye, Dir3::new(target - eye).unwrap())
+    }
+
+    #[test]
+    fn a_riders_head_belongs_to_the_rider_and_the_grass_beside_him_does_not() {
+        let mut scene = ActorScene::default();
+        let at = Vec3::new(30.0, 2.0, 30.0);
+        scene.figures.push(FigureDraw::new(9, FigureLook::Knight, Livery::default(), at, 0.7));
+        assert_eq!(scene.figure_under(down_at(at + Vec3::Y * 1.3)).map(|hit| hit.1), Some(9));
+        assert!(scene.figure_under(down_at(at + Vec3::X * 2.0)).is_none());
+    }
+
+    #[test]
+    fn crowns_and_roofs_are_hit_where_they_are_drawn() {
+        let mut scene = ActorScene::default();
+        let at = Vec3::new(30.0, 2.0, 30.0);
+        let tall = CATALOGUE.structure(StructureLook::Watchtower).height;
+        scene.structures.push(StructureDraw::new(1, StructureLook::Watchtower, Livery::default(), at, 0.0));
+        let turn = Quat::IDENTITY;
+        let tree = at + Vec3::X * 9.0;
+        scene.props.push(PropDraw { id: 2, look: "tree_conifer", at: tree, turn, scale: Vec3::ONE, tint: Vec3::ONE });
+        assert_eq!(scene.structure_under(down_at(at + Vec3::Y * (tall - 0.1))).map(|hit| hit.1), Some(1));
+        assert_eq!(scene.prop_under(down_at(tree + Vec3::Y * 2.4)).map(|hit| hit.1), Some(2));
+        assert!(scene.prop_under(down_at(at + Vec3::Y)).is_none());
+    }
+}

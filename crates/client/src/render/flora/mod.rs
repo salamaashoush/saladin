@@ -1,6 +1,7 @@
 //! Everything that grows, and the loose stone it grows between.
 
 pub mod grass;
+pub mod models;
 pub mod plants;
 pub mod ruins;
 mod thin;

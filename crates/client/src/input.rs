@@ -3,6 +3,7 @@
 //! into lockstep `PlayerCommand`s — never mutates sim state directly.
 
 use crate::camera::{GameCamera, pick_ground};
+use crate::render::actors::scene::ActorScene;
 use crate::selection::{ControlGroups, FormationPick, Selection};
 use crate::terrain::{HeightField, height_at};
 use crate::ui::hud::HudRects;
@@ -156,14 +157,17 @@ fn pick(
     q_units: &Query<(&GameId, &Owner, &Pos, &Unit)>,
     q_buildings: &Query<(&GameId, &Owner, &Pos, &Building)>,
     q_nodes: &Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>,
-    animals: &crate::render::animal_render::AnimalVisuals,
-    scene_picking: &crate::render::picking::ScenePicking,
+    scene: &ActorScene,
 ) -> Option<Picked> {
-    if let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) {
-        let hit = q_units.iter().filter(|(_, _, _, unit)| unit.garrisoned_in == 0)
-            .filter_map(|(id, owner, _, _)| scene_picking.intersection(id.0,ray).map(|distance|(distance,id.0,owner.0)))
-            .min_by(|a,b|a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        if let Some((_,id,owner))=hit {return Some(Picked::Unit(id,owner));}
+    let ray = camera.viewport_to_world(cam_tf, cursor).ok();
+    if let Some((_, id)) = ray.and_then(|ray| scene.figure_under(ray)) {
+        let id = crate::render::sync::row_of(id);
+        if let Some((_, owner, ..)) = q_units.iter().find(|(g, _, _, unit)| g.0 == id && unit.garrisoned_in == 0) {
+            return Some(Picked::Unit(id, owner.0));
+        }
+        if q_nodes.iter().any(|(g, ..)| g.0 == id) {
+            return Some(Picked::Node(id));
+        }
     }
 
     // units first — small targets beat big footprints
@@ -186,26 +190,21 @@ fn pick(
     if let Some((id, o)) = best {
         return Some(Picked::Unit(id, o));
     }
-    if let Some(id) = crate::render::animal_render::pick_animal(cursor, camera, cam_tf, animals) {
-        return Some(Picked::Node(id));
-    }
 
     let resource_target = |id: u64, field: Option<&FieldOf>| {
         field.and_then(|field| q_buildings.iter().find(|(g, ..)| g.0 == field.0))
             .map_or(Picked::Node(id), |(g, owner, ..)| Picked::Building(g.0, owner.0))
     };
-    if let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) {
-        let buildings = q_buildings.iter().filter_map(|(id, owner, ..)| {
-            scene_picking.static_intersection(id.0, ray).map(|distance|
-                (distance, id.0, Picked::Building(id.0, owner.0)))
+    if let Some(ray) = ray {
+        let building = scene.structure_under(ray).and_then(|(distance, id)| {
+            let (_, owner, ..) = q_buildings.iter().find(|(g, ..)| g.0 == id)?;
+            Some((distance, Picked::Building(id, owner.0)))
         });
-        let resources = q_nodes.iter().filter(|(id, ..)| !animals.contains(id.0))
-            .filter_map(|(id, _, _, field)| {
-                scene_picking.static_intersection(id.0, ray).map(|distance|
-                    (distance, id.0, resource_target(id.0, field)))
-            });
-        if let Some((_, _, target)) = buildings.chain(resources)
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))) {
+        let deposit = scene.prop_under(ray).and_then(|(distance, id)| {
+            let (g, _, _, field) = q_nodes.iter().find(|(g, ..)| g.0 == crate::render::sync::row_of(id))?;
+            Some((distance, resource_target(g.0, field)))
+        });
+        if let Some((_, target)) = building.into_iter().chain(deposit).min_by(|a, b| a.0.total_cmp(&b.0)) {
             return Some(target);
         }
     }
@@ -222,7 +221,6 @@ fn pick(
         }
     }
     let node = q_nodes.iter().filter_map(|(g, p, _, field)| {
-        if animals.contains(g.0) { return None; }
         let dx = gx - p.pos.x.to_num::<f32>();
         let dz = gz - p.pos.y.to_num::<f32>();
         let distance = dx * dx + dz * dz;
@@ -361,7 +359,7 @@ pub fn pointer_input(
         ResMut<LastClick>,
     ),
     (shape, tick, mut march): (Res<FormationPick>, Res<saladin_protocol::Tick>, ResMut<MarchQueue>),
-    (hud, animals, scene_picking): (Res<HudRects>, Res<crate::render::animal_render::AnimalVisuals>, crate::render::picking::ScenePicking),
+    (hud, scene): (Res<HudRects>, Res<ActorScene>),
     (q_units, q_entries, q_pending): (Query<(&GameId, &Owner, &Pos, &Unit)>, Query<(&GameId, &saladin_protocol::EnterTarget)>, Query<&GameId, With<saladin_protocol::PendingRoute>>),
     (q_buildings, planning_buildings): (
         Query<(&GameId, &Owner, &Pos, &Building)>,
@@ -393,7 +391,7 @@ pub fn pointer_input(
         }
         if demolish.painting {
             if let Some(Picked::Building(id, owner)) =
-                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking)
+                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &scene)
             {
                 if owner == me && !demolish.done.contains(&id) {
                     demolish.done.insert(id);
@@ -454,7 +452,7 @@ pub fn pointer_input(
             *mode = InputMode::Normal;
             if mouse.just_pressed(MouseButton::Left)
                 && let Some(Picked::Unit(target, owner)) =
-                    pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking)
+                    pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &scene)
                 && owner != me
             {
                 command_attack(&selection, me, target, &mut march, &mut input);
@@ -475,7 +473,7 @@ pub fn pointer_input(
     // right-click: rally (building selected) or context command
     if mouse.just_pressed(MouseButton::Right) && !on_hud {
         if let Some(bid) = selection.building {
-            let node = match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking) {
+            let node = match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &scene) {
                 Some(Picked::Node(id)) => q_nodes.iter().find(|(g, _, _, _)| g.0 == id).map(|(_, p, _, _)| p.pos),
                 _ => None,
             };
@@ -499,7 +497,7 @@ pub fn pointer_input(
         let queueing = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
         if queueing
             && let Some(Picked::Ground(g)) =
-                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking)
+                pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &scene)
         {
             queue_leg(&selection, me, g.x, g.z, shape.0, tick.0, &mut march, &mut input);
             if let Some(k) = selected_kind(&selection, &q_units) {
@@ -508,7 +506,7 @@ pub fn pointer_input(
             return;
         }
         march.cancel_units(selection.ids());
-        match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking) {
+        match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &scene) {
             Some(Picked::Unit(target, owner)) if owner != me => {
                 command_attack(&selection, me, target, &mut march, &mut input);
                 if let Some(k) = selected_kind(&selection, &q_units) {
@@ -747,7 +745,7 @@ pub fn pointer_input(
             let double = now - last_click.at < 0.35 && last_click.pos.distance(cursor) < 8.0;
             last_click.at = now;
             last_click.pos = cursor;
-            match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &animals, &scene_picking) {
+            match pick(cursor, camera, cam_tf, field_ref, &q_units, &q_buildings, &q_nodes, &scene) {
                 Some(Picked::Unit(id, owner)) if owner == me => {
                     selection.building = None;
                     if double {
@@ -1576,130 +1574,106 @@ mod march_tests {
 }
 
 #[cfg(test)]
-mod rendered_scene_picking_tests {
+mod scene_picking_tests {
     use super::*;
-    use saladin_sim::UnitKind;
+    use crate::render::actors::scene::{FigureDraw, FigureLook, Livery, PropDraw, StructureDraw, StructureLook};
     use bevy::camera::CameraProjection;
     use bevy::ecs::system::SystemState;
-    use crate::render::animal_render::{AnimalVisuals, Bounds};
-    use crate::render::picking::{UnitPickBounds, ScenePicking};
-    use crate::render::sync::RenderMap;
+    use saladin_sim::UnitKind;
+
+    type Rows<'w, 's> = (
+        Query<'w, 's, (&'static GameId, &'static Owner, &'static Pos, &'static Unit)>,
+        Query<'w, 's, (&'static GameId, &'static Owner, &'static Pos, &'static Building)>,
+        Query<'w, 's, (&'static GameId, &'static Pos, &'static ResourceNode, Option<&'static FieldOf>)>,
+    );
+
+    fn here() -> Pos {
+        Pos { pos: V2::new(Fx::from_num(30), Fx::from_num(30)), facing: Fx::ZERO }
+    }
+
+    /// What a click on a point in the world picks, seen from the game's camera.
+    fn click(world: &mut World, scene: &ActorScene, field: &HeightField, target: Vec3) -> Option<Picked> {
+        let mut projection = PerspectiveProjection { fov: 40.0_f32.to_radians(), ..default() };
+        projection.update(1200.0, 800.0);
+        let mut camera = Camera::default();
+        camera.computed.target_info =
+            Some(bevy::camera::RenderTargetInfo { physical_size: UVec2::new(1200, 800), scale_factor: 1.0 });
+        camera.computed.clip_from_view = projection.get_clip_from_view();
+        let eye = Transform::from_translation(target + Vec3::new(3.0, 6.0, 7.0)).looking_at(target, Vec3::Y);
+        let eye = GlobalTransform::from(eye);
+        let cursor = camera.world_to_viewport(&eye, target).unwrap();
+        let mut state: SystemState<Rows> = SystemState::new(world);
+        let (units, buildings, nodes) = state.get(world).unwrap();
+        pick(cursor, &camera, &eye, Some(field), &units, &buildings, &nodes, scene)
+    }
 
     #[test]
     fn a_tall_riders_head_is_selectable_without_claiming_nearby_empty_ground() {
-        let field=crate::terrain::build_height_field(1);
-        let pos=V2::new(saladin_sim::Fx::from_num(30),saladin_sim::Fx::from_num(30));
-        let ground=height_at(&field,30.0,30.0);
-        let head=Vec3::new(30.0,ground+1.32,30.0);
-        let mut world=World::new();
-        world.spawn((GameId(91),Owner(1),Pos {pos,facing:saladin_sim::Fx::ZERO},Unit::new(UnitKind::Knight,pos)));
-        let part=world.spawn(GlobalTransform::from(Transform::from_translation(head))).id();
-        let root=world.spawn(UnitPickBounds(vec![(part,Bounds {min:Vec3::new(-0.075,-0.12,-0.075),max:Vec3::new(0.075,0.07,0.075)})])).id();
-        let mut map=RenderMap::default();map.0.insert(91,root);world.insert_resource(map);
-        let mut projection=PerspectiveProjection {fov:40.0_f32.to_radians(),..default()};
-        projection.update(1200.0,800.0);
-        let mut camera=Camera::default();
-        camera.computed.target_info=Some(bevy::camera::RenderTargetInfo {physical_size:UVec2::new(1200,800),scale_factor:1.0});
-        camera.computed.clip_from_view=projection.get_clip_from_view();
-        let camera_transform=GlobalTransform::from(Transform::from_translation(head+Vec3::new(3.0,6.0,7.0))
-            .looking_at(Vec3::new(30.0,ground,30.0),Vec3::Y));
-        let cursor=camera.world_to_viewport(&camera_transform,head).unwrap();
-        let old_anchor=camera.world_to_viewport(&camera_transform,unit_world(&field,pos)).unwrap();
-        assert!(cursor.distance(old_anchor)>18.0,"fixture must exceed the old point-picking radius");
-        let mut state:SystemState<(Query<(&GameId,&Owner,&Pos,&Unit)>,Query<(&GameId,&Owner,&Pos,&Building)>,
-            Query<(&GameId,&Pos,&ResourceNode,Option<&FieldOf>)>,ScenePicking)>=SystemState::new(&mut world);
-        let (units,buildings,nodes,picks)=state.get(&world).unwrap();
-        let animals=AnimalVisuals::default();
-        let selected=super::pick(cursor,&camera,&camera_transform,Some(&field),&units,&buildings,&nodes,&animals,&picks);
-        assert!(matches!(selected,Some(Picked::Unit(91,1))),"Salama must be able to select the visible rider");
-        let empty=Vec3::new(32.0,height_at(&field,32.0,30.0),30.0);
-        let cursor=camera.world_to_viewport(&camera_transform,empty).unwrap();
-        assert!(matches!(super::pick(cursor,&camera,&camera_transform,Some(&field),&units,&buildings,&nodes,&animals,&picks),Some(Picked::Ground(_))));
+        let field = crate::terrain::build_height_field(1);
+        let foot = Vec3::new(30.0, height_at(&field, 30.0, 30.0), 30.0);
+        let mut world = World::new();
+        world.spawn((GameId(91), Owner(1), here(), Unit::new(UnitKind::Knight, here().pos)));
+        let mut scene = ActorScene::default();
+        scene.figures.push(FigureDraw::new(91, FigureLook::Knight, Livery::default(), foot, 0.0));
+        let head = click(&mut world, &scene, &field, foot + Vec3::Y * 1.35);
+        assert!(matches!(head, Some(Picked::Unit(91, 1))), "Salama must be able to select the visible rider");
+        let empty = Vec3::new(32.0, height_at(&field, 32.0, 30.0), 30.0);
+        assert!(matches!(click(&mut world, &scene, &field, empty), Some(Picked::Ground(_))));
     }
-}
 
-#[cfg(test)]
-mod static_picking_tests {
-    use super::*;
-    use bevy::camera::CameraProjection;
-    use bevy::ecs::system::SystemState;
-    use crate::render::animal_render::{AnimalVisuals, Bounds};
-    use crate::render::picking::{StaticPickBounds, ScenePicking};
-    use crate::render::sync::RenderMap;
+    #[test]
+    fn any_beast_of_a_herd_picks_the_herd() {
+        let field = crate::terrain::build_height_field(1);
+        let foot = Vec3::new(31.0, height_at(&field, 31.0, 30.5), 30.5);
+        let mut world = World::new();
+        world.spawn((GameId(91), here(), ResourceNode::deposit(saladin_sim::ResourceType::Food, 100)));
+        let mut scene = ActorScene::default();
+        scene.figures.push(FigureDraw::new(91 | 2 << 56, FigureLook::Deer, Livery::default(), foot, 0.4));
+        assert!(matches!(click(&mut world, &scene, &field, foot + Vec3::Y * 0.6), Some(Picked::Node(91))));
+    }
 
     #[test]
     fn clicking_standing_crops_selects_their_farm_for_tending() {
         let field = crate::terrain::build_height_field(1);
+        let foot = Vec3::new(30.0, height_at(&field, 30.0, 30.0), 30.0);
         let mut world = World::new();
-        let pos = V2::new(Fx::from_num(30), Fx::from_num(30));
-        let ground = height_at(&field, 30.0, 30.0);
-        world.spawn((GameId(90), Owner(1), Pos { pos, facing: Fx::ZERO }, Building::new(BuildingKind::Farm, 100, pos)));
-        world.spawn((GameId(91), Pos { pos, facing: Fx::ZERO }, FieldOf(90),
-            ResourceNode::renewable(saladin_sim::ResourceType::Food, 70, 100, 1)));
-        let root = world.spawn((StaticPickBounds(Bounds { min: Vec3::new(-1.2, 0.0, -1.2), max: Vec3::new(1.2, 0.9, 1.2) }),
-            GlobalTransform::from(Transform::from_xyz(30.0, ground, 30.0)))).id();
-        let mut map = RenderMap::default();
-        map.0.insert(91, root);
-        world.insert_resource(map);
-        let top = Vec3::new(30.0, ground + 0.8, 30.0);
-        let mut projection = PerspectiveProjection { fov: 40.0_f32.to_radians(), ..default() };
-        projection.update(1200.0, 800.0);
-        let mut camera = Camera::default();
-        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo { physical_size: UVec2::new(1200,800), scale_factor: 1.0 });
-        camera.computed.clip_from_view = projection.get_clip_from_view();
-        let camera_transform = GlobalTransform::from(Transform::from_translation(top + Vec3::new(3.0,6.0,7.0)).looking_at(top,Vec3::Y));
-        let cursor = camera.world_to_viewport(&camera_transform, top).unwrap();
-        let mut state: SystemState<(Query<(&GameId,&Owner,&Pos,&Unit)>, Query<(&GameId,&Owner,&Pos,&Building)>,
-            Query<(&GameId,&Pos,&ResourceNode,Option<&FieldOf>)>, ScenePicking)> = SystemState::new(&mut world);
-        let (units, buildings, nodes, picks) = state.get(&world).unwrap();
-        let selected = super::pick(cursor,&camera,&camera_transform,Some(&field),&units,&buildings,&nodes,&AnimalVisuals::default(),&picks);
-        assert!(matches!(selected,Some(Picked::Building(90,1))), "a crop click must retain the field's farming job");
-        assert_eq!(hands_wanted(BuildingKind::Farm,saladin_sim::BuildState::Complete,100,100),Hands::Field);
+        world.spawn((GameId(90), Owner(1), here(), Building::new(BuildingKind::Farm, 100, here().pos)));
+        world.spawn((
+            GameId(91),
+            here(),
+            FieldOf(90),
+            ResourceNode::renewable(saladin_sim::ResourceType::Food, 70, 100, 1),
+        ));
+        let mut scene = ActorScene::default();
+        let turn = Quat::IDENTITY;
+        scene.props.push(PropDraw { id: 91, look: "crop_ripe", at: foot, turn, scale: Vec3::ONE, tint: Vec3::ONE });
+        let picked = click(&mut world, &scene, &field, foot + Vec3::Y * 0.55);
+        assert!(matches!(picked, Some(Picked::Building(90, 1))), "a crop click must retain the field's farming job");
+        assert_eq!(hands_wanted(BuildingKind::Farm, saladin_sim::BuildState::Complete, 100, 100), Hands::Field);
     }
 
     #[test]
     fn tree_crowns_and_tower_roofs_are_targets_in_their_drawn_positions() {
         let field = crate::terrain::build_height_field(1);
+        let foot = Vec3::new(30.0, height_at(&field, 30.0, 30.0), 30.0);
         for building in [false, true] {
             let mut world = World::new();
-            let pos = V2::new(Fx::from_num(30), Fx::from_num(30));
-            let ground = height_at(&field, 30.0, 30.0);
+            let mut scene = ActorScene::default();
             if building {
-                world.spawn((GameId(91), Owner(1), Pos { pos, facing: Fx::ZERO },
-                    Building::new(BuildingKind::Watchtower, 500, pos)));
+                world.spawn((GameId(91), Owner(1), here(), Building::new(BuildingKind::Watchtower, 500, here().pos)));
+                scene.structures.push(StructureDraw::new(91, StructureLook::Watchtower, Livery::default(), foot, 0.0));
             } else {
-                world.spawn((GameId(91), Pos { pos, facing: Fx::ZERO },
-                    ResourceNode::deposit(saladin_sim::ResourceType::Wood, 100)));
+                world.spawn((GameId(91), here(), ResourceNode::deposit(saladin_sim::ResourceType::Wood, 100)));
+                let turn = Quat::IDENTITY;
+                scene.props.push(PropDraw { id: 91, look: "tree_conifer", at: foot, turn, scale: Vec3::ONE, tint: Vec3::ONE });
             }
-            let root = world.spawn((StaticPickBounds(Bounds {
-                min: Vec3::new(-0.6, 0.0, -0.6), max: Vec3::new(0.6, 3.4, 0.6),
-            }), GlobalTransform::from(Transform::from_xyz(30.0, ground, 30.0)))).id();
-            let mut map = RenderMap::default();
-            map.0.insert(91, root);
-            world.insert_resource(map);
-            let crown = Vec3::new(30.0, ground + 3.1, 30.0);
-            let mut projection = PerspectiveProjection { fov: 40.0_f32.to_radians(), ..default() };
-            projection.update(1200.0, 800.0);
-            let mut camera = Camera::default();
-            camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
-                physical_size: UVec2::new(1200, 800), scale_factor: 1.0,
-            });
-            camera.computed.clip_from_view = projection.get_clip_from_view();
-            let camera_transform = GlobalTransform::from(Transform::from_translation(crown + Vec3::new(3.0, 6.0, 7.0))
-                .looking_at(Vec3::new(30.0, ground, 30.0), Vec3::Y));
-            let cursor = camera.world_to_viewport(&camera_transform, crown).unwrap();
-            let projected = pick_ground(&camera, &camera_transform, cursor, Some(&field)).unwrap();
-            assert!((projected.z - 30.0).abs() > 1.0, "fixture must miss both old ground-based hit regions");
-            let mut state: SystemState<(Query<(&GameId, &Owner, &Pos, &Unit)>, Query<(&GameId, &Owner, &Pos, &Building)>,
-                Query<(&GameId, &Pos, &ResourceNode, Option<&FieldOf>)>, ScenePicking)> = SystemState::new(&mut world);
-            let (units, buildings, nodes, picks) = state.get(&world).unwrap();
-            let animals = AnimalVisuals::default();
-            let selected = super::pick(cursor, &camera, &camera_transform, Some(&field), &units, &buildings, &nodes, &animals, &picks);
-            assert!(matches!((building, selected), (true, Some(Picked::Building(91, 1))) | (false, Some(Picked::Node(91)))),
-                "the visible crown or roof must select its own object");
+            let picked = click(&mut world, &scene, &field, foot + Vec3::Y * 2.3);
+            assert!(
+                matches!((building, picked), (true, Some(Picked::Building(91, 1))) | (false, Some(Picked::Node(91)))),
+                "the visible crown or roof must select its own object"
+            );
             let empty = Vec3::new(34.0, height_at(&field, 34.0, 30.0), 30.0);
-            let cursor = camera.world_to_viewport(&camera_transform, empty).unwrap();
-            assert!(matches!(super::pick(cursor, &camera, &camera_transform, Some(&field), &units, &buildings, &nodes, &animals, &picks), Some(Picked::Ground(_))));
+            assert!(matches!(click(&mut world, &scene, &field, empty), Some(Picked::Ground(_))));
         }
     }
 }

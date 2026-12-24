@@ -21,7 +21,7 @@ impl Plugin for RenderReadinessPlugin {
             .init_resource::<MatchPresentation>()
             .add_systems(OnEnter(crate::GameState::Playing), begin_presentation)
             .add_systems(Update, reveal_world
-                .after(super::sync::sync_render)
+                .after(super::actors::ActorSystems::Draw)
                 .run_if(in_state(crate::GameState::Playing)));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.insert_resource(readiness)
@@ -63,6 +63,8 @@ fn reveal_world(
     maps: Option<Res<super::core::world_maps::WorldMaps>>,
     art: Option<Res<super::ground::layers::GroundArt>>,
     world: Res<saladin_protocol::WorldConfig>,
+    figures: Option<Res<super::actors::models::Models>>,
+    structures: Option<Res<super::actors::structures::StructureModels>>,
     overlay: Query<Entity, With<crate::ui::pause::LoadingRoot>>,
 ) {
     if presentation.ready { return; }
@@ -70,6 +72,8 @@ fn reveal_world(
     if presentation.frames < 6 || !readiness.ready()
         || maps.is_some_and(|maps| !maps.ready(world.seed))
         || art.is_some_and(|art| !art.settled)
+        || figures.is_some_and(|models| !models.settled())
+        || structures.is_some_and(|models| !models.settled())
         || !players.iter().any(|p| p.player_id == local.0) {
         return;
     }

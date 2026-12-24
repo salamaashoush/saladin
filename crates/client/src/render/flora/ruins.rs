@@ -8,6 +8,7 @@ use crate::MatchScoped;
 use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES};
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at, height_at};
 
+const MODELS: [&str; 3] = ["ruin_columns", "ruin_arch", "ruin_circle"];
 const CELL: usize = 48;
 const CHANCE: f32 = 0.45;
 /// Homes are not founded beside a ruin.
@@ -64,7 +65,7 @@ fn placed(field: &HeightField, variants: usize) -> Vec<Ruin> {
 
 pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, stone: Handle<StandardMaterial>, field: &HeightField) {
     let models: Vec<Handle<Mesh>> =
-        crate::render::models::baked::landmark_meshes().into_iter().map(|mesh| meshes.add(mesh)).collect();
+        MODELS.into_iter().filter_map(super::models::baked).map(|mesh| meshes.add(mesh)).collect();
     for ruin in placed(field, models.len()) {
         let normal = bed_normal_at(field, ruin.at.x, ruin.at.y);
         commands.spawn((

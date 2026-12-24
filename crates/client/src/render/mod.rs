@@ -1,6 +1,8 @@
-//! Render layer: procedural model meshes, instanced drawing of sim entities,
-//! LOD, and visual effects. Pure render — never writes sim state.
+//! Everything on screen but the interface. Reads the simulation, never writes
+//! it.
 
+pub mod actors;
+pub mod effects;
 pub mod ghost;
 pub mod core;
 pub mod flora;
@@ -10,17 +12,9 @@ pub mod water;
 pub mod post;
 pub mod shaders;
 pub mod sky;
-pub mod animal_render;
-pub mod humanoid;
-pub mod launch;
-pub mod deform;
-pub mod mounted;
-pub mod picking;
 pub mod readiness;
-pub mod models;
 pub mod inspect;
 pub mod sync;
-pub mod surface_material;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 
@@ -37,8 +31,8 @@ impl PluginGroup for SaladinRenderPlugins {
             .add(ground::GroundPlugin)
             .add(water::WaterPlugin)
             .add(flora::FloraPlugin)
-            .add(surface_material::SurfaceMaterialPlugin)
-            .add(deform::DeformationPlugin)
+            .add(actors::ActorsPlugin)
+            .add(effects::EffectsPlugin)
             .add(readiness::RenderReadinessPlugin)
     }
 }

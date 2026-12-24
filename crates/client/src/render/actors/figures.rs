@@ -1,0 +1,535 @@
+//! One entity per figure. The CPU decides which clip a figure is in and since
+//! when; the vertex shader does the rest from the clock.
+
+use std::collections::HashMap;
+
+use bevy::camera::visibility::NoAutoAabb;
+use bevy::mesh::MeshTag;
+use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
+
+use super::catalogue::CATALOGUE;
+use super::clips::{Clip, ClipTable, Motion};
+use super::material::{
+    ActorRow, FIGURE_MATERIAL, FIGURE_ROWS, FLAG_CRUSADER, FLAG_MOUNTED, FLAG_PARTS, MAX_FIGURES, Rows, Track,
+    pack_colour,
+};
+use super::models::{Model, Models, kit};
+use super::rig::Skeleton;
+use super::scene::{Activity, ActorId, ActorScene, FigureDraw, FigureLook, Side, colour};
+use super::view::{Lens, level};
+use crate::render::core::frame::Frame;
+
+/// Height in pixels below which each coarser mesh takes over.
+const BORDERS: [f32; 3] = [150.0, 62.0, 26.0];
+/// How long the dead lie before the ground takes them.
+const LIE: f32 = 9.0;
+const SINK: f32 = 2.5;
+
+#[derive(Component)]
+pub struct Figure {
+    pub draw: FigureDraw,
+    pub motion: Motion,
+    pub unit: f32,
+    row: u32,
+    level: usize,
+    from: Vec3,
+    /// Seconds since the last description arrived.
+    age: f32,
+    yaw: f32,
+    speed: f32,
+    seed: f32,
+    size: f32,
+    clip: Clip,
+    now: Track,
+    before: Track,
+    clip_before: Clip,
+    died: Option<f32>,
+}
+
+#[derive(Resource)]
+pub struct Cast {
+    pub figures: HashMap<ActorId, Entity>,
+    rows: Rows<ActorRow>,
+    seen: u64,
+}
+
+impl Default for Cast {
+    fn default() -> Self {
+        Self { figures: HashMap::new(), rows: Rows::new(MAX_FIGURES), seen: 0 }
+    }
+}
+
+impl Cast {
+    pub fn take(&mut self, row: ActorRow) -> Option<u32> {
+        self.rows.take(row)
+    }
+
+    pub fn set(&mut self, index: u32, row: ActorRow) {
+        self.rows.set(index, row);
+    }
+
+    pub fn give_back(&mut self, index: u32) {
+        self.rows.give_back(index);
+    }
+}
+
+pub fn seed(id: ActorId, salt: u64) -> f32 {
+    let mut x = (id ^ salt.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    ((x ^ (x >> 29)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+pub struct FiguresPlugin;
+
+impl Plugin for FiguresPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Cast>()
+            .add_systems(Update, (match_figures, animate_figures).chain().in_set(super::ActorSystems::Draw))
+            .add_systems(PostUpdate, upload.before(bevy::asset::AssetEventSystems));
+    }
+}
+
+fn upload(mut cast: ResMut<Cast>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+    cast.rows.upload(&FIGURE_ROWS, &mut buffers);
+}
+
+fn match_figures(
+    mut commands: Commands,
+    scene: Res<ActorScene>,
+    mut cast: ResMut<Cast>,
+    mut models: ResMut<Models>,
+    frame: Res<Frame>,
+    mut figures: Query<&mut Figure>,
+) {
+    let clock = frame.time.x;
+    for draw in &scene.figures {
+        let current = cast.figures.get(&draw.id).copied();
+        if let Some(mut figure) = current.and_then(|e| figures.get_mut(e).ok()) {
+            if figure.draw.look == draw.look && figure.draw.livery.side == draw.livery.side && figure.died.is_none() {
+                if cast.seen != scene.revision {
+                    figure.follow(draw, scene.step, frame.time.z);
+                    figure.age = scene.ahead - frame.time.z;
+                } else if figure.draw.selected != draw.selected {
+                    figure.draw.selected = draw.selected;
+                }
+                continue;
+            }
+            commands.entity(current.expect("just looked up")).despawn();
+            cast.rows.give_back(figure.row);
+            cast.figures.remove(&draw.id);
+        } else if current.is_some() {
+            // Spawned this frame; its components arrive with the next flush.
+            continue;
+        }
+        let Some(model) = models.figure(draw.look, draw.livery.side) else { continue };
+        let Some(row) = cast.rows.take(ActorRow::default()) else {
+            warn_once!("more than {MAX_FIGURES} figures at once; the rest are not drawn");
+            break;
+        };
+        let figure = Figure::new(*draw, model, row, clock);
+        let entity = commands
+            .spawn((
+                Mesh3d(model.levels[figure.level].clone()),
+                MeshMaterial3d(FIGURE_MATERIAL),
+                MeshTag::new(row),
+                model.bounds,
+                NoAutoAabb,
+                figure.transform(draw.at),
+                figure,
+            ))
+            .id();
+        cast.figures.insert(draw.id, entity);
+    }
+    if cast.seen == scene.revision {
+        return;
+    }
+    cast.seen = scene.revision;
+    let present: std::collections::HashSet<_> = scene.figures.iter().map(|f| f.id).collect();
+    let Cast { figures: entities, rows, .. } = &mut *cast;
+    entities.retain(|id, entity| {
+        if present.contains(id) {
+            return true;
+        }
+        let Ok(mut figure) = figures.get_mut(*entity) else { return true };
+        if scene.fallen.contains(id) {
+            figure.died = Some(clock);
+        } else {
+            rows.give_back(figure.row);
+            commands.entity(*entity).despawn();
+        }
+        false
+    });
+}
+
+fn since(start: f32, now: f32) -> f32 {
+    let gone = now - start;
+    if gone < -1800.0 { gone + 3600.0 } else { gone }
+}
+
+impl Figure {
+    fn new(draw: FigureDraw, model: &Model, row: u32, clock: f32) -> Self {
+        let motion = CATALOGUE.figure(draw.look).motion;
+        let man = matches!(motion.skeleton(), Skeleton::Foot | Skeleton::Mounted | Skeleton::Beast);
+        let own = seed(draw.id, 1);
+        let mut figure = Self {
+            draw,
+            motion,
+            unit: model.unit,
+            row,
+            level: 2,
+            from: draw.at,
+            age: 0.0,
+            yaw: draw.facing,
+            speed: 0.0,
+            seed: own,
+            size: if man { 0.955 + 0.09 * seed(draw.id, 2) } else { 1.0 },
+            clip: Clip::Idle,
+            now: Track::default(),
+            before: Track::default(),
+            clip_before: Clip::Idle,
+            died: None,
+        };
+        figure.clip = figure.wanted(clock);
+        figure.now = Track { phase: own, start: clock, rate: 0.0, blend: clock - 10.0 };
+        figure.clip_before = figure.clip;
+        figure
+    }
+
+    fn follow(&mut self, draw: &FigureDraw, step: f32, dt: f32) {
+        let gone = draw.at.distance(self.draw.at);
+        let span = if step > 0.0 { step } else { dt.max(1e-4) };
+        self.from = if step > 0.0 { self.shown(step) } else { draw.at };
+        // Nobody walks ten tiles in a tick: that is a landing or a load.
+        if gone > 4.0 {
+            self.from = draw.at;
+            self.speed = 0.0;
+        } else {
+            let rate = 1.0 - (-span * 9.0).exp();
+            self.speed += (gone / span - self.speed) * rate;
+        }
+        self.age = 0.0;
+        self.draw = *draw;
+    }
+
+    fn shown(&self, step: f32) -> Vec3 {
+        if step > 0.0 { self.from.lerp(self.draw.at, (self.age / step).clamp(0.0, 1.0)) } else { self.draw.at }
+    }
+
+    fn transform(&self, at: Vec3) -> Transform {
+        let level = matches!(self.motion.skeleton(), Skeleton::Foot | Skeleton::Hull | Skeleton::Bird);
+        let lean = if level { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, self.draw.up.normalize_or(Vec3::Y)) };
+        Transform { translation: at, rotation: lean * Quat::from_rotation_y(self.yaw), scale: Vec3::splat(self.size) }
+    }
+
+    fn wanted(&self, clock: f32) -> Clip {
+        if self.died.is_some() {
+            return if self.seed < 0.5 { Clip::Fall } else { Clip::Topple };
+        }
+        let pace = self.speed / (self.unit * self.size);
+        let moving = pace > if self.clip == Clip::Walk || self.clip == Clip::Run { 0.12 } else { 0.25 };
+        if moving {
+            let run = match self.motion.skeleton() {
+                Skeleton::Mounted => 3.6,
+                Skeleton::Beast => 1.8,
+                _ => 2.1,
+            };
+            return match (self.draw.activity, self.draw.load) {
+                (Activity::Rout, _) => Clip::Rout,
+                (Activity::Charge, _) => Clip::Charge,
+                (_, Some(_)) => Clip::CarryWalk,
+                _ if pace > if self.clip == Clip::Run { run * 0.85 } else { run } => Clip::Run,
+                _ => Clip::Walk,
+            };
+        }
+        match self.draw.activity {
+            Activity::Idle if self.draw.load.is_some() => Clip::CarryIdle,
+            Activity::Idle | Activity::Rout => {
+                // Every man changes his mind in his own time.
+                let spell = 7.0 + 8.0 * self.seed;
+                let turn = ((clock + self.seed * 97.0) / spell) as u64;
+                match seed(self.draw.id, turn + 11) {
+                    x if x < 0.55 => Clip::Idle,
+                    x if x < 0.85 => Clip::Shift,
+                    _ => Clip::Watch,
+                }
+            }
+            Activity::Watch => Clip::Watch,
+            Activity::Brace => Clip::Brace,
+            Activity::Fight => Clip::Strike,
+            Activity::Charge => Clip::Brace,
+            Activity::Stagger => Clip::Stagger,
+            Activity::Build => Clip::Build,
+            Activity::Hammer => Clip::Hammer,
+            Activity::Chop => Clip::Chop,
+            Activity::Dig => Clip::Dig,
+            Activity::Reap => Clip::Reap,
+            Activity::Graze => Clip::Graze,
+        }
+    }
+
+    fn act(&mut self, clock: f32) {
+        let wanted = self.wanted(clock);
+        let timing = self.motion.timing(wanted);
+        let own = 0.9 + 0.2 * self.seed;
+        let mut phase = self.now.phase + since(self.now.start, clock) * self.now.rate;
+        let mut rate = if timing.stride > 0.0 {
+            // Legs that would blur slide a little instead.
+            (self.speed / (timing.stride * self.unit * self.size)).min(3.2 / timing.seconds.max(1.0))
+        } else if timing.looping {
+            own / timing.seconds
+        } else {
+            1.0 / timing.seconds
+        };
+        let mut change = wanted != self.clip;
+        if change {
+            let both_walk = timing.stride > 0.0 && self.motion.timing(self.clip).stride > 0.0;
+            self.before = self.now;
+            self.clip_before = self.clip;
+            self.clip = wanted;
+            self.now.blend = clock;
+            self.before.blend = match wanted {
+                Clip::Stagger | Clip::Fall | Clip::Topple => 0.10,
+                Clip::Strike => 0.18,
+                _ if timing.stride > 0.0 => 0.22,
+                _ => 0.38,
+            };
+            phase = match () {
+                () if !timing.looping => 0.0,
+                () if both_walk => phase.fract(),
+                () => seed(self.draw.id, 5),
+            };
+        }
+        if wanted == Clip::Strike && let Some(beat) = self.draw.beat {
+            rate = 1.0 / beat.seconds.max(0.2);
+            let due = beat.phase + self.age * rate;
+            let off = (phase - due + 0.5).rem_euclid(1.0) - 0.5;
+            if change || off.abs() > 0.06 {
+                phase = due;
+                change = true;
+            }
+        }
+        // A track older than this would lose sub-frame precision.
+        let stale = since(self.now.start, clock) > 600.0;
+        if change || stale || (rate - self.now.rate).abs() > 0.05 * self.now.rate.max(0.05) {
+            self.now.phase = if timing.looping { phase.rem_euclid(1.0) } else { phase };
+            self.now.start = clock;
+            self.now.rate = rate;
+        }
+    }
+
+    fn shows(&self) -> u32 {
+        let tool = match self.clip {
+            Clip::Chop => kit::AXE,
+            Clip::Dig => kit::PICK,
+            Clip::Reap => kit::SICKLE,
+            Clip::Build | Clip::Hammer => kit::HAMMER,
+            _ => 0,
+        };
+        let load = self.draw.load.map_or(0, kit::good);
+        let bit = |part: u8| if part == 0 { 0 } else { FLAG_PARTS << (part - 1) };
+        bit(tool) | bit(load)
+    }
+
+    fn row(&self) -> ActorRow {
+        let mut flags = self.shows();
+        if self.draw.livery.side == Side::Crusader {
+            flags |= FLAG_CRUSADER;
+        }
+        if self.motion.skeleton() == Skeleton::Mounted {
+            flags |= FLAG_MOUNTED;
+        }
+        ActorRow {
+            now: self.now,
+            before: self.before,
+            clip: ClipTable::index(self.motion, self.clip),
+            clip_before: ClipTable::index(self.motion, self.clip_before),
+            colour: pack_colour(colour(self.draw.livery.colour)),
+            flags,
+            unit: self.unit,
+            seed: self.seed,
+            health: self.draw.health,
+            pad: 0.0,
+        }
+    }
+
+    /// Radius of the space it takes up on the ground.
+    pub fn radius(&self) -> f32 {
+        match self.motion.skeleton() {
+            Skeleton::Mounted => 0.52 * self.unit,
+            Skeleton::Cart => 0.72,
+            Skeleton::Hull => 1.25,
+            Skeleton::Beast => 0.4,
+            _ => 0.30 * self.unit,
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        match self.motion.skeleton() {
+            Skeleton::Mounted => 1.78 * self.unit,
+            Skeleton::Cart => 1.25,
+            Skeleton::Hull => 1.5,
+            Skeleton::Beast => 0.9,
+            _ => 1.12 * self.unit,
+        }
+    }
+
+    pub fn dead(&self) -> bool {
+        self.died.is_some()
+    }
+
+    pub fn is_ship(look: FigureLook) -> bool {
+        matches!(look, FigureLook::Barge | FigureLook::Skiff)
+    }
+
+    /// Tiles per second, as drawn.
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn clip(&self) -> Clip {
+        self.clip
+    }
+
+    /// Cycles of the current clip gone by, for effects that keep time with it.
+    pub fn cycle(&self, clock: f32) -> f32 {
+        self.now.phase + since(self.now.start, clock) * self.now.rate
+    }
+}
+
+fn animate_figures(
+    mut commands: Commands,
+    scene: Res<ActorScene>,
+    frame: Res<Frame>,
+    lens: Lens,
+    mut models: ResMut<Models>,
+    mut cast: ResMut<Cast>,
+    mut figures: Query<(Entity, &mut Figure, &mut Transform, &mut Mesh3d)>,
+) {
+    let (clock, dt) = (frame.time.x, frame.time.z);
+    let eye = lens.eye();
+    for (entity, mut figure, mut transform, mut mesh) in &mut figures {
+        let figure = &mut *figure;
+        figure.age += dt;
+        if figure.died.is_some() {
+            figure.speed = 0.0;
+        } else if scene.step > 0.0 && figure.age > scene.step * 4.0 {
+            // The game has stopped talking, so nobody is going anywhere.
+            figure.speed = 0.0;
+        }
+        let turn = (figure.draw.facing - figure.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        figure.yaw += turn * (1.0 - (-dt * 11.0).exp());
+        figure.act(clock);
+        let mut at = figure.shown(scene.step);
+        if let Some(died) = figure.died {
+            let lying = since(died, clock);
+            let ship = Figure::is_ship(figure.draw.look);
+            if lying > LIE + SINK || (ship && lying > 5.5) {
+                cast.rows.give_back(figure.row);
+                commands.entity(entity).despawn();
+                continue;
+            }
+            at.y -= ((lying - LIE) / SINK).max(0.0) * 0.3;
+        }
+        let place = figure.transform(at);
+        if *transform != place {
+            *transform = place;
+        }
+        if let Some(eye) = eye {
+            let finest = level(eye.pixels(at, figure.height()), BORDERS, figure.level);
+            if finest != figure.level && let Some(model) = models.figure(figure.draw.look, figure.draw.livery.side) {
+                figure.level = finest;
+                mesh.0 = model.levels[finest].clone();
+            }
+        }
+        let row = figure.row();
+        cast.rows.set(figure.row, row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::scene::{Beat, Livery};
+    use super::*;
+
+    fn figure(look: FigureLook, id: ActorId) -> Figure {
+        let model = Model {
+            levels: std::array::from_fn(|_| Handle::default()),
+            bounds: default(),
+            unit: 0.8,
+        };
+        Figure::new(FigureDraw::new(id, look, Livery::default(), Vec3::ZERO, 0.0), &model, 0, 100.0)
+    }
+
+    fn run(figure: &mut Figure, clock: &mut f32, seconds: f32, edit: impl Fn(&mut FigureDraw)) {
+        let step = 0.05;
+        for _ in 0..(seconds / step) as usize {
+            let mut draw = figure.draw;
+            edit(&mut draw);
+            figure.follow(&draw, step, step);
+            figure.age = step;
+            *clock += step;
+            figure.act(*clock);
+        }
+    }
+
+    #[test]
+    fn a_company_told_to_march_does_not_step_in_unison() {
+        let mut phases = Vec::new();
+        for id in 0..60 {
+            let mut man = figure(FigureLook::SpearGuard, id);
+            let mut clock = 100.0;
+            run(&mut man, &mut clock, 2.0, |d| d.at.z += 0.05);
+            assert_eq!(man.clip, Clip::Walk);
+            phases.push(man.cycle(clock).fract());
+        }
+        for quarter in 0..4 {
+            let low = quarter as f32 * 0.25;
+            let share = phases.iter().filter(|p| (low..low + 0.25).contains(*p)).count();
+            assert!((6..=26).contains(&share), "{share} of 60 men share a quarter of the step");
+        }
+    }
+
+    #[test]
+    fn a_blow_lands_when_the_game_says_it_does() {
+        let mut man = figure(FigureLook::Sergeant, 7);
+        let mut clock = 100.0;
+        for phase in [0.3, 0.35, 0.4] {
+            run(&mut man, &mut clock, 0.05, |d| {
+                d.activity = Activity::Fight;
+                d.beat = Some(Beat { phase, seconds: 1.0 });
+            });
+        }
+        assert_eq!(man.clip, Clip::Strike);
+        // The game's last word was 0.40, one step ago.
+        assert!((man.cycle(clock).fract() - 0.45).abs() < 0.07, "{}", man.cycle(clock));
+    }
+
+    #[test]
+    fn stride_follows_ground_speed_so_feet_do_not_slide() {
+        let mut man = figure(FigureLook::Settler, 3);
+        let mut clock = 100.0;
+        run(&mut man, &mut clock, 3.0, |d| d.at.x += 0.05);
+        let covered = man.now.rate * man.motion.timing(man.clip).stride * man.unit * man.size;
+        assert!((covered - 1.0).abs() < 0.08, "{covered} tiles of stride per second at 1 tile per second");
+        run(&mut man, &mut clock, 1.0, |_| {});
+        assert!(matches!(man.clip, Clip::Idle | Clip::Shift | Clip::Watch));
+    }
+
+    #[test]
+    fn a_track_survives_the_hourly_clock_wrap() {
+        assert!((since(3599.0, 1.0) - 2.0).abs() < 1e-3);
+        assert_eq!(since(10.0, 12.0), 2.0);
+    }
+
+    #[test]
+    fn a_porter_shows_his_load_and_only_the_tool_he_is_using() {
+        let mut man = figure(FigureLook::Settler, 3);
+        man.draw.load = Some(super::super::scene::Good::Grain);
+        assert_eq!(man.shows(), FLAG_PARTS << (kit::good(super::super::scene::Good::Grain) - 1));
+        man.draw.load = None;
+        man.clip = Clip::Chop;
+        assert_eq!(man.shows(), FLAG_PARTS);
+    }
+}

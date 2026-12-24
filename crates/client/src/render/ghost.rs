@@ -1,15 +1,48 @@
-//! Build-placement ghost + demolish overlay (port of updateGhost /
-//! updateDemolishGhost): the actual building model, tinted translucent green or
-//! red by validity, following the cursor; wall drags show the whole line.
+//! What the pointer is about to build or pull down: the building itself as a
+//! plan, green or red by whether it may stand there, over the tiles it takes.
 
 use crate::LocalPlayer;
 use crate::camera::{GameCamera, pick_ground};
 use crate::input::{GhostRot, InputMode, PlaceHint, WallDrag, build_cells, build_probe};
-use crate::render::sync::{RenderAssets, RenderMaterials, aura_ring_mesh};
+use crate::render::actors::scene::{ActorScene, Livery, RingDraw, Side, Stage, StructureDraw};
+use crate::render::sync::structure_look;
 use crate::terrain::{HeightField, height_at};
 use bevy::prelude::*;
 use saladin_protocol::{Building, GameId, Owner, Player, Pos, ResourceNode, WorldConfig};
 use saladin_sim::{BuildingKind, Fx, Stockpile, V2, building_def};
+
+const ALLOWED: u32 = 0x4FBF6A;
+const REFUSED: u32 = 0xD8432E;
+const WORK: u32 = 0xE8C46A;
+const SUPPLY: u32 = 0xCFE3EA;
+const DEFENCE: u32 = 0xE0A030;
+/// Above every id the simulation or the map hands out for a building.
+const FIRST_PLAN: u64 = 1 << 60;
+
+/// Flat colours for the tiles drawn on the ground.
+#[derive(Resource)]
+pub struct PlanPaint {
+    allowed: Handle<StandardMaterial>,
+    refused: Handle<StandardMaterial>,
+    berth: Handle<StandardMaterial>,
+}
+
+impl FromWorld for PlanPaint {
+    fn from_world(world: &mut World) -> Self {
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let mut paint = |srgb: u32| {
+            let [_, r, g, b] = srgb.to_be_bytes();
+            materials.add(StandardMaterial {
+                base_color: Color::srgba_u8(r, g, b, 200),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                depth_bias: 2000.0,
+                ..default()
+            })
+        };
+        Self { allowed: paint(ALLOWED), refused: paint(REFUSED), berth: paint(DEFENCE) }
+    }
+}
 
 #[derive(Component)]
 pub struct GhostCell;
@@ -52,8 +85,7 @@ pub fn update_ghost(
     cam: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
     field: Option<Res<HeightField>>,
     cfg: Res<WorldConfig>,
-    assets: Res<RenderAssets>,
-    rmats: Res<RenderMaterials>,
+    (paint, mut scene): (Res<PlanPaint>, ResMut<ActorScene>),
     q_buildings: Query<(&GameId, &Pos, &Building, Option<&Owner>)>,
     q_nodes: Query<&Pos, With<ResourceNode>>,
     q_units: Query<(&GameId, &Owner, &Pos, &saladin_protocol::Unit)>,
@@ -88,7 +120,10 @@ pub fn update_ghost(
         for e in &q_cells {
             commands.entity(e).despawn();
         }
-        cached.rendered = None;
+        if cached.rendered.take().is_some() {
+            scene.plans.clear();
+            scene.plan_rings.clear();
+        }
         hint.0 = None;
         return;
     };
@@ -141,6 +176,12 @@ pub fn update_ghost(
         commands.entity(e).despawn();
     }
     let text = preview_text(&key);
+    scene.plans.clear();
+    scene.plan_rings.clear();
+    let side = match faction {
+        saladin_sim::Faction::Ayyubid => Side::Ayyubid,
+        saladin_sim::Faction::Crusader => Side::Crusader,
+    };
     commands
         .spawn((
             GhostCell,
@@ -149,40 +190,28 @@ pub fn update_ghost(
             Visibility::Inherited,
         ))
         .with_children(|root| {
-            for &(cx, cy, valid) in &key.cells {
+            for (&(cx, cy, valid), id) in key.cells.iter().zip(FIRST_PLAN..) {
                 let y = field_ref.map(|f| height_at(f, cx, cy)).unwrap_or(0.0);
-                root.spawn((
-                    Mesh3d(assets.buildings[kind as usize * 2 + faction as usize].clone()),
-                    MeshMaterial3d(if valid {
-                        rmats.ghost_ok.clone()
-                    } else {
-                        rmats.ghost_bad.clone()
-                    }),
-                    Transform::from_xyz(cx, y, cy).with_rotation(Quat::from_rotation_y(
-                        facing as f32 * std::f32::consts::FRAC_PI_2,
-                    )),
-                ));
+                let at = Vec3::new(cx, y, cy);
+                let turn = facing as f32 * std::f32::consts::FRAC_PI_2;
+                let livery = Livery { side, colour: if valid { ALLOWED } else { REFUSED } };
+                let plan = StructureDraw::new(id, structure_look(kind), livery, at, turn);
+                scene.plans.push(StructureDraw { stage: Stage::Plan, ..plan });
                 let Some(field) = field_ref else { continue };
                 root.spawn((
                     Mesh3d(meshes.add(footprint_mesh(field, cx, cy, def.footprint))),
-                    MeshMaterial3d(if valid {
-                        rmats.aura.clone()
-                    } else {
-                        rmats.ghost_bad.clone()
-                    }),
+                    MeshMaterial3d(if valid { paint.allowed.clone() } else { paint.refused.clone() }),
                     Transform::default(),
                 ));
-                let at = Vec3::new(cx, y, cy);
-                for (label, radius) in coverage(kind) {
-                    root.spawn((
-                        Mesh3d(meshes.add(aura_ring_mesh(field, at, radius))),
-                        MeshMaterial3d(match label {
-                            "Supply" => rmats.foam.clone(),
-                            "Base defense" => rmats.bar_yellow.clone(),
-                            _ => rmats.aura.clone(),
-                        }),
-                        Transform::from_translation(at),
-                    ));
+                if id == FIRST_PLAN {
+                    scene.plan_rings.extend(coverage(kind).into_iter().map(|(label, radius)| {
+                        let colour = match label {
+                            "Supply" => SUPPLY,
+                            "Base defense" => DEFENCE,
+                            _ => WORK,
+                        };
+                        RingDraw { at, radius, colour, dashed: true }
+                    }));
                 }
                 if def.requires_water
                     && let Some(berth) = saladin_sim::berth_of(
@@ -198,7 +227,7 @@ pub fn update_ghost(
                             berth.y.to_num(),
                             1,
                         ))),
-                        MeshMaterial3d(rmats.bar_yellow.clone()),
+                        MeshMaterial3d(paint.berth.clone()),
                         Transform::default(),
                     ));
                 }
@@ -308,7 +337,7 @@ fn footprint_mesh(field: &HeightField, cx: f32, cz: f32, width: i32) -> Mesh {
     .with_inserted_indices(bevy::mesh::Indices::U32(indices))
 }
 
-/// Red translucent box over the own building under the cursor in demolish mode.
+/// Marks the building that a click would pull down.
 #[allow(clippy::too_many_arguments)]
 pub fn update_demolish_overlay(
     mut commands: Commands,
@@ -317,13 +346,14 @@ pub fn update_demolish_overlay(
     cam: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
     field: Option<Res<HeightField>>,
     local: Res<LocalPlayer>,
-    rmats: Res<RenderMaterials>,
+    (paint, mut scene): (Res<PlanPaint>, ResMut<ActorScene>),
     mut meshes: ResMut<Assets<Mesh>>,
     q_buildings: Query<(&GameId, &Owner, &Pos, &Building)>,
     q_overlay: Query<Entity, With<DemolishOverlay>>,
 ) {
     for e in &q_overlay {
         commands.entity(e).despawn();
+        scene.plan_rings.clear();
     }
     if *mode != InputMode::Demolish {
         return;
@@ -343,18 +373,16 @@ pub fn update_demolish_overlay(
         let bx = p.pos.x.to_num::<f32>();
         let bz = p.pos.y.to_num::<f32>();
         if (g.x - bx).abs() <= half && (g.z - bz).abs() <= half {
-            let h = def.height.to_num::<f32>() + 0.4;
-            let y = field_ref.map(|f| height_at(f, bx, bz)).unwrap_or(0.0);
+            let Some(field) = field_ref else { return };
             commands.spawn((
                 DemolishOverlay,
-                Mesh3d(meshes.add(Mesh::from(Cuboid::new(
-                    def.footprint as f32 * 1.05,
-                    h,
-                    def.footprint as f32 * 1.05,
-                )))),
-                MeshMaterial3d(rmats.demolish.clone()),
-                Transform::from_xyz(bx, y + h / 2.0, bz),
+                Mesh3d(meshes.add(footprint_mesh(field, bx, bz, def.footprint))),
+                MeshMaterial3d(paint.refused.clone()),
+                Transform::default(),
             ));
+            let at = Vec3::new(bx, height_at(field, bx, bz), bz);
+            let radius = def.footprint as f32 * 0.8;
+            scene.plan_rings.push(RingDraw { at, radius, colour: REFUSED, dashed: true });
             return;
         }
     }

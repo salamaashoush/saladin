@@ -12,7 +12,6 @@ mod config;
 mod dev;
 mod devctl_client;
 mod environment;
-mod fx;
 mod input;
 mod minimap;
 mod perf;
@@ -141,10 +140,6 @@ pub struct Multiplayer(pub bool);
 #[derive(Component)]
 pub struct MatchScoped;
 
-/// Scatter props by tile so a building can clear the ground it is founded on.
-#[derive(Resource, Default)]
-pub struct PropGrid(pub std::collections::HashMap<i32, Vec<Entity>>);
-
 fn build_net(_connect: Option<String>) -> (Net, u64, bool) {
     let relay = shared_relay(vec![1]);
     (
@@ -232,7 +227,6 @@ fn main() {
     .init_resource::<selection::Selection>()
     .init_gizmo_group::<selection::ResourceGizmos>()
     .init_resource::<selection::SelectionInfo>()
-    .init_resource::<render::animal_render::AnimalVisuals>()
     .init_resource::<selection::SelectedBuilding>()
     .init_resource::<selection::ControlGroups>()
     .init_resource::<selection::FormationPick>()
@@ -245,9 +239,9 @@ fn main() {
     .init_resource::<input::PlaceHint>()
     .init_resource::<ui::hud::HudRects>()
     .init_resource::<camera::DragPan>()
-    .init_resource::<PropGrid>()
-    .init_resource::<render::sync::RenderMap>()
     .init_resource::<render::sync::OccupiedTiles>()
+    .init_resource::<render::sync::SyncMemory>()
+    .init_resource::<render::ghost::PlanPaint>()
     .init_resource::<ui::actions::BuildTab>()
     .init_resource::<ui::hud::Toasts>()
     .init_resource::<ui::menu::MenuDigest>()
@@ -302,7 +296,7 @@ fn main() {
     // match lifecycle
     .add_systems(
         OnEnter(GameState::Playing),
-        (setup_world, setup_visuals, render::animal_render::init_assets, minimap::spawn_minimap, ui::command_center::setup).chain(),
+        (setup_world, setup_visuals, minimap::spawn_minimap, ui::command_center::setup).chain(),
     )
     .add_systems(
         OnExit(GameState::Playing),
@@ -316,9 +310,6 @@ fn main() {
         ),
     )
     .add_systems(FixedUpdate, drive_sim.run_if(in_state(GameState::Playing)))
-    .add_systems(PostUpdate, render::picking::cache_static_bounds
-        .after(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
-        .run_if(in_state(GameState::Playing)))
     .add_systems(Update, do_save.run_if(in_state(GameState::Playing)))
     // gameplay frame systems
     .add_systems(
@@ -349,35 +340,18 @@ fn main() {
         Update,
         (
             render::sync::rebuild_occupancy,
-            render::sync::sync_render,
-            render::sync::update_wall_arms,
-            render::sync::update_building_lifecycle,
-            render::sync::interpolate,
-            render::sync::animate_units,
-            render::sync::update_tool_visibility,
-            render::animal_render::animate_animals
-                .after(render::sync::sync_render)
-                .after(render::sync::interpolate)
-                .after(render::sync::rebuild_occupancy),
-            render::sync::animate_crops,
-            (render::sync::animate_fish, render::sync::animate_wakes),
-            render::sync::animate_dying,
-            render::sync::building_damage_fx,
-            (render::sync::field_work_fx, render::sync::tick_particles),
-            render::sync::update_hp_bars,
-            render::sync::update_building_highlight,
+            render::sync::describe,
             render::ghost::update_ghost,
             render::ghost::update_demolish_overlay,
-            fx::spawn_arrows.after(render::sync::animate_units).after(render::sync::interpolate),
-            fx::fly_arrows.after(fx::spawn_arrows),
-            fx::melee_strike_dust,
         )
+            .chain()
+            .in_set(render::actors::ActorSystems::Describe)
+            .run_if(render::actors::showcase::off)
             .run_if(in_state(GameState::Playing)),
     )
     .add_systems(
         Update,
         (
-            environment::animate_gulls,
             (ui::command_center::handle_client_actions.before(ui::actions::handle_actions).run_if(ui::pause::accepts_world_input),
              ui::command_center::update.after(selection::publish_selection).after(ui::actions::handle_actions),
              ui::command_center::placement_feedback.after(ui::command_center::update),
@@ -619,7 +593,6 @@ fn setup_visuals(
     mut plants: ResMut<Assets<render::flora::plants::PlantMaterial>>,
     nodes: Query<&saladin_protocol::Pos, With<saladin_protocol::ResourceNode>>,
     cfg: Res<WorldConfig>,
-    ui_assets: Res<ui::assets::UiAssets>,
 ) {
     let field = match render::core::world_file::from_env(cfg.seed) {
         Some(fields) => terrain::HeightField::new(std::sync::Arc::new(fields)),
@@ -641,17 +614,10 @@ fn setup_visuals(
     render::flora::ruins::spawn(&mut commands, &mut meshes, stone, &field);
 
     let shore = environment::shoreline(&field);
-    environment::spawn_gulls(&mut commands, &mut meshes, &mut materials, &shore, cfg.seed);
+    commands.insert_resource(environment::Flock::over(&shore, cfg.seed));
     commands.insert_resource(environment::ShoreList(shore));
 
     commands.insert_resource(field);
-    commands.insert_resource(render::sync::build_assets(&mut meshes));
-    commands.insert_resource(render::sync::build_materials(
-        &mut materials,
-        ui_assets.ring.clone(),
-        ui_assets.flag.clone(),
-    ));
-    commands.insert_resource(fx::build_arrow_assets(&mut meshes, &mut materials));
 }
 
 fn check_gameover(
@@ -737,13 +703,8 @@ fn teardown_match(world: &mut World) {
         let mut q = world.query_filtered::<
             Entity,
             Or<(
-                With<render::sync::RenderRoot>,
-                With<render::sync::HpBar>,
-                With<render::sync::BuildingSelRing>,
-                With<render::sync::RallyFlag>,
                 With<render::ghost::GhostCell>,
                 With<render::ghost::DemolishOverlay>,
-                With<fx::Arrow>,
                 With<MatchScoped>,
             )>,
         >();
@@ -771,10 +732,13 @@ fn teardown_match(world: &mut World) {
     *world.resource_mut::<input::MarchQueue>() = default();
     *world.resource_mut::<PendingSave>() = default();
     *world.resource_mut::<render::readiness::MatchPresentation>() = default();
-    *world.resource_mut::<render::sync::RenderMap>() = default();
-    world.remove_resource::<render::animal_render::AnimalAssets>();
-    *world.resource_mut::<render::animal_render::AnimalVisuals>() = default();
-    world.resource_mut::<PropGrid>().0.clear();
+    *world.resource_mut::<render::sync::SyncMemory>() = default();
+    world.resource_mut::<render::actors::scene::ActorScene>().clear();
+    world.resource_mut::<render::effects::particles::Particles>().clear();
+    let mut wilds = world.resource_mut::<render::actors::props::Wilds>();
+    wilds.revision += 1;
+    wilds.props.clear();
+    wilds.cleared.clear();
     *world.resource_mut::<LocalInput>() = default();
     world.resource_mut::<camera::CameraState>().framed = false;
     let c = WORLD_SIZE as f32 / 2.0;
@@ -946,9 +910,10 @@ mod lifecycle_tests {
                 .init_resource::<input::InputMode>()
                 .init_resource::<input::MarchQueue>()
                 .init_resource::<PendingSave>()
-                .init_resource::<render::sync::RenderMap>()
-                .init_resource::<render::animal_render::AnimalVisuals>()
-                .init_resource::<PropGrid>()
+                .init_resource::<render::sync::SyncMemory>()
+                .init_resource::<render::actors::scene::ActorScene>()
+                .init_resource::<render::actors::props::Wilds>()
+                .init_resource::<render::effects::particles::Particles>()
                 .init_resource::<camera::CameraState>()
                 .add_plugins(MatchLifecyclePlugin);
             app.update();

@@ -1,7 +1,7 @@
 use bevy::audio::{AudioPlayer, AudioSink, AudioSource, PlaybackMode, PlaybackSettings, Volume};
 use bevy::prelude::*;
 use crate::camera::CameraState;
-use crate::render::sync::AnimState;
+use crate::render::actors::scene::{Activity, ActorScene};
 use crate::GameState;
 
 pub const MUSIC_GAIN: f32 = 0.65;
@@ -47,16 +47,15 @@ pub fn sequence_music(
     cam: Res<CameraState>,
     bank: Option<Res<MusicBank>>,
     state: Option<ResMut<MusicState>>,
-    activity: Query<(&AnimState, &Transform)>,
+    scene: Option<Res<ActorScene>>,
     mut playing: Query<(Entity, &mut MusicPhrase, &mut PlaybackSettings, Option<&mut AudioSink>)>,
 ) {
     let (Some(bank), Some(mut state)) = (bank, state) else { return };
     let now = time.elapsed_secs_f64();
     if now >= state.assess_at {
         state.assess_at = now + 0.5;
-        if *game.get() == GameState::Playing && activity.iter().any(|(unit, transform)|
-            unit.combat && Vec2::new(transform.translation.x - cam.center.x,
-                transform.translation.z - cam.center.z).length_squared() < 46.0 * 46.0)
+        if *game.get() == GameState::Playing && scene.is_some_and(|scene| scene.figures.iter().any(|draw|
+            draw.activity == Activity::Fight && draw.at.xz().distance_squared(cam.center.xz()) < 46.0 * 46.0))
         {
             state.battle_until = now + 18.0;
         }

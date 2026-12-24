@@ -1250,134 +1250,21 @@ pub fn auto_farm_demo(world: &mut World, mut stage: Local<u8>) {
             return;
         }
         *stage = 3;
-        // what the RENDERER thinks every worker is doing. A reaper misread as a
-        // forager is invisible in a still (same sickle) but audible as an axe
-        {
-            use crate::render::sync::{Activity, AnimState, Particle};
-            let mut tally: std::collections::BTreeMap<String, u32> = Default::default();
-            let mut q = world.query::<&AnimState>();
-            for a in q.iter(world) {
-                if a.harvest || a.activity != Activity::None {
-                    *tally.entry(format!("{:?}", a.activity)).or_default() += 1;
-                }
-            }
-            let chaff = world.query::<&Particle>().iter(world).count();
-            eprintln!("FARMDEMO activity {tally:?} particles {chaff}");
-            let crews: Vec<i32> = {
-                let mut q = world.query::<&Building>();
-                q.iter(world)
-                    .filter(|b| b.kind == BuildingKind::Farm)
-                    .map(|b| b.builders)
-                    .collect()
-            };
-            eprintln!("FARMDEMO crews {crews:?}");
+        // What the renderer was told about every worker and field: a reaper
+        // misread as a forager is invisible in a still.
+        let mut tally: std::collections::BTreeMap<String, u32> = Default::default();
+        let scene = world.resource::<crate::render::actors::scene::ActorScene>();
+        for draw in &scene.figures {
+            *tally.entry(format!("{:?}", draw.activity)).or_default() += 1;
         }
-        // SALADIN_SURVEY=1: over every farm-eligible tile of this map, tally
-        // what the food-node variant table would draw on it
-        if std::env::var("SALADIN_SURVEY").is_ok() {
-            let seed = world.resource::<saladin_protocol::WorldConfig>().seed;
-            let mut tally = [0u32; 6];
-            let mut biomes: std::collections::BTreeMap<String, u32> = Default::default();
-            let step = 3;
-            let n = saladin_sim::WORLD_SIZE;
-            let mut tiles = 0u32;
-            for tz in (0..n).step_by(step) {
-                for tx in (0..n).step_by(step) {
-                    let (x, z) = (tx as f32 + 0.5, tz as f32 + 0.5);
-                    if saladin_sim::check_place(
-                        seed,
-                        BuildingKind::Farm,
-                        Fx::from_num(x),
-                        Fx::from_num(z),
-                        |_, _| false,
-                        |_, _| true,
-                        &[],
-                    )
-                    .is_err()
-                    {
-                        continue;
-                    }
-                    tiles += 1;
-                    let roll = (saladin_sim::hash2(
-                        x as i32,
-                        z as i32,
-                        saladin_sim::rng::mix_seed(seed as u32, 0x3b17) as u64,
-                    )
-                    .to_num::<f32>()
-                        * 997.0) as usize;
-                    let idx = crate::render::sync::node_variant(
-                        saladin_sim::ResourceType::Food,
-                        seed,
-                        x,
-                        z,
-                        roll,
-                        6,
-                    );
-                    tally[idx] += 1;
-                    let b = saladin_sim::sample_terrain(seed, Fx::from_num(x), Fx::from_num(z)).biome;
-                    *biomes.entry(format!("{b:?}")).or_default() += 1;
-                }
-            }
-            let names =
-                ["DEER", "BOAR", "BERRY", "DEER_GRAZING", "DEER_CARCASS", "BOAR_CARCASS"];
-            eprintln!("FARMSURVEY seed {seed}: {tiles} farm-eligible sample tiles");
-            for (i, c) in tally.iter().enumerate() {
-                if *c > 0 {
-                    eprintln!(
-                        "FARMSURVEY   {:<13} {c:>6}  {:.1}%",
-                        names[i],
-                        *c as f32 * 100.0 / tiles.max(1) as f32
-                    );
-                }
-            }
-            for (b, c) in biomes {
-                eprintln!("FARMSURVEY   biome {b:<14} {c}");
-            }
+        for draw in scene.props.iter().filter(|draw| draw.look.starts_with("crop_")) {
+            *tally.entry(draw.look.to_owned()).or_default() += 1;
         }
-        // what the RENDERER actually made of each field
-        let seed = world.resource::<saladin_protocol::WorldConfig>().seed;
-        let fields: Vec<(u64, V2, i32)> = {
-            let mut q = world.query::<(&GameId, &Pos, &ResourceNode, &saladin_protocol::FieldOf)>();
-            q.iter(world).map(|(g, p, n, _)| (g.0, p.pos, n.remaining)).collect()
-        };
-        for (gid, p, rem) in fields {
-            let (x, z) = (p.x.to_num::<f32>(), p.y.to_num::<f32>());
-            let biome =
-                saladin_sim::sample_terrain(seed, Fx::from_num(x), Fx::from_num(z)).biome;
-            let roll = (saladin_sim::hash2(
-                x as i32,
-                z as i32,
-                saladin_sim::rng::mix_seed(seed as u32, 0x3b17) as u64,
-            )
-            .to_num::<f32>()
-                * 997.0) as usize;
-            let idx = crate::render::sync::node_variant(
-                saladin_sim::ResourceType::Food,
-                seed,
-                x,
-                z,
-                roll,
-                6,
-            );
-            let name = ["DEER", "BOAR", "BERRY", "DEER_GRAZING", "DEER_CARCASS", "BOAR_CARCASS"]
-                [idx];
-            let root = world.resource::<crate::render::sync::RenderMap>().0.get(&gid).copied();
-            let has_brain = root
-                .map(|e| world.get::<crate::render::sync::AnimalNode>(e).is_some())
-                .unwrap_or(false);
-            let carcass = root
-                .and_then(|e| world.get::<crate::render::sync::AnimalNode>(e))
-                .map(|a| (a.carcass, a.full, a.remaining));
-            let crop = world.get::<saladin_protocol::Crop>(
-                world.resource::<saladin_protocol::GameIndex>().0[&gid],
-            );
-            let stage = root
-                .and_then(|e| world.get::<crate::render::sync::CropField>(e))
-                .map(|c| c.stage);
-            eprintln!(
-                "FARMDEMO field {gid} biome {biome:?} remaining {rem} crop {crop:?} render_stage {stage:?} -> variant {idx} {name} animal_brain={has_brain} {carcass:?}"
-            );
-        }
+        eprintln!("FARMDEMO drawn {tally:?}");
+        let mut q = world.query::<&Building>();
+        let crews: Vec<i32> =
+            q.iter(world).filter(|b| b.kind == BuildingKind::Farm).map(|b| b.builders).collect();
+        eprintln!("FARMDEMO crews {crews:?}");
     }
 }
 

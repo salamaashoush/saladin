@@ -11,8 +11,6 @@ use saladin_sim::{BuildingKind, UnitKind};
 #[derive(Resource)]
 pub struct UiAssets {
     pub panel_dark: Handle<Image>,
-    pub ring: Handle<Image>,
-    pub flag: Handle<Image>,
     icons: HashMap<String, Handle<Image>>,
 }
 
@@ -96,54 +94,6 @@ fn bake_panel(size: u32, base: [u8; 4], seed: u32) -> Image {
         }
     }
     image(size, size, data)
-}
-
-/// Selection ring: a dashed gold circle on transparent (render layer drapes it
-/// under selected units/buildings).
-fn bake_ring(size: u32) -> Image {
-    let mut data = vec![0u8; (size * size * 4) as usize];
-    let c = (size as f32 - 1.0) / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - c;
-            let dy = y as f32 - c;
-            let r = (dx * dx + dy * dy).sqrt() / c;
-            if r > 0.78 && r < 0.97 {
-                // 12 dashes around the circle
-                let ang = dy.atan2(dx);
-                let dash = ((ang / std::f32::consts::PI * 6.0).rem_euclid(1.0) < 0.72) as u8;
-                if dash == 1 {
-                    let a = (1.0 - ((r - 0.875) / 0.095).abs()).clamp(0.0, 1.0);
-                    put(&mut data, size, x, y, [255, 209, 74, (a * 255.0) as u8]);
-                }
-            }
-        }
-    }
-    image(size, size, data)
-}
-
-/// Rally-flag cloth: deep red with a gold crescent.
-fn bake_flag(w: u32, h: u32) -> Image {
-    let mut data = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let g = grain(x, y, 0xF1A6) * 0.18;
-            let mut c = shade([148, 38, 24, 255], 0.85 + g);
-            // gold crescent: outer circle minus offset inner circle
-            let cx = w as f32 * 0.5;
-            let cy = h as f32 * 0.5;
-            let r = h as f32 * 0.30;
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            let d_out = (dx * dx + dy * dy).sqrt();
-            let d_in = ((dx - r * 0.45) * (dx - r * 0.45) + dy * dy).sqrt();
-            if d_out < r && d_in > r * 0.82 {
-                c = [255, 209, 74, 255];
-            }
-            put(&mut data, w, x, y, c);
-        }
-    }
-    image(w, h, data)
 }
 
 // ── pixel-art icons ──────────────────────────────────────────────────────────
@@ -897,6 +847,48 @@ const ICONS: &[(&str, [&str; 14])] = &[
     ]),
 ];
 
+fn building_portrait(kind: BuildingKind) -> &'static str {
+    match kind {
+        BuildingKind::Keep => "keep",
+        BuildingKind::Barracks => "barracks",
+        BuildingKind::Tower => "tower",
+        BuildingKind::Wall => "wall",
+        BuildingKind::Gatehouse => "gatehouse",
+        BuildingKind::House => "house",
+        BuildingKind::Stable => "stable",
+        BuildingKind::Blacksmith => "blacksmith",
+        BuildingKind::Market => "market",
+        BuildingKind::Granary => "granary",
+        BuildingKind::FishingHut => "fishing_hut",
+        BuildingKind::SiegeWorkshop => "siege_workshop",
+        BuildingKind::Watchtower => "watchtower",
+        BuildingKind::Farm => "farm",
+        BuildingKind::Storehouse => "storehouse",
+        BuildingKind::Mosque => "mosque",
+        BuildingKind::Harbour => "harbour",
+    }
+}
+
+fn unit_portrait(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::Peasant => "peasant",
+        UnitKind::Spearman => "spearman",
+        UnitKind::Archer => "archer",
+        UnitKind::Knight => "knight",
+        UnitKind::HorseArcher => "horse_archer",
+        UnitKind::Mamluk => "mamluk",
+        UnitKind::Crossbowman => "crossbowman",
+        UnitKind::Ram => "ram",
+        UnitKind::Mangonel => "mangonel",
+        UnitKind::Imam => "imam",
+        UnitKind::Sergeant => "sergeant",
+        UnitKind::Chaplain => "chaplain",
+        UnitKind::Naffatun => "naffatun",
+        UnitKind::FishingSkiff => "fishing_skiff",
+        UnitKind::Barge => "barge",
+    }
+}
+
 pub fn build(images: &mut Assets<Image>, server: &AssetServer) -> UiAssets {
     let mut icons = HashMap::new();
     for (key, art) in ICONS {
@@ -904,14 +896,14 @@ pub fn build(images: &mut Assets<Image>, server: &AssetServer) -> UiAssets {
     }
     for (faction, suffix) in [(0, "ayyubid"), (1, "crusader")] {
         for &kind in BuildingKind::ALL {
-            let name = crate::render::models::baked::building_kind_name(kind);
+            let name = building_portrait(kind);
             let path = format!("models/buildings/{name}_{suffix}.png");
             if crate::asset_root().join(&path).is_file() {
                 icons.insert(format!("bld:{}:{faction}", kind as u8), server.load(path));
             }
         }
         for &kind in UnitKind::ALL {
-            let name = crate::render::models::baked::unit_kind_name(kind);
+            let name = unit_portrait(kind);
             let path = format!("models/units/{name}_{suffix}.png");
             let path = if crate::asset_root().join(&path).is_file() {
                 path
@@ -925,8 +917,6 @@ pub fn build(images: &mut Assets<Image>, server: &AssetServer) -> UiAssets {
     }
     UiAssets {
         panel_dark: images.add(bake_panel(64, PARCH_DARK, 0x77E1)),
-        ring: images.add(bake_ring(64)),
-        flag: images.add(bake_flag(20, 14)),
         icons,
     }
 }

@@ -9,12 +9,11 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use saladin_sim::tile_key;
 
+use super::models::baked;
 use super::thin::{thinned, trimmed};
 use crate::camera::CameraState;
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES, WorldFields};
-use crate::render::models::baked::baked;
-use crate::render::models::props;
 use crate::render::sky::light_rig::SHADOW_STAND_INS;
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at};
 use crate::{MatchScoped, PropGrid};
@@ -72,7 +71,6 @@ use Plant::*;
 
 struct Growth {
     model: &'static str,
-    stand_in: usize,
     scale: f32,
     habit: Habit,
 }
@@ -95,27 +93,27 @@ impl Plant {
     ];
 
     fn growth(self) -> Growth {
-        let tree = |model, stand_in, scale| Growth { model, stand_in, scale, habit: Habit::Tree };
-        let brush = |model, stand_in, scale| Growth { model, stand_in, scale, habit: Habit::Brush };
-        let stone = |model, stand_in, scale| Growth { model, stand_in, scale, habit: Habit::Stone };
+        let tree = |model, scale| Growth { model, scale, habit: Habit::Tree };
+        let brush = |model, scale| Growth { model, scale, habit: Habit::Brush };
+        let stone = |model, scale| Growth { model, scale, habit: Habit::Stone };
         match self {
-            Oak => tree("tree_broadleaf", props::PROP_SAPLING, 0.92),
-            TallOak => tree("tree_broadleaf_tall", props::PROP_SAPLING, 0.88),
-            Conifer => tree("tree_conifer", props::PROP_PINE, 0.95),
-            Olive => tree("tree_olive", props::PROP_OLIVE, 0.80),
-            DatePalm => tree("tree_palm", props::PROP_PALM, 0.95),
-            Pine => tree("prop_pine", props::PROP_PINE, 1.25),
-            Acacia => tree("prop_acacia", props::PROP_ACACIA, 1.1),
-            Sapling => brush("prop_sapling", props::PROP_SAPLING, 1.0),
-            Shrub => brush("prop_shrub", props::PROP_SHRUB, 0.85),
-            Fern => brush("prop_fern", props::PROP_FERN, 0.9),
-            Reeds => brush("prop_reeds", props::PROP_REEDS, 0.85),
-            DuneGrass => brush("prop_dune_grass", props::PROP_DUNE_GRASS, 0.8),
-            Tussock => brush("prop_tussock", props::PROP_TUSSOCK, 0.8),
-            Deadfall => stone("prop_deadfall", props::PROP_DEADFALL, 1.0),
-            Rock => stone("prop_rock", props::PROP_ROCK, 1.1),
-            Boulder => stone("prop_boulder", props::PROP_BOULDER, 1.1),
-            Pebbles => stone("prop_pebbles", props::PROP_PEBBLES, 1.0),
+            Oak => tree("tree_broadleaf", 0.92),
+            TallOak => tree("tree_broadleaf_tall", 0.88),
+            Conifer => tree("tree_conifer", 0.95),
+            Olive => tree("tree_olive", 0.80),
+            DatePalm => tree("tree_palm", 0.95),
+            Pine => tree("prop_pine", 1.25),
+            Acacia => tree("prop_acacia", 1.1),
+            Sapling => brush("prop_sapling", 1.0),
+            Shrub => brush("prop_shrub", 0.85),
+            Fern => brush("prop_fern", 0.9),
+            Reeds => brush("prop_reeds", 0.85),
+            DuneGrass => brush("prop_dune_grass", 0.8),
+            Tussock => brush("prop_tussock", 0.8),
+            Deadfall => stone("prop_deadfall", 1.0),
+            Rock => stone("prop_rock", 1.1),
+            Boulder => stone("prop_boulder", 1.1),
+            Pebbles => stone("prop_pebbles", 1.0),
         }
     }
 
@@ -322,14 +320,9 @@ pub fn spawn(
     field: &HeightField,
     taken: impl Fn(i32, i32) -> bool,
 ) -> PropGrid {
-    let mut fallback = props::prop_meshes();
     let models = Plant::ALL.map(|plant| {
         let growth = plant.growth();
-        let full = trimmed(baked("props", growth.model).unwrap_or_else(|| {
-            let blank = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
-            std::mem::replace(&mut fallback[growth.stand_in], blank)
-        }));
-        PlantLevels::of(full, plant.budget(), meshes)
+        baked(growth.model).map(|full| PlantLevels::of(trimmed(full), plant.budget(), meshes))
     });
     let [tree, brush, stone] = [(1.0, 0.34, 2.1, 0.7), (1.5, 0.30, 1.5, 0.45), (0.0, 0.18, 1.0, 0.0)].map(|(sway, spread, light, round)| {
         materials.add(PlantMaterial {
@@ -340,6 +333,7 @@ pub fn spawn(
     commands.insert_resource(FoliageMaterials { tree: tree.clone() });
     let mut grid = PropGrid::default();
     for p in placed(field, taken) {
+        let Some(levels) = &models[p.plant as usize] else { continue };
         let growth = p.plant.growth();
         let scale = p.scale * growth.scale;
         let (settle, sink, material) = match growth.habit {
@@ -353,7 +347,6 @@ pub fn spawn(
                 Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(normal, settle).normalize()) * Quat::from_rotation_y(p.turn),
             )
             .with_scale(Vec3::splat(scale));
-        let levels = &models[p.plant as usize];
         let drawn = commands
             .spawn((
                 Mesh3d(levels.views[2].clone()),
@@ -432,7 +425,7 @@ mod tests {
     fn every_plant_keeps_near_its_budget() {
         let mut meshes = Assets::<Mesh>::default();
         for plant in Plant::ALL {
-            let levels = PlantLevels::of(trimmed(baked("props", plant.growth().model).unwrap()), plant.budget(), &mut meshes);
+            let levels = PlantLevels::of(trimmed(baked(plant.growth().model).unwrap()), plant.budget(), &mut meshes);
             let [_, middling, far] = &levels.views;
             for (mesh, budget) in [middling, far, &levels.shadow].into_iter().zip(plant.budget()) {
                 let spent = meshes.get(mesh).unwrap().indices().unwrap().len() / 3;
@@ -445,7 +438,7 @@ mod tests {
     fn every_plant_has_its_model_baked() {
         for (i, plant) in Plant::ALL.into_iter().enumerate() {
             assert_eq!(plant as usize, i);
-            assert!(baked("props", plant.growth().model).is_some(), "{plant:?}");
+            assert!(baked(plant.growth().model).is_some(), "{plant:?}");
         }
     }
 }
