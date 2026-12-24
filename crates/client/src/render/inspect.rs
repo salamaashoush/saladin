@@ -105,6 +105,7 @@ fn client(world: &World) -> Value {
     let selection = world.resource::<saladin_bridge::Selection>();
     let hint = world.resource::<saladin_bridge::BuildHint>();
     let hover = world.resource::<saladin_bridge::Hover>();
+    let focus = world.resource::<saladin_bridge::InterfaceFocus>();
     let loading = world.resource::<saladin_bridge::Loading>();
     let shown = world.resource::<super::readiness::MatchPresentation>();
     json!({
@@ -129,6 +130,7 @@ fn client(world: &World) -> Value {
             "fault": hint.fault.map(|fault| fault.to_string()),
         },
         "hover": { "id": hover.id, "company": hover.company },
+        "panels_hold": { "pointer": focus.pointer, "keys": focus.typing },
         "script_left": crate::control::script::left(world),
     })
 }
