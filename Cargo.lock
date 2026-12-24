@@ -5064,6 +5064,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "saladin-bridge"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "saladin-protocol",
+ "saladin-sim",
+ "serde",
+]
+
+[[package]]
 name = "saladin-client"
 version = "0.1.0"
 dependencies = [

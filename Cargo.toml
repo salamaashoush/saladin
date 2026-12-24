@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim", "crates/protocol", "crates/server", "crates/client"]
+members = ["crates/sim", "crates/protocol", "crates/server", "crates/bridge", "crates/client"]
 
 [workspace.package]
 edition = "2024"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 saladin-sim = { path = "crates/sim" }
 saladin-protocol = { path = "crates/protocol" }
+saladin-bridge = { path = "crates/bridge" }
 fixed = { version = "1.31.0", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
