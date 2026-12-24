@@ -59,6 +59,8 @@ pub struct CompanyDef {
     pub braces: bool,
     /// Multiplies the first blow of a charge; one means it cannot charge.
     pub charge: Fx,
+    /// Goes for bowmen with the sword.
+    pub sabres: bool,
     /// Divides the nerve lost with every man.
     pub resolve: Fx,
     /// Price of a full company.
@@ -66,6 +68,18 @@ pub struct CompanyDef {
     pub raise_secs: Fx,
     /// Companies carried across water.
     pub cargo: u8,
+}
+
+impl CompanyDef {
+    /// Horse that shoots and keeps its distance, in no close order.
+    pub fn skirmishes(&self) -> bool {
+        self.role == Role::Horse && self.range > crate::fx!("3")
+    }
+
+    /// Puts its bow away and rides in among `foe`.
+    pub fn rides_down(&self, foe: CompanyKind) -> bool {
+        self.sabres && company_def(foe).role == Role::Missile
+    }
 }
 
 const FOOT: CompanyDef = CompanyDef {
@@ -85,6 +99,7 @@ const FOOT: CompanyDef = CompanyDef {
     sight: crate::fx!("12"),
     braces: false,
     charge: Fx::ONE,
+    sabres: false,
     resolve: Fx::ONE,
     price: Goods::NONE,
     raise_secs: crate::fx!("30"),
@@ -94,7 +109,7 @@ const FOOT: CompanyDef = CompanyDef {
 const HORSE: CompanyDef = CompanyDef {
     role: Role::Horse,
     men: 8,
-    radius: crate::fx!("0.38"),
+    radius: crate::fx!("0.42"),
     sight: crate::fx!("16"),
     ..FOOT
 };
@@ -124,8 +139,8 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     CompanyDef {
         label: "Sergeants",
         side: Some(Faction::Crusader),
-        hp: 110,
-        attack: 13,
+        hp: 112,
+        attack: 15,
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,
         speed: crate::fx!("2.0"),
@@ -139,9 +154,10 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         label: "Crossbowmen",
         side: Some(Faction::Crusader),
         role: Role::Missile,
-        hp: 65,
+        hp: 70,
         attack: 32,
-        strike_ticks: 15,
+        damage: DamageType::Bolt,
+        strike_ticks: 22,
         speed: crate::fx!("2.0"),
         range: crate::fx!("8"),
         price: Goods::of(&[(Good::Food, 120), (Good::Wood, 40), (Good::Gold, 50), (Good::Arms, 6)]),
@@ -151,12 +167,12 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     CompanyDef {
         label: "Knights",
         side: Some(Faction::Crusader),
-        hp: 190,
-        attack: 20,
+        hp: 200,
+        attack: 21,
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,
         speed: crate::fx!("3.4"),
-        charge: crate::fx!("5"),
+        charge: crate::fx!("3.5"),
         resolve: crate::fx!("1.3"),
         price: Goods::of(&[(Good::Food, 170), (Good::Wood, 20), (Good::Gold, 140), (Good::Arms, 16)]),
         raise_secs: crate::fx!("45"),
@@ -165,19 +181,20 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     CompanyDef {
         label: "Turcopoles",
         side: Some(Faction::Crusader),
-        hp: 80,
+        hp: 95,
         speed: crate::fx!("3.9"),
+        sabres: true,
         range: crate::fx!("5.5"),
         price: Goods::of(&[(Good::Food, 90), (Good::Wood, 40), (Good::Gold, 50)]),
-        strike_ticks: 7,
-        attack: 10,
+        strike_ticks: 10,
+        attack: 13,
         ..HORSE
     },
     CompanyDef {
         label: "Spear guard",
         side: Some(Faction::Ayyubid),
         hp: 95,
-        attack: 13,
+        attack: 12,
         braces: true,
         price: Goods::of(&[(Good::Food, 100), (Good::Wood, 40), (Good::Gold, 20)]),
         range: crate::fx!("1.5"),
@@ -189,8 +206,8 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         role: Role::Missile,
         men: 14,
         hp: 45,
-        attack: 13,
-        strike_ticks: 7,
+        attack: 12,
+        strike_ticks: 8,
         armor: ArmorClass::Unarmored,
         speed: crate::fx!("2.4"),
         range: crate::fx!("8.5"),
@@ -202,23 +219,23 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         label: "Turkmen horse",
         side: Some(Faction::Ayyubid),
         men: 10,
-        hp: 75,
-        attack: 9,
+        hp: 90,
+        attack: 10,
         speed: crate::fx!("4"),
         range: crate::fx!("6"),
         price: Goods::of(&[(Good::Food, 100), (Good::Wood, 40), (Good::Gold, 60)]),
-        strike_ticks: 7,
+        strike_ticks: 10,
         ..HORSE
     },
     CompanyDef {
         label: "Mamluk askar",
         side: Some(Faction::Ayyubid),
-        hp: 185,
-        attack: 20,
+        hp: 195,
+        attack: 21,
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,
         speed: crate::fx!("3.6"),
-        charge: crate::fx!("3"),
+        charge: crate::fx!("2.5"),
         resolve: crate::fx!("1.4"),
         price: Goods::of(&[(Good::Food, 180), (Good::Wood, 20), (Good::Gold, 150), (Good::Arms, 16)]),
         raise_secs: crate::fx!("45"),
@@ -230,7 +247,8 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         role: Role::Missile,
         men: 8,
         hp: 70,
-        attack: 30,
+        attack: 28,
+        strike_ticks: 12,
         damage: DamageType::Siege,
         speed: crate::fx!("2.1"),
         range: crate::fx!("3"),
