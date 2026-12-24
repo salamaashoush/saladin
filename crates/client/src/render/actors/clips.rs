@@ -31,9 +31,10 @@ pub enum Clip {
     Reap,
     Hammer,
     Graze,
+    Climb,
 }
 
-pub const CLIPS: [Clip; 20] = [
+pub const CLIPS: [Clip; 21] = [
     Clip::Idle,
     Clip::Shift,
     Clip::Watch,
@@ -54,6 +55,7 @@ pub const CLIPS: [Clip; 20] = [
     Clip::Reap,
     Clip::Hammer,
     Clip::Graze,
+    Clip::Climb,
 ];
 
 /// Which body moves, and what it holds while it does.
@@ -149,6 +151,7 @@ impl Motion {
                 Clip::Build | Clip::Hammer => turning(1.1, 0.0),
                 Clip::Chop | Clip::Dig => turning(1.5, 0.0),
                 Clip::Reap => turning(1.7, 0.0),
+                Clip::Climb => turning(0.7, 0.0),
                 Clip::CarryIdle | Clip::Graze => turning(4.0, 0.0),
             },
             Skeleton::Mounted => match clip {
@@ -414,6 +417,19 @@ fn foot(motion: Motion, clip: Clip, t: f32) -> Man {
             down.hands = [v(0.34, 1.02, -0.02), v(-0.30, 0.52, -0.02)];
             down.held = [x(FRAC_PI_2), x(0.2) * z(1.3)];
             keyed(&[(0.0, base), (0.36, kneel), (0.5, kneel), (0.86, down), (1.0, down)], t)
+        }
+        Clip::Climb => {
+            let mut man = at_ease(motion);
+            let reach = wave(t, 1.0, 0.0);
+            man.hips = v(0.02 * reach, 0.012 * wave(t, 2.0, 0.0), 0.06);
+            man.hips_turn = v(0.10, 0.0, 0.10 * reach);
+            man.chest = v(0.12, -0.12 * reach, 0.0);
+            man.head = v(-0.40, 0.08 * reach, 0.0);
+            // The hand and the foot of opposite sides go up together.
+            man.hands = [v(0.12, 0.88 + 0.15 * reach, 0.27), v(-0.12, 0.88 - 0.15 * reach, 0.27)];
+            man.feet = [v(0.08, 0.16 - 0.13 * reach, 0.20), v(-0.08, 0.16 + 0.13 * reach, 0.20)];
+            man.held[1] = x(-0.10) * z(-0.12);
+            man
         }
         Clip::Strike => strike(motion, t),
         Clip::Hammer | Clip::Build => {
@@ -1204,7 +1220,7 @@ mod tests {
                         lowest = lowest.min(bones[bone::SHIN[side]].apply(flip(man::ANKLE)).y);
                     }
                     assert!(lowest > 0.0, "{motion:?} {clip:?} sinks to {lowest}");
-                    let limit = if matches!(clip, Clip::Run | Clip::Charge | Clip::Rout) { 0.2 } else { 0.06 };
+                    let limit = if matches!(clip, Clip::Run | Clip::Charge | Clip::Rout | Clip::Climb) { 0.2 } else { 0.06 };
                     assert!(lowest < limit, "{motion:?} {clip:?} floats at {lowest}");
                 }
             }

@@ -29,6 +29,7 @@ use super::actors::figures::seed;
 use super::actors::scene::*;
 use super::flora::plants::BuiltOver;
 use super::landmarks;
+use super::town_life;
 use crate::environment::{self, Flock};
 use crate::game::sight::Eyes;
 use crate::game::{Happenings, Pace};
@@ -46,10 +47,12 @@ const RUIN_TICKS: u64 = 600;
 const STAGGER_TICKS: u64 = 7;
 /// How fast a man climbs a ladder, in tiles a tick, and how fast he takes the
 /// stairs inside a wall or a tower.
-const CLIMB: f32 = 0.09;
+const CLIMB: f32 = 0.07;
 const STAIRS: f32 = 0.24;
 /// Lift a man has yet to make at which he is on a ladder rather than a stair.
 const HANGING: f32 = 0.3;
+/// How far below another on the same ladder a man keeps.
+const APART: f32 = 0.35;
 /// How far out from the middle of a wall a ladder touches it, and how far out
 /// it stands.
 const LADDER_HEAD: f32 = 0.46;
@@ -76,6 +79,7 @@ struct Man {
     lift: f32,
     /// Where he left the ground, until he is up.
     from: Option<Vec2>,
+    ladder: Option<u64>,
 }
 
 /// Where somebody who moves in long steps is drawn between two of them.
@@ -107,6 +111,22 @@ struct Deposit {
     share: f32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Life {
+    look: StructureLook,
+    side: Side,
+    homes: usize,
+    works: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Survey {
+    sight: bevy::ecs::change_detection::Tick,
+    team: u8,
+    all: bool,
+    nodes: usize,
+}
+
 /// What one description has to remember about the last.
 #[derive(Resource, Default)]
 pub struct SyncMemory {
@@ -116,7 +136,13 @@ pub struct SyncMemory {
     standing: HashMap<u64, StructureDraw>,
     ruins: Vec<Ruin>,
     deposits: HashMap<u64, Deposit>,
+    /// Those that move or breathe, and are told anew every tick.
+    restless: Vec<Entity>,
+    /// Whose eyes looked over all the deposits last, when, and how many there were.
+    surveyed: Option<Survey>,
     crops: HashMap<u64, (usize, f32)>,
+    /// What each building had about it, and what that followed from.
+    lives: HashMap<u64, Life>,
 }
 
 type Piece = (
@@ -168,7 +194,8 @@ pub struct SimRows<'w, 's> {
     >,
     buildings: Query<'w, 's, Piece>,
     ladders: Query<'w, 's, (&'static GameId, &'static Building, &'static Ladder)>,
-    nodes: Query<'w, 's, (&'static GameId, &'static Node)>,
+    nodes: Query<'w, 's, (Entity, &'static GameId, &'static Node)>,
+    dug: Query<'w, 's, Entity, Changed<Node>>,
     sites: Query<'w, 's, (&'static GameId, &'static Owner, &'static Site)>,
 }
 
@@ -582,6 +609,13 @@ impl Describer<'_> {
         self.works.cell(tile(at)).map_or(0.0, |cell| deck(cell.kind, cell.level, cell.facing, tile(at), at))
     }
 
+    /// The ladder a man going from here up to there would take.
+    fn ladder_near(&self, from: Vec2, to: Vec2) -> Option<LadderDraw> {
+        let way = |l: &LadderDraw| l.foot.xz().distance(from) + l.head.xz().distance(to);
+        let standing = self.scene.ladders.iter().filter(|l| l.up >= 1.0 && l.head.xz().distance(to) < 2.5);
+        standing.min_by(|a, b| way(a).total_cmp(&way(b))).copied()
+    }
+
     fn men(&mut self, rows: &SimRows, happened: &Happenings) {
         let companies: HashMap<u64, _> =
             rows.companies.iter().map(|(id, _, _, o, r, d, n)| (id.0, (o, r, d, n))).collect();
@@ -595,10 +629,19 @@ impl Describer<'_> {
             let before = self.memory.men.get(&id.0).copied();
             let still = before.is_none_or(|b| b.at.distance_squared(at) < 1e-5);
             let wanted = self.lift(body);
-            let rungs = before.and_then(|b| if b.lift < 0.05 { Some(b.at) } else { b.from });
+            let rungs = before.and_then(|b| b.from.or((b.lift < 0.05).then_some(b.at)));
             let rungs = rungs.filter(|_| before.is_some_and(|b| wanted - b.lift > HANGING));
             let pace = if rungs.is_some() { CLIMB } else { STAIRS };
-            let lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
+            let ladder = rungs.and_then(|from| self.ladder_near(from, at));
+            let mut lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
+            if let Some((ladder, from)) = ladder.zip(before) {
+                let mut others = self.memory.men.iter().filter(|(other, b)| **other != id.0 && b.ladder == Some(ladder.id));
+                if others.any(|(other, b)| {
+                    (b.lift - from.lift).abs() < 0.01 && *other < id.0 || b.lift > from.lift && b.lift < from.lift + APART
+                }) {
+                    lift = from.lift;
+                }
+            }
             let mut foot = self.ground(at);
             if def.domain == Domain::Sea {
                 foot.y = water_height_at(self.field, at.x, at.y);
@@ -606,7 +649,13 @@ impl Describer<'_> {
             foot.y += lift;
             // He hangs on the rungs until he is up, whatever tile he counts as on.
             if let Some(from) = rungs {
-                let on = from.lerp(at, 0.45 * lift / wanted);
+                let risen = lift / wanted;
+                let on = ladder.map_or(from.lerp(at, 0.45 * risen), |l| {
+                    // He steps over to it, and off it at the top.
+                    let rung = l.foot.xz().lerp(l.head.xz(), risen);
+                    let on = from.lerp(rung, (risen / 0.15).min(1.0));
+                    on.lerp(at, ((risen - 0.9) / 0.1).max(0.0))
+                });
                 (foot.x, foot.z) = (on.x, on.y);
             }
             let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
@@ -632,6 +681,14 @@ impl Describer<'_> {
                     draw.facing = yaw_toward(*target - at);
                 }
             }
+            if let Some(from) = rungs.filter(|_| lift > 0.02) {
+                draw.activity = Activity::Climb;
+                draw.selected = false;
+                let up = ladder.map_or(at - from, |l| (l.head - l.foot).xz());
+                if up.length_squared() > 0.01 {
+                    draw.facing = yaw_toward(up);
+                }
+            }
             let mut man = Man {
                 hp: health.hp,
                 cooldown: soldier.cooldown,
@@ -639,6 +696,7 @@ impl Describer<'_> {
                 at,
                 lift,
                 from: rungs,
+                ladder: ladder.map(|l| l.id),
             };
             if let Some(before) = before {
                 if health.hp < before.hp && def.role != Role::Hull {
@@ -743,12 +801,13 @@ impl Describer<'_> {
                 draw.facing = yaw_toward(to - stride.from);
             } else {
                 draw.activity = labour(settler, id.0);
-                let subject = self.places.get(&settler.work).filter(|_| draw.activity != Activity::Idle);
+                let ground = || self.memory.deposits.get(&settler.work).map(|d| d.draw.at.xz());
+                let subject = self.places.get(&settler.work).copied().or_else(ground).filter(|_| draw.activity != Activity::Idle);
                 if let Some(subject) = subject
                     && settler.calling != Calling::Farming
                     && subject.distance_squared(at) > 0.04
                 {
-                    draw.facing = yaw_toward(*subject - at);
+                    draw.facing = yaw_toward(subject - at);
                 }
             }
             draw.load = settler.load.filter(|(_, n)| *n > 0).map(|(good, _)| load(good));
@@ -798,6 +857,10 @@ impl Describer<'_> {
         for k in known.iter().filter(|k| joins(k.kind) && matches!(k.state, BuildState::Standing | BuildState::Rising)) {
             joined.extend(saladin_sim::placement::covered(k.kind, k.at, k.facing));
         }
+        let mut homes: HashMap<u64, usize> = HashMap::new();
+        for k in known.iter().filter(|k| k.kind == BuildingKind::House && k.state == BuildState::Standing) {
+            *homes.entry(k.owner).or_default() += 1;
+        }
         let mut standing = HashMap::with_capacity(self.memory.standing.len());
         let mut built = std::collections::HashSet::new();
         for k in known {
@@ -837,6 +900,9 @@ impl Describer<'_> {
             }
             standing.insert(k.id, draw);
             self.scene.structures.push(draw);
+            if draw.stage == Stage::Standing && !k.fire {
+                self.live(&draw, homes.get(&k.owner).copied().unwrap_or(0));
+            }
         }
         for (id, draw) in std::mem::replace(&mut self.memory.standing, standing) {
             if self.memory.standing.contains_key(&id) || matches!(draw.stage, Stage::Plan | Stage::Rubble) {
@@ -850,6 +916,13 @@ impl Describer<'_> {
                 self.memory.ruins.push(Ruin { draw, until: self.tick + RUIN_TICKS });
             }
         }
+        let deserted: Vec<u64> = self.memory.lives.keys().copied().filter(|id| {
+            self.memory.standing.get(id).is_none_or(|draw| draw.stage != Stage::Standing || draw.fire > 0.0)
+        }).collect();
+        for id in deserted {
+            self.memory.lives.remove(&id);
+            (0..town_life::MOST as u64).for_each(|n| self.scene.standing.take(id | (town_life::FIRST + n) << EXTRA));
+        }
         let (tick, works) = (self.tick, self.works);
         self.memory.ruins.retain(|ruin| ruin.until > tick && works.cell(tile(ruin.draw.at.xz())).is_none());
         // What was alight when it fell smoulders on.
@@ -861,6 +934,39 @@ impl Describer<'_> {
         }
         self.scene.structures.extend(self.memory.ruins.iter().map(|ruin| ruin.draw));
         self.built = built.into_iter().map(|t| (t.tx, t.ty)).collect();
+    }
+
+    /// Fires, carts, washing, fowls and idlers about a building, wherever nothing
+    /// else is in their way.
+    fn live(&mut self, draw: &StructureDraw, homes: usize) {
+        let side = draw.livery.side;
+        let life = Life { look: draw.look, side, homes, works: self.works.version };
+        if self.memory.lives.insert(draw.id, life) == Some(life) {
+            return;
+        }
+        let turn = Quat::from_rotation_y(draw.facing);
+        let mut pieces = town_life::about(draw.look, side, draw.id).iter();
+        for n in 0..town_life::MOST as u64 {
+            let id = draw.id | (town_life::FIRST + n) << EXTRA;
+            let piece = pieces.next().filter(|p| p.homes <= homes).and_then(|p| {
+                let at = draw.at.xz() + (turn * p.at.extend(0.0).xzy()).xz();
+                let t = tile(at);
+                // Its own yard may hold it, but nobody else's.
+                let free = self.works.cell(t).is_none_or(|c| c.id == draw.id) && self.map.passable(Domain::Land, t);
+                free.then(|| PropDraw {
+                    id,
+                    look: p.look(side),
+                    at: self.ground(at),
+                    turn: turn * Quat::from_rotation_y(p.turn),
+                    scale: Vec3::ONE,
+                    tint: Vec3::ONE,
+                })
+            });
+            match piece {
+                Some(piece) => self.scene.standing.set(piece),
+                None => self.scene.standing.take(id),
+            }
+        }
     }
 
     /// Places everybody knows of from the start; the marches name them.
@@ -944,26 +1050,57 @@ impl Describer<'_> {
     fn deposits(&mut self, rows: &SimRows) {
         let hunted: HashSet<u64> =
             rows.settlers.iter().filter(|(.., s)| s.errand != Errand::Idle).map(|(.., s)| s.work).collect();
-        let mut present = HashSet::with_capacity(self.memory.deposits.len());
-        for (id, node) in &rows.nodes {
-            present.insert(id.0);
+        let nodes = rows.nodes.iter().len();
+        let survey = Survey { sight: self.eyes.looked(), team: self.eyes.team(), all: self.eyes.all(), nodes };
+        if self.memory.surveyed.replace(survey) == Some(survey) {
+            for (_, id, node) in rows.dug.iter().filter_map(|e| rows.nodes.get(e).ok()) {
+                self.look_at(id.0, node);
+            }
+        } else {
+            self.survey(rows);
+        }
+        for e in std::mem::take(&mut self.memory.restless) {
+            let Ok((_, id, node)) = rows.nodes.get(e) else { continue };
+            self.memory.restless.push(e);
+            let Some(known) = self.memory.deposits.get(&id.0).copied() else { continue };
             let seen = self.eyes.sees(node.at);
-            let known = match self.memory.deposits.get(&id.0) {
-                Some(known) => *known,
-                None if node.kind == NodeKind::Timber || self.eyes.knows(node.at) => self.deposit(id.0, node),
-                None => continue,
-            };
-            let share = if seen { (node.left as f32 / node.cap.max(1) as f32).clamp(0.0, 1.0) } else { known.share };
-            self.memory.deposits.insert(id.0, Deposit { share, ..known });
             if let Find::Herd(look) = known.look {
                 if seen {
-                    self.herd(id.0, look, flat(node.at), share, hunted.contains(&id.0));
+                    self.herd(id.0, look, flat(node.at), known.share, hunted.contains(&id.0));
                 }
                 continue;
             }
-            self.scene.props.push(self.lying(&known, share));
-            if node.kind == NodeKind::Fish && seen && (self.tick + id.0 * 7) % 40 == 0 && seed(id.0, self.tick) < 0.12 {
+            self.scene.props.push(self.lying(&known));
+            if seen && (self.tick + id.0 * 7) % 40 == 0 && seed(id.0, self.tick) < 0.12 {
                 self.burst(BurstLook::Splash, known.draw.at, Vec3::Y, 0.15);
+            }
+        }
+    }
+
+    /// What there is of a deposit, as far as this side can tell.
+    fn look_at(&mut self, id: u64, node: &Node) {
+        let known = match self.memory.deposits.get(&id) {
+            Some(known) => *known,
+            None if node.kind == NodeKind::Timber || self.eyes.knows(node.at) => self.deposit(id, node),
+            None => return,
+        };
+        let share = if self.eyes.sees(node.at) { (node.left as f32 / node.cap.max(1) as f32).clamp(0.0, 1.0) } else { known.share };
+        let known = Deposit { share, ..known };
+        self.memory.deposits.insert(id, known);
+        if !matches!(node.kind, NodeKind::Herd | NodeKind::Fish) {
+            self.scene.standing.set(self.lying(&known));
+        }
+    }
+
+    /// Looks at every deposit there is, and at the places of those that are gone.
+    fn survey(&mut self, rows: &SimRows) {
+        let mut present = HashSet::with_capacity(self.memory.deposits.len());
+        self.memory.restless.clear();
+        for (e, id, node) in &rows.nodes {
+            present.insert(id.0);
+            self.look_at(id.0, node);
+            if matches!(node.kind, NodeKind::Herd | NodeKind::Fish) {
+                self.memory.restless.push(e);
             }
         }
         let gone: Vec<Deposit> =
@@ -973,16 +1110,21 @@ impl Describer<'_> {
             let spot = V2::new(saladin_sim::Fx::from_num(at.x), saladin_sim::Fx::from_num(at.z));
             if self.eyes.sees(spot) {
                 self.memory.deposits.remove(&deposit.draw.id);
+                self.scene.standing.take(deposit.draw.id);
                 self.burst(BurstLook::Dust, at + Vec3::Y * 0.2, Vec3::Y, 1.5);
             } else if let Find::Prop(_) = deposit.look {
-                self.scene.props.push(self.lying(&deposit, deposit.share));
+                self.scene.standing.set(self.lying(&deposit));
             }
         }
+        let SyncMemory { deposits, standing, .. } = &*self.memory;
+        let astray = |id: &u64| if row_of(*id) == *id { !deposits.contains_key(id) } else { !standing.contains_key(&row_of(*id)) };
+        let strays: Vec<u64> = self.scene.standing.iter().map(|d| d.id).filter(astray).collect();
+        strays.into_iter().for_each(|id| self.scene.standing.take(id));
     }
 
-    fn lying(&self, deposit: &Deposit, share: f32) -> PropDraw {
+    fn lying(&self, deposit: &Deposit) -> PropDraw {
         let base = deposit.draw;
-        let mut draw = PropDraw { scale: base.scale * (0.5 + 0.5 * share), ..base };
+        let mut draw = PropDraw { scale: base.scale * (0.5 + 0.5 * deposit.share), ..base };
         if deposit.kind == NodeKind::Fish {
             let clock = self.tick as f32 * TICK;
             draw.turn = Quat::from_rotation_y(clock * 0.16) * base.turn;
@@ -1124,7 +1266,6 @@ pub fn describe(
     let folk = rows.settlers.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let leaders = rows.leaders.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let buildings = rows.buildings.iter().map(|row| (row.0.0, flat(row.2.centre())));
-    let nodes = rows.nodes.iter().map(|row| (row.0.0, flat(row.1.at)));
     let mut describer = Describer {
         tick: tick.0,
         map: &map,
@@ -1133,13 +1274,13 @@ pub fn describe(
         eyes: &eyes,
         selection: &selection,
         realms: rows.realms.iter().map(|(id, r)| (id.0, (livery_of(r), r.team))).collect(),
-        places: men.chain(folk).chain(leaders).chain(buildings).chain(nodes).collect(),
+        places: men.chain(folk).chain(leaders).chain(buildings).collect(),
         built: Default::default(),
         memory: &mut memory,
         scene: &mut scene,
     };
-    describer.men(&rows, &happened);
     describer.ladders(&rows);
+    describer.men(&rows, &happened);
     describer.leaders(&rows);
     describer.settlers(&rows);
     describer.structures(&rows);

@@ -139,7 +139,7 @@ fn describe(time: Res<Time>, field: Res<HeightField>, mut scene: ResMut<ActorSce
     ];
     for ((x, z, look, scale), id) in trees.into_iter().zip(20..) {
         let turn = Quat::from_rotation_y(x * 0.7);
-        scene.props.push(PropDraw { id, look, at: on(x, z), turn, scale: Vec3::splat(scale), tint: Vec3::ONE });
+        scene.standing.set(PropDraw { id, look, at: on(x, z), turn, scale: Vec3::splat(scale), tint: Vec3::ONE });
     }
     let guards = [(FigureLook::SpearGuard, -0.8), (FigureLook::SpearGuard, 0.8), (FigureLook::Mamluk, 2.6)];
     for ((look, x), id) in guards.into_iter().zip(40..) {

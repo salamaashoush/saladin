@@ -243,6 +243,9 @@ impl Figure {
         if self.died.is_some() {
             return if self.seed < 0.5 { Clip::Fall } else { Clip::Topple };
         }
+        if self.draw.activity == Activity::Climb {
+            return Clip::Climb;
+        }
         let pace = self.speed / (self.unit * self.size);
         let moving = pace > if self.clip == Clip::Walk || self.clip == Clip::Run { 0.12 } else { 0.25 };
         if moving {
@@ -282,6 +285,7 @@ impl Figure {
             Activity::Dig => Clip::Dig,
             Activity::Reap => Clip::Reap,
             Activity::Graze => Clip::Graze,
+            Activity::Climb => Clip::Climb,
         }
     }
 

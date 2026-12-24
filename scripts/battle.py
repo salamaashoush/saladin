@@ -57,12 +57,13 @@ class War:
         self.game.ask(screenshot=str(self.game.out / ".aim.png"), camera={"pos": at, "zoom": zoom})
         time.sleep(0.2)
 
-    def take(self, companies: list[int]) -> None:
-        """Clicks one man of each, with shift from the second on."""
-        companies = [c for c in companies if self.men(c)]
+    def take(self, companies: list[int]) -> bool:
+        """Clicks one man of each, with shift from the second on. False when
+        nobody of them can be pointed at."""
         game = self.game
         game.query("clock", pause=True)
         time.sleep(0.2)
+        companies = [c for c in companies if self.men(c)]
         taken: list[int] = []
         for company in companies:
             men = self.men(company)
@@ -79,8 +80,9 @@ class War:
             taken.append(company)
         held = sorted(game.query("client")["selection"]["companies"])
         game.query("clock", pause=False)
-        if not taken or held != sorted(taken):
+        if taken and held != sorted(taken):
             raise Refused(f"asked for {taken} and hold {held}")
+        return bool(taken)
 
     def covered(self) -> bool:
         return self.game.query("client")["panels_hold"]["pointer"]
@@ -286,8 +288,8 @@ def siege(war: War) -> None:
     # them would reach past the walls on both sides.
     everybody = [c for c in fresh + worn + war.host["Mamluks"] if war.men(c)]
     for n, company in enumerate(everybody):
-        war.take([company])
-        war.send(war.at((n % 3 - 1) * 4, half - 5 - n // 3 * 2), "z")
+        if war.take([company]):
+            war.send(war.at((n % 3 - 1) * 4, half - 5 - n // 3 * 2), "z")
 
     def inside():
         rows = game.rows()

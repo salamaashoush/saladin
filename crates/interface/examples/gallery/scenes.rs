@@ -5,7 +5,8 @@ use saladin_bridge::{
 };
 use saladin_interface::action::{Chart, Drawer, Overlay, Page, ResultsTab, SettingsTab, Trade, UiAction};
 use saladin_interface::mount::Acts;
-use saladin_interface::facts::past::{EVERY, Past, Remembered, Sample};
+use saladin_interface::facts::fights::{Fight, Fights};
+use saladin_interface::facts::past::{Deed, EVERY, Past, Remembered, Sample, What};
 use saladin_interface::facts::tell::Tidings;
 use saladin_interface::ground::Survey;
 use saladin_interface::state::{CatchingUp, Drafted, Forms, Library, Nav, Playback, Preferences, Shelf};
@@ -111,6 +112,7 @@ pub const ALL: &[Scene] = &[
     Scene { then: |w| { later(w); call(w); }, ..scene("call", play) },
     Scene { then: |w| { later(w); terms(w); }, ..scene("terms", play) },
     Scene { then: |w| { later(w); besieging(w); }, ..scene("siege", play) },
+    Scene { then: |w| { later(w); battle(w); }, ..scene("battle", play) },
     Scene { then: |w| { calm(w); lesson(w, "village"); }, ..scene("lesson", play) },
     Scene { then: |w| { calm(w); lesson(w, "house"); }, ..scene("lesson_build", play) },
     Scene { then: |w| { calm(w); w.resource_mut::<Nav>().overlay = Some(Overlay::Menu); }, ..scene("pause", play) },
@@ -339,6 +341,10 @@ fn call(world: &mut World) {
     });
 }
 
+fn battle(world: &mut World) {
+    world.insert_resource(Fights(vec![Fight { id: 1, at: Vec2::new(100., 100.), around: 5., men: [38, 52], leads: [ME, FOE], ours: 36 }]));
+}
+
 fn terms(world: &mut World) {
     let t = world.resource::<Tick>().0;
     let village = world.resource::<Troupe>().0.village;
@@ -381,6 +387,10 @@ fn watch(world: &mut World) {
 fn ended(world: &mut World, tab: ResultsTab, outcome: Outcome) {
     let men = world.resource::<Troupe>().0.companies.clone();
     let (village, city) = (world.resource::<Troupe>().0.village, world.resource::<Troupe>().0.city);
+    let foes: Vec<u64> = {
+        let mut all = world.query::<(&GameId, &Owner, &Company)>();
+        all.iter(world).filter(|(_, o, _)| o.0 == FOE).map(|(id, ..)| id.0).collect()
+    };
     let end = 45_600;
     world.resource_mut::<Tick>().0 = end;
     world.resource_mut::<Match>().phase = Phase::Over;
@@ -427,6 +437,7 @@ fn ended(world: &mut World, tab: ResultsTab, outcome: Outcome) {
         (14_020, Event::CommanderDown { player: ME, by: FOE }),
         (21_900, Event::Shattered { company: men[1] }),
         (22_300, Event::Shattered { company: men[4] }),
+        (22_400, Event::Broke { company: foes[0] }),
         (27_100, Event::TermsAnswered { place: village, accepted: true }),
         (31_500, Event::SiteTaken { site: city, by: ME }),
         (38_800, Event::CommanderDown { player: FOE, by: ALLY }),
@@ -440,7 +451,16 @@ fn ended(world: &mut World, tab: ResultsTab, outcome: Outcome) {
     for (id, t) in [(ME, (96, 71, 142, 5_120)), (ALLY, (64, 80, 120, 4_310)), (FOE, (88, 120, 160, 5_400)), (mock::FOE_TWO, (51, 67, 90, 3_070))] {
         edit::<Tally>(world, id, |y| (y.slain, y.lost, y.raised, y.gathered) = (t.0, t.1, t.2, t.3));
     }
-    world.insert_resource(Past { samples, events, companies });
+    let mut deeds: Vec<Deed> = events.into_iter().map(|(tick, event)| Deed::told(tick, event)).collect();
+    let keep = Some(Vec2::new(210., 160.));
+    for (tick, what) in [
+        (40_100, What::Climbed { by: ME, of: FOE }),
+        (41_200, What::Breached { of: FOE, kind: BuildingKind::Gatehouse }),
+        (41_900, What::Entered { by: ME, of: FOE }),
+    ] {
+        deeds.push(Deed { tick, what, at: keep, seen: true });
+    }
+    world.insert_resource(Past { samples, deeds, companies });
     world.insert_resource(outcome);
     let mut nav = world.resource_mut::<Nav>();
     (nav.results, nav.chart) = (tab, Chart::Cause);
