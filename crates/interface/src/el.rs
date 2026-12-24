@@ -5,12 +5,14 @@
 use crate::action::UiAction;
 use crate::art::{Icon, Surface};
 use crate::theme::{self, Type};
+use crate::ground::ChartMaterial;
 use bevy::prelude::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Picture {
     Icon(Icon),
     Image(Handle<Image>),
+    Chart(Handle<ChartMaterial>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +222,10 @@ pub fn icon(icon: Icon, size: f32) -> El {
 
 pub fn image(image: Handle<Image>, w: f32, h: f32) -> El {
     El { picture: Some((Picture::Image(image), Color::WHITE)), ..El::default() }.size(w, h).rigid()
+}
+
+pub fn chart(chart: Handle<ChartMaterial>, side: f32) -> El {
+    El { picture: Some((Picture::Chart(chart), Color::WHITE)), ..El::default() }.size(side, side).rigid()
 }
 
 pub fn spacer() -> El {

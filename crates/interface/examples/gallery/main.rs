@@ -5,8 +5,8 @@
 //!       [--only name,name] [--size 1280x720,1920x1080] [--back <dir>] [--list] [--cost]
 //!
 //! `--cost` prints what a frame of it takes instead of drawing pictures.
-//! `--back` holds pictures of the world (`battle`, `town` and `title`, as PNG)
-//! to lie behind the panels.
+//! `--back` holds pictures as PNG: `battle`, `town` and `title` of the world, to
+//! lie behind the panels, and `land` from above, for the small map.
 
 mod cost;
 mod mock;
@@ -23,7 +23,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{ExitCondition, WindowPlugin};
 use bevy::winit::WinitPlugin;
-use saladin_bridge::{BridgePlugin, Screen, Selection};
+use saladin_bridge::{BridgePlugin, LandPicture, Screen, Selection};
 use saladin_interface::InterfacePlugin;
 use saladin_interface::facts::tell::Tidings;
 use saladin_interface::ground::{Ground, Survey};
@@ -112,14 +112,9 @@ fn canvas(world: &mut World, size: UVec2) -> Handle<Image> {
     target
 }
 
-fn backdrop(world: &mut World, dir: Option<&PathBuf>, name: &str, size: UVec2) {
-    let old: Vec<Entity> = world.query_filtered::<Entity, With<Backdrop>>().iter(world).collect();
-    for e in old {
-        world.entity_mut(e).despawn();
-    }
-    let Some(path) = dir.map(|d| d.join(format!("{name}.png"))).filter(|p| p.exists()) else { return };
-    let bytes = std::fs::read(&path).expect("the picture was there");
-    let image = Image::from_buffer(
+fn picture(path: &std::path::Path) -> Image {
+    let bytes = std::fs::read(path).expect("the picture was there");
+    Image::from_buffer(
         &bytes,
         bevy::image::ImageType::Extension("png"),
         bevy::image::CompressedImageFormats::NONE,
@@ -127,7 +122,16 @@ fn backdrop(world: &mut World, dir: Option<&PathBuf>, name: &str, size: UVec2) {
         bevy::image::ImageSampler::linear(),
         bevy::asset::RenderAssetUsages::default(),
     )
-    .expect("a picture");
+    .expect("a picture")
+}
+
+fn backdrop(world: &mut World, dir: Option<&PathBuf>, name: &str, size: UVec2) {
+    let old: Vec<Entity> = world.query_filtered::<Entity, With<Backdrop>>().iter(world).collect();
+    for e in old {
+        world.entity_mut(e).despawn();
+    }
+    let Some(path) = dir.map(|d| d.join(format!("{name}.png"))).filter(|p| p.exists()) else { return };
+    let image = picture(&path);
     let (w, h) = (image.width() as f32, image.height() as f32);
     let scale = (size.x as f32 / w).max(size.y as f32 / h);
     let picture = world.resource_mut::<Assets<Image>>().add(image);
@@ -148,6 +152,10 @@ fn main() {
     let a = asked();
     std::fs::create_dir_all(&a.out).expect("a place for the pictures");
     let mut app = app();
+    if let Some(path) = a.back.as_ref().map(|d| d.join("land.png")).filter(|p| p.exists()) {
+        let land = app.world_mut().resource_mut::<Assets<Image>>().add(picture(&path));
+        app.world_mut().insert_resource(LandPicture(Some(land)));
+    }
     if a.cost {
         canvas(app.world_mut(), a.sizes[0]);
         return cost::tell(&mut app);

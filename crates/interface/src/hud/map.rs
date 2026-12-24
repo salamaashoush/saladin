@@ -29,12 +29,10 @@ pub fn site_mark(c: &Common, war: &WarFacts, s: &SiteFact, size: f32) -> El {
     let mut e = el().centred().size(size, size).rigid().round(size / 2.).act(UiAction::LookAt(s.id)).tip(
         Tip::new(s.name.clone(), format!("{who}{cut}\n{line}")),
     );
-    e = if owner.is_some() || size > 24. {
-        e.surface(Surface::medallion(&l, dye))
-    } else {
-        e.fill(theme::NIGHT.with_alpha(0.8)).edge(1., theme::PEARL_DIM)
-    };
-    let e = e.kid(icon(device, size * 0.6).tint(theme::PEARL));
+    // A medallion's rim would hide the dye of a mark this small.
+    let (fill, ink) = if owner.is_some() { (theme::field_of(dye), theme::PEARL) } else { (theme::VELLUM, theme::SCRIPT) };
+    e = if size > 20. { e.surface(Surface::medallion(&l, dye)) } else { e.fill(fill).edge(1.2, theme::NIGHT.with_alpha(0.85)) };
+    let e = e.kid(icon(device, size * 0.62).tint(if size > 20. { theme::PEARL } else { ink }));
     if s.claimant != 0 && s.claim > 0 && s.claim < 100 {
         let lit = war.banner(s.claimant).map_or(theme::PEARL, |b| c.prefs.dyes.of(b.seat, b.side).lighter(0.12));
         let r = size + 8.;
@@ -61,10 +59,10 @@ fn minimap(c: Common, war: Res<WarFacts>, ground: Res<Ground>, mode: Res<Mode>) 
         .clip()
         .fill(theme::NIGHT)
         .locates()
-        .kid(crate::el::image(ground.field.clone(), inner, inner).pin(Some(0.), Some(0.), None, None))
+        .kid(crate::el::chart(ground.field.clone(), inner).pin(Some(0.), Some(0.), None, None))
         .kid(crate::el::image(ground.over.clone(), inner, inner).pin(Some(0.), Some(0.), None, None))
         .kids(war.sites.iter().map(|s| {
-            let size = if s.kind == SiteKind::City { 21. } else { 15. };
+            let size = if s.kind == SiteKind::City { 25. } else { 15.5 };
             pinned(site_mark(&c, &war, s, size), (s.at.tx, s.at.ty), size, inner, ground.size).key(s.id)
         }));
     let signal = |k: SignalKind, device: Icon, words: &str| {
@@ -151,8 +149,8 @@ fn atlas(c: Common, war: Res<WarFacts>, ground: Res<Ground>, places: Res<Places>
         .rigid()
         .clip()
         .locates()
-        .kid(crate::el::image(ground.vellum.clone(), side, side).pin(Some(0.), Some(0.), None, None))
-        .kid(crate::el::image(ground.over.clone(), side, side).pin(Some(0.), Some(0.), None, None).tint(Color::WHITE.with_alpha(0.5)))
+        .kid(crate::el::chart(ground.vellum.clone(), side).pin(Some(0.), Some(0.), None, None))
+        .kid(crate::el::image(ground.over.clone(), side, side).pin(Some(0.), Some(0.), None, None))
         .kids(names)
         .kids(sites)
         .kids(labels);

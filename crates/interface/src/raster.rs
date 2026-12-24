@@ -22,6 +22,19 @@ pub fn blank(w: u32, h: u32) -> Image {
     image
 }
 
+/// One byte for each tile, smooth between them.
+pub fn bytes(w: u32, h: u32) -> Image {
+    let mut image = Image::new_fill(
+        Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        &[0],
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    image
+}
+
 fn rgb(hex: u32) -> Rgb {
     [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8].map(|v| f32::from(v) / 255.)
 }

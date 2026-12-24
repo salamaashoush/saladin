@@ -9,6 +9,7 @@ use bevy::input_focus::tab_navigation::{TabGroup, TabIndex};
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered;
 use bevy::platform::collections::HashMap;
+use crate::ground::ChartMaterial;
 use bevy::prelude::*;
 use bevy::text::{EditableText, FontSize, LetterSpacing, LineHeight, TextCursorStyle, TextLayout};
 use bevy::ui::InteractionDisabled;
@@ -141,6 +142,7 @@ fn alike(a: &El, b: &El) -> bool {
     a.key == b.key
         && a.words.is_some() == b.words.is_some()
         && a.picture.is_some() == b.picture.is_some()
+        && matches!(a.picture, Some((Picture::Chart(_), _))) == matches!(b.picture, Some((Picture::Chart(_), _)))
         && a.surface.is_some() == b.surface.is_some()
         && has_hand(a) == has_hand(b)
         && a.slide.is_some() == b.slide.is_some()
@@ -235,9 +237,10 @@ impl Hands<'_> {
                     n
                 }
                 Picture::Image(h) => ImageNode::new(h.clone()),
+                Picture::Chart(h) => return Painted::Chart(h.clone()),
             };
             node.color = *tint;
-            node
+            Painted::Image(node)
         });
         let mut e = self.world.entity_mut(entity);
         if let Some(o) = old
@@ -264,8 +267,10 @@ impl Hands<'_> {
         if let (Some(w), Some(font)) = (words, font) {
             write_words(&mut e, w, font);
         }
-        if let Some(p) = picture {
-            e.insert(p);
+        match picture {
+            Some(Painted::Image(node)) => _ = e.insert(node),
+            Some(Painted::Chart(chart)) => _ = e.insert(MaterialNode(chart)),
+            None => {}
         }
         if has_hand(el) || el.hover_fill.is_some() || el.tip.is_some() {
             if differs(old.is_some_and(|o| o.act == el.act && o.act_right == el.act_right)) {
@@ -412,6 +417,11 @@ fn write_entry(e: &mut EntityWorldMut, entry: &Entry) {
         TabIndex(0),
         Hovered::default(),
     ));
+}
+
+enum Painted {
+    Image(ImageNode),
+    Chart(Handle<ChartMaterial>),
 }
 
 type Dressed = (&'static Skin, Option<&'static Hovered>, Option<&'static MaterialNode<SurfaceMaterial>>, Has<Acts>);

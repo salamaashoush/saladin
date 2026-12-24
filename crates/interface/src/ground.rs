@@ -10,10 +10,14 @@ use crate::places::{self, Place};
 use crate::raster::{self, Sheet};
 use crate::state::{Drafted, Nav, Preferences};
 use crate::theme::{self, Side};
+use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
+use bevy::render::render_resource::AsBindGroup;
+use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use saladin_bridge::{Act, CameraView, Mode, Room, Screen, Selection, Sighted};
+use bevy::ui_render::prelude::{UiMaterial, UiMaterialPlugin};
+use saladin_bridge::{Act, CameraView, LandPicture, Mode, Room, Screen, Selection, Sighted};
 use saladin_protocol::{Body, Building, Map, Member, Owner, PlayerCommand, Settler, Soldier, Tick, Vision};
 use saladin_sim::{Fx, GameMap, MapSpec, Tile, V2, structure_def};
 use std::sync::Arc;
@@ -113,13 +117,38 @@ fn lay(
 /// The ground of the match in play.
 #[derive(Resource, Default)]
 pub struct Ground {
-    pub field: Handle<Image>,
-    pub vellum: Handle<Image>,
+    /// The land in its own colours, and as a scribe would draw it.
+    pub field: Handle<ChartMaterial>,
+    pub vellum: Handle<ChartMaterial>,
     /// What moves, drawn over either.
     pub over: Handle<Image>,
     pub size: f32,
+    /// Nothing, known and watched, a byte for each tile.
+    sight: Handle<Image>,
     of: Option<MapSpec>,
-    task: Option<Task<(Image, Image)>>,
+    task: Option<Task<(Option<Image>, Image)>>,
+}
+
+/// The land with parchment over what is not known of it.
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub struct ChartMaterial {
+    #[uniform(0)]
+    look: Vec4,
+    #[texture(1)]
+    #[sampler(2)]
+    land: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    vellum: Handle<Image>,
+    #[texture(5)]
+    #[sampler(6)]
+    sight: Handle<Image>,
+}
+
+impl UiMaterial for ChartMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(AssetPath::from_path_buf(embedded_path!("chart.wesl")).with_source("embedded"))
+    }
 }
 
 impl Ground {
@@ -129,13 +158,24 @@ impl Ground {
     }
 }
 
-fn paint_ground(map: Option<Res<Map>>, mut ground: ResMut<Ground>, mut images: ResMut<Assets<Image>>) {
+fn paint_ground(
+    map: Option<Res<Map>>,
+    land: Res<LandPicture>,
+    mut ground: ResMut<Ground>,
+    mut images: ResMut<Assets<Image>>,
+    mut charts: ResMut<Assets<ChartMaterial>>,
+) {
     let g = ground.bypass_change_detection();
     if let Some(task) = &mut g.task
         && let Some((field, vellum)) = block_on(poll_once(task))
     {
-        (g.field, g.vellum) = (images.add(field), images.add(vellum));
         g.task = None;
+        let vellum = images.add(vellum);
+        let field = land.0.clone().or_else(|| field.map(|f| images.add(f))).unwrap_or_else(|| vellum.clone());
+        let mut chart = |land: Handle<Image>, kept: f32| {
+            charts.add(ChartMaterial { look: Vec4::new(kept, g.size, 0., 0.), land, vellum: vellum.clone(), sight: g.sight.clone() })
+        };
+        (g.field, g.vellum) = (chart(field, 0.6), chart(vellum.clone(), 0.86));
         ground.set_changed();
         return;
     }
@@ -145,10 +185,57 @@ fn paint_ground(map: Option<Res<Map>>, mut ground: ResMut<Ground>, mut images: R
     }
     g.of = Some(map.spec());
     g.size = map.size() as f32;
-    g.over = images.add(raster::blank(map.size() as u32, map.size() as u32));
+    let n = map.size() as u32;
+    g.over = images.add(raster::blank(n, n));
+    g.sight = images.add(raster::bytes(n, n));
     let map: Arc<GameMap> = map.0.clone();
-    g.task = Some(AsyncComputeTaskPool::get().spawn(async move { (raster::paint_field(&map, SHEET), raster::paint_vellum(&map, SHEET)) }));
+    let painted = land.0.is_some();
+    g.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        ((!painted).then(|| raster::paint_field(&map, SHEET)), raster::paint_vellum(&map, SHEET))
+    }));
     ground.set_changed();
+}
+
+/// What this side knows of the land. The charts are touched with it, since a
+/// material goes on holding the texture it was made with.
+fn know(
+    ground: Res<Ground>,
+    tick: Res<Tick>,
+    me: Res<Me>,
+    vision: Option<Res<Vision>>,
+    mut images: ResMut<Assets<Image>>,
+    mut charts: ResMut<Assets<ChartMaterial>>,
+    mut last: Local<(u64, Handle<Image>)>,
+) {
+    let beat = tick.0 / 5 + 1;
+    if last.0 == beat && last.1 == ground.sight {
+        return;
+    }
+    let Some(image) = images.get(&ground.sight) else { return };
+    *last = (beat, ground.sight.clone());
+    let n = image.size().x as usize;
+    let sight = vision.as_ref().and_then(|v| v.0.get(usize::from(me.team))).filter(|_| !me.watching);
+    let of = |i: usize| {
+        let at = Tile::new((i % n) as i32, (i / n) as i32).centre();
+        match sight {
+            Some(s) if s.sees(at) => 255,
+            Some(s) if s.knows(at) => 128,
+            Some(_) => 0,
+            None => 255,
+        }
+    };
+    let now: Vec<u8> = (0..n * n).map(of).collect();
+    if image.data.as_ref() == Some(&now) {
+        return;
+    }
+    if let Some(mut image) = images.get_mut(&ground.sight) {
+        image.data = Some(now);
+    }
+    for chart in [&ground.field, &ground.vellum] {
+        if let Some(mut chart) = charts.get_mut(chart) {
+            chart.sight = ground.sight.clone();
+        }
+    }
 }
 
 /// Everything but the camera's frame, kept so that moving the camera does not
@@ -162,7 +249,6 @@ struct Seen<'w, 's> {
     war: Res<'w, WarFacts>,
     prefs: Res<'w, Preferences>,
     picked: Res<'w, Selection>,
-    vision: Option<Res<'w, Vision>>,
     sighted: Res<'w, Sighted>,
     told: Res<'w, Tidings>,
     pieces: Query<'w, 's, (&'static Owner, &'static Building)>,
@@ -187,12 +273,11 @@ fn mark_ground(
         return;
     }
     let Some(mut image) = images.get_mut(&ground.over) else { return };
-    let n = image.size().x as usize;
     if due {
         under.1 = beat;
         let mut sheet = Sheet::on(&mut image);
         sheet.clear();
-        draw_seen(&mut sheet, &seen, n);
+        draw_seen(&mut sheet, &seen);
         under.0.clear();
         under.0.extend_from_slice(sheet.px);
     }
@@ -230,23 +315,7 @@ fn ring(s: &mut Sheet, at: Vec2, r: f32, half: f32, c: Color) {
     }
 }
 
-fn draw_seen(sheet: &mut Sheet, seen: &Seen, n: usize) {
-    let sight = seen.vision.as_ref().and_then(|v| v.0.get(usize::from(seen.me.team)));
-    if let Some(sight) = sight.filter(|_| !seen.me.watching) {
-        for y in 0..n {
-            for x in 0..n {
-                let at = Tile::new(x as i32, y as i32).centre();
-                let dark = if sight.sees(at) {
-                    0
-                } else if sight.knows(at) {
-                    95
-                } else {
-                    205
-                };
-                sheet.px[(y * n + x) * 4 + 3] = dark;
-            }
-        }
-    }
+fn draw_seen(sheet: &mut Sheet, seen: &Seen) {
     let dye = |owner: u64| {
         seen.war.banner(owner).map_or(theme::PEARL_DIM, |b| theme::field_of(seen.prefs.dyes.of(b.seat, b.side)).lighter(0.08))
     };
@@ -340,10 +409,12 @@ fn drag_map(drag: On<PointerDrag>, mut t: Table) {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.init_resource::<Survey>()
+    embedded_asset!(app, "chart.wesl");
+    app.add_plugins(UiMaterialPlugin::<ChartMaterial>::default())
+        .init_resource::<Survey>()
         .init_resource::<Ground>()
         .add_observer(press_map)
         .add_observer(drag_map)
         .add_systems(Update, (lay, paint_ground).before(crate::Draw))
-        .add_systems(Update, mark_ground.after(Gather).run_if(in_state(Screen::Playing)));
+        .add_systems(Update, (know, mark_ground).after(Gather).run_if(in_state(Screen::Playing)));
 }
