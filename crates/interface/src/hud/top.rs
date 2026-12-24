@@ -535,7 +535,7 @@ fn system(c: Common, war: Res<WarFacts>, playback: Option<Res<Playback>>) -> Opt
                     .kid(spacer())
                     .kid(text(format!("{} of {}", words::clock(now), words::clock(p.length)), Type::Small)),
             )
-            .when(p.recorded, |e| e.kid(kit::slider(l, crate::action::Dial::Seek, now as f32, (0., p.length.max(1) as f32), 200., 326.)))
+            .when(p.recorded, |e| e.kid(kit::slider(l, crate::action::Dial::Seek, now as f32, (0., p.length.max(1) as f32), 200., 296.)))
             .kid(
                 row(3.)
                     .kid(
