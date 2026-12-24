@@ -1013,6 +1013,7 @@ mod tests {
     #[test]
     fn a_workforce_button_selects_only_living_owned_crews_without_issuing_orders() {
         let mut app = App::new();
+        app.add_message::<Clicked>();
         let mut center = CommandCenter::default();
         center.census.resources[ResourceType::Food as usize].gatherers = vec![1, 2, 3, 4];
         app.insert_resource(center).insert_resource(LocalPlayer(1))
@@ -1055,6 +1056,7 @@ mod tests {
     #[test]
     fn catalogue_is_explicit_and_placement_remains_a_client_mode() {
         let mut app = App::new();
+        app.add_message::<Clicked>();
         app.init_resource::<CommandCenter>()
             .init_resource::<Selection>()
             .init_resource::<SelectedBuilding>()

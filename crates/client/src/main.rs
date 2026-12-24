@@ -1136,6 +1136,7 @@ mod lifecycle_tests {
             let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin, saladin_protocol::SimPlugin))
+                .add_message::<ui::press::Clicked>()
                 .init_state::<GameState>()
                 .insert_resource(LocalPlayer(1))
                 .insert_resource(Multiplayer(multiplayer))

@@ -53,7 +53,7 @@ fn corrected_source(source: &str) -> Option<String> {
 mod tests {
     use super::*;
     use bevy::{
-        asset::AssetPlugin, core_pipeline::tonemapping::TonemappingPlugin, shader::ShaderLoader,
+        asset::AssetPlugin, core_pipeline::CorePipelinePlugin, shader::ShaderLoader,
     };
 
     fn upstream_library() -> (App, Handle<Shader>, String) {
@@ -62,7 +62,7 @@ mod tests {
             .init_asset::<Shader>()
             .init_asset_loader::<ShaderLoader>()
             .init_asset::<Image>()
-            .add_plugins(TonemappingPlugin);
+            .add_plugins(CorePipelinePlugin);
         let handle = app
             .world()
             .resource::<AssetServer>()
