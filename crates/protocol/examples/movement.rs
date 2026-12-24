@@ -334,7 +334,7 @@ fn war() -> Vec<(f64, usize)> {
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("cost") {
-        return cost(5);
+        return cost(std::env::args().nth(2).and_then(|n| n.parse().ok()).unwrap_or(5));
     }
     first_step();
     formation();

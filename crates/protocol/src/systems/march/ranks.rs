@@ -3,7 +3,6 @@
 
 use super::*;
 use saladin_sim::battle_line::{self, pitch, slot_at, slot_offset, spare_at};
-use saladin_sim::formation::HEADINGS;
 use saladin_sim::steer::{Trail, press, turn, unit};
 use saladin_sim::{combat, step_toward};
 
@@ -255,6 +254,7 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             let lean = (half - to_left).max(Fx::ZERO) - (half - to_right).max(Fx::ZERO);
             Spot { at: base.at.add(right.scale((file + lean).clamp(-to_left, to_right))), layer: base.layer }
         };
+        goal.squared &= gait.halted || dist2(goal.place.at, m.body.pos) < fx!("0.6");
         if gait.routs && goal.place.layer == Layer::Ground {
             let astray = goal.place.at.add(heading_dir((m.id % HEADINGS as u64) as u8).scale(fx!("0.8")));
             if lie.holds(Spot::ground(astray)) {
