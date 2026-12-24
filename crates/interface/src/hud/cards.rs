@@ -103,18 +103,28 @@ fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
     kit::pulse(e, f.spirit == Spirit::Wavering && f.fighting)
 }
 
+/// Seconds of captivity left when a ransom is first taken.
+const RANSOM_LEFT: i32 = 90;
+
 fn lord_card(c: &Common, f: &LordFact, held: bool, with: Option<&CompanyFact>) -> El {
     let l = &c.me.livery;
     let dye = c.prefs.dyes.of(c.me.seat, crate::theme::Side::Mine);
     let (body, foot) = match f.captive {
-        Some(s) => (format!("Taken captive. Ransomed in {}.", words::clock(s as u64 * saladin_protocol::TICKS_PER_SECOND)), format!("{s} s")),
+        Some(s) => {
+            let clock = |s: i32| words::clock(s.max(0) as u64 * saladin_protocol::TICKS_PER_SECOND);
+            let ransom = match s - RANSOM_LEFT {
+                wait if wait > 0 => format!("In {} he can be bought back for 150 gold.", clock(wait)),
+                _ => "He is bought back as soon as you have 150 gold.".into(),
+            };
+            (format!("Taken captive. {ransom} Without it he is let go in {}.", clock(s)), format!("{s} s"))
+        }
         None => match with {
             Some(co) => (format!("Rides with the {}.", co.name()), "riding".into()),
             None => ("Stands alone.".into(), "alone".into()),
         },
     };
     let tip = Tip::new("You, their commander", format!("{body} Health {}%.", f.health))
-        .deep("Companies near you hold their nerve and rally sooner. If you are taken, every company feels it and the Cause loses 250. You are back at the Keep in 90 seconds.");
+        .deep("Companies near you hold their nerve and rally sooner. If you are taken, every company feels it and the Cause loses 80. You are back at your seat after 90 seconds for 150 gold, or after 180 for none.");
     col(3.)
         .key(u64::MAX)
         .w(70.)

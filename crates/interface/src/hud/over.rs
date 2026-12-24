@@ -250,7 +250,7 @@ fn story(me: &Me, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
             What::Told(Event::CommanderDown { player, by }) => {
                 let who = if player == me.id { "you were".into() } else { format!("{} was", name(player)) };
                 let by = if by == me.id { "you".into() } else { name(by) };
-                add(t, Icon::Captive, format!("{who} taken by {by}, and 250 Cause went with it."), d.at, 30);
+                add(t, Icon::Captive, format!("{who} taken by {by}, and the Cause paid for it."), d.at, 30);
             }
             What::Told(Event::TermsAnswered { place, accepted: true }) => {
                 add(t, Icon::WhiteFlag, "a garrison gave up its walls and marched out under terms.".into(), ground(place), 40);

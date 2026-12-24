@@ -267,6 +267,63 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
             Side::Ally => (Icon::Skull, format!("{} has fallen.", name(player)), Grave, None),
             _ => (Icon::Crown, format!("{} has fallen.", name(player)), Fair, None),
         },
+        Event::SiteThreatened { site, by } => {
+            let s = war.site(site)?;
+            let at = Some(Vec2::new(s.at.tx as f32, s.at.ty as f32));
+            let (icon, ..) = words::site(s.kind);
+            match side(s.owner) {
+                Side::Mine => (icon, format!("{} is taking {} from you.", name(by), s.name), Warning, at),
+                Side::Ally => (icon, format!("{} is taking {} from {}.", name(by), s.name, name(s.owner)), Warning, at),
+                _ if s.kind == SiteKind::City && side(by) != Side::Mine => (icon, format!("{} stands in {}.", name(by), s.name), Warning, at),
+                _ => return None,
+            }
+        }
+        // Drivers set out every minute and a half, and that is no news.
+        Event::CaravanSent { .. } => return None,
+        Event::CaravanHome { owner, gold } if owner == me.id => (Icon::Caravan, format!("A caravan came in with {gold} gold."), Word, None),
+        Event::CaravanHome { .. } => return None,
+        Event::CaravanTaken { owner, by, gold, at } => match (side(owner), by == me.id) {
+            (Side::Mine, _) => (Icon::Caravan, format!("{} has robbed your caravan.", name(by)), Warning, Some(v2(at))),
+            (_, true) => (Icon::Caravan, format!("You took a caravan and its {gold} gold."), Fair, Some(v2(at))),
+            _ => return None,
+        },
+        Event::CouncilOpen { player } if player == me.id => (Icon::Council, "Your council is met. A choice is yours to make.".into(), Fair, None),
+        Event::CouncilOpen { .. } => return None,
+        Event::CallTaken { player, call } => {
+            let (icon, what, _) = words::call(call);
+            match side(player) {
+                Side::Mine => (icon, format!("{what}: your call is answered."), Fair, None),
+                Side::Ally => (icon, format!("{} is sent help: {what}.", name(player)), Word, None),
+                _ => return None,
+            }
+        }
+        Event::CommanderMarked { player, .. } => match side(player) {
+            Side::Mine => (Icon::Skull, "The Fida'is are coming for you. Keep two companies close.".into(), Grave, army.lord.map(|l| l.at)),
+            Side::Ally => (Icon::Skull, format!("The Fida'is are coming for {}.", name(player)), Warning, None),
+            _ => return None,
+        },
+        Event::CommanderHome { player, ransom } => {
+            let text = match (side(player), ransom) {
+                (Side::Mine, 0) => "You are set free, and back at your seat.".into(),
+                (Side::Mine, gold) => format!("You are bought back for {gold} gold."),
+                (Side::Ally, _) => format!("{} is free again.", name(player)),
+                _ => return None,
+            };
+            (Icon::Commander, text, Fair, None)
+        }
+        Event::CityHailed { player } => match side(player) {
+            Side::Mine => (Icon::City, "Three minutes in the City. The Cause gains 60.".into(), Fair, None),
+            Side::Ally => (Icon::City, format!("{} is hailed as lord of the City.", name(player)), Fair, None),
+            _ => (Icon::City, format!("{} is hailed as lord of the City. Their Cause gains 60.", name(player)), Warning, None),
+        },
+        Event::SeatMoved { player, at } => match side(player) {
+            Side::Mine => (Icon::Seat, "You rule from here now.".into(), Grave, Some(v2(at))),
+            _ => (Icon::Seat, format!("{} has lost the Keep and rules from elsewhere.", name(player)), Word, None),
+        },
+        Event::NoWay { company } => {
+            let (n, at) = mine(company)?;
+            (Icon::Road, format!("{n} can find no way there."), Warning, at)
+        }
         Event::Stewarded { player } => (Icon::Net, format!("A steward minds the realm of {}.", name(player)), Word, None),
         Event::Returned { player } => (Icon::Net, format!("{} is back.", name(player)), Fair, None),
     })

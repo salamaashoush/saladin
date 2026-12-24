@@ -5,11 +5,15 @@ use crate::*;
 use bevy_ecs::system::SystemParam;
 use bevy_platform::collections::HashMap;
 use saladin_sim::fortress::height;
+use saladin_sim::water::aridity;
 use saladin_sim::sight::{COVER_SPOT, Lie, Memory, SIGHT_CELL, SIGHT_SIDE, covers};
-use saladin_sim::{BuildState, BuildingKind, CompanyKind, Fx, Layer, Tile, company_def, dist2, fx};
+use saladin_sim::{BuildState, BuildingKind, Call, CompanyKind, Fx, Layer, SiteKind, Tile, company_def, dist2, fx, hostile};
 
 const LEADER_SIGHT: Fx = fx!("14");
+const FORD_SIGHT: Fx = fx!("20");
 const SETTLER_SIGHT: Fx = fx!("6");
+/// Desert guides show this much round what an enemy would rather hide.
+const GUIDED: Fx = fx!("4");
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(look.in_set(SimSet::Know));
@@ -53,7 +57,8 @@ struct Scene<'w, 's> {
     tick: Res<'w, Tick>,
     map: Res<'w, Map>,
     works: Res<'w, Works>,
-    realms: Query<'w, 's, (&'static GameId, &'static Realm)>,
+    realms: Query<'w, 's, (&'static GameId, &'static Realm, &'static Cause)>,
+    caravans: Query<'w, 's, (&'static Owner, &'static Body), With<Caravan>>,
     companies: Query<'w, 's, (&'static GameId, &'static Route, &'static Nerve), With<Company>>,
     men: Query<'w, 's, (&'static Owner, &'static Body, &'static Soldier, &'static Member), Without<Housed>>,
     others:
@@ -63,9 +68,9 @@ struct Scene<'w, 's> {
 }
 
 fn look(scene: Scene, mut vision: ResMut<Vision>, mut scratch: Local<Scratch>) {
-    let Scene { rules, tick, map, works, realms, companies, men, others, buildings, sites } = scene;
+    let Scene { rules, tick, map, works, realms, caravans, companies, men, others, buildings, sites } = scene;
     let fog = rules.rules.has(Rules::FOG);
-    let teams: HashMap<u64, u8> = realms.iter().map(|(id, r)| (id.0, r.team)).collect();
+    let teams: HashMap<u64, u8> = realms.iter().map(|(id, r, _)| (id.0, r.team)).collect();
     let team_of = |o: &Owner| teams.get(&o.0).copied();
     let s = &mut *scratch;
     if s.lie.is_none() || map.is_changed() {
@@ -100,7 +105,20 @@ fn look(scene: Scene, mut vision: ResMut<Vision>, mut scratch: Local<Scratch>) {
         );
     }
     for (o, site) in &sites {
-        open_eye(o, site.at.centre(), LEADER_SIGHT, 1);
+        // Where water is no prize, a well is a post that watches the crossing.
+        let ford = site.kind == SiteKind::Well && aridity(map.tile(site.at).cover) == 0;
+        open_eye(o, site.at.centre(), if ford { FORD_SIGHT } else { LEADER_SIGHT }, 1);
+    }
+    for (_, guided, _) in realms.iter().filter(|(_, r, c)| r.fallen_at.is_none() && c.under(Call::Guides, tick.0)) {
+        let lords = others.iter().filter(|o| o.3.is_some()).map(|(_, o, b, _)| (o, b.pos));
+        let camps = buildings.iter().filter(|(_, _, b, ..)| b.kind == BuildingKind::Camp && b.standing()).map(|(_, o, b, ..)| (o, b.centre()));
+        for (o, at) in caravans.iter().map(|(o, b)| (o, b.pos)).chain(lords).chain(camps) {
+            if team_of(o).is_some_and(|theirs| hostile(theirs, guided.team)) {
+                let t = Tile::under(at);
+                let cell = t.ty.div_euclid(SIGHT_CELL) * SIGHT_SIDE + t.tx.div_euclid(SIGHT_CELL);
+                s.eyes.push(Eye { team: guided.team, cell, radius: GUIDED, storeys: 0, at });
+            }
+        }
     }
     // One pair of eyes in a cell is as good as twelve.
     s.eyes
