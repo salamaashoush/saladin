@@ -207,8 +207,8 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     );
     // Where the way comes down to fresh water the earth is washed off it and
     // clean gravel lies across the bed and up both banks.
-    let ford = smoothstep(-1.7, -0.6, land.road + grit * 0.5) * (1.0 - crag) * smoothstep(0.35, 0.65, land.fresh)
-        * (1.0 - smoothstep(0.7, 2.3, water.shore + grit * 0.9)) * wades(p, water.flow);
+    let washed = smoothstep(-1.7, -0.6, land.road + grit * 0.5) * (1.0 - smoothstep(0.7, 2.3, water.shore + grit * 0.9)) * wades(p, water.flow);
+    let ford = max(washed, smoothstep(0.30, 0.70, land.ford + grit * 0.5)) * smoothstep(0.35, 0.65, land.fresh) * (1.0 - crag);
     weight[SOIL] += tread * (1.0 - paved * 0.5);
     weight[COBBLES] += tread * paved * 0.5;
     for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - ford; }

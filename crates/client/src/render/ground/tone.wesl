@@ -83,12 +83,17 @@ struct Land {
     // tiles inside the edge of a road, negative beside it
     road: f32,
     fresh: f32,
+    // gravel laid across a river by the river itself
+    ford: f32,
     rock: f32,
 }
 
+// Fresh water fills the channel up to here; a ford takes the rest of it.
+const FRESH: f32 = 0.75;
+
 fn land_at(world: vec2<f32>) -> Land {
     let l = world_map(land_map, map_sampler, world, frame.focus.w);
-    return Land(l.x, (l.y - 0.5) * 8.0, l.z, l.w);
+    return Land(l.x, (l.y - 0.5) * 8.0, min(l.z / FRESH, 1.0), max(l.z - FRESH, 0.0) / (1.0 - FRESH), l.w);
 }
 
 // How far a way here goes through the water rather than beside it. The two

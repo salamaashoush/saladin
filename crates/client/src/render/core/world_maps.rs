@@ -46,7 +46,8 @@ pub const RELIEF_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a
 /// soil drawn in furrows. Its coarser levels hold the tone of whole regions.
 pub const TONE_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a18");
 /// Rgba8Unorm: leaf litter, signed distance into a road (0.5 on its edge, one
-/// tile per `ROAD_SCALE`), fresh rather than salt water, bare rock.
+/// tile per `ROAD_SCALE`), fresh rather than salt water up to `FRESH` and a ford
+/// above it, bare rock.
 pub const LAND_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a19");
 /// Rgba8Unorm: how thick and how tall (of `SWARD_TALL`) the grass stands, how
 /// far it is grain, share of flowers.
@@ -56,6 +57,7 @@ pub const SWARD_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4
 pub const VISION_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a16");
 
 pub const ROAD_SCALE: f32 = 0.125;
+const FRESH: f32 = 0.75;
 
 /// Coarse height bounds of the playable square, for fitting shadows and culling.
 #[derive(Clone, Debug)]
@@ -677,13 +679,14 @@ fn land_bytes(fields: &WorldFields) -> Vec<u8> {
     let layers = [
         of(|kind| kind.look().litter),
         fresh,
+        of(|kind| f32::from(kind == GroundKind::Ford)),
         of(|kind| f32::from(matches!(kind, GroundKind::Rock | GroundKind::Cliff | GroundKind::Scree | GroundKind::Basalt))),
     ];
     let mut roads = road_reach(&fields.roads).into_iter();
     let mut out = Vec::with_capacity(LATTICE * LATTICE * 4);
-    over_lattice(&layers, |[litter, fresh, rock]| {
+    over_lattice(&layers, |[litter, fresh, ford, rock]| {
         let road = roads.next().unwrap_or(-1.0) * ROAD_SCALE + 0.5;
-        out.extend([litter, road, fresh, rock].map(unorm));
+        out.extend([litter, road, fresh * (FRESH + ford * (1.0 - FRESH)), rock].map(unorm));
     });
     out
 }
@@ -887,6 +890,19 @@ mod tests {
         let fresh = |x: f32| land[(300 * LATTICE + ((x + APRON as f32) * 2.0) as usize) * 4 + 2];
         assert_eq!(fresh(60.0), 0);
         assert_eq!(fresh(100.0), 0);
+    }
+
+    #[test]
+    fn a_ford_is_told_from_the_river_it_crosses() {
+        let mut fields = coast();
+        for x in 10..60 {
+            for z in 0..TILES {
+                fields.kind[z * TILES + x] = if (100..108).contains(&z) { GroundKind::Ford } else { GroundKind::Riverbed };
+            }
+        }
+        let land = bake_world(&fields).land;
+        let fresh = |tile_z: usize| f32::from(land[((tile_z * 2 + 1) * LATTICE + 71) * 4 + 2]) / 255.0;
+        assert!((fresh(80) - FRESH).abs() < 0.01 && fresh(104) > 0.99, "{} {}", fresh(80), fresh(104));
     }
 
     #[test]

@@ -194,7 +194,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     else if struck.w > 0.0 { thickness = max(world.y - struck.y, 0.0); }
 
     // A stream too shallow to colour itself still has to read as water.
-    let crossing = smoothstep(-1.9, -0.7, land.road + nibble) * wades(p, here.flow) * fresh;
+    let crossing = max(smoothstep(-1.9, -0.7, land.road + nibble) * wades(p, here.flow), smoothstep(0.25, 0.75, land.ford + nibble)) * fresh;
     let channel = 0.34 * smoothstep(0.0, 0.5, off) * (1.0 - crossing * 0.85);
     let depth = mix(thickness, max(thickness * (1.0 - crossing * 0.6), channel), fresh);
     let fade_in = smoothstep(0.0, 0.10, thickness);
