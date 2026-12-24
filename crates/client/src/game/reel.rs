@@ -10,7 +10,7 @@ use saladin_bridge::{Act, LocalPlayer, Notice};
 use saladin_interface::action::PlaybackAsk;
 use saladin_interface::state::{Happened, Playback, PlaybackRequest};
 use saladin_protocol::save::Loaded;
-use saladin_protocol::{Building, Chronicle, GameId, Map, Owner, Realm, Refusals, Replay, TICKS_PER_SECOND, Tick};
+use saladin_protocol::{Building, Chronicle, GameId, Owner, Realm, Refusals, Replay, TICKS_PER_SECOND, Tick};
 use saladin_sim::{BuildingKind, GameMap};
 
 use super::session::TICK;
@@ -207,7 +207,7 @@ pub fn watching_live(world: &mut World) {
 mod tests {
     use super::*;
     use crate::dev::skirmish;
-    use saladin_protocol::{LockstepDriver, MemTransport, PlayerCommand, SimPlugin, StateHash, local_relay};
+    use saladin_protocol::{LockstepDriver, Map, MemTransport, PlayerCommand, SimPlugin, StateHash, local_relay};
 
     fn world() -> App {
         let mut app = App::new();

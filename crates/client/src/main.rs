@@ -57,7 +57,7 @@ fn main() {
     let connect = args.iter().position(|a| a == "connect").and_then(|i| args.get(i + 1)).cloned();
     let settings = config::load();
     let mut app = App::new();
-    app.add_plugins(
+    app.add_plugins(audio::output(dev::windowing(
         DefaultPlugins
             .set(AssetPlugin { file_path: asset_root().to_string_lossy().into_owned(), ..default() })
             .set(RenderPlugin {
@@ -77,11 +77,12 @@ fn main() {
                     },
                     canvas: Some("#bevy".into()),
                     fit_canvas_to_parent: true,
+                    focused: !dev::scripted(dev::is_set),
                     ..default()
                 }),
                 ..default()
             }),
-    )
+    )))
     .add_plugins(FrameTimeDiagnosticsPlugin::default())
     .insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::deferred())
     .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.09)))
