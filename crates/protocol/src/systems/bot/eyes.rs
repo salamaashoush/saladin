@@ -25,6 +25,10 @@ const COUNTED: Fx = fx!("14");
 /// Ticks in which a count from afar comes down by one man.
 const RECOUNT: u64 = 5 * TICKS_PER_SECOND;
 const ASKS: usize = 6;
+/// Enemies this near are the captain's business.
+pub const CONTACT: Fx = fx!("16");
+/// Men who are only out to look, or all that is left of a company.
+const PATROL: i32 = 3;
 
 /// Everything told this tick that a bot listens to.
 pub fn news(world: &World) -> Vec<Event> {
@@ -197,7 +201,7 @@ pub fn look(world: &mut World, h: &Hand, mind: &mut Mind) {
             let at = saladin_sim::placement::centre(m.kind, m.at, m.facing);
             dist2(at, r.seat.centre()) <= WORKS * WORKS && vision.sees(h.team, at)
         });
-        if works || vision.sees(h.team, r.seat.centre()) {
+        if works && r.sure || vision.sees(h.team, r.seat.centre()) {
             r.seen = tick;
         }
     }
@@ -241,10 +245,17 @@ fn pressure(h: &Hand, mind: &Mind) -> Fx {
 
 /// Whether somebody there is on his way off. He is not run after: whoever runs
 /// after everyone he sees is led all over the map.
-pub fn slips(at: V2, from: V2, going: V2) -> bool {
+fn slips(at: V2, from: V2, going: V2, mounted: bool) -> bool {
     let way = at.sub(from);
     let far = way.len();
-    far > 6 && going.x * way.x + going.y * way.y > far * fx!("0.8")
+    far > if mounted { fx!("6") } else { fx!("2.5") } && going.x * way.x + going.y * way.y > far * fx!("0.8")
+}
+
+/// Whether an enemy company is one to be fought by somebody standing at `at`:
+/// near, not on its way off, and more than a couple of men looking round.
+pub fn faces(foe: V2, men: i32, going: V2, at: V2, mounted: bool) -> bool {
+    let near = if men <= PATROL { fx!("5") } else { CONTACT };
+    dist2(foe, at) <= near * near && !slips(foe, at, going, mounted)
 }
 
 /// How a sighting is weighed by this bot: miscounted by its skill, steadily.

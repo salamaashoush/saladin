@@ -1,6 +1,5 @@
-//! Frame time, tallies and the slowest GPU spans, toggled with F3.
+//! Frame time, tallies and the slowest GPU spans, toggled with F11.
 
-use crate::UiFont;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use saladin_protocol::{Building, Settler, Soldier};
@@ -11,7 +10,7 @@ const GPU_ROWS: usize = 16;
 pub struct PerfText;
 
 /// `SALADIN_PERF=1` starts the overlay on, so the screenshot harness can read
-/// a frame time without anyone pressing F3.
+/// a frame time without anyone pressing F11.
 #[derive(Resource)]
 pub struct PerfVisible(pub bool);
 
@@ -21,12 +20,12 @@ impl Default for PerfVisible {
     }
 }
 
-pub fn setup_perf(mut commands: Commands, font: Res<UiFont>) {
+pub fn setup_perf(mut commands: Commands) {
     commands.spawn((
         PerfText,
         Pickable::IGNORE,
         Text::new(""),
-        TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
+        TextFont { font_size: FontSize::Px(12.0), ..default() },
         TextColor(Color::srgb(0.61, 0.94, 0.42)),
         bevy::text::LineHeight::RelativeToFont(1.35),
         Node {
@@ -45,13 +44,14 @@ pub fn setup_perf(mut commands: Commands, font: Res<UiFont>) {
 pub fn update_perf(
     keys: Res<ButtonInput<KeyCode>>,
     diagnostics: Res<DiagnosticsStore>,
+    memory: Res<crate::render::core::memory::VideoMemory>,
     mut visible: ResMut<PerfVisible>,
     soldiers: Query<(), With<Soldier>>,
     settlers: Query<(), With<Settler>>,
     buildings: Query<(), With<Building>>,
     mut q: Query<(&mut Text, &mut Visibility), With<PerfText>>,
 ) {
-    if keys.just_pressed(KeyCode::F3) {
+    if keys.just_pressed(KeyCode::F11) {
         visible.0 = !visible.0;
     }
     let Ok((mut text, mut vis)) = q.single_mut() else { return };
@@ -75,6 +75,10 @@ pub fn update_perf(
         settlers.iter().count(),
         buildings.iter().count(),
     );
+    if let Some(video) = memory.line() {
+        line.push('\n');
+        line.push_str(&video);
+    }
     let spans = crate::render::core::timings::gpu_spans(&diagnostics);
     for (name, ms) in spans.iter().take(GPU_ROWS) {
         line.push_str(&format!("\n{name}  {ms:.2}"));

@@ -132,9 +132,15 @@ CHARRED = linear(0x2A211C)
 
 
 class Kit:
-    """Mesh collector. `state` is None, "frame" (walls up, roof timbers bare) or "burnt"."""
+    """Mesh collector. `state` is None, "frame" (walls up, roof timbers bare) or "burnt".
+
+    `crown(x, y)`, when set, is the height masonry still stands to (or has been
+    raised to): walls end in a ragged top with their core showing, floors sink
+    behind it, and whatever would rest above is left out.
+    """
 
     state = None
+    crown = None
 
     def __init__(self, name, style, low=False, seed=7):
         self.name, self.style, self.low = name, style, low
@@ -145,12 +151,15 @@ class Kit:
         self.launch, self.marks, self.pivots = [], {}, {}
         self.wreck = random.Random(seed + 2)
         self.detail, self.part = 0, "Body"
+        self.uncut = False
 
     # -- raw geometry -----------------------------------------------------
 
     def add(self, vertices, faces, color, surface=STONE, smooth=False):
         """`color` is one colour or one per vertex."""
         if self.state and surface == CLOTH:
+            return
+        if self.crown and not self.uncut and self._above(vertices):
             return
         if self.state == "burnt":
             colors = color if isinstance(color[0], (tuple, list)) else [color] * len(vertices)
@@ -165,11 +174,16 @@ class Kit:
             self.details.append(self.detail)
             self.parts.append(self.part)
 
+    def _above(self, vertices, slack=0.06):
+        n = len(vertices)
+        centre = [sum(v[i] for v in vertices) / n for i in (0, 1)]
+        return max(v[2] for v in vertices) > self.crown(*centre) + slack or any(v[2] > self.crown(v[0], v[1]) + 0.3 for v in vertices)
+
     def _scorch(self, point, color, surface):
         p = Vector(point)
         if surface == WOOD:
             return scaled(mixed(CHARRED, color, 0.10), 0.8 + 0.5 * noise.noise(p * 5))
-        soot = max(0.0, min(0.86, 0.30 + 0.62 * noise.noise(p * 1.7 + Vector((4, 1, 0))) + 0.28 * p.z))
+        soot = max(0.0, min(0.86, (0.42 if self.crown else 0.30) + 0.62 * noise.noise(p * 1.7 + Vector((4, 1, 0))) + (0.12 if self.crown else 0.28) * p.z))
         return mixed(tuple(color[:3]), CHARRED, soot)
 
     def tone(self, point, spread=0.05):
@@ -184,6 +198,9 @@ class Kit:
 
     def masonry(self, wall, course=0.15, brick=0.28, relief=0.010, spread=0.05, shade=1.0, arch=None, dark=None):
         """Coursed stone. `dark` alternates whole courses in that colour (ablaq)."""
+        if self.crown:
+            self._standing(wall, course, brick, relief, spread, shade, arch, dark)
+            return
         self._backing(wall, relief, shade, arch)
         if self.low:
             return
@@ -205,6 +222,114 @@ class Kit:
                 for u, v in spans:
                     if v - u > 0.025:
                         self._stone(wall, u, v, lo, hi, relief, spread, shade, steps, dark if row % 2 else None)
+
+    def _standing(self, wall, course, brick, relief, spread, shade, arch, dark, thick=0.13):
+        """`masonry` cut at the crown, its thickness and core showing along the cut."""
+        self.uncut = True
+        count = wall.segments if wall.segments > 1 else max(1, round(wall.length / 0.2))
+        cuts = [i / count * wall.length for i in range(count + 1)]
+        if arch:
+            left, right = arch.u - arch.width / 2, arch.u + arch.width / 2
+            cuts = sorted([u for u in cuts if min(abs(u - left), abs(u - right)) > 0.03] + [left, right])
+        tops = []
+        for u0, u1 in zip(cuts, cuts[1:]):
+            x, y, _ = wall.at((u0 + u1) / 2, wall.z0)
+            tops.append(max(wall.z0, min(wall.z1, self.crown(x, y))))
+        d = 0.009 if self.low else 0.0
+        if self.low and wall.segments > 1:
+            d += max(wall.r0, wall.r1) * (circumscribed(wall.segments) - 1)
+        core = scaled(mixed(self.mortar, self.warm, 0.35), 0.92)
+        for i, (u0, u1, top) in enumerate(zip(cuts, cuts[1:], tops)):
+            inside = arch and left - 1e-6 <= u0 and u1 <= right + 1e-6
+            feet = [arch.height(min(max(u, left), right)) for u in (u0, u1)] if inside else [wall.z0] * 2
+            if top <= max(feet) + (0.12 if wall.z0 > 0.2 else 0.02):
+                continue
+            steps = 1 if self.low or wall.segments == 1 else 3
+            for j in range(steps):
+                a, b = (u0 + (u1 - u0) * k / steps for k in (j, j + 1))
+                za, zb = (feet[0] + (feet[1] - feet[0]) * k / steps for k in (j, j + 1))
+                self.add([wall.at(a, za, d), wall.at(b, zb, d), wall.at(b, top, d), wall.at(a, top, d)], [(0, 1, 2, 3)], scaled(self.mortar, shade))
+            foot = max(wall.z0, top - 0.55)
+            self.add([wall.at(u0, top, d), wall.at(u1, top, d), wall.at(u1, top, -thick), wall.at(u0, top, -thick)], [(0, 1, 2, 3)], core)
+            self.add([wall.at(u, z, -thick) for u, z in ((u1, foot), (u0, foot), (u0, top), (u1, top))], [(0, 1, 2, 3)], scaled(core, 0.8))
+            if not self.low:
+                self._lining(wall, u0, u1, foot, top, thick, core)
+            for u, side, order in ((u0, i - 1, (0, 1, 2, 3)), (u1, i + 1, (3, 2, 1, 0))):
+                beside = tops[side] if 0 <= side < len(tops) else wall.z0
+                if beside < top - 0.02:
+                    low_end = max(beside, max(feet))
+                    self.add([wall.at(u, low_end, -thick), wall.at(u, low_end, d), wall.at(u, top, d), wall.at(u, top, -thick)], [order], scaled(core, 0.88))
+            if not self.low and top < wall.z1 - 0.02 and self.state != "frame":
+                for _ in range(max(1, round((u1 - u0) / 0.07))):
+                    at = wall.at(self.random.uniform(u0, u1), top, -self.random.uniform(0.02, thick - 0.02))
+                    size = [self.random.uniform(0.05, 0.10) for _ in range(3)]
+                    self.block(at, size, yaw=self.random.uniform(0, 3), color=mixed(core, self.stone, self.random.random()), chamfer=0.012)
+        if not self.low:
+            rows, gap = max(1, round((wall.z1 - wall.z0) / course)), 0.005
+            for row in range(rows):
+                lo, hi = (wall.z0 + (row + k) / rows * (wall.z1 - wall.z0) for k in (0, 1))
+                for u0, u1, top in zip(cuts, cuts[1:], tops):
+                    if (lo + hi) / 2 > top:
+                        continue
+                    shift = (u1 - u0) * (0.5 if row % 2 else 0.0)
+                    pieces = max(1, round((u1 - u0) / brick))
+                    ends = [u0, u1] if pieces == 1 and not shift else sorted({u0, u1, *(u0 + (u1 - u0) * (k + (0.5 if shift else 0)) / pieces for k in range(pieces))})
+                    for a, b in zip(ends, ends[1:]):
+                        half = arch.half((lo + hi) / 2) + 0.02 if arch and arch.half((lo + hi) / 2) > 0 else 0
+                        spans = [(a, min(b, arch.u - half)), (max(a, arch.u + half), b)] if half else [(a, b)]
+                        for u, v in spans:
+                            if v - u > 0.025:
+                                self._stone(wall, u + gap / 2, v - gap / 2, lo + gap, min(hi - gap, max(top, lo + 0.04)), relief, spread, shade, 1 if wall.segments == 1 else 3, dark if row % 2 else None)
+        self.uncut = False
+
+    def _lining(self, wall, u0, u1, foot, top, thick, core):
+        """Coursed inner face, and the row of stones a wall being raised ends in."""
+        rows, middle = max(1, round((top - foot) / 0.15)), (u0 + u1) / 2
+        for row in range(rows):
+            lo, hi = foot + (top - foot) * row / rows + 0.006, foot + (top - foot) * (row + 1) / rows - 0.006
+            for a, b in ((u0, u1),) if row % 2 else ((u0, middle), (middle, u1)):
+                a, b = a + 0.005, b - 0.005
+                self.add([wall.at(b, lo, -thick - 0.006), wall.at(a, lo, -thick - 0.006), wall.at(a, hi, -thick - 0.006), wall.at(b, hi, -thick - 0.006)], [(0, 1, 2, 3)], scaled(mixed(core, self.stone, 0.5), self.random.uniform(0.82, 1.08)))
+        if self.state == "frame":
+            for a, b, d0, d1 in ((u0, middle, -0.055, 0.0), (middle, u1, -0.055, 0.0), (u0, u1, -thick, -0.065)):
+                a, b = a + 0.005, b - 0.005
+                self.add([wall.at(a, top + 0.008, d1), wall.at(b, top + 0.008, d1), wall.at(b, top + 0.008, d0), wall.at(a, top + 0.008, d0)], [(0, 1, 2, 3)], scaled(self.tone(wall.at(a, top), 0.08), 1.08))
+
+    def _broken_floor(self, inside, x0, y0, x1, y1, z, color):
+        """Floor in cells that sink below the crown where nothing holds them up."""
+        self.uncut = True
+        nx, ny = max(2, round((x1 - x0) / 0.24)), max(2, round((y1 - y0) / 0.24))
+        xs, ys = [x0 + (x1 - x0) * i / nx for i in range(nx + 1)], [y0 + (y1 - y0) * j / ny for j in range(ny + 1)]
+        core, heights = scaled(mixed(self.mortar, self.warm, 0.35), 0.82), {}
+        # Fill rises level behind walls being raised, and lies in heaps behind fallen ones.
+        lowest = min(self.crown(x, y) for x in xs for y in ys if inside(x, y))
+        level = self.state == "frame" and lowest - 0.06
+        for i in range(nx):
+            for j in range(ny):
+                x, y = (xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2
+                if inside(x, y):
+                    top = self.crown(x, y)
+                    whole = top >= z - 0.02
+                    heap = max(0.02, min(top - 0.10, lowest + 0.05 + 0.09 * ((i * 7 + j * 5) % 4)))
+                    if level:
+                        heights[i, j] = (max(0.02, min(z, level)), level >= z)
+                    else:
+                        heights[i, j] = (z if whole else heap if z > 1.3 else max(z - 0.05 - 0.06 * ((i * 7 + j * 5) % 3), heap), whole)
+        for (i, j), (h, whole) in heights.items():
+            shade = self.random.uniform(0.85, 1.08)
+            base = scaled(color if whole else core, shade)
+            self.add([(xs[i], ys[j], h), (xs[i + 1], ys[j], h), (xs[i + 1], ys[j + 1], h), (xs[i], ys[j + 1], h)], [(0, 1, 2, 3)], base)
+            for di, dj, a, b in ((0, -1, (i, j), (i + 1, j)), (1, 0, (i + 1, j), (i + 1, j + 1)), (0, 1, (i + 1, j + 1), (i, j + 1)), (-1, 0, (i, j + 1), (i, j))):
+                below = heights.get((i + di, j + dj), (max(0.0, h - 0.35), True))[0]
+                if below < h - 0.005:
+                    (ax, ay), (bx, by) = (xs[a[0]], ys[a[1]]), (xs[b[0]], ys[b[1]])
+                    self.add([(ax, ay, below), (bx, by, below), (bx, by, h), (ax, ay, h)], [(0, 1, 2, 3)], scaled(core, 0.8))
+            if not whole and not self.low:
+                for _ in range(1 if level else 5):
+                    size = [self.random.uniform(0.04, 0.11) for _ in range(3)]
+                    at = (self.random.uniform(xs[i], xs[i + 1]), self.random.uniform(ys[j], ys[j + 1]), h)
+                    self.block(at, size, yaw=self.random.uniform(0, 3), color=mixed(core, self.stone, self.random.random()), chamfer=0.012)
+        self.uncut = False
 
     def _backing(self, wall, relief, shade, arch):
         d = 0.009 if self.low else 0.0
@@ -272,9 +397,10 @@ class Kit:
         rows = max(2, round((arch.spring - arch.z0) / 0.17))
         step = (arch.spring - arch.z0) / rows
         for side in (-1, 1):
-            for row in range(1 if self.low else rows):
+            whole = self.low and not self.crown
+            for row in range(1 if whole else rows):
                 lo = arch.z0 + row * step
-                hi = arch.spring if self.low else lo + step - 0.005
+                hi = arch.spring if whole else lo + step - 0.005
                 u0 = arch.u + side * arch.width / 2
                 u1 = u0 + side * width
                 color = self._banded(wall.straight(u0, lo + 0.2), row + 1, dark)
@@ -328,6 +454,8 @@ class Kit:
 
     def merlon(self, point, yaw, width, depth, height):
         x, y, z = point
+        if self.crown and min(self.crown(x + dx, y + dy) for dx in (-0.13, 0, 0.13) for dy in (-0.13, 0, 0.13)) < z:
+            return
         if self.style["merlon"] == "stepped":
             self.block((x, y, z + height * 0.31), (width, depth, height * 0.62), yaw=yaw)
             self.block((x, y, z + height * 0.86), (width * 0.52, depth * 0.96, height * 0.52), yaw=yaw)
@@ -342,8 +470,11 @@ class Kit:
         a, b = Vector((*a, z)), Vector((*b, z))
         along, length = (b - a).normalized(), (b - a).length
         yaw, count = math.atan2(along.y, along.x), max(2, round(length / pitch))
-        self.block((a + b) / 2 + UP * base / 2, (length, depth, base), yaw=yaw)
+        if not self.crown:
+            self.block((a + b) / 2 + UP * base / 2, (length, depth, base), yaw=yaw)
         for i in range(count):
+            if self.crown:
+                self.block(a + along * ((i + 0.5) * length / count) + UP * base / 2, (length / count, depth, base), yaw=yaw)
             self.merlon(a + along * ((i + 0.5) * length / count) + UP * base, yaw, length / count * fill, depth, height)
 
     def parapet(self, a, b, z, reach=0.08, corbels=6, corbel_height=0.20, **rail):
@@ -377,7 +508,7 @@ class Kit:
     def string_course(self, wall, z, count=8, reach=0.045, height=0.055):
         """Projecting lit band; follows both straight and round walls."""
         self.detail += 1
-        pieces = wall.segments if isinstance(wall, Drum) else (1 if self.low else count)
+        pieces = wall.segments if isinstance(wall, Drum) else (1 if self.low and not self.crown else count)
         for i in range(pieces):
             u0, u1 = i / pieces * wall.length, (i + 1) / pieces * wall.length
             quad = [(u0, z), (u1, z), (u1, z + height), (u0, z + height)]
@@ -400,6 +531,9 @@ class Kit:
 
     def floor(self, x0, y0, x1, y1, z, color=None, tile=0.2):
         base = color or scaled(mixed(self.stone, self.warm, 0.5), 0.92)
+        if self.crown:
+            self._broken_floor(lambda x, y: True, x0 + 0.1, y0 + 0.1, x1 - 0.1, y1 - 0.1, z, base)
+            return
         nx, ny = (1, 1) if self.low else (max(1, round((x1 - x0) / tile)), max(1, round((y1 - y0) / tile)))
         for i in range(nx):
             for j in range(ny):
@@ -409,15 +543,22 @@ class Kit:
 
     def disc(self, x, y, r, z, color=None, segments=16):
         base = color or scaled(mixed(self.stone, self.warm, 0.5), 0.90)
+        if self.crown:
+            self._broken_floor(lambda px, py: math.hypot(px - x, py - y) < r - 0.12, x - r + 0.06, y - r + 0.06, x + r - 0.06, y + r - 0.06, z, base)
+            return
         points = [(x + math.cos(i * math.tau / segments) * r, y + math.sin(i * math.tau / segments) * r, z) for i in range(segments)]
         self.add(points, [tuple(range(segments))], base)
 
     def tiles(self, eave0, eave1, ridge0, ridge1, color, row=0.11, tile=0.09, thick=0.022):
         """One roof slope, eave edge up to ridge edge (which may be a point)."""
         e0, e1, r0, r1 = map(Vector, (eave0, eave1, ridge0, ridge1))
-        if self.state and not self._bare_rafters(e0, e1, r0, r1):
+        if self.crown and self.crown(*((e0 + e1) / 2).xy) < e0.z:
             return
-        if self.state == "burnt":
+        # A roof this small sits on masonry, not on rafters, and outlives a fire.
+        small = max((e1 - e0).length, (r0 - e0).length) < 0.35 or (r0 - e0).length < 0.28
+        if self.state and not small and not self._bare_rafters(e0, e1, r0, r1):
+            return
+        if self.state == "burnt" and not small:
             # What is left of the covering clings to one end of the eaves.
             share, high = self.wreck.uniform(0.25, 0.5), self.wreck.uniform(0.35, 0.65)
             if self.wreck.random() < 0.5:
@@ -470,6 +611,8 @@ class Kit:
         """Closes a building whose roof is off: joists and boards, or fallen charred ones."""
         burnt = self.state == "burnt"
         x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        if min(x1 - x0, y1 - y0) < 0.2:
+            return
         self.floor(x0, y0, x1, y1, z, color=CHARRED if burnt else scaled(TIMBER, 1.7), tile=0.16)
         count = max(2, round((x1 - x0) / 0.3))
         for i in range(count):
@@ -487,6 +630,8 @@ class Kit:
 
     def dome(self, x, y, r, z, color, ribs=12, rise=1.0, finial=False):
         """Pointed dome with shallow ribs; the gilt finial is for shrines and seats of power."""
+        if self.crown and self.crown(x, y) < z:
+            return
         profile = [(1.0, 0.0), (1.02, 0.16), (0.97, 0.38), (0.83, 0.62), (0.60, 0.84), (0.30, 1.02), (0.05, 1.16)]
         if self.state == "frame":
             for i in range(10):

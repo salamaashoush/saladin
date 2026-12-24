@@ -1,5 +1,6 @@
 //! What lies around the field while a match is played.
 
+pub mod aside;
 pub mod cards;
 mod chat;
 pub mod deck;
@@ -65,4 +66,5 @@ pub(crate) fn plugin(app: &mut App) {
     over::plugin(app);
     pointer::plugin(app);
     chat::plugin(app);
+    aside::plugin(app);
 }

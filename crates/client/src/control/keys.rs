@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 use saladin_bridge::act::Pick;
 use saladin_bridge::{Act, InterfaceFocus, Mode, Selection, Verb};
+use saladin_interface::keys::Binding;
+use saladin_interface::state::Preferences;
 use saladin_protocol::Event;
 use saladin_sim::V2;
 
@@ -10,6 +12,16 @@ use crate::game::Happenings;
 /// Where something last went wrong for this player.
 #[derive(Resource, Default)]
 pub struct Alert(pub Option<V2>);
+
+/// Whether the panels have the keyboard. The key that shuts one is still
+/// theirs, so they keep it to the end of that frame.
+#[derive(Resource, Default)]
+pub struct Kept(pub bool);
+
+pub fn keep(focus: Res<InterfaceFocus>, mut kept: ResMut<Kept>, mut before: Local<bool>) {
+    kept.0 = focus.typing || *before;
+    *before = focus.typing;
+}
 
 /// Carries out what the interface asked for, by the road a key takes.
 pub fn acts(world: &mut World, mut read: Local<bevy::ecs::message::MessageCursor<Act>>) {
@@ -55,7 +67,7 @@ const DIGITS: [KeyCode; 10] = [
 ];
 
 pub fn press(world: &mut World) {
-    if world.resource::<InterfaceFocus>().typing {
+    if world.resource::<Kept>().0 {
         return;
     }
     let keys = world.resource::<ButtonInput<KeyCode>>();
@@ -84,7 +96,8 @@ pub fn press(world: &mut World) {
             select::pick(world, if ctrl { Pick::StoreGroup(n as u8) } else { Pick::Group(n as u8) });
             continue;
         }
-        if !ctrl && let Some(verb) = Verb::ALL.into_iter().find(|verb| verb.key() == key) {
+        let bound = &world.resource::<Preferences>().keys;
+        if !ctrl && let Some(verb) = Verb::ALL.into_iter().find(|verb| bound.key(Binding::Verb(*verb)) == key) {
             orders::obey(world, verb);
         }
     }

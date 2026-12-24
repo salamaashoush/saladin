@@ -9,7 +9,7 @@ use saladin_sim::companies::Role;
 use saladin_sim::mind::{
     Doubt, Goal, Lesson, Method, Plan, PlannedStep, Post, Reason, Seen, Spot, Step, Test, Turn, Want,
 };
-use saladin_sim::planner::breach::{Means, WayIn, way_in};
+use saladin_sim::planner::breach::{Means, WayIn, keep_secs, way_in};
 use saladin_sim::planner::odds::{Band, chance, points, power};
 use saladin_sim::planner::war::{self, Act, CITY_FROM, HOSTS, Host, Place, Roads, War};
 use saladin_sim::sight::Memory;
@@ -44,6 +44,8 @@ struct About {
     foes: Vec<Band>,
     way: Option<WayIn>,
     keep: u64,
+    /// Seconds our host needs to bring the Keep down once it stands before it.
+    hew: Fx,
     walled: bool,
 }
 
@@ -159,11 +161,17 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // men on a hill does not turn an army round.
         p.worth = match p.goal {
             Goal::Settle | Goal::Fortify | Goal::Recover | Goal::Learn => Fx::ZERO,
+            // Already there: what it was worth to come is what it is worth to stay.
+            _ if dist2(table.about[usize::from(table.war.ours.at)].at, p.place.centre()) < 200 => p.worth,
             g => worth_of(p.place.centre(), g).map_or(p.worth - fx!("0.5"), |w| (p.worth * 3 + w.clamp(fx!("-20"), fx!("20"))) / 4),
         };
         let (worth, gain) = (p.worth, p.worth.max(Fx::ZERO));
         let young = h.tick - p.made < h.ch.patience * 2 * SECOND;
-        (p.goal, p.place.centre(), worth, if young { FIRM * 2 + gain } else { LOOSE + gain / 4 }, p.goal == Goal::Learn)
+        // What is nearly reached is not let go for something half as good again
+        // at the other end of the country.
+        let near = if dist2(f.at, p.place.centre()) < 3600 { FIRM } else { Fx::ZERO };
+        let firm = near + if young { FIRM * 2 + gain } else { LOOSE + gain / 4 };
+        (p.goal, p.place.centre(), worth, firm, p.goal == Goal::Learn)
     });
     see_the_castle(desk, h, mind, &f, &table);
     let mut best: Option<Plan> = None;
@@ -443,6 +451,16 @@ fn at_post(h: &Hand, mind: &Mind, post: Post) -> Vec<Band> {
 fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Plan> {
     let city = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player)?;
     let at = city.at.centre();
+    // A host before his Keep helps the City more there than by running back, and
+    // one that has just failed to save it is not sent again as it is.
+    let storming = mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Besiege && dist(f.at, p.place.centre()) < 70);
+    let beaten = mind.wits.lessons.iter().any(|l| {
+        l.goal == Goal::Relieve && h.tick - l.tick < 90 * SECOND && dist2(l.place.centre(), at) < 400
+    });
+    let spent = h.tick < mind.wits.rest_until || mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Recover);
+    if storming || beaten || spent {
+        return None;
+    }
     let foes = foes_near(h, mind, at, fx!("32"), FRESH * 3);
     let garrison = at_post(h, mind, Post::Wall);
     if foes.is_empty() || f.bands.is_empty() || pct(&garrison, &foes) > 70 {
@@ -518,13 +536,14 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
     let quality = quality.clamp(fx!("0.65"), fx!("1.6"));
     let spare: Fx = h.bands.iter().filter(|b| !f.ids.contains(&b.id) && !b.broken && dist(b.at, h.seat) < 30).map(Own::points).sum();
     let walls = h.buildings.iter().filter(|p| p.b.standing() && matches!(p.b.kind, BuildingKind::Wall | BuildingKind::Palisade)).count();
-    about.push(About { at: h.seat, id: 0, owner: h.player, spot: Spot::Home, foes: Vec::new(), way: None, keep: 0, walled: walls > 20 });
+    about.push(About { at: h.seat, id: 0, owner: h.player, spot: Spot::Home, foes: Vec::new(), way: None, keep: 0, hew: Fx::ZERO, walled: walls > 20 });
     places.push(Place {
         ground: war::Ground::Seat,
         hold: Fx::ONE,
         yields: Fx::ZERO,
         fort: if walls > 20 { fx!("2") } else { fx!("1.3") },
         siege: if walls > 20 { 240 } else { 110 },
+        hew: 300,
         guard: spare * quality + KEEP_GUARD,
         toil: Fx::ZERO,
     });
@@ -549,15 +568,18 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             None => (fx!("1.4"), Fx::from_num(150)),
         };
         // The Keep itself has to be brought down once we stand before it.
+        let hew = theirs.iter().find(|m| m.id == keep).map_or(Some(fx!("150")), |m| keep_secs(m, &f.bands));
+        let hew = hew.unwrap_or(fx!("900")).min(fx!("900"));
         let siege = (siege + fx!("60")).to_num::<i32>().clamp(60, 900) as u16;
         let hidden = unseen(h, mind, r.player);
-        about.push(About { at, id: r.player, owner: r.player, spot: Spot::Seat, foes: Vec::new(), way, keep, walled });
+        about.push(About { at, id: r.player, owner: r.player, spot: Spot::Seat, foes: Vec::new(), way, keep, hew, walled });
         places.push(Place {
             ground: war::Ground::Seat,
             hold: -Fx::ONE,
             yields: Fx::ZERO,
             fort,
             siege,
+            hew: hew.to_num::<i32>().clamp(30, 900) as u16,
             guard: hidden + KEEP_GUARD,
             toil: Fx::ZERO,
         });
@@ -589,6 +611,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             foes: Vec::new(),
             way: None,
             keep: 0,
+            hew: Fx::ZERO,
             walled: false,
         });
         places.push(Place {
@@ -597,6 +620,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             yields,
             fort: Fx::ONE,
             siege: 30,
+            hew: 0,
             guard: match s.kind {
                 SiteKind::City if s.owner == 0 => fx!("1.8"),
                 SiteKind::City if s.owner == h.player => held,
@@ -606,13 +630,14 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         });
     }
     let open = |at, id, owner, foes| (
-        About { at, id, owner, spot: Spot::Field, foes, way: None, keep: 0, walled: false },
+        About { at, id, owner, spot: Spot::Field, foes, way: None, keep: 0, hew: Fx::ZERO, walled: false },
         Place {
             ground: war::Ground::Open,
             hold: Fx::ZERO,
             yields: Fx::ZERO,
             fort: Fx::ONE,
             siege: 0,
+            hew: 0,
             guard: Fx::ZERO,
             toil: Fx::ZERO,
         },
@@ -811,7 +836,8 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
                         let secs = (b.secs * 3 / 2).to_num::<u64>() + 60;
                         p.steps.push(step(Step::Breach { target: b.piece }, Test::Fallen { target: b.piece }, secs));
                     }
-                    p.steps.push(step(Step::Storm { target: a.keep }, Test::Fallen { target: a.keep }, 280));
+                    let secs = (a.hew * 3 / 2).to_num::<u64>() + 60;
+                    p.steps.push(step(Step::Storm { target: a.keep }, Test::Fallen { target: a.keep }, secs));
                 }
                 None if h.ch.patience >= 90 && ours >= theirs.saturating_mul(2).max(4) => {
                     p.method = Method::Starve;

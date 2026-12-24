@@ -1,6 +1,7 @@
 //! Every worked surface of the interface: walnut inlaid with brass, vellum,
 //! buttons, shields, medallions, rings and bands of pattern. All of it is drawn
 //! from distances, so it is sharp at any size.
+import bevy_render::globals::Globals;
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 
 struct Surface {
@@ -12,6 +13,7 @@ struct Surface {
     more: vec4<f32>,
 }
 
+@group(0) @binding(1) var<uniform> globals: Globals;
 @group(1) @binding(0) var<uniform> s: Surface;
 
 const PANEL = 0;
@@ -23,6 +25,7 @@ const RING = 5;
 const MEDALLION = 6;
 const SCRIM = 7;
 const WELL = 8;
+const ROSETTE = 9;
 
 const BRASS = vec3(0.571, 0.323, 0.0703);
 const BRASS_LIGHT = vec3(0.887, 0.645, 0.258);
@@ -285,6 +288,82 @@ fn medallion(p: vec2<f32>, half: vec2<f32>, k: f32) -> vec4<f32> {
     return out;
 }
 
+fn turned(p: vec2<f32>, a: f32) -> vec2<f32> {
+    let c = cos(a);
+    let n = sin(a);
+    return vec2(c * p.x + n * p.y, c * p.y - n * p.x);
+}
+
+// Every chord of a star with `n` points whose chords pass `h` from the middle.
+fn chords(p: vec2<f32>, n: f32, h: f32) -> f32 {
+    let step = 6.2831853 / n;
+    let a = atan2(p.y, p.x);
+    let near = round(a / step);
+    var d = 1e6;
+    for (var i = -4.0; i < 4.5; i += 1.0) {
+        let at = (near + i) * step;
+        d = min(d, abs(dot(p, vec2(cos(at), sin(at))) - h));
+    }
+    return d;
+}
+
+// A strap `w` wide: gilt along both edges, and dark between them.
+fn strap(d: f32, w: f32, k: f32) -> vec2<f32> {
+    return vec2(line(abs(d), w, 1.3 * k), cover(abs(d) - w));
+}
+
+// Two stars of straps in the ring from `lo` to `hi`, whose points touch it.
+fn wheel(p: vec2<f32>, lo: f32, hi: f32, w: f32, k: f32) -> vec2<f32> {
+    let l = length(p);
+    let inside = cover(l - hi) * cover(lo - l);
+    let star = max(
+        strap(chords(p, 16.0, hi * 0.5556), w, k),
+        strap(chords(p, 16.0, hi * 0.8315), w, k),
+    );
+    return star * inside;
+}
+
+// more: does it move, strength
+fn rosette(p: vec2<f32>, half: vec2<f32>, k: f32) -> vec4<f32> {
+    let r = min(half.x, half.y) - 1.0;
+    let t = globals.time * s.more.x;
+    let l = length(p);
+    let w = 4.2 * k;
+    var ink = wheel(turned(p, t * 0.011), 0.585 * r, 0.955 * r, w, k);
+    ink = max(ink, wheel(turned(p, 0.2 - t * 0.017), 0.19 * r, 0.565 * r, w, k));
+    ink = max(ink, strap(khatam(turned(p, t * 0.017), r * 0.108), w, k));
+    for (var i = 0; i < 3; i += 1) {
+        ink = max(ink, strap(l - array(0.965, 0.575, 0.178)[i] * r, w * 1.3, k));
+    }
+    // A lamp is carried slowly round it.
+    let way = vec2(cos(t * 0.13 - 1.2), sin(t * 0.13 - 1.2)) * 0.6;
+    let lit = exp(-3.2 * dot(p / r - way, p / r - way));
+    let gold = mix(BRASS * 0.8, BRASS_LIGHT * 1.35, lit);
+    // It rises behind the words and is gone below them.
+    let away = (1.0 - 0.6 * smoothstep(0.2, 1.0, p.x / half.x)) * (1.0 - smoothstep(-0.12, 0.22, p.y / half.y));
+    let rim = ink.x * (0.4 + 0.9 * lit);
+    let a = max(rim, ink.y * 0.55) * s.more.y * away;
+    return vec4(mix(INK, gold, rim / max(max(rim, ink.y * 0.55), 1e-4)), a);
+}
+
+// Dust in the light, drifting up and across.
+fn motes(at: vec2<f32>, k: f32, t: f32) -> f32 {
+    var sum = 0.0;
+    for (var i = 0; i < 3; i += 1) {
+        let f = f32(i);
+        let pitch = (170.0 + 70.0 * f) * k;
+        let u = (at + vec2(sin(t * 0.05 + f * 2.0) * 60.0 - t * (3.0 + 2.0 * f), t * (7.0 + 4.0 * f)) * k) / pitch;
+        let cell = floor(u);
+        let seed = hash(cell + 17.0 * f);
+        let spot = vec2(0.2 + 0.6 * hash(cell + 3.1 + f), 0.2 + 0.6 * hash(cell + 9.7 + f));
+        let away = length(fract(u) - spot) * pitch;
+        let twinkle = 0.5 + 0.5 * sin(t * (0.4 + seed) + seed * 40.0);
+        let size = (0.8 + 1.5 * seed) * k;
+        sum += (1.0 - smoothstep(size * 0.4, size * 1.8, away)) * twinkle * step(0.45, seed);
+    }
+    return min(sum, 1.0);
+}
+
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let half = 0.5 * in.size;
@@ -303,11 +382,16 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         case RING: { return dial(p, half, k); }
         case MEDALLION: { return medallion(p, half, k); }
         case WELL: { return well(p, half, k); }
+        case ROSETTE: { return rosette(p, half, k); }
         default: {
             let across = 1.0 - smoothstep(s.more.x, s.more.y, in.uv.x);
             let around = smoothstep(0.35, 0.95, length(in.uv - 0.5) * 1.3) * s.more.z;
             let grain = (hash(floor(p)) - 0.5) * 0.012;
-            return vec4(s.base.rgb + grain, clamp(max(across, around), 0.0, 1.0) * s.base.a);
+            var out = vec4(s.base.rgb + grain, clamp(max(across, around), 0.0, 1.0) * s.base.a);
+            if s.more.w > 0.0 {
+                out = over(out, BRASS_LIGHT, motes(p, k, globals.time) * 0.7 * s.more.w);
+            }
+            return out;
         }
     }
 }

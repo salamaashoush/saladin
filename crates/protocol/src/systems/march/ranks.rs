@@ -3,8 +3,8 @@
 
 use super::*;
 use saladin_sim::battle_line::{self, pitch, slot_at, slot_offset, spare_at};
-use saladin_sim::formation::HEADINGS;
 use saladin_sim::steer::{Trail, press, turn, unit};
+use saladin_sim::companies::COMPANY_MAX;
 use saladin_sim::{combat, step_toward};
 
 /// Men may outpace the standard to come up with it, more the further behind.
@@ -58,9 +58,7 @@ impl Gait {
             Shape::Square => speed /= 2,
             _ => {}
         }
-        if now.supply.thirst >= fx!("60") {
-            speed *= fx!("0.9");
-        }
+        speed *= saladin_sim::water::pace(now.supply.thirst);
         Gait {
             speed,
             runs: flees || runs_off || charges,
@@ -157,12 +155,23 @@ fn dress(band: &Band, facing: V2, shape: Shape, files: u8, s: &mut Scratch) {
     }
 }
 
-/// How willing the standard is to go on: it slows for men who lag.
-pub(super) fn patience(band: &Band, route: &Route) -> Fx {
-    let ranks = battle_line::ranks((band.to - band.from) as i32, route.files);
+/// How willing the standard is to go on: it slows for men who lag, but not for
+/// the few when most are up with it. One man shut in somewhere holds up nobody.
+pub(super) fn patience(band: &Band, route: &Route, men: &[Man]) -> Fx {
+    let ranks = battle_line::ranks(men.len() as i32, route.files);
     let amid = trail(route).along(-pitch(band.kind) * Fx::from_num(ranks - 1) / 2);
-    let lag = dist(amid.at, band.middle);
-    ((fx!("4") - lag) / 2).clamp(fx!("0.1"), Fx::ONE)
+    let willing = |lag: Fx| ((fx!("4") - lag) / 2).clamp(fx!("0.1"), Fx::ONE);
+    let all = willing(dist(amid.at, band.middle));
+    if all == Fx::ONE {
+        return all;
+    }
+    let mut gaps = [Fx::ZERO; COMPANY_MAX];
+    let gaps = &mut gaps[..men.len().min(COMPANY_MAX)];
+    for (gap, m) in gaps.iter_mut().zip(men) {
+        *gap = dist2(m.body.pos, amid.at);
+    }
+    gaps.sort_unstable();
+    all.max(willing(saladin_sim::fx_sqrt(gaps[gaps.len() / 2])))
 }
 
 /// Give every man of a company his goal. `halt` marks the tick it arrives.
@@ -255,6 +264,7 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             let lean = (half - to_left).max(Fx::ZERO) - (half - to_right).max(Fx::ZERO);
             Spot { at: base.at.add(right.scale((file + lean).clamp(-to_left, to_right))), layer: base.layer }
         };
+        goal.squared &= gait.halted || dist2(goal.place.at, m.body.pos) < fx!("0.6");
         if gait.routs && goal.place.layer == Layer::Ground {
             let astray = goal.place.at.add(heading_dir((m.id % HEADINGS as u64) as u8).scale(fx!("0.8")));
             if lie.holds(Spot::ground(astray)) {
@@ -344,7 +354,7 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
     let Scratch { roster, goals, ranks, .. } = s;
     roster.scatter(map.size());
     ranks.moves.clear();
-    let mut astar = std::mem::take(&mut world.resource_mut::<Paths>().0);
+    let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
     let mut looked = 0;
     for band in &roster.bands {
         let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
@@ -386,7 +396,10 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                 block.is_none()
                     && (!lie.in_sight(here.at, to.at, here.layer) || stuck && !lie.clear(here.at, to.at, here.layer))
             };
-            if (goal.place.layer != here.layer || (stuck || far > ASTRAY * ASTRAY) && barred(goal.place))
+            // A man shut in by the land itself has nothing to look for.
+            let cut_off = far > ASTRAY * ASTRAY && !map.connected(lie.domain, here.at, goal.place.at);
+            if !cut_off
+                && (goal.place.layer != here.layer || (stuck || far > ASTRAY * ASTRAY) && barred(goal.place))
                 && let Some(route) = route
             {
                 let known = follow(&trail(route), &lie, here);
@@ -395,7 +408,7 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                     if looked >= ALONE_TICK {
                         return None;
                     }
-                    let own = astar.search(&lie, here, goal.place, ALONE_BUDGET);
+                    let own = paths.search(&lie, here, goal.place, ALONE_BUDGET);
                     looked += own.looked;
                     first_step(&own.points, here)
                 });
@@ -433,7 +446,7 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
             ranks.moves.push((i, Body { pos: there.at, heading, layer: there.layer }, run));
         }
     }
-    world.resource_mut::<Paths>().0 = astar;
+    world.insert_resource(paths);
     for &(i, body, run) in &ranks.moves {
         let m = &roster.men[i];
         if body != m.body && let Some(mut b) = world.get_mut::<Body>(m.entity) {

@@ -16,6 +16,8 @@ const CLAIM: i32 = 30;
 const PAUSE: i32 = 45;
 /// Minutes what is held now is counted on to stay held.
 const AHEAD: i64 = 4;
+/// Share of a seat that is lost with its yards, before the Keep falls.
+const SACK: Fx = crate::fx!("0.6");
 /// Worth of a seat, in companies.
 const SEAT: i64 = 14;
 /// Companies a whole Cause is worth.
@@ -37,9 +39,11 @@ pub struct Place {
     /// Companies a minute it is worth to whoever holds it.
     pub yields: Fx,
     /// What walls multiply its defenders by, and the seconds it takes to get
-    /// through them.
+    /// through them to his yards.
     pub fort: Fx,
     pub siege: u16,
+    /// Seconds a host inside needs to bring the Keep itself down.
+    pub hew: u16,
     /// Defenders nobody has to send: guards, militia, men in training.
     pub guard: Fx,
     /// Share of our strength that is spent by the road alone.
@@ -306,7 +310,13 @@ impl Mind<'_> {
                 // A place is not carried by luck in one clash.
                 let taken = ((won - crate::fx!("0.2")) / crate::fx!("0.8")).max(Fx::ZERO);
                 let p = &mut w.places[usize::from(to)];
-                p.hold = p.hold * (Fx::ONE - taken) + taken;
+                if p.ground == Ground::Seat {
+                    // A town without its yards raises nobody to win it back.
+                    p.hold = (p.hold + taken * SACK).min(Fx::ONE);
+                    w.grow[1] *= Fx::ONE - taken * SACK;
+                } else {
+                    p.hold = p.hold * (Fx::ONE - taken) + taken;
+                }
             }
         }
 
@@ -325,6 +335,12 @@ impl Mind<'_> {
             p.hold = (p.hold - falls * 2).max(-Fx::ONE);
             p.guard *= c * b + (Fx::ONE - c) * a;
             w.banked -= c * 2 * alone / (alone + Fx::from_num(60));
+        }
+
+        // A host that stays among the ruins goes on until the Keep is down.
+        let camp = &mut w.places[usize::from(w.ours.at)];
+        if act == Act::Wait && camp.ground == Ground::Seat && camp.hold < Fx::ZERO && camp.hold > crate::fx!("-0.9") {
+            camp.hold += won * 2 * i64::from(span) / i64::from(camp.hew.max(30));
         }
 
         // Time passes for everyone.
@@ -386,6 +402,7 @@ mod tests {
             yields: if matches!(ground, Ground::Site(_)) { crate::fx!("0.3") } else { Fx::ZERO },
             fort: Fx::ONE,
             siege: 120,
+            hew: 200,
             guard: Fx::ZERO,
             toil: Fx::ZERO,
         }

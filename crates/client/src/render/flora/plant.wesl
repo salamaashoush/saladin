@@ -21,9 +21,8 @@ import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 // from the trunk, so the whole crown has a sunny side and a shaded one.
 fn crown_normal(normal: vec3<f32>, color: vec4<f32>, reach: vec3<f32>, instance: u32) -> vec3<f32> {
     let own = mesh_functions::mesh_normal_local_to_world(normal, instance);
-    let leaf = smoothstep(1.0, 1.25, color.g / max(color.r, 0.001));
     let outward = normalize(vec3<f32>(reach.x, 0.35 + length(reach.xz) * 0.55, reach.z));
-    return normalize(mix(own, outward, habit.w * leaf));
+    return normalize(mix(own, outward, habit.w * color.a));
 }
 
 @vertex
@@ -48,14 +47,17 @@ fn vertex(packed: Vertex) -> VertexOutput {
     out.position = position_world_to_clip(world);
     out.world_position = vec4<f32>(world, 1.0);
 @if(VERTEX_COLORS) {
-    // No two trees of a wood are quite the same green.
-    let warm = (own - 0.5) * habit.y;
+    // No two trees of a wood are quite the same green, and a stand of them
+    // leans one way together.
+    let stand = value_noise(root.xz * 0.045 + 31.7) + value_noise(root.xz * 0.13) * 0.5 - 0.75;
+    let warm = (own - 0.5) * habit.y * 0.7 + stand * habit.y * 0.9;
     let light = 1.0 + (hash21(root.zx * 5.1) - 0.5) * habit.y;
-    let leaf = smoothstep(1.0, 1.25, input.color.g / max(input.color.r, 0.001));
-    // Shade is already blue; blue-green leaves in it stop looking like leaves.
-    let sap = vec3<f32>(max(input.color.r, input.color.g * 0.62), input.color.g, min(input.color.b, input.color.g * 0.42));
-    let base = mix(input.color.rgb, sap, leaf);
-    out.color = vec4<f32>(base * light * mix(1.0, habit.z, leaf) * vec3<f32>(1.0 + warm * 0.9, 1.0 + warm * 0.2, 1.0 - warm * 0.6), input.color.a);
+    let leaf = input.color.a;
+    // Sky light in the shade turns a pure green to emerald.
+    let grey = dot(input.color.rgb, vec3<f32>(0.3, 0.6, 0.1));
+    let dusty = mix(input.color.rgb, vec3<f32>(1.10, 1.0, 0.72) * grey, 0.14 * leaf);
+    let tint = vec3<f32>(1.0 + warm * 0.9, 1.0 + warm * 0.2, 1.0 - warm * 0.6);
+    out.color = vec4<f32>(dusty * light * mix(1.0, habit.z, leaf) * tint, 1.0);
 }
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal = crown_normal(input.normal, input.color, world - root, instance);

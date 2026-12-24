@@ -435,7 +435,7 @@ fn merge(world: &mut World, player: u64, into: u64, from: Vec<u64>) -> Result<()
 }
 
 /// Close the ranks: slots run from zero without gaps.
-fn dress(world: &mut World, company: u64) {
+pub(crate) fn dress(world: &mut World, company: u64) {
     for (n, (_, e)) in men_of(world, company).into_iter().enumerate() {
         if let Some(mut s) = world.get_mut::<Soldier>(e) {
             s.slot = n as u8;
@@ -452,7 +452,8 @@ fn centre_of(world: &World, men: &[u64]) -> Option<V2> {
 
 /// Strength a realm leads or has in training, and the most it may.
 pub fn strength_led(world: &mut World, player: u64) -> (Fx, Fx) {
-    let mut men = world.query::<(&Owner, &Soldier)>();
+    // Men on loan are led beside a realm's own, not instead of them.
+    let mut men = world.query_filtered::<(&Owner, &Soldier), Without<Guest>>();
     let field: Fx = men.iter(world).filter(|(o, _)| o.0 == player).map(|(_, s)| strength_of(s.kind, 1)).sum();
     let mut yards = world.query::<(&Owner, &Yard)>();
     let raising: Fx = yards
@@ -487,24 +488,26 @@ fn raise(world: &mut World, player: u64, at: u64, kind: CompanyKind, count: u8) 
     let building = *world.get::<Building>(e).ok_or(Why::WrongKind)?;
     let def = company_def(kind);
     let faction = get::<Realm>(world, player).ok_or(Why::Gone)?.faction;
-    if !building.standing() || !building.def().raises.contains(&kind) || def.side.is_some_and(|s| s != faction) {
+    if !building.standing() || !systems::may_raise(world, player, building.kind, kind) || def.side.is_some_and(|s| s != faction) {
         return Err(Why::WrongKind);
     }
     let mut raised = Err(Why::Nothing);
     for _ in 0..count {
+        let paid = systems::price_now(world, player, kind);
         let (led, cap) = strength_led(world, player);
         raised = if led + strength_of(kind, i32::from(def.men)) > cap {
             Err(Why::StrengthCap)
         } else if world.get::<Yard>(e).is_none_or(|y| y.queue.len() >= YARD_QUEUE) {
             Err(Why::QueueFull)
         } else {
-            pay(world, player, &def.price)
+            pay(world, player, &paid)
         };
         if raised.is_err() {
             break;
         }
+        let done = systems::enlist(world, player, kind);
         if let Some(mut yard) = world.get_mut::<Yard>(e) {
-            yard.queue.push(Muster::new(kind, def.price));
+            yard.queue.push(Muster { done, ..Muster::new(kind, paid) });
         }
     }
     raised

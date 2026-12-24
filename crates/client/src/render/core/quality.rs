@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy::pbr::decal::clustered::clustered_decals_are_usable;
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 
+use super::memory::MemoryCap;
 use super::overrides::RenderOverrides;
 use saladin_bridge::{GraphicsQuality, Settings};
 
@@ -102,6 +103,8 @@ pub struct QualitySettings {
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct ActiveQuality {
     pub tier: GraphicsQuality,
+    /// What the player or the adapter would have, were memory no object.
+    pub wanted: GraphicsQuality,
     pub settings: QualitySettings,
 }
 
@@ -118,7 +121,7 @@ impl ActiveQuality {
             settings.shadows.filter = ShadowFilteringMethod::Temporal;
         }
         settings.cloud_shadows &= light_textures;
-        Self { tier, settings }
+        Self { tier, wanted: tier, settings }
     }
 }
 
@@ -132,11 +135,12 @@ pub struct QualityPlugin;
 
 impl Plugin for QualityPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ActiveQuality>().add_systems(PreUpdate, select_quality);
+        app.init_resource::<ActiveQuality>().init_resource::<MemoryCap>().add_systems(PreUpdate, select_quality);
     }
 }
 
-fn select_quality(
+pub fn select_quality(
+    cap: Res<MemoryCap>,
     config: Res<Settings>,
     overrides: Res<RenderOverrides>,
     adapter: Option<Res<RenderAdapter>>,
@@ -146,11 +150,13 @@ fn select_quality(
 ) {
     let automatic = adapter.as_ref()
         .map_or(GraphicsQuality::High, |adapter| tier_for(adapter.get_info().device_type));
-    let wanted = ActiveQuality::resolve(
-        overrides.quality.or(config.graphics).unwrap_or(automatic),
+    let tier = overrides.quality.or(config.graphics).unwrap_or(automatic);
+    let mut wanted = ActiveQuality::resolve(
+        cap.hold(tier),
         overrides.temporal_antialiasing.unwrap_or(config.temporal_antialiasing),
         device.zip(adapter).is_some_and(|(device, adapter)| clustered_decals_are_usable(&device, &adapter)),
     );
+    wanted.wanted = tier;
     if active.set_if_neq(wanted) || active.is_added() {
         commands.insert_resource(DirectionalLightShadowMap { size: wanted.settings.shadows.resolution });
     }

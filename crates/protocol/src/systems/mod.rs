@@ -16,19 +16,24 @@ mod outcome;
 mod roster;
 mod scene;
 mod siege;
+pub use siege::LADDER_SECS;
 mod sites;
 mod supply;
 mod vision;
 mod work;
 
 pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
+pub(crate) use council::enlist;
+pub use council::{may_raise, price_now};
 pub use fight::{Shocks, Wound, Wounds};
 pub use march::path_between;
-pub use siege::shelter;
-pub use vision::{Banner, Known, known};
+pub use outcome::{Standing, standings};
 pub use scene::{Actor, Bustle, Doing, Great, Scene, great_works, scene};
-pub use work::{Ledger, ledger};
+pub use siege::shelter;
+pub use sites::{Band, Grip, Lay, Post, Seated, Side};
+pub use vision::{Banner, Known, known};
 pub(crate) use work::toll;
+pub use work::{Ledger, ledger};
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;

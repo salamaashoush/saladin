@@ -121,9 +121,10 @@ between rendered frames even when
 the simulation clock is frozen. The screenshot tools render into a fixed
 1920 by 1080 target, independent of desktop window tiling. Set
 `SALADIN_CAPTURE_SIZE=1500x1650` to check a tall window layout.
-Build before running `shot.sh`; it executes the existing binary without rebuilding.
-Prefix the command with `SALADIN_NATIVE=1` to capture the native window and its
-configured antialiasing, or `SALADIN_BIN=target/release/saladin-client` to use a release build.
+
+A run started by a script (`SALADIN_CAPTURE`, `SALADIN_AUTO` or `SALADIN_DEVCTL`
+set) opens no window and no sound device. `SALADIN_NATIVE=1`
+gives it a window and `SALADIN_SOUND=1` gives it sound.
 
 New worlds arrange connected land regions, coastlines and gulfs from the seed,
 with varied orientations, widths and bends. Tectonics supply the relief; rivers
@@ -174,9 +175,7 @@ systems, no cost.
 
 ```bash
 cargo run -p saladin-protocol --bin saladin-headless -- --port 7777 --seed 4
-python3 scripts/playtest.py --port 7777 --record /tmp/repro.jsonl
-
-SALADIN_DEVCTL=7777 cargo run -p saladin-client --bin saladin-client   # windowed
+python3 scripts/devctl.py 7777 '{"step": 200}' '{"query": "tick"}'
 ```
 
 One request per line, one reply per line — `nc` works. An optional `"id"` is
@@ -184,21 +183,25 @@ echoed back so a client can multiplex.
 
 | request | answer |
 | --- | --- |
-| `{"cmd": {"Train": {"player_id": 1, "kind": "Spearman"}}}` | `{"ok": true, "applied_tick": 4822}` |
-| `{"query": "tick"}` | tick, hash, seed, paused, and what this host allows |
-| `{"query": "state", "kinds": ["units"], "player": 1, "near": {"pos": [120, 80], "radius": 30}}` | the match as JSON |
-| `{"query": "probe", "player": 1, "kind": "Farm", "near": [120, 80], "radius": 6}` | would this placement be accepted, and if not why — a dry run, no tick and no cost |
-| `{"query": "probe", "player": 1, "kind": "Wall", "tiles": [[120, 80], [121, 80]]}` | preview an ordered wall line, including spending and access changes from each accepted segment |
-| `{"query": "path", "unit": 7, "to": [120, 80]}` | can this unit walk there, by the closure `movement` itself builds |
-| `{"query": "terrain", "near": [120, 80], "radius": 14, "player": 1}` | the ground as the sim sees it, drawn, with that player's builder reach overlaid |
-| `{"query": "invariants"}` | everything that must never be true, checked in one pass |
-| `{"query": "planner", "player": 1000}` | what that bot's brain SAW on its last beat and what it concluded |
-| `{"query": "gather", "unit": 7}` | why this hand is not gathering: every node with the gate that refused it |
-| `{"query": "render"}` | what the RENDERER thinks it is drawing, and what is wrong with it (client only) |
-| `{"query": "clock", "pause_at": 200}` | stop the world at an exact tick, so a frame can be compared (client only) |
-| `{"step": 60}` | replies once the 60 ticks have run (headless only) |
-| `{"feedback": true}` | every refusal since the last call, with its `PlaceError` |
-| `{"screenshot": "/tmp/x.png", "camera": {"pos": [120, 80], "zoom": 6, "yaw": 2}}` | replies once the PNG is on disk |
+| `{"cmd": {"Raise": {"at": 4433, "kind": "SpearGuard", "count": 1}}}` | the tick it will be applied on |
+| `{"query": "tick"}` | tick, hash, phase, winner, map, and what this host allows |
+| `{"query": "state", "types": ["Company", "Route"], "player": 1}` | the rows of the match by type and id; `ids` narrows further |
+| `{"query": "probe", "player": 1, "kind": "Farm", "at": [120, 80]}` | whether this could be built here, and if not why |
+| `{"query": "path", "player": 1, "from": [90, 70], "to": [120, 80]}` | whether men can walk there, and the way they would take |
+| `{"query": "terrain", "at": [120, 80], "radius": 14}` | the ground around a tile, drawn in characters |
+| `{"query": "invariants"}` | every rule of the match that is broken now |
+| `{"query": "mind", "player": 2}` | what a bot plans and why |
+| `{"query": "hashes"}` | the state hash of each type of row, to find what parted two peers |
+| `{"query": "feedback"}` | every refusal since the last call |
+| `{"step": 60}` | answers once 60 ticks have run (headless only) |
+| `{"screenshot": "/tmp/x.png", "camera": {"pos": [120, 80], "zoom": 6}}` | answers once the PNG is on disk (client only, like all below) |
+| `{"query": "render"}` | what is drawn, and what is wrong with it |
+| `{"query": "clock", "pause_at": 200}` | stops the world on an exact tick; also `pause` and `speed` |
+| `{"query": "client"}` | the screen, the selection, the mode and what the pointer is over |
+| `{"query": "panels"}` | every open button, where it is and what it does |
+| `{"query": "hand", "do": [{"at": [120, 80]}, {"down": "left"}, {"up": "left"}]}` | moves the game's own pointer and keys |
+| `{"query": "speak", "for": 2, "command": "Capitulate"}` | gives an order for the other side of a match on this machine alone |
+| `{"query": "memory"}` | what the video memory is spent on |
 
 An error is a value, never a panic: a malformed request answers
 `{"ok": false, "error": "..."}` and the game runs on.
@@ -225,8 +228,7 @@ script would otherwise never learn why its order was refused.
 
 **Time.** `step` is headless-only. In a running client time belongs to the
 fixed-update clock, and in a match to the lockstep group; `{"query": "tick"}`
-reports `may_step` so a script can tell. There is no `wait` verb — poll with
-`step` plus a query, which is what `Devctl.advance()` in the driver does.
+reports `may_step` so a script can tell.
 
 ### Seeing it
 
@@ -238,42 +240,25 @@ drawn on the beach — which is what a rendering bug looks like from outside.
 it draws, a hull off the waterline).
 
 ```bash
-python3 scripts/visual.py --bless      # record baselines for the scenes
-python3 scripts/visual.py              # shoot them again and diff
+python3 scripts/visual.py --bless                        # keep what is drawn now
+python3 scripts/visual.py                                # shoot again and compare
+python3 scripts/visual.py --scenes town --only-shoot     # just the picture
 ```
 
-Every pose in the renderer is a function of wall time, so two shots of one
-unchanged world are never the same image. `SALADIN_FIXED_DT=0.05` makes the
-whole app a function of FRAME COUNT — the sim runs exactly one 20 Hz tick per
-frame — and `{"clock": {"pause_at": N}}` stops it on the tick itself rather than
-whenever a request happens to arrive. With both, a rerun is bit-identical and a
-pixel diff means something. Baselines are LOCAL and gitignored: 16 MB of PNGs
-would outweigh the rest of a repo that bakes every pixel of its art
-procedurally.
+`SALADIN_FIXED_DT=0.05` gives every frame one tick, and `pause_at` stops the
+world on an exact one, so the same build draws the same picture twice. The
+pictures to compare with stay on this machine and out of git.
 
-`scripts/soak.py` runs bot matches across seeds and presets and asks
-`invariants` after every chunk, plus the things only a watcher can see — a
-foundation with a crew that banks no work, a town standing idle. A finding must
-survive a second look twenty ticks later before it is printed: the sim is a
-state machine mid-stride, and a checker that cries wolf gets ignored.
+Two scripts play through the interface and photograph every step:
+`scripts/playtest.py` builds a town, raises a company and marches it, and
+`scripts/battle.py` fights a battle and a siege from the title to the results.
+
+`scripts/soak.py` plays bots against each other over many maps. It asks for
+`invariants` every twenty seconds of game time and watches for masons who get
+nothing done, towns that stand about and companies that march without moving.
+What it finds is printed with its map and tick, and the match's replay is kept.
 
 ```bash
-python3 scripts/soak.py --seeds 10 --minutes 12            # Continental
-python3 scripts/soak.py --seeds 6 --minutes 12 --preset 3  # Archipelago
-```
-
-`scripts/devctl.py` is the driver: typed command builders, attribute access
-over the capture, reconnect on a dropped socket, and `record()`/`replay()` —
-a recording re-runs against a fresh match on the same seed and compares the
-hash at every step, so a bug repro is also a regression test.
-
-```python
-from devctl import Devctl, Build, Train
-
-with Devctl(port=7777) as g:
-    g.cmd(Build(player_id=1, kind="Farm", pos=(12, 30), builders=[peasant]))
-    g.step(600)
-    farm = g.state(kinds=["buildings"]).buildings_of(1, "Farm")[0]
-    assert farm.complete, g.feedback()
-    g.screenshot("/tmp/farm.png", camera={"pos": farm.pos, "zoom": 6})
+cargo build --release -p saladin-protocol --bin saladin-headless
+python3 scripts/soak.py --seeds 10 --minutes 30 --theatre Isles
 ```

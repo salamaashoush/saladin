@@ -746,6 +746,138 @@ fn a_town_of_twenty_minutes_still_has_work_for_everybody() {
     });
 }
 
+/// The meadow, and an enemy whose Keep lies far away in the corner.
+fn border(put: &[(usize, usize, char)]) -> App {
+    let mut rows = vec![vec!['.'; 90]; 90];
+    (rows[30][30], rows[84][84]) = ('1', '2');
+    for &(x, y, c) in put {
+        rows[y][x] = c;
+    }
+    let art: Vec<String> = rows.into_iter().map(|r| r.into_iter().collect()).collect();
+    begin(Arc::new(GameMap::from_ascii(&art.join("\n"))), 2)
+}
+
+fn mine(w: &mut World) -> Vec<(u64, V2, Settler, bool)> {
+    let own: Vec<u64> = w.query::<(&GameId, &Owner, &Settler)>().iter(w).filter(|s| s.1.0 == 1).map(|s| s.0.0).collect();
+    settlers(w).into_iter().filter(|s| own.contains(&s.0)).collect()
+}
+
+fn foes_at(app: &mut App, kind: CompanyKind, x: i32, y: i32) -> u64 {
+    let at = Tile::new(x, y).centre();
+    setup::raise_company(app.world_mut(), 2, kind, usize::from(company_def(kind).men), at, 0)
+}
+
+fn advance(app: &mut App, company: u64, x: i32, y: i32) {
+    let intent = Intent::to(Task::Advance, Tile::new(x, y).centre());
+    give(app.world_mut(), 2, C::Order { companies: vec![company], intent, queued: false });
+}
+
+#[test]
+fn people_run_from_a_raid_say_why_and_come_back_to_work() {
+    let mut app = border(&[]);
+    grant(&mut app, &EVERYTHING);
+    raise(&mut app, BuildingKind::Farm, 9, 0);
+    ask(&mut app, C::SetLabour { shares: [1, 0, 0, 0, 0] }).unwrap();
+    let working = |w: &mut World| mine(w).iter().filter(|s| s.2.errand == Errand::Working).count();
+    until(&mut app, 60, "hands in the field", |w| working(w) >= 3);
+    let whole = mine(app.world_mut()).len();
+    let raid = foes_at(&mut app, CompanyKind::SpearGuard, 66, 31);
+    advance(&mut app, raid, 45, 31);
+    let foes = |w: &World| -> Vec<V2> {
+        commands::men_of(w, raid).iter().filter_map(|m| get::<Body>(w, m.0)).map(|b| b.pos).collect()
+    };
+    until(&mut app, 40, "the raiders reach the field", |w| foes(w).iter().any(|f| f.x < 48));
+    for _ in 0..20 * TICKS_PER_SECOND {
+        run(&mut app, 1);
+        let foes = foes(app.world());
+        for s in mine(app.world_mut()).iter().filter(|s| !s.3) {
+            assert!(foes.iter().all(|f| dist(*f, s.1) > 6), "{s:?} is among them");
+        }
+    }
+    assert!(mine(app.world_mut()).iter().filter(|s| s.2.wait == Some(Wait::Enemy)).count() >= 3);
+    advance(&mut app, raid, 37, 31);
+    until(&mut app, 30, "everybody is in the Keep", |w| mine(w).iter().all(|s| s.3 && s.2.wait == Some(Wait::Enemy)));
+    assert!(mine(app.world_mut()).len() >= whole, "the raid caught somebody on foot");
+    give(app.world_mut(), 2, C::Disband { company: raid });
+    until(&mut app, 30, "back in the field", |w| working(w) >= 3);
+}
+
+#[test]
+fn nobody_goes_for_a_load_where_the_enemy_stands() {
+    let mut app = border(&[(46, 30, 'S'), (46, 31, 'S'), (46, 32, 'S'), (24, 30, 'S'), (24, 31, 'S')]);
+    ask(&mut app, C::SetLabour { shares: [0, 0, 1, 0, 0] }).unwrap();
+    until(&mut app, 60, "somebody digs in the east", |w| mine(w).iter().any(|s| s.1.x > 43 && s.2.errand == Errand::Working));
+    let camp = foes_at(&mut app, CompanyKind::SpearGuard, 58, 31);
+    let hold = Intent::to(Task::Hold, Tile::new(58, 31).centre());
+    give(app.world_mut(), 2, C::Order { companies: vec![camp], intent: hold, queued: false });
+    run(&mut app, 15 * TICKS_PER_SECOND);
+    let before = stock(&app).get(Good::Stone);
+    for _ in 0..MINUTE {
+        run(&mut app, 1);
+        let foes: Vec<V2> = commands::men_of(app.world(), camp).iter().filter_map(|m| get::<Body>(app.world(), m.0)).map(|b| b.pos).collect();
+        for s in mine(app.world_mut()) {
+            assert!(s.3 || foes.iter().all(|f| dist(*f, s.1) > 10), "{s:?} walks up to the enemy");
+        }
+    }
+    assert!(stock(&app).get(Good::Stone) > before, "the quarry in the west is safe and lay idle");
+}
+
+#[test]
+fn behind_a_closed_wall_the_work_goes_on() {
+    let ring = |app: &mut App| {
+        for (x, y) in (18..=44).flat_map(|x| (18..=44).map(move |y| (x, y))) {
+            if x == 18 || y == 18 || x == 44 || y == 44 {
+                setup::raise_piece(app.world_mut(), 1, BuildingKind::Wall, Tile::new(x, y), 0, 1);
+            }
+        }
+    };
+    let at_work = |walled: bool| {
+        let mut app = border(&[(38, 30, 'S'), (38, 32, 'S'), (38, 34, 'S')]);
+        if walled {
+            ring(&mut app);
+        }
+        ask(&mut app, C::SetLabour { shares: [0, 0, 1, 0, 0] }).unwrap();
+        let camp = foes_at(&mut app, CompanyKind::SpearGuard, 51, 32);
+        let hold = Intent::to(Task::Hold, Tile::new(51, 32).centre());
+        give(app.world_mut(), 2, C::Order { companies: vec![camp], intent: hold, queued: false });
+        run(&mut app, 20 * TICKS_PER_SECOND);
+        let busy = mine(app.world_mut()).iter().filter(|s| s.1.x > 34 && s.2.errand == Errand::Working).count();
+        busy
+    };
+    assert!(at_work(true) >= 2, "they hid behind their own wall");
+    assert_eq!(at_work(false), 0);
+}
+
+#[test]
+fn a_raid_runs_the_same_in_two_worlds_and_from_a_file() {
+    let map = generated(3, Theatre::Outremer, 2);
+    let mut worlds = [begin(map.clone(), 2), begin(map.clone(), 2)];
+    let mut stewards = [0, 1].map(|_| Steward::new(1, Layout::Plain));
+    let keep = map.seats()[0].keep.centre();
+    let mut hid = 0;
+    for t in 0..6 * MINUTE {
+        for (app, steward) in worlds.iter_mut().zip(&mut stewards) {
+            steward.think(app.world_mut());
+            if t % (2 * MINUTE) == MINUTE {
+                let from = map.nearest_open(Domain::Land, keep.add(V2::new(fx!("24"), fx!("6"))), 20).unwrap();
+                let men = usize::from(company_def(CompanyKind::Mamluks).men);
+                let id = setup::raise_company(app.world_mut(), 2, CompanyKind::Mamluks, men, from, 0);
+                give(app.world_mut(), 2, C::Order { companies: vec![id], intent: Intent::to(Task::Advance, keep), queued: false });
+            }
+            step(app.world_mut());
+        }
+        // In the thick of it, with people on the run.
+        if t == 3 * MINUTE + 200 {
+            let bytes = save(worlds[0].world_mut());
+            Loaded::read(&bytes).unwrap().restore(worlds[1].world_mut(), map.clone()).unwrap();
+        }
+        let [a, b] = worlds.each_ref().map(|w| w.world().resource::<StateHash>().0);
+        assert_eq!(a, b, "parted at {t}");
+        hid += usize::from(mine(worlds[0].world_mut()).iter().any(|s| s.2.errand == Errand::Sheltering && !s.3));
+    }
+    assert!(hid > 100, "nobody ever ran: {hid}");
+}
+
 #[test]
 fn every_seat_begins_with_the_same_town() {
     let mut app = begin(generated(3, Theatre::Outremer, 4), 4);

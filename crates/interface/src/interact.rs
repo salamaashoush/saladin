@@ -2,19 +2,21 @@
 //! the interface's own business leaves as an `Act`.
 
 use crate::action::{Dial, Draft, Drawer, Field, Overlay, Page, Setting, UiAction};
+use crate::facts::Me;
 use crate::facts::tell::Tidings;
 use crate::facts::war::WarFacts;
 use crate::keys::{self, Binding};
-use crate::mount::{Acts, Dials, Writes};
+use crate::mount::{Acts, Dials, Mark, Writes};
 use crate::state::{Cue, Drafted, Forms, Nav, Playback, Preferences, lord};
 use crate::teach::Lessons;
 use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigation, TabNavigationError};
 use bevy::input_focus::{FocusCause, InputFocus, InputFocusVisible};
 use bevy::picking::hover::HoverMap;
-use bevy::picking::pointer::{PointerButton, PointerId};
+use bevy::picking::PickingSystems;
+use bevy::picking::pointer::{PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextEditChange};
-use bevy::ui::InteractionDisabled;
+use bevy::ui::{InteractionDisabled, Pressed};
 use bevy::ui_widgets::{Activate, ValueChange};
 use saladin_bridge::{
     Act, InterfaceFocus, MatchCommand, Mode, Room, Screen, Selection, Settings, Shell,
@@ -22,41 +24,69 @@ use saladin_bridge::{
 use saladin_protocol::net_msg::{JoinIntent, Msg, ROOM_CODE_LEN, normalize_room_code};
 use saladin_sim::{MAX_PLAYERS, Persona, Rules};
 
-fn pressed(
-    press: On<Activate>,
-    hands: Query<(&Acts, Has<InteractionDisabled>)>,
-    mut out: MessageWriter<UiAction>,
-    mut cues: MessageWriter<Cue>,
-) {
-    let Ok((acts, shut)) = hands.get(press.entity) else { return };
-    if shut {
-        cues.write(Cue::Refuse);
-    } else if let Some(a) = &acts.left {
-        cues.write(if matches!(a, UiAction::Commands(_) | UiAction::Command(_)) { Cue::Seal } else { Cue::Press });
-        out.write(a.clone());
+type Pressable = (&'static Acts, Has<InteractionDisabled>, Has<Pressed>);
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Told<'w> {
+    out: MessageWriter<'w, UiAction>,
+    cues: MessageWriter<'w, Cue>,
+}
+
+impl Told<'_> {
+    fn left(&mut self, acts: &Acts) {
+        if let Some(a) = &acts.left {
+            self.cues.write(if matches!(a, UiAction::Commands(_) | UiAction::Command(_)) { Cue::Seal } else { Cue::Press });
+            self.out.write(a.clone());
+        }
     }
 }
 
-fn pressed_right(
-    mut press: On<PointerClick>,
-    hands: Query<(&Acts, Has<InteractionDisabled>)>,
-    mut out: MessageWriter<UiAction>,
-    mut cues: MessageWriter<Cue>,
-) {
-    if press.button != PointerButton::Secondary {
-        return;
+/// Enter and Space on whatever has the focus. The widget sends the same for a
+/// click, but with every button of the mouse and without saying which, so a
+/// click is left to `clicked`: only then is the button held down.
+fn pressed(press: On<Activate>, hands: Query<Pressable>, mut told: Told) {
+    if let Ok((acts, false, false)) = hands.get(press.entity) {
+        told.left(acts);
     }
-    let Ok((acts, false)) = hands.get(press.entity) else { return };
-    if let Some(a) = &acts.right {
-        press.propagate(false);
-        cues.write(Cue::Press);
-        out.write(a.clone());
+}
+
+fn clicked(click: On<PointerClick>, hands: Query<Pressable>, mut told: Told) {
+    let Ok((acts, false, held)) = hands.get(click.entity) else { return };
+    match click.button {
+        PointerButton::Primary if held => told.left(acts),
+        PointerButton::Secondary => {
+            if let Some(a) = &acts.right {
+                told.cues.write(Cue::Press);
+                told.out.write(a.clone());
+            }
+        }
+        _ => {}
     }
+}
+
+/// Another button than the left one is down, or was until this frame. Sliders
+/// do not ask which one moves them.
+#[derive(Resource, Default)]
+struct WrongHand {
+    held: bool,
+    now: bool,
+}
+
+fn which_hand(mut inputs: MessageReader<PointerInput>, mut wrong: ResMut<WrongHand>) {
+    let mut now = wrong.held;
+    for input in inputs.read() {
+        match input.action {
+            PointerAction::Press(b) if b != PointerButton::Primary => (wrong.held, now) = (true, true),
+            PointerAction::Release(b) if b != PointerButton::Primary => wrong.held = false,
+            _ => {}
+        }
+    }
+    wrong.now = now;
 }
 
 /// A shut button says no when it is pressed, instead of nothing at all.
 fn refused(press: On<PointerPress>, hands: Query<(), (With<Acts>, With<InteractionDisabled>)>, mut cues: MessageWriter<Cue>) {
-    if hands.contains(press.entity) {
+    if press.button == PointerButton::Primary && hands.contains(press.entity) {
         cues.write(Cue::Refuse);
     }
 }
@@ -67,8 +97,9 @@ fn touched(over: On<PointerEnter>, hands: Query<&Acts, Without<InteractionDisabl
     }
 }
 
-fn dialled(change: On<ValueChange<f32>>, dials: Query<&Dials>, mut out: MessageWriter<UiAction>) {
-    if let Ok(d) = dials.get(change.source) {
+fn dialled(change: On<ValueChange<f32>>, dials: Query<&Dials>, wrong: Res<WrongHand>, mut out: MessageWriter<UiAction>) {
+    if !wrong.now
+        && let Ok(d) = dials.get(change.source) {
         out.write(UiAction::Set(Setting::Dial(d.0, change.value)));
     }
 }
@@ -167,6 +198,7 @@ struct Where<'w> {
     mode: Res<'w, Mode>,
     picked: Res<'w, Selection>,
     war: Res<'w, WarFacts>,
+    me: Res<'w, Me>,
 }
 
 /// Keys the interface answers to. The rest are the client's.
@@ -200,6 +232,8 @@ fn read_keys(
         } else if playing && hands.visible.0 && nav.overlay.is_none() {
             hands.visible.0 = false;
             hands.focus.clear();
+        } else if playing && nav.overlay.is_none() && nav.building {
+            nav.building = false;
         } else if nav.overlay.is_some() {
             out.write(UiAction::Lower);
         } else if !playing {
@@ -267,8 +301,12 @@ fn read_keys(
         out.write(UiAction::Atlas);
     } else if hit(Binding::Chat) && !matches!(*at.mode, Mode::Build(_)) {
         out.write(UiAction::Chat);
-    } else if hit(Binding::Build) && !at.war.over {
+    } else if hit(Binding::Build) && !at.war.over && !at.me.watching && !at.me.fallen {
         nav.building = !nav.building;
+        // The plan in hand would hide the menu.
+        if nav.building && matches!(*at.mode, Mode::Build(_)) {
+            out.write(UiAction::Mode(Mode::Select));
+        }
     } else if hit(Binding::Reach) {
         hands.step(NavAction::First);
     } else if nav.building {
@@ -277,7 +315,6 @@ fn read_keys(
             && let Some(kind) = crate::hud::deck::build_list(nav.build).get(i)
         {
             out.write(UiAction::Mode(Mode::Build(saladin_bridge::Plan::of(*kind))));
-            nav.building = false;
         }
         for (i, t) in crate::action::Trade::ALL.into_iter().enumerate() {
             if hands.input.just_pressed([KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5][i]) {
@@ -346,6 +383,10 @@ fn carry_out(
                 None
             }
             A::Mode(mode) => {
+                // The next letters are for whatever was taken in hand.
+                if mode != Mode::Select {
+                    m.nav.building = false;
+                }
                 acts.write(Act::Mode(mode));
                 None
             }
@@ -418,6 +459,10 @@ fn carry_out(
             }
             A::ResultsTab(t) => {
                 m.nav.results = t;
+                None
+            }
+            A::Hear(cue) => {
+                cues.write(cue);
                 None
             }
             A::SettingsTab(t) => {
@@ -652,8 +697,53 @@ fn publish_focus(
     let typing = nav.listening.is_some()
         || nav.building
         || covered
-        || focus.get().is_some_and(|e| fields.contains(e) || visible.0);
+        || focus.get().is_some_and(|e| fields.contains(e) || visible.0 && nodes.contains(e));
     out.set_if_neq(InterfaceFocus { pointer: over || covered, typing });
+}
+
+/// Frames a panel may take to appear after it was given the keyboard.
+const TO_APPEAR: u8 = 3;
+
+/// The keyboard goes back when the panel that held it is no longer drawn,
+/// whatever took it away.
+fn give_back(
+    mut nav: ResMut<Nav>,
+    (mut focus, mut visible): (ResMut<InputFocus>, ResMut<InputFocusVisible>),
+    marks: Query<&Mark>,
+    nodes: Query<(), With<Node>>,
+    screen: Res<State<Screen>>,
+    mut missing: Local<[u8; 3]>,
+) {
+    let held = [
+        nav.building.then_some(mark::BUILD),
+        nav.chatting.then_some(mark::CHAT),
+        nav.listening.map(|_| mark::KEY),
+    ];
+    for (n, held) in missing.iter_mut().zip(held) {
+        *n = if held.is_some_and(|name| marks.iter().all(|m| m.0 != name)) { *n + 1 } else { 0 };
+    }
+    let gone = missing.map(|n| n >= TO_APPEAR);
+    if gone != [false; 3] {
+        nav.building &= !gone[0];
+        nav.chatting &= !gone[1];
+        if gone[2] {
+            nav.listening = None;
+        }
+        *missing = default();
+    }
+    if focus.get().is_some_and(|e| !nodes.contains(e)) {
+        focus.clear();
+        if visible.0 && *screen.get() == Screen::Playing && nav.overlay.is_none() {
+            visible.0 = false;
+        }
+    }
+}
+
+/// Names of the panels that can hold the keyboard.
+pub mod mark {
+    pub const BUILD: &str = "build";
+    pub const CHAT: &str = "chat";
+    pub const KEY: &str = "key";
 }
 
 /// A button pressed on the field must not go on listening for Space.
@@ -747,11 +837,13 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<Preferences>()
         .init_resource::<Forms>()
         .init_resource::<Drafted>()
+        .init_resource::<WrongHand>()
+        .add_systems(PreUpdate, which_hand.before(PickingSystems::ProcessInput))
         .add_message::<UiAction>()
         .add_message::<crate::state::PlaybackRequest>()
         .add_message::<crate::state::CopyText>()
         .add_observer(pressed)
-        .add_observer(pressed_right)
+        .add_observer(clicked)
         .add_observer(refused)
         .add_observer(touched)
         .add_observer(dialled)
@@ -773,5 +865,6 @@ pub(crate) fn plugin(app: &mut App) {
             )
                 .chain()
                 .in_set(Hear),
-        );
+        )
+        .add_systems(Update, give_back.after(crate::Draw).after(Hear));
 }

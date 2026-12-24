@@ -71,19 +71,24 @@ pub fn sheet(o: &Outside, name: &str, line: &str, tall: f32, body: El, foot: El)
 
 fn title(o: &Outside) -> El {
     let l = livery();
-    let item = |words: &str, line: &str, act: UiAction, first: bool| {
+    let item = |i: usize, words: &str, line: &str, act: UiAction| {
         let e = col(0.)
-            .w(430.)
+            .w(470.)
             .pad(22., 9.)
-            .node(|n| n.border = UiRect::left(px(3)))
+            .clip()
             .hover_fill(theme::PEARL.with_alpha(0.10))
             .act(act)
-            .kid(text(words, Type::Title).px(29.).tint(theme::PEARL).lifted())
-            .kid(text(line, Type::Voice).px(17.5).tint(theme::PEARL_DIM).lifted());
-        if first { e.first() } else { e }
+            .kid(
+                col(0.)
+                    .motion(Motion::Rise(80., 0.45 + 0.08 * i as f32))
+                    .kid(text(words, Type::Title).px(31.).tint(theme::PEARL).lifted())
+                    .kid(text(line, Type::Voice).px(18.5).tint(theme::PEARL_DIM).lifted()),
+            );
+        if i == 0 { e.first() } else { e }
     };
     let back = o.forms.absent.as_ref().map(|(code, _)| {
         row(space::BASE)
+            .aligned_self(AlignSelf::FlexStart)
             .surface(Surface::panel(&l))
             .pad(18., 12.)
             .motion(Motion::Slide(Vec2::new(-30., 0.)))
@@ -92,31 +97,43 @@ fn title(o: &Outside) -> El {
             .kid(kit::button(&l, "Ride back", UiAction::Rejoin).surface(Surface::button(&l).chosen(true)))
     });
     let tall = o.canvas.size.y;
+    let px = (tall * 0.21).min(230.);
     let name = col(0.)
-        .kid(text("Saladin", Type::Display).px((tall * 0.125).min(150.)).tint(theme::PEARL).spaced(2.).lifted())
+        .kid(
+            el().clip()
+                .pad(4., 0.)
+                .kid(text("Saladin", Type::Display).px(px).tint(theme::PEARL).spaced(px * 0.012).lifted().motion(Motion::Rise(px * 1.3, 0.1))),
+        )
         .kid(
             row(space::BASE)
-                .margin(8., 0., 0., 0.)
-                .kid(el().size(46., 2.).fill(theme::BRASS))
-                .kid(text("The war for the Holy City", Type::Voice).px(25.).tint(theme::BRASS_LIGHT).lifted()),
+                .clip()
+                .margin(12., 0., 0., 0.)
+                .kid(el().size(72., 2.).fill(theme::BRASS))
+                .kid(text("The war for the Holy City", Type::Voice).px(30.).tint(theme::BRASS_LIGHT).lifted().motion(Motion::Rise(50., 0.35))),
         );
-    let menu = col(3.)
-        .kid(item("Skirmish", "Against one lord or seven, on ground you choose", UiAction::Page(Page::Skirmish), true))
-        .kid(item("With friends", "Open a room, or join one by its code", UiAction::Page(Page::Friends), false))
-        .kid(item("Chronicles", "Saved wars, and old ones watched again", UiAction::Page(Page::Replays), false))
-        .kid(item("Settings", "Keys, picture, sound and reading", UiAction::Page(Page::Settings), false))
-        .kid(item("Quit", "The city will keep", UiAction::Quit, false));
-    let left = (o.canvas.size.x * 0.075).max(80.);
-    el().cover().surface(Surface::dusk(0.10, 0.62, 0.92)).kid(
-        col(0.)
-            .justify(JustifyContent::Center)
-            .pin(Some(left), Some(0.), None, Some(0.))
-            .kid(name)
-            .kid(el().h(tall * 0.045).rigid())
-            .maybe(back)
-            .kid(el().h(10.).rigid())
-            .kid(menu),
-    )
+    let menu = col(2.)
+        .kid(item(0, "Skirmish", "Against one lord or seven, on ground you choose", UiAction::Page(Page::Skirmish)))
+        .kid(item(1, "With friends", "Open a room, or join one by its code", UiAction::Page(Page::Friends)))
+        .kid(item(2, "Chronicles", "Saved wars, and old ones watched again", UiAction::Page(Page::Replays)))
+        .kid(item(3, "Settings", "Keys, picture, sound and reading", UiAction::Page(Page::Settings)))
+        .kid(item(4, "Quit", "The city will keep", UiAction::Quit));
+    let left = (o.canvas.size.x * 0.06).max(70.);
+    let moves = o.prefs.motion;
+    let wheel = tall * 1.02;
+    el().cover()
+        .clip()
+        .surface(Surface::dusk(0.16, 0.80, 0.94).dusty(moves))
+        .kid(el().size(wheel, wheel).pin(Some(left + px * 1.72 - wheel / 2.), Some(tall * 0.36 - wheel / 2.), None, None).surface(Surface::rosette(moves, 0.85)))
+        .kid(
+            col(0.)
+                .justify(JustifyContent::Center)
+                .pin(Some(left), Some(0.), None, Some(0.))
+                .kid(name)
+                .kid(el().h(tall * 0.035).rigid())
+                .maybe(back)
+                .kid(el().h(8.).rigid())
+                .kid(menu),
+        )
 }
 
 fn loading(o: &Outside) -> El {

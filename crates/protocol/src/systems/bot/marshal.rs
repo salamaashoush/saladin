@@ -12,6 +12,7 @@ use saladin_sim::mind::{
     Doubt, Duty, Goal, Lesson, Method, PLAN_STEPS, Plan, Post, Reason, Seen, Spot, Step, Test, Turn,
 };
 use saladin_sim::planner::odds::points;
+use saladin_sim::sight::Memory;
 use saladin_sim::{
     BuildState, BuildingKind, Fx, Intent, SiteKind, Task, Tile, V2, company_def, dist, dist2, fx,
 };
@@ -19,8 +20,6 @@ use saladin_sim::{
 const SECOND: u64 = TICKS_PER_SECOND;
 /// Tiles from where it was sent at which a company has arrived.
 const THERE: Fx = fx!("9");
-/// Enemies this near are the captain's business.
-pub const CONTACT: Fx = fx!("16");
 /// How far off its own walls the host waits at home.
 const RALLY: i32 = 11;
 /// Corners a march is given at once.
@@ -53,14 +52,15 @@ pub fn unsettle(mind: &mut Mind, id: u64) {
 }
 
 /// Whether an enemy company is close enough that the captain leads this one.
-pub fn engaged(h: &Hand, mind: &Mind, at: V2) -> bool {
+pub fn engaged(h: &Hand, mind: &Mind, at: V2, mounted: bool) -> bool {
     mind.sightings.iter().any(|s| {
-        matches!(s.what, Seen::Company { .. })
-            && h.tick - s.tick <= FRESH
-            && !s.lost
-            && dist2(s.at, at) <= CONTACT * CONTACT
-            && !eyes::slips(s.at, at, s.going)
+        let Seen::Company { men, .. } = s.what else { return false };
+        h.tick - s.tick <= FRESH && !s.lost && eyes::faces(s.at, i32::from(men), s.going, at, mounted)
     })
+}
+
+fn fights(h: &Hand, mind: &Mind, b: &Own) -> bool {
+    engaged(h, mind, b.at, company_def(b.kind).role == Role::Horse)
 }
 
 pub fn march(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
@@ -133,7 +133,8 @@ fn unsent(h: &Hand, mind: &Mind, ids: &[u64], bid: Bid) -> Vec<u64> {
     let mut stale: Vec<u64> = Vec::new();
     for &id in ids {
         let Some(b) = h.band(id) else { continue };
-        if b.broken || (engaged(h, mind, b.at) && bid.task != Task::Withdraw && bid.task != Task::Occupy) {
+        let slips_by = matches!(bid.task, Task::Withdraw | Task::Occupy) || bid.post == Post::Scout;
+        if b.broken || (fights(h, mind, b) && !slips_by) {
             continue;
         }
         let known = duty(mind, id).copied();
@@ -182,8 +183,12 @@ fn corners(desk: &mut Desk, h: &Hand, mind: &Mind, from: V2, to: V2) -> Vec<V2> 
         .map(|r| (r.seat.centre(), fx!("26")))
         .filter(|(p, r)| dist2(*p, to) > *r * *r && dist2(*p, from) > *r * *r)
         .collect();
-    let foes = mind.sightings.iter().filter(|s| matches!(s.what, Seen::Company { .. }) && h.tick - s.tick < 600);
-    shun.extend(foes.map(|s| (s.at, fx!("18"))).filter(|(p, r)| dist2(*p, to) > *r * *r && dist2(*p, from) > *r * *r).take(6));
+    let foes = mind.sightings.iter().filter(|s| matches!(s.what, Seen::Company { .. }) && h.tick - s.tick < 600).map(|s| s.at);
+    // The City is garrisoned by somebody whoever it belongs to.
+    let city = mind.wits.holdings.iter().filter(|s| s.kind == SiteKind::City && s.owner != h.player).map(|s| s.at.centre());
+    // Whoever is close to them already goes away from them first.
+    let clear = |p: V2| (p, fx!("20").min(dist(p, from) * fx!("0.9")));
+    shun.extend(city.chain(foes).map(clear).filter(|(p, r)| *r > 3 && dist2(*p, to) > *r * *r).take(8));
     let field = desk.study.measure(from, Some(to), |c| {
         let p = ground.at(c);
         if shun.iter().any(|(s, r)| dist2(*s, p) <= *r * *r) { 250 } else { 0 }
@@ -280,8 +285,9 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     let Some(p) = mind.plan.clone() else { return };
     let f = force(h, mind);
     let Some(now) = p.step().copied() else {
-        wait_at_home(desk, h, mind, &f.ids);
-        wait_at_home(desk, h, mind, &f.late);
+        let mut all = f.ids.clone();
+        all.extend(&f.late);
+        wait_together(desk, h, mind, &all);
         return;
     };
     follow(desk, h, mind, &p, &f);
@@ -517,8 +523,21 @@ fn strike(desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, at: Tile) {
 fn assault(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, target: u64, storm: bool) {
     let sight = world.resource::<Vision>().0.get(usize::from(h.team));
     let Some(m) = sight.and_then(|s| s.recall(target)).copied() else { return };
-    let at = saladin_sim::placement::centre(m.kind, m.at, m.facing);
+    // Once inside, his yards go first: a lord who can raise nobody has lost his
+    // Keep already, and the Keep takes ten times as long.
+    let yard = |m: &&Memory| {
+        storm && m.state == BuildState::Standing && h.hostile(m.owner) && matches!(m.kind, BuildingKind::Barracks | BuildingKind::Stable | BuildingKind::Workshop)
+    };
+    let centre = |m: &Memory| saladin_sim::placement::centre(m.kind, m.at, m.facing);
+    let keep = centre(&m);
     let f = force(h, mind);
+    let next = sight.and_then(|s| {
+        let at_it = |id: u64| mind.wits.duties.iter().any(|d| d.post == Post::Host && d.subject == id);
+        let near = s.memory.iter().filter(yard).filter(|y| dist2(centre(y), keep) < 900);
+        near.min_by_key(|y| (!at_it(y.id), dist2(centre(y), f.at), y.id)).copied()
+    });
+    let m = next.unwrap_or(m);
+    let (target, at) = (m.id, centre(&m));
     let climb = p.method == Method::Escalade && !storm && saladin_sim::fortress::ladders_reach(m.kind, m.level);
     let ground = desk.study.ground();
     for &id in &f.ids {
@@ -559,6 +578,27 @@ pub fn rally(desk: &Desk, h: &Hand, mind: &Mind) -> V2 {
     ground.at(ground.cell(h.seat.add(out.scale((far + fx!("7")) / far))))
 }
 
+/// The host waits in the City while that is his: whoever holds it wins by
+/// standing still, and half an army on either side of the country loses twice.
+fn wait_together(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64]) {
+    let city = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player).map(|s| s.at.centre());
+    let led: Fx = h.bands.iter().map(Own::points).sum();
+    let Some(city) = city.filter(|_| h.skill.gathers && led >= 4 && h.tick >= mind.wits.rest_until) else {
+        wait_at_home(desk, h, mind, ids);
+        return;
+    };
+    let to = mind.wits.rivals.iter().min_by_key(|r| (dist2(r.seat.centre(), city), r.player)).map_or(h.seat, |r| r.seat.centre());
+    let at = desk.study.ground().stand_off(city, to, fx!("9"));
+    let (fit, unfit): (Vec<u64>, Vec<u64>) = ids.iter().copied().partition(|&id| {
+        h.band(id).is_some_and(|b| b.men * 2 >= b.size && b.nerve > 45 && company_def(b.kind).role != Role::Engine)
+    });
+    let away: Vec<u64> = fit.into_iter().filter(|&id| h.band(id).is_some_and(|b| dist(b.at, at) > 10)).collect();
+    if let Some(from) = away.first().and_then(|&id| h.band(id)).map(|b| b.at) {
+        send_round(desk, h, mind, &away, Bid { post: Post::Reserve, task: Task::Advance, at, subject: 0 }, from);
+    }
+    wait_at_home(desk, h, mind, &unfit);
+}
+
 fn wait_at_home(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64]) {
     let at = rally(desk, h, mind);
     let post = |b: &Own| dist(b.at, at) > 14;
@@ -586,7 +626,7 @@ fn refit(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         let on = duty(mind, b.id).filter(|d| d.post == Post::Refit).copied();
         let home = dist(b.at, h.seat) < 24;
         match on {
-            None if worn && b.size >= 6 && !b.broken && !engaged(h, mind, b.at) => {
+            None if worn && b.size >= 6 && !b.broken && !fights(h, mind, b) => {
                 send(desk, h, mind, &[b.id], Bid { post: Post::Refit, task: Task::March, at: h.seat, subject: 0 }, &[]);
             }
             Some(d) if b.men * 6 >= b.size * 5 || h.tick - d.since.max(1) > 150 * SECOND && home => {
@@ -601,7 +641,7 @@ fn refit(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // Whoever is at a store anyway is made whole while there is bread. On the
         // road new men would trail behind and hold the others up.
         let bread = h.has(saladin_sim::Good::Food) > 50 + h.heads * 2;
-        let short = b.men < b.size && bread && home && !b.broken && !engaged(h, mind, b.at) && b.size > i32::from(PATROL) * 2;
+        let short = b.men < b.size && bread && home && !b.broken && !fights(h, mind, b) && b.size > i32::from(PATROL) * 2;
         if short != b.refilling {
             desk.orders.push(PlayerCommand::Refill { companies: vec![b.id], on: short });
         }
@@ -612,7 +652,7 @@ fn refit(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
 fn rejoin(desk: &mut Desk, h: &Hand, mind: &Mind) {
     for (i, a) in h.bands.iter().enumerate() {
         let most = i32::from(company_def(a.kind).men);
-        let whole = |b: &Own| !b.broken && b.host == 0 && !engaged(h, mind, b.at);
+        let whole = |b: &Own| !b.broken && b.host == 0 && !fights(h, mind, b);
         if a.men * 3 > most * 2 || !whole(a) || !free_for_plan(mind, a.id) {
             continue;
         }
@@ -652,7 +692,7 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             let from = h
                 .bands
                 .iter()
-                .filter(|b| !b.broken && b.men >= i32::from(PATROL) + COMPANY_MIN as i32 + 4 && !engaged(h, mind, b.at))
+                .filter(|b| !b.broken && b.men >= i32::from(PATROL) + COMPANY_MIN as i32 + 4 && !fights(h, mind, b))
                 .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Hull) && dist(b.at, h.seat) < 40)
                 .max_by_key(|b| (company_def(b.kind).speed, std::cmp::Reverse(b.id)));
             if let Some(b) = from {
@@ -665,10 +705,12 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     let Some(b) = h.band(d.company) else { return };
     let there = dist2(b.at, d.at) <= 36 || eyes::sees(world, h.team, d.at) && h.tick - d.since > 60 * SECOND;
     let tired = b.thirst > 70;
-    if d.since > 0 && !there && !tired && asked.is_none_or(|q| dist(d.at, q) < 20) && h.tick - d.since < 120 * SECOND {
-        return;
+    // Somebody new stands near the road: go round him.
+    let met = fights(h, mind, b) && h.tick - d.since > 6 * SECOND;
+    if met {
+        unsettle(mind, d.company);
     }
-    if engaged(h, mind, b.at) {
+    if d.since > 0 && !there && !tired && !met && asked.is_none_or(|q| dist(d.at, q) < 20) && h.tick - d.since < 120 * SECOND {
         return;
     }
     let ground = desk.study.ground();
@@ -746,7 +788,7 @@ fn errands(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         .bands
         .iter()
         .filter(|b| {
-            !b.broken && b.points() >= fx!("0.5") && b.thirst < 30 && free_for_plan(mind, b.id) && !engaged(h, mind, b.at)
+            !b.broken && b.points() >= fx!("0.5") && b.thirst < 30 && free_for_plan(mind, b.id) && !fights(h, mind, b)
         })
         .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Hull))
         .collect();
@@ -886,18 +928,24 @@ fn raid(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         let caught = pct(&[b.band()], &foes) < h.ch.nerve;
         if gone || caught || b.thirst > 75 || h.tick - d.since.max(1) > 90 * SECOND {
             mind.wits.duties.retain(|o| o.company != d.company);
+            if !gone {
+                let place = Tile::under(d.at);
+                mind.wits.lessons.push(Lesson { goal: Goal::Raid, method: Method::Direct, place, tick: h.tick });
+            }
         }
     }
     let on = mind.wits.duties.iter().filter(|d| d.post == Post::Raid).count();
+    // What came to nothing here is not tried again at once.
+    let sour = |mind: &Mind, at: V2| mind.wits.lessons.iter().any(|l| l.goal == Goal::Raid && dist2(l.place.centre(), at) < 625);
     if on + 1 >= usize::from(h.skill.hands).max(2) || h.tick < mind.wits.rest_until {
         return;
     }
     let idle = mind.plan.as_ref().is_none_or(|p| matches!(p.goal, Goal::Settle | Goal::Fortify | Goal::Learn));
-    let fit = |b: &&Own| !b.broken && b.thirst < 40 && b.nerve > 50 && free_for_plan(mind, b.id) && !engaged(h, mind, b.at);
+    let fit = |b: &&Own| !b.broken && b.thirst < 40 && b.nerve > 50 && free_for_plan(mind, b.id) && !fights(h, mind, b);
     let wagon = mind
         .sightings
         .iter()
-        .filter(|s| s.what == Seen::Caravan && h.tick - s.tick <= FRESH * 2)
+        .filter(|s| s.what == Seen::Caravan && h.tick - s.tick <= FRESH * 2 && !sour(mind, s.at))
         .filter_map(|s| {
             let guard = foes_near(h, mind, s.at, fx!("14"), FRESH * 2);
             let who = h.bands.iter().filter(fit).filter(|b| {

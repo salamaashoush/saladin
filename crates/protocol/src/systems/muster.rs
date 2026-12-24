@@ -47,9 +47,9 @@ fn muster(world: &mut World) {
         let enlisted: Vec<Hand> =
             town.hands.iter().filter(|h| h.s.errand == Errand::Enlisting { at: id }).copied().collect();
         let short = need - enlisted.len() as i32;
-        if short > 0 {
+        if short > 0 && !town.places[n].feared {
             call_up(world, &mut town, l, id, b.centre(), short);
-        } else {
+        } else if short < 0 {
             enlisted.iter().rev().filter(|h| h.host != id).take((-short) as usize).for_each(|h| send_home(world, h));
         }
         let inside = enlisted.iter().find(|h| h.host == id);
@@ -141,7 +141,9 @@ fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &
     }
     join(world, player, m.company, m.kind, door, mail);
     m.out += 1;
-    m.paid = def.price.share(i32::from(def.men - m.out), i32::from(def.men));
+    // Of what was really paid: help from outside may have made it cheaper.
+    let left = i32::from(def.men - m.out);
+    m.paid = m.paid.share(left, left + 1);
 }
 
 fn join(world: &mut World, player: u64, company: u64, kind: CompanyKind, at: V2, mail: bool) {

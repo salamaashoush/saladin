@@ -51,7 +51,6 @@ pub struct StructureSpec {
     pub arm: Option<String>,
     /// Suffix of the walkway tile set, for walls that have one.
     pub tiles: Option<String>,
-    pub instead: Option<String>,
     /// Tiles along the front.
     pub size: f32,
     /// Tiles from front to back, when that differs.
@@ -88,7 +87,7 @@ pub struct PropSpec {
 #[serde(deny_unknown_fields)]
 pub struct Catalogue {
     figures: BTreeMap<FigureLook, FigureSpec>,
-    structures: BTreeMap<StructureLook, StructureSpec>,
+    pub structures: BTreeMap<StructureLook, StructureSpec>,
     pub props: BTreeMap<String, PropSpec>,
 }
 
@@ -139,8 +138,6 @@ impl FigureSpec {
     }
 }
 
-pub const TILE_PIECES: [&str; 4] = ["wall_top", "wall_side", "wall_corner", "wall_inner"];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,20 +187,6 @@ mod tests {
             assert!(root.join(format!("models/props/{name}.glb")).is_file(), "no {name}");
         }
         assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
-        assert_eq!(CATALOGUE.structures.len(), 25);
-    }
-
-    #[test]
-    fn a_building_without_its_own_file_yet_names_one_that_exists() {
-        let root = crate::asset_root().join("models_v2/buildings");
-        for (look, spec) in &CATALOGUE.structures {
-            for side in ["ayyubid", "crusader"] {
-                let there = |name: &str| root.join(format!("{name}_{side}.glb")).is_file();
-                assert!(
-                    there(&spec.file) || spec.instead.as_deref().is_some_and(there),
-                    "{look:?} can draw nothing for {side}"
-                );
-            }
-        }
+        assert_eq!(CATALOGUE.structures.len(), 43);
     }
 }

@@ -2,7 +2,10 @@
 //! piece in the way costs the seconds it takes to bring down with the means at
 //! hand, gives the way in, what to break and by which tool, and how long it takes.
 
-use crate::companies::{CompanyKind, company_def};
+use super::odds::Band;
+use crate::combat::blow;
+use crate::companies::{CompanyKind, Role, company_def};
+use crate::enums::ArmorClass;
 use crate::fortress::{CREW, Tool, bite, burn_secs, ladders_reach, sap_secs};
 use crate::map::{GameMap, Tile};
 use crate::math::{Fx, V2, dist2};
@@ -57,12 +60,42 @@ pub struct WayIn {
     pub decoy: Option<V2>,
 }
 
+/// Damage a second to a piece from this many men or engines.
+fn rate(kind: CompanyKind, tool: Tool, n: Fx, piece: BuildingKind) -> Fx {
+    let def = company_def(kind);
+    let share = bite(tool, piece);
+    if share <= Fx::ZERO || def.strike_ticks == 0 {
+        return Fx::ZERO;
+    }
+    n * blow(def.attack, def.damage, ArmorClass::Stone, share) as i64 * 5 / i64::from(def.strike_ticks)
+}
+
+/// Men who find room to swing an axe round a Keep.
+const ROOM: Fx = crate::fx!("28");
+
+/// Seconds a host that has got in needs to bring the Keep itself down, or
+/// nothing when it has nobody who can.
+pub fn keep_secs(keep: &Memory, host: &[Band]) -> Option<Fx> {
+    let hewers = |b: &&Band| matches!(company_def(b.kind).role, Role::Foot | Role::Horse);
+    let men: Fx = host.iter().filter(hewers).map(|b| b.men).sum();
+    let room = if men > ROOM { ROOM / men } else { Fx::ONE };
+    let sum: Fx = host
+        .iter()
+        .map(|b| match b.kind {
+            CompanyKind::Ram => rate(b.kind, Tool::Ram, b.men, keep.kind),
+            CompanyKind::Mangonel => rate(b.kind, Tool::Stone, b.men, keep.kind),
+            _ if hewers(&b) => rate(b.kind, Tool::Axe, b.men * room, keep.kind),
+            _ => Fx::ZERO,
+        })
+        .sum();
+    (sum > Fx::ZERO).then(|| Fx::from_num(keep.hp.max(1)) / sum)
+}
+
 /// Fastest way to bring this piece down with these means.
 pub fn fastest(m: &Memory, means: &Means) -> Option<(Method, Fx)> {
     let hp = Fx::from_num(m.hp.max(1));
     let blows = |kind: CompanyKind, tool: Tool, n: i32| {
-        let def = company_def(kind);
-        let rate = Fx::from_num(def.attack) * bite(tool, m.kind) * i64::from(n) * 5 / i64::from(def.strike_ticks);
+        let rate = rate(kind, tool, Fx::from_num(n), m.kind);
         (rate > Fx::ZERO).then(|| hp / rate)
     };
     let hands = i64::from(means.foot).min(CREW);

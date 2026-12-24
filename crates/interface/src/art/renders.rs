@@ -24,7 +24,7 @@ pub struct Renders {
 }
 
 /// The names its picture may go by, best first.
-fn stems(kind: BuildingKind) -> Vec<String> {
+fn stems(kind: BuildingKind, faction: Faction) -> Vec<String> {
     let mut own = String::new();
     for c in format!("{kind:?}").chars() {
         if c.is_uppercase() && !own.is_empty() {
@@ -39,6 +39,8 @@ fn stems(kind: BuildingKind) -> Vec<String> {
         BuildingKind::Smithy => "blacksmith",
         BuildingKind::Workshop => "siege_workshop",
         BuildingKind::Stair => "stair_low",
+        BuildingKind::GreatWork if faction == Faction::Crusader => "cathedral",
+        BuildingKind::GreatWork => "madrasa",
         _ => return vec![own],
     };
     vec![own, model.into()]
@@ -58,12 +60,18 @@ impl Renders {
     }
 
     pub fn building(&self, kind: BuildingKind, faction: Faction) -> Option<Handle<Image>> {
-        stems(kind).iter().find_map(|s| self.find(s, faction))
+        stems(kind, faction).iter().find_map(|s| self.find(s, faction))
+    }
+
+    /// As it stands at this level, where that has a picture of its own.
+    pub fn stage(&self, kind: BuildingKind, faction: Faction, level: u8) -> Option<Handle<Image>> {
+        let stems = stems(kind, faction);
+        stems.iter().find_map(|s| self.find(&format!("{s}_stage{level}"), faction)).or_else(|| self.building(kind, faction))
     }
 
     /// The same while its timbers are going up.
     pub fn frame(&self, kind: BuildingKind, faction: Faction) -> Option<Handle<Image>> {
-        stems(kind).iter().find_map(|s| self.find(&format!("{s}_frame"), faction))
+        stems(kind, faction).iter().find_map(|s| self.find(&format!("{s}_frame"), faction))
     }
 
     pub fn site(&self, kind: SiteKind) -> Option<Handle<Image>> {
@@ -130,7 +138,9 @@ mod tests {
 
     #[test]
     fn a_kind_is_looked_for_by_its_own_name_first() {
-        assert_eq!(stems(BuildingKind::PitchTrench), ["pitch_trench"]);
-        assert_eq!(stems(BuildingKind::Shrine), ["shrine", "mosque"]);
+        let of = |kind| stems(kind, Faction::Crusader);
+        assert_eq!(of(BuildingKind::PitchTrench), ["pitch_trench"]);
+        assert_eq!(of(BuildingKind::Shrine), ["shrine", "mosque"]);
+        assert_eq!(of(BuildingKind::GreatWork), ["great_work", "cathedral"]);
     }
 }

@@ -5,6 +5,7 @@
 use super::castle::{Piece, RAYS};
 use super::character::Character;
 use super::ground::Ground;
+use crate::companies::{Role, company_def};
 use crate::enums::{Faction, Persona};
 use crate::fortress::STAIR_FOOT;
 use crate::goods::{Good, Goods};
@@ -12,6 +13,7 @@ use crate::labour::CALLINGS;
 use crate::map::{GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist, dist2};
 use crate::placement::{self, Site};
+use crate::prospect::Effect;
 use crate::structures::{BuildingKind, structure_def};
 
 pub const KINDS: usize = BuildingKind::ALL.len();
@@ -20,12 +22,25 @@ const STREET: i32 = 30;
 /// Tiles from the Keep it looks for a lot.
 const LOOK: i32 = 27;
 
-/// What a taller Keep takes, by the level it rises to.
-pub fn keep_price(level: u8) -> Goods {
-    match level {
-        2 => Goods::of(&[(Good::Wood, 200), (Good::Stone, 200)]),
-        _ => Goods::of(&[(Good::Stone, 300), (Good::Gold, 150)]),
-    }
+/// Tiles between two lots worth weighing against each other.
+const APART: i32 = 5;
+
+/// What the place itself does for a building, in tiles of walking saved.
+pub fn favour(effects: &[Effect]) -> i32 {
+    effects
+        .iter()
+        .map(|e| match *e {
+            Effect::Harvest { pct, .. } => (pct - 100) / 8,
+            Effect::Wind(pct) | Effect::Yard(pct) => pct / 3,
+            Effect::Carry { tiles, .. } => -tiles / 2,
+            Effect::Deposits { count, pct, .. } => count.min(6) + pct / 10,
+            Effect::Serves(n) => n * 5,
+            Effect::Fouls(n) => n * -4,
+            Effect::Served(_) => 4,
+            Effect::Fouled(_) => -8,
+            Effect::Unserved(_) => 0,
+        })
+        .sum()
 }
 
 /// How a town stands when the steward looks at it.
@@ -44,12 +59,22 @@ pub struct State {
     /// Deposits it can reach.
     pub stone: bool,
     pub iron: bool,
+    /// Arms in store, and iron to make more of.
+    pub arms: i32,
+    /// Everything in store that can be eaten.
+    pub bread: i32,
+    /// Milled and waiting for an oven.
+    pub flour: i32,
     pub pitch: bool,
     pub herds: i32,
     pub fish: i32,
     /// Stores are nearly full.
     pub crammed: bool,
+    /// Hands with nothing to do.
+    pub idle: i32,
     pub secs: u64,
+    /// How much of the finer side of a town its lord knows.
+    pub arts: u8,
 }
 
 use BuildingKind::*;
@@ -81,6 +106,16 @@ fn milestones(persona: Persona) -> &'static [(BuildingKind, u8)] {
     }
 }
 
+/// The yard where this side can raise men who need nothing from a smith.
+pub fn plain_yard(side: Faction) -> Option<BuildingKind> {
+    let plain = |k: &BuildingKind| {
+        structure_def(*k).raises.iter().map(|&c| company_def(c)).any(|c| {
+            c.side == Some(side) && matches!(c.role, Role::Foot | Role::Missile | Role::Horse) && c.price.get(Good::Arms) == 0
+        })
+    };
+    [Barracks, Stable].into_iter().find(plain)
+}
+
 /// Buildings wanted now, the most pressing first. A few only: what cannot be
 /// placed or paid yet lets the next one go ahead when it is no rival for it.
 pub fn wants(s: &State) -> Vec<BuildingKind> {
@@ -96,6 +131,10 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     if have(Farm) > 0 && s.beds - s.heads <= 2 + s.heads / 6 && s.heads < 100 {
         ask(House);
     }
+    // Soldiers are paid in bread first of all.
+    if s.bread < 60 + s.heads * 4 && have(Farm) <= s.heads / 8 && have(Farm) > 0 {
+        ask(Farm);
+    }
     if s.crammed && have(Store) < 5 {
         ask(Store);
     }
@@ -103,22 +142,35 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     if !s.stone && have(Market) == 0 && have(Farm) > 1 {
         ask(if have(Store) == 0 { Store } else { Market });
     }
+    // A barracks without arms is an empty hall.
+    if have(Barracks) > 0 && s.arms < 24 && have(Farm) > 1
+        && let Some(yard) = plain_yard(s.side).filter(|&y| have(y) == 0)
+    {
+        ask(yard);
+    }
+    if s.arts > 0 && have(House) > 2 && have(Well) < have(House) / 4 + 1 {
+        ask(Well);
+    }
     for &(k, n) in milestones(s.persona) {
         let pointless = k == Smithy && !s.iron && s.secs < 600;
         if have(k) < i32::from(n) && !pointless {
             ask(k);
         }
     }
+    if s.arts > 1 && s.keep_level > 1 && s.heads > 36 && s.led > 3 && have(GreatWork) == 0 {
+        ask(GreatWork);
+    }
     if s.pitch && s.side == Faction::Ayyubid && have(PitchWorks) == 0 && have(Smithy) > 0 {
         ask(PitchWorks);
     }
-    if s.heads / 7 + s.led / 3 > have(Farm) && have(Farm) < 11 {
+    let spare = i32::from(s.idle > s.heads / 6) * 2;
+    if (s.heads / 7 + s.led / 3).min(11) + spare > have(Farm) && have(Farm) < 16 {
         ask(Farm);
     }
-    if have(Farm) > have(Mill) * 4 && have(Mill) > 0 {
+    if have(Farm) > have(Mill) * 4 && have(Mill) > 0 && s.flour < 250 {
         ask(Mill);
     }
-    if have(Mill) > have(Bakery) {
+    if have(Mill) > have(Bakery) || s.flour > 250 && have(Mill) > 0 && have(Bakery) < have(Mill) + 2 {
         ask(Bakery);
     }
     if s.heads > 34 && have(Barracks) < 2 {
@@ -153,6 +205,28 @@ pub fn labour(l: &Labour) -> [u8; CALLINGS] {
     let rocks = (rest * rock * 2 + wood + rock) / (2 * (wood + rock));
     let rocks = rocks.clamp(i32::from(rest > 3), (rest - 1).max(1));
     [farm, rest - rocks, rocks, craft, build].map(|n| n.clamp(0, 200) as u8)
+}
+
+/// Hands that find nothing to do in their calling go where there is work. For
+/// each calling: how many stand idle in it and how many are at work.
+pub fn shift_idle(shares: &mut [u8; CALLINGS], hands: &[(i32, i32); CALLINGS]) {
+    let mut over = 0;
+    let all: i32 = hands.iter().map(|h| h.0 + h.1).sum();
+    for (share, &(idle, busy)) in shares.iter_mut().zip(hands) {
+        // A few more at a time, or a crowd is sent to a quarry with three places.
+        let most = (busy + if idle >= 2 { 1 } else { 3 + all / 12 }).clamp(0, 200) as u8;
+        if *share > most {
+            over += i32::from(*share - most);
+            *share = most;
+        }
+    }
+    // Wood and rock take any number; fields and shops only as many as fit.
+    let open: Vec<usize> = [1, 2, 0].into_iter().filter(|&c| hands[c].0 < 2).collect();
+    for n in 0..over {
+        // With no work anywhere they may as well stand by the wood pile.
+        let to = if open.is_empty() { 1 } else { open[n as usize % open.len()] };
+        shares[to] = shares[to].saturating_add(1);
+    }
 }
 
 /// A town as the mason sees it.
@@ -279,6 +353,12 @@ impl<S: Site> Town<'_, S> {
 
     /// The best free lot for a building, with room to walk all round it.
     pub fn lot(&self, kind: BuildingKind) -> Option<Tile> {
+        self.lots(kind, 1).first().map(|l| l.1)
+    }
+
+    /// Up to `most` good lots well apart from each other, each with how many
+    /// tiles worse than the best it lies.
+    pub fn lots(&self, kind: BuildingKind, most: usize) -> Vec<(Fx, Tile)> {
         let works = self.loose(kind);
         let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((LOOK + 1) * (LOOK + 1)) as usize);
         for dy in (-LOOK..=LOOK).step_by(2) {
@@ -290,7 +370,21 @@ impl<S: Site> Town<'_, S> {
             }
         }
         spots.sort_unstable();
-        spots.into_iter().map(|s| s.1).find(|&t| self.free(kind, t))
+        let mut out: Vec<(Fx, Tile)> = Vec::with_capacity(most);
+        let mut best = Fx::ZERO;
+        for (score, t) in spots {
+            if out.iter().any(|o| (o.1.tx - t.tx).abs().max((o.1.ty - t.ty).abs()) < APART) || !self.free(kind, t) {
+                continue;
+            }
+            if out.is_empty() {
+                best = score;
+            }
+            out.push((score - best, t));
+            if out.len() >= most {
+                break;
+            }
+        }
+        out
     }
 
     fn free(&self, kind: BuildingKind, at: Tile) -> bool {
@@ -373,11 +467,16 @@ mod tests {
             beds: 10,
             keep_level: 1,
             iron: true,
+            arms: 40,
+            bread: 400,
+            flour: 0,
             pitch: false,
             herds: 0,
             fish: 0,
             crammed: false,
+            idle: 0,
             secs: 0,
+            arts: 2,
         }
     }
 
@@ -444,6 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn a_crusader_without_arms_raises_horse_that_needs_none() {
+        let mut s = State { have: [0; KINDS], standing: [0; KINDS], ..state(Persona::Steward) };
+        (s.side, s.arms, s.beds, s.heads) = (Faction::Crusader, 0, 30, 14);
+        for (k, n) in [(Farm, 2), (House, 3), (Store, 1), (Barracks, 1)] {
+            (s.have[k as usize], s.standing[k as usize]) = (n, n);
+        }
+        assert_eq!(wants(&s)[0], Stable);
+        assert_ne!(wants(&State { arms: 40, ..s })[0], Stable);
+        assert_ne!(wants(&State { side: Faction::Ayyubid, ..s })[0], Stable);
+    }
+
+    #[test]
     fn lords_build_for_what_they_are() {
         let at = |persona, kind| grow(persona, 16).0.iter().position(|p| p.kind == kind).unwrap_or(99);
         assert!(at(Persona::Zealot, Barracks) < at(Persona::Steward, Barracks));
@@ -458,6 +569,16 @@ mod tests {
         let stone = labour(&l);
         assert!(stone[2] > even[2] && stone[1] < even[1] && stone[1] >= 1);
         assert_eq!(even.iter().map(|&n| i32::from(n)).sum::<i32>(), 20);
+    }
+
+    #[test]
+    fn nobody_is_kept_at_a_trade_that_has_no_work() {
+        let mut shares = [10, 6, 20, 2, 2];
+        shift_idle(&mut shares, &[(0, 10), (0, 6), (17, 3), (1, 1), (0, 2)]);
+        assert_eq!(shares, [18, 14, 4, 2, 2]);
+        let mut fine = [10, 6, 20, 2, 2];
+        shift_idle(&mut fine, &[(1, 9), (0, 6), (0, 20), (0, 2), (0, 2)]);
+        assert_eq!(fine, [10, 6, 20, 2, 2]);
     }
 
     #[test]

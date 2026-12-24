@@ -8,7 +8,7 @@ use saladin_protocol::systems::known;
 use saladin_protocol::Event;
 use saladin_protocol::*;
 use saladin_sim::fx;
-use saladin_sim::mind::{Goal, Method, Plan, PlannedStep, Reason, Step, Test, Thought};
+use saladin_sim::mind::{Goal, Method, Plan, PlannedStep, Reason, Spot, Step, Test, Thought, Turn};
 use saladin_sim::{
     BuildState, BuildingKind, Calling, Choice, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Goods, Grant, MapSpec,
     Moment, NodeKind, Order, Persona, Ration, Rules, Shape, SiteKind, Standard, Task, Tax, Theatre, Tile, Trait, V2, Wait,
@@ -97,6 +97,7 @@ pub struct Cast {
     pub market: u64,
     pub gate: u64,
     pub site: u64,
+    pub great: u64,
     pub companies: Vec<u64>,
     pub village: u64,
     pub city: u64,
@@ -119,6 +120,8 @@ pub fn stage(world: &mut World) {
     own(BuildingKind::Mill, 2, 12);
     own(BuildingKind::Bakery, 7, 9);
     own(BuildingKind::Shrine, -4, -7);
+    own(BuildingKind::Well, 7, 1);
+    let great = own(BuildingKind::GreatWork, -14, 3);
     let market = own(BuildingKind::Market, 4, -8);
     let smithy = own(BuildingKind::Smithy, 11, 5);
     let barracks = own(BuildingKind::Barracks, 11, -6);
@@ -266,19 +269,29 @@ pub fn stage(world: &mut World) {
     }
     // The ally's plan is about somewhere.
     let goal = khans.get(1).copied().unwrap_or(city);
-    let made = |step| PlannedStep { step, test: Test::Arrived, deadline: NOW + 400 };
+    let made = |step| PlannedStep { step, test: Test::Arrived, patience: 400 };
     let at = out;
     let plan = Plan {
         goal: Goal::Raid,
         method: Method::Ambush,
         subject: goal,
+        against: FOE,
+        spot: Spot::Site(SiteKind::Khan),
+        place: out,
         reason: Reason::Undefended { subject: goal, seen: NOW - 300 },
+        doubts: Vec::new(),
         steps: vec![made(Step::Scout { at }), made(Step::Move { to: at }), made(Step::Hold { at }), made(Step::Withdraw)],
         at: 1,
         made: NOW - 260,
+        since: NOW - 90,
+        hope: 64,
+        worth: Fx::ONE,
     };
     for (id, journal) in [(ALLY, &STEWARD[..]), (FOE, &BESIEGER), (FOE_TWO, &RAIDER)] {
-        let journal = journal.iter().map(|&(s, goal, method, reason)| Thought { tick: s * 20, goal, method, reason }).collect();
+        let journal = journal.iter().map(|&(s, goal, method, spot, turn, reason)| {
+            let against = if matches!(spot, Spot::Seat | Spot::Field) { ME } else { 0 };
+            Thought { tick: s * 20, goal, method, reason, turn, spot, place: out, against, hope: 60 }
+        }).collect();
         edit::<Mind>(world, id, |m| (m.plan, m.journal) = (Some(plan.clone()), journal));
     }
     for (id, left) in [(ME, 6_120), (ALLY, 7_840), (FOE, 5_310), (FOE_TWO, 8_260)] {
@@ -311,7 +324,7 @@ pub fn stage(world: &mut World) {
         smithy,
         market,
         gate,
-        site,
+        site, great,
         village: villages[0],
         city,
         companies: men,
@@ -376,28 +389,30 @@ pub fn news(world: &mut World) {
     tell(world, NOW - 20, Event::Broke { company: t.0[4] });
 }
 
-type Line = (u64, Goal, Method, Reason);
+type Line = (u64, Goal, Method, Spot, Turn, Reason);
+
+const VILLAGE: Spot = Spot::Site(SiteKind::Village);
 
 const STEWARD: [Line; 3] = [
-    (60, Goal::Settle, Method::Direct, Reason::Hungry),
-    (412, Goal::Claim, Method::Direct, Reason::Undefended { subject: 0, seen: 380 }),
-    (790, Goal::Raid, Method::Ambush, Reason::Undefended { subject: 0, seen: 760 }),
+    (60, Goal::Settle, Method::Direct, Spot::Home, Turn::Began, Reason::Growing),
+    (412, Goal::Claim, Method::Direct, VILLAGE, Turn::Began, Reason::Undefended { subject: 0, seen: 380 }),
+    (790, Goal::Claim, Method::Direct, VILLAGE, Turn::Won, Reason::Riches),
 ];
 
 const BESIEGER: [Line; 7] = [
-    (40, Goal::Settle, Method::Direct, Reason::BlindSince { at: Tile::new(90, 90), tick: 0 }),
-    (260, Goal::Claim, Method::Direct, Reason::Undefended { subject: 0, seen: 240 }),
-    (455, Goal::Fortify, Method::Bastion, Reason::CameThisWayBefore { at: Tile::new(90, 90) }),
-    (640, Goal::Meet, Method::Flank, Reason::Stronger { ours: 6, theirs: 3 }),
-    (702, Goal::Claim, Method::Mask, Reason::Undefended { subject: 0, seen: 690 }),
-    (884, Goal::Recover, Method::Direct, Reason::Thirsty),
-    (1190, Goal::Besiege, Method::FeintAndBreach, Reason::Stronger { ours: 9, theirs: 5 }),
+    (40, Goal::Settle, Method::Direct, Spot::Home, Turn::Began, Reason::Growing),
+    (260, Goal::Claim, Method::Direct, Spot::Site(SiteKind::City), Turn::Began, Reason::CityOpen),
+    (455, Goal::Fortify, Method::Bastion, Spot::Home, Turn::Began, Reason::CameThisWayBefore { at: Tile::new(90, 90) }),
+    (640, Goal::Meet, Method::Flank, Spot::Field, Turn::Began, Reason::Divided { near: 3, far: 4 }),
+    (702, Goal::Meet, Method::Flank, Spot::Field, Turn::Won, Reason::Divided { near: 3, far: 4 }),
+    (884, Goal::Recover, Method::Direct, Spot::Home, Turn::Began, Reason::Thirsty),
+    (1190, Goal::Besiege, Method::FeintAndBreach, Spot::Seat, Turn::Began, Reason::WeakGate),
 ];
 
 const RAIDER: [Line; 5] = [
-    (52, Goal::Learn, Method::Direct, Reason::BlindSince { at: Tile::new(90, 90), tick: 600 }),
-    (333, Goal::Raid, Method::Ambush, Reason::Undefended { subject: 0, seen: 310 }),
-    (610, Goal::Raid, Method::Flank, Reason::Undefended { subject: 0, seen: 590 }),
-    (905, Goal::Relieve, Method::Direct, Reason::AllyAsked { player: 3 }),
-    (1240, Goal::Recover, Method::Direct, Reason::Outnumbered { ours: 2, theirs: 7 }),
+    (52, Goal::Learn, Method::Direct, VILLAGE, Turn::Began, Reason::BlindSince { at: Tile::new(90, 90), tick: 0 }),
+    (333, Goal::Raid, Method::Direct, Spot::Site(SiteKind::Khan), Turn::Began, Reason::Away { secs: 130 }),
+    (610, Goal::Meet, Method::Ambush, Spot::Ford, Turn::Began, Reason::CameThisWayBefore { at: Tile::new(90, 90) }),
+    (905, Goal::Relieve, Method::Direct, Spot::Home, Turn::Began, Reason::AllyPressed { player: FOE }),
+    (1240, Goal::Besiege, Method::Direct, Spot::Seat, Turn::Failed, Reason::TooStrong),
 ];

@@ -12,12 +12,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from landmarks.city import layout
 from nature import NATURE
+from people.life import LIFE
 from people.roster import KINDS
 from people.works import WORKS
+from town.life import document
 
 ROOT = Path(__file__).resolve().parents[2]
 
-MOVING = tuple(f"Wheel{end}{side}" for end in "FB" for side in "LR")
+MOVING = tuple(f"Wheel{end}{side}" for end in "FB" for side in "LR") + ("Windlass", "Bucket")
 
 
 def catalogue():
@@ -27,6 +29,9 @@ def catalogue():
             yield f"{kind}_{n}", lambda n=n, spec=spec: spec["build"](n).finish(), {**spec, "folder": "units"}
     for name, (folder, build) in WORKS.items():
         yield name, lambda build=build: build().shade(alone=MOVING), {"folder": folder}
+    for name, (build, levels) in LIFE.items():
+        for detail in range(levels):
+            yield name + (f"_lod{detail}" if detail else ""), lambda build=build, detail=detail: build(detail=detail).shade(alone=MOVING).reduced(), {"folder": "props"}
     for name, (build, levels) in NATURE.items():
         for detail in range(levels):
             reach = 0.45 if name.startswith(("tree", "cliff")) else 0.22
@@ -51,6 +56,7 @@ def main():
     # Game axes about the city's centre: x east, z toward the default camera, turn about +y in degrees.
     city = [{"piece": f"{piece}_neutral", "x": round(x, 4), "z": round(-y, 4), "turn": turn} for piece, x, y, turn in layout()]
     (args.out / "buildings" / "holy_city.json").write_text(json.dumps(city, indent=1) + "\n")
+    (args.out / "props" / "town_life.json").write_text(json.dumps(document(), indent=1) + "\n")
 
 
 if __name__ == "__main__":

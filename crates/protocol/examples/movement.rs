@@ -68,12 +68,48 @@ fn first_step() {
     }
 }
 
+/// The same for a company on the march, whose places follow its standard.
+fn out_of_place(f: &mut Field, id: u64) -> (f64, f64) {
+    let route = get::<Route>(f.world(), id).unwrap().clone();
+    let kind = get::<Company>(f.world(), id).unwrap().kind;
+    let slots: Vec<i32> = commands::men_of(f.world(), id)
+        .iter()
+        .map(|m| i32::from(f.world().get::<Soldier>(m.1).unwrap().slot))
+        .collect();
+    let line = steer::Trail {
+        points: &route.points,
+        next: usize::from(route.next),
+        anchor: Spot { at: route.anchor, layer: route.layer },
+        heading: route.heading,
+    };
+    let (men, files, spread) = (slots.len() as i32, i32::from(route.files).max(1), pitch(kind));
+    let off: Vec<f64> = f
+        .men(id)
+        .iter()
+        .zip(&slots)
+        .map(|(p, slot)| {
+            let rank = slot / files;
+            let abreast = (men - rank * files).min(files);
+            let back = -spread * Fx::from_num(rank);
+            let course = line.course(back);
+            let file = (Fx::from_num(slot % files) - Fx::from_num(abreast - 1) / 2) * spread;
+            tiles(dist(line.along(back).at.add(V2::new(course.y, -course.x).scale(file)), *p))
+        })
+        .collect();
+    (off.iter().sum::<f64>() / off.len() as f64, off.iter().copied().fold(0.0, f64::max))
+}
+
 fn formation() {
-    println!("\nformation error in tiles from each man's place: mean / worst");
-    for (name, kind, corner) in [
-        ("sergeants, straight", CompanyKind::Sergeants, false),
-        ("sergeants, round a corner", CompanyKind::Sergeants, true),
-        ("knights, round a corner", CompanyKind::Knights, true),
+    println!("\ntiles between men and their places on the march (from 2 s after setting off) and in line,");
+    println!("and seconds until the line stands beyond what one man needs to walk there");
+    println!("  {:28} {:>14} {:>14} {:>8}", "", "march", "halted", "late");
+    for (name, kind, corner, facing) in [
+        ("sergeants, straight", CompanyKind::Sergeants, false, 0),
+        ("sergeants, facing left", CompanyKind::Sergeants, false, 4),
+        ("sergeants, round a corner", CompanyKind::Sergeants, true, 4),
+        ("levy of 16, straight", CompanyKind::Levy, false, 0),
+        ("knights, facing left", CompanyKind::Knights, false, 4),
+        ("knights, round a corner", CompanyKind::Knights, true, 4),
     ] {
         let mut f = Field::new(&meadow(80));
         let id = f.raise(1, kind, usize::from(company_def(kind).men), (12, 20), 0);
@@ -82,31 +118,29 @@ fn formation() {
                 setup::raise_piece(f.world(), 1, BuildingKind::Palisade, Tile::new(36, y), 0, 1);
             }
         }
-        f.order(1, &[id], Intent { facing: Some(4), ..to(60, 20) });
-        let (mut width, mut n) = (0.0, 0.0);
-        let (mut arrived, mut dressed) = (None, None);
+        f.order(1, &[id], Intent { facing: Some(facing), ..to(60, 20) });
+        let (mut sum, mut worst, mut n) = (0.0, 0.0f64, 0.0);
+        let mut dressed = None;
+        let mut way = 0.0;
         for t in 0..1200 {
             f.tick();
             let r = get::<Route>(f.world(), id).unwrap().clone();
-            if !r.arrived {
-                // On the way: how far the men are from the centre of their ranks.
-                let men = f.men(id);
-                let c = Fx::from_num(men.len() as i32);
-                let mid = men.iter().fold(V2::ZERO, |a, p| a.add(V2::new(p.x / c, p.y / c)));
-                width += men.iter().map(|p| tiles(dist(*p, mid))).fold(0.0, f64::max);
-                n += 1.0;
-            } else {
-                arrived = arrived.or(Some(t));
-                if dressed.is_none() && error(&mut f, id).1 < 0.25 {
-                    dressed = Some(t);
-                }
+            if t == 0 {
+                way = r.points.windows(2).map(|w| tiles(dist(w[0].at, w[1].at))).sum();
+            }
+            if !r.arrived && t > 40 {
+                let e = out_of_place(&mut f, id);
+                (sum, worst, n) = (sum + e.0, worst.max(e.1), n + 1.0);
+            }
+            if r.arrived && dressed.is_none() && error(&mut f, id).1 < 0.25 {
+                dressed = Some(t);
             }
         }
-        let (mean, worst) = error(&mut f, id);
+        let halted = error(&mut f, id);
+        let late = dressed.map_or(f64::NAN, |t| f64::from(t) / 20.0 - way / tiles(company_def(kind).speed));
         println!(
-            "  {name:26} radius on the way {:.1}, halted {mean:.2} / {worst:.2}, wheeled into line {:?} ticks after halting",
-            width / n,
-            dressed.zip(arrived).map(|(d, a)| d - a)
+            "  {name:28} {:>6.2} / {worst:>4.2}  {:>6.2} / {:>4.2}  {late:>7.1}",
+            sum / n, halted.0, halted.1
         );
     }
 }
@@ -210,8 +244,43 @@ fn arrival() {
     }
 }
 
-fn cost() {
-    println!("\ncost of a tick, 8 armies of 200 men on generated ground");
+/// The same match played several times over: every tick is as dear as its cheapest
+/// showing, which leaves out what else the machine was doing.
+fn cost(replays: usize) {
+    println!("\ncost of a tick, 8 armies of 200 men on generated ground, best of {replays} replays");
+    let mut best: Vec<(f64, usize)> = Vec::new();
+    for _ in 0..replays {
+        let one = war();
+        if best.is_empty() {
+            best = one;
+        } else {
+            best.iter_mut().zip(one).for_each(|(b, o)| b.0 = b.0.min(o.0));
+        }
+    }
+    let show = |what: &str, ticks: &[(f64, usize)]| {
+        let mean = ticks.iter().map(|t| t.0).sum::<f64>() / ticks.len() as f64;
+        let mut all: Vec<f64> = ticks.iter().map(|t| t.0).collect();
+        all.sort_by(f64::total_cmp);
+        println!(
+            "  {what:34} {:>5} men {mean:>7.3} ms mean {:>7.2} ms 99 in 100 {:>7.2} ms worst",
+            ticks[0].1,
+            all[all.len() * 99 / 100],
+            all[all.len() - 1]
+        );
+    };
+    show("standing", &best[..STANDS]);
+    show("the tick all are ordered off", &best[STANDS..STANDS + 1]);
+    show("the second after it", &best[STANDS + 1..STANDS + 21]);
+    show("all on the march", &best[STANDS + 1..STANDS + 400]);
+    let sum = |c: &[(f64, usize)]| c.iter().map(|t| t.0).sum::<f64>();
+    let battle = best[STANDS + 400..].chunks(50).max_by(|a, b| sum(a).total_cmp(&sum(b))).unwrap();
+    show("the dearest 50 ticks of the battle", battle);
+}
+
+const STANDS: usize = 200;
+
+/// Milliseconds and men of every tick of a war of everybody against everybody.
+fn war() -> Vec<(f64, usize)> {
     let map = GameMap::generate(MapSpec { seed: 3, theatre: Theatre::Outremer, players: 8 });
     let seats: Vec<SeatSetup> = (1..=8)
         .map(|player| SeatSetup {
@@ -243,47 +312,33 @@ fn cost() {
             .collect();
         armies.push(army);
     }
-    let timed = |f: &mut Field, ticks: u32| {
-        let mut worst = 0.0f64;
-        let start = Instant::now();
-        for _ in 0..ticks {
-            let one = Instant::now();
-            f.tick();
-            worst = worst.max(one.elapsed().as_secs_f64() * 1000.0);
+    let mut out = Vec::new();
+    for t in 0..STANDS + 400 + 2000 {
+        if t == STANDS {
+            for (p, army) in armies.iter().enumerate() {
+                f.order(p as u64 + 1, army, Intent::to(Task::Advance, goal));
+            }
         }
-        (start.elapsed().as_secs_f64() * 1000.0 / f64::from(ticks), worst)
-    };
-    let men = |f: &mut Field| {
-        let w = f.world();
-        w.query::<&Soldier>().iter(w).count()
-    };
-    let show = |what: &str, men: usize, (mean, worst): (f64, f64)| println!("  {what:34} {men:>5} men {mean:>7.3} ms mean {worst:>7.2} ms worst");
-    let n = men(&mut f);
-    let t = timed(&mut f, 200);
-    show("standing", n, t);
-    for (p, army) in armies.iter().enumerate() {
-        f.order(p as u64 + 1, army, Intent::to(Task::Advance, goal));
+        let men = if t % 50 == 0 || t == STANDS + 1 {
+            let w = f.world();
+            w.query::<&Soldier>().iter(w).count()
+        } else {
+            out.last().map_or(0, |l: &(f64, usize)| l.1)
+        };
+        let one = Instant::now();
+        f.tick();
+        out.push((one.elapsed().as_secs_f64() * 1000.0, men));
     }
-    let t = timed(&mut f, 1);
-    show("the tick all are ordered off", n, t);
-    let t = timed(&mut f, 400);
-    show("all on the march", n, t);
-    let mut dearest = (0.0, 0.0);
-    let mut left = n;
-    for _ in 0..60 {
-        let now = men(&mut f);
-        let spent = timed(&mut f, 50);
-        if spent.0 > dearest.0 {
-            (dearest, left) = (spent, now);
-        }
-    }
-    show("the dearest 50 ticks of the battle", left, dearest);
+    out
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("cost") {
+        return cost(std::env::args().nth(2).and_then(|n| n.parse().ok()).unwrap_or(5));
+    }
     first_step();
     formation();
     gate();
     arrival();
-    cost();
+    cost(5);
 }

@@ -24,6 +24,8 @@ pub const DREAD_REST: u64 = 100;
 pub const DREAD_REACH: Fx = crate::fx!("14");
 pub const LOSS_REACH: Fx = crate::fx!("25");
 pub const LEADER_REACH: Fx = crate::fx!("14");
+/// A leader who carries the True Cross.
+pub const RELIC_REACH: Fx = crate::fx!("20");
 /// Enemies nearer than this keep the broken running.
 pub const SAFE_FROM: Fx = crate::fx!("14");
 /// Ticks without a blow before nerve mends.
@@ -32,17 +34,6 @@ pub const BREATHER: u64 = 100;
 pub const SHATTER_WITHIN: u64 = 3600;
 /// Mended per second out of contact.
 pub const MENDS: Fx = crate::fx!("2");
-
-/// The most nerve thirst and hunger leave.
-pub fn ceiling(thirst: Fx, fed: Fx) -> Fx {
-    let parched = thirst >= Fx::from_num(100);
-    let hungry = fed <= crate::fx!("0.5");
-    match (parched, hungry) {
-        (true, true) => crate::fx!("40"),
-        (false, false) => NERVE_MAX,
-        _ => crate::fx!("60"),
-    }
-}
 
 #[cfg(test)]
 mod tests {

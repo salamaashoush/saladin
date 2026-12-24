@@ -7,9 +7,10 @@ use super::marshal::{duty, engaged};
 use super::{Desk, strategist};
 use crate::*;
 use saladin_sim::companies::Role;
-use saladin_sim::mind::{Goal, Post, Want};
+use saladin_sim::mind::{Goal, Post, Seen, Want};
+use saladin_sim::planner::ground::off_line;
 use saladin_sim::planner::odds::points;
-use saladin_sim::{Call, Choice, Fx, Good, Persona, company_def, dist, fx};
+use saladin_sim::{Call, Choice, Fx, Good, Persona, V2, company_def, dist, fx};
 
 const SECOND: u64 = TICKS_PER_SECOND;
 /// Least ticks between two words to its allies.
@@ -78,11 +79,32 @@ fn terms(world: &World, desk: &mut Desk, h: &Hand, mind: &Mind) {
 }
 
 /// The commander rides with his best company when it is worth the risk to him,
-/// and never at the head of a lost cause.
+/// and never at the head of a lost cause. His capture costs more than any
+/// company, so he is gone before those around him give way.
 fn commander(desk: &mut Desk, h: &Hand, mind: &Mind) {
     let Some((_, at, c)) = h.commander else { return };
     if c.fate != Fate::Free {
         return;
+    }
+    let with = h.band(c.with);
+    let foes: Vec<V2> = mind
+        .sightings
+        .iter()
+        .filter(|s| matches!(s.what, Seen::Company { .. }) && h.tick - s.tick <= FRESH * 2 && !s.lost && dist(s.at, at) < 70)
+        .map(|s| s.at)
+        .collect();
+    let close = foes_near(h, mind, at, DANGER, FRESH * 2);
+    if !close.is_empty() {
+        let guard: Vec<_> = h.bands.iter().filter(|b| !b.broken && b.host == 0 && dist(b.at, at) < 14).map(Own::band).collect();
+        let shaken = with.is_some_and(|b| b.broken || b.nerve < 55 || b.men * 2 < b.size);
+        if strategist::pct(&guard, &close) < SAFE - h.ch.pride / 4 || shaken || with.is_none() && guard.is_empty() {
+            let clear = |p: V2| foes.iter().all(|&f| dist(f, p) > 20);
+            let going = c.with == 0 && c.goal.is_some_and(|g| dist(g, at) > 6 && clear(g) && open_road(&foes, at, g));
+            if !going && let Some(to) = way_out(desk, h, &foes, at) {
+                desk.orders.push(PlayerCommand::Ride { with: 0, to: Some(to) });
+            }
+            return;
+        }
     }
     let hope = mind.plan.as_ref().map_or(0, |p| p.hope);
     let out = mind.plan.as_ref().is_some_and(|p| {
@@ -91,28 +113,64 @@ fn commander(desk: &mut Desk, h: &Hand, mind: &Mind) {
     let brave = hope >= 100 - h.ch.pride.min(60);
     let fit = |b: &&Own| {
         !b.broken
-            && b.nerve > 45
+            && b.nerve > 55
             && b.host == 0
             && b.men >= 6
             && matches!(company_def(b.kind).role, Role::Foot | Role::Horse)
             && duty(mind, b.id).is_none_or(|d| matches!(d.post, Post::Host | Post::Reserve | Post::Guard))
     };
-    let with = h.band(c.with);
-    if out && brave {
-        if with.is_some_and(|b| fit(&b)) {
-            return;
-        }
-        let best = h.bands.iter().filter(fit).filter(|b| dist(b.at, at) < 60).max_by_key(|b| {
-            (company_def(b.kind).hp * b.men / 20, company_def(b.kind).speed, std::cmp::Reverse(b.id))
-        });
-        if let Some(b) = best {
-            desk.orders.push(PlayerCommand::Ride { with: b.id, to: None });
-        }
-    } else if with.is_some_and(|b| b.broken || (!out && !engaged(h, mind, b.at)))
-        || with.is_none() && dist(at, h.seat) > 14 && c.goal.is_none()
-    {
-        desk.orders.push(PlayerCommand::Ride { with: 0, to: Some(h.seat) });
+    if with.is_some_and(|b| fit(&b)) && (out && brave || engaged(h, mind, at, false)) {
+        return;
     }
+    let best = |reach: i32| {
+        let near = h.bands.iter().filter(fit).filter(|b| dist(b.at, at) < reach && open_road(&foes, at, b.at));
+        near.max_by_key(|b| (company_def(b.kind).hp * b.men / 20, company_def(b.kind).speed, std::cmp::Reverse(b.id)))
+    };
+    let away = dist(at, h.seat) > 14;
+    if out && brave && let Some(b) = best(60) {
+        desk.orders.push(PlayerCommand::Ride { with: b.id, to: None });
+    } else if away && c.goal.is_none() && open_road(&foes, at, h.seat) {
+        desk.orders.push(PlayerCommand::Ride { with: 0, to: Some(h.seat) });
+    } else if away && with.is_none() && c.goal.is_none() && let Some(b) = best(40) {
+        desk.orders.push(PlayerCommand::Ride { with: b.id, to: None });
+    }
+}
+
+/// Enemies this near the commander are his concern, and the chance of the men
+/// round him below which he leaves them to it.
+const DANGER: Fx = fx!("17");
+const SAFE: u8 = 80;
+
+/// Whether a rider can go straight there without passing under their spears.
+fn open_road(foes: &[V2], from: V2, to: V2) -> bool {
+    let near = |f: V2| {
+        let (way, rel) = (to.sub(from), f.sub(from));
+        let ahead = way.x * rel.x + way.y * rel.y;
+        ahead > Fx::ZERO && dist(f, to) < dist(from, to) + fx!("9") && off_line(f, from, to) < 9
+    };
+    !foes.iter().any(|&f| near(f))
+}
+
+/// Where the commander is furthest from trouble for the least riding: with men
+/// who are not in it, at a store, or out in the country.
+fn way_out(desk: &Desk, h: &Hand, foes: &[V2], at: V2) -> Option<V2> {
+    let ground = desk.study.ground();
+    let mut to: Vec<(V2, i32)> = vec![(h.seat, 10)];
+    to.extend(h.bands.iter().filter(|b| !b.broken && b.host == 0 && b.men >= 6).map(|b| (b.at, 25)));
+    to.extend(h.buildings.iter().filter(|p| p.b.standing() && p.b.def().store).map(|p| (p.b.centre(), 5)));
+    for (x, y) in [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
+        let out = at.add(V2::new(Fx::from_num(x * 10), Fx::from_num(y * 10)));
+        to.push((ground.stand_off(at, out, Fx::from_num(30)), 0));
+    }
+    to.into_iter()
+        .filter(|(p, _)| dist(*p, at) > 6)
+        .map(|(p, likes)| {
+            let safe = foes.iter().map(|&f| dist(f, p)).min().unwrap_or(Fx::from_num(60)).min(Fx::from_num(60));
+            let road = if open_road(foes, at, p) { 0 } else { 40 };
+            (safe - dist(at, p) / 4 + Fx::from_num(likes - road), p.x, p.y)
+        })
+        .max()
+        .map(|(_, x, y)| V2::new(x, y))
 }
 
 fn allies(desk: &mut Desk, h: &Hand, mind: &mut Mind) {

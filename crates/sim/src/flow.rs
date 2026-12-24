@@ -101,6 +101,46 @@ pub struct Flow {
     now: u64,
 }
 
+/// How near the enemy is on foot, for every tile within his reach. Behind a
+/// closed gate he is nowhere near.
+#[derive(Default)]
+pub struct Dread {
+    size: i32,
+    /// Half tiles, `Dread::NONE` where no enemy comes.
+    steps: Vec<u8>,
+    seen: Vec<u32>,
+    open: [Vec<u32>; 4],
+}
+
+impl Dread {
+    pub const NONE: u8 = u8::MAX;
+
+    pub fn clear(&mut self) {
+        for i in self.seen.drain(..) {
+            self.steps[i as usize] = Dread::NONE;
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.seen.is_empty()
+    }
+
+    pub fn at(&self, t: Tile) -> u8 {
+        let on = !self.seen.is_empty() && t.tx >= 0 && t.ty >= 0 && t.tx < self.size && t.ty < self.size;
+        if on { self.steps[(t.ty * self.size + t.tx) as usize] } else { Dread::NONE }
+    }
+
+    fn reach(&mut self, i: usize, d: u8) {
+        if self.steps[i] > d {
+            if self.steps[i] == Dread::NONE {
+                self.seen.push(i as u32);
+            }
+            self.steps[i] = d;
+            self.open[usize::from(d) % 4].push(i as u32);
+        }
+    }
+}
+
 fn passes(piece: Piece, team: u8) -> bool {
     match piece {
         Piece::Solid => false,
@@ -308,6 +348,57 @@ impl Flow {
             self.links[i] = mask;
         }
         self.links[i]
+    }
+
+    /// Spread dread from where men of `team` stand, `far` half tiles about,
+    /// beginning at `first`.
+    pub fn dread(&mut self, map: &GameMap, team: u8, from: &[Tile], first: u8, far: u8, out: &mut Dread) {
+        if out.steps.len() != self.ground.len() {
+            *out = Dread { size: self.size, steps: vec![Dread::NONE; self.ground.len()], ..Dread::default() };
+        }
+        for &t in from {
+            if let Some(i) = self.index(t) {
+                out.reach(i, first);
+            }
+        }
+        for d in first..=far {
+            let mut now = std::mem::take(&mut out.open[usize::from(d) % 4]);
+            for i in now.drain(..) {
+                let i = i as usize;
+                if out.steps[i] != d {
+                    continue;
+                }
+                let links = self.links(map, i);
+                for (n, (dx, dy)) in STEPS.into_iter().enumerate() {
+                    let by = d + if n < 4 { 2 } else { 3 };
+                    if by > far || links & (1 << n) == 0 {
+                        continue;
+                    }
+                    let open = |x: i32, y: i32| self.cost((i as i32 + y * self.size + x) as usize, team, false).is_some();
+                    if open(dx, dy) && (n < 4 || open(dx, 0) && open(0, dy)) {
+                        out.reach((i as i32 + dy * self.size + dx) as usize, by);
+                    }
+                }
+            }
+            out.open[usize::from(d) % 4] = now;
+        }
+    }
+
+    /// One stride further from the enemy, toward `home` where there is a choice.
+    pub fn shrink_back(&mut self, map: &GameMap, team: u8, dread: &Dread, pos: V2, home: V2, reach: Fx) -> Option<V2> {
+        let here = Tile::under(pos);
+        let i = self.index(here)?;
+        let aim = Aim { team, place: 0, service: false };
+        let mut best = None;
+        for (n, (dx, dy)) in STEPS.into_iter().enumerate() {
+            let t = here.step(dx, dy);
+            if dread.at(t) > dread.at(here) && self.step_cost(map, aim, i, n).is_some() {
+                let rank = (Reverse(dread.at(t)), dist2(t.centre(), home), t);
+                best = Some(best.map_or(rank, |b: (Reverse<u8>, Fx, Tile)| b.min(rank)));
+            }
+        }
+        let to = step_toward(pos, best?.2.centre(), reach, crate::fx!("0.001")).pos;
+        Some(if map.segment_clear(Domain::Land, pos, to) { to } else { here.centre() })
     }
 
     /// Cost of one step, if it can be made.

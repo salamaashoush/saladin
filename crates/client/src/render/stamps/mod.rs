@@ -226,7 +226,7 @@ fn scorch(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut marked: Local<H
 /// Nobody treads a yard round a field or along a wall.
 fn has_yard(look: StructureLook) -> bool {
     use StructureLook::*;
-    !matches!(look, Farm | Palisade | Wall | HighWall | Stair | HighStair | Stakes)
+    !matches!(look, Farm | Palisade | Wall | HighWall | Stair | HighStair | Stakes | CityGround | CityWall | CityTower)
 }
 
 /// Yards are stamped from what stands, so a restored match has them all.

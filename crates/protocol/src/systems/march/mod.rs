@@ -6,26 +6,30 @@ mod ranks;
 mod way;
 
 pub use way::path_between;
+pub(super) use way::{Joints, Paths};
 
-use super::roster::{Band, Roster};
+use super::roster::{Band, Man, Roster};
 use crate::commands::{place_of_subject, refuge};
 use crate::*;
 use ranks::{Gait, Goal};
 use saladin_sim::battle_line::default_files;
-use saladin_sim::formation::{heading_dir, heading_of};
+use saladin_sim::formation::{HEADINGS, heading_dir, heading_of};
 use saladin_sim::steer::turn;
 use saladin_sim::{
-    AStar, BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Layer, Order, Role, Shape, Spot, Task, Tile, company_def,
+    BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Layer, Order, Role, Shape, Spot, Task, Tile, company_def,
     Ground, dist, dist2, fx,
 };
-use way::{Joints, Lie};
+use way::Lie;
 
 const TICK: Fx = fx!("0.05");
 /// Tiles one search may look at, and all searches of a tick together. A company
 /// left over sets off by eye and finds its way on the next tick.
-const ROUTE_BUDGET: usize = 40_000;
-const TICK_BUDGET: usize = 20_000;
+const ROUTE_BUDGET: usize = 24_000;
+const TICK_BUDGET: usize = 5_000;
 const CHASE_BUDGET: usize = 2_000;
+/// How far off a comrade's way may lie, or end, and still be taken.
+const SHARED: Fx = fx!("16");
+const LONG_WAY: Fx = fx!("50");
 /// Something followed must stray this far before the way is laid again.
 const STRAY: Fx = fx!("1.5");
 /// Ticks between two looks for a way that was not there, and for one up a wall
@@ -36,11 +40,10 @@ const LOOK_UP: u64 = 20;
 const LADDERS: i32 = 3;
 /// How far behind its standard a company's last rank stands.
 const DEPTH: Fx = fx!("1.5");
+/// So far short of its place a company begins to wheel into line.
+const WHEEL: Fx = fx!("2.5");
 /// How far a feigned flight goes.
 const FEIGN: i32 = 12;
-
-#[derive(Resource, Default)]
-struct Paths(AStar);
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems((march, leaders::lead, leaders::carry).chain().in_set(SimSet::March));
@@ -136,13 +139,16 @@ fn lead_band(world: &mut World, map: &Map, band: &Band, s: &mut Scratch) {
             route.heading = turn(route.heading, will.facing, 1);
         }
     } else if !gait.rooted && (new_way || route.short && looks_again(world, band, &will, tick)) {
-        let mut astar = std::mem::take(&mut world.resource_mut::<Paths>().0);
-        lay(world, map, band, s, &mut astar, &mut route, &will);
-        world.resource_mut::<Paths>().0 = astar;
+        let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
+        lay(world, map, band, s, &mut paths, &mut route, &will);
+        world.insert_resource(paths);
+        if new_way && route.short && will.subject == 0 && route.order == Some(now.orders) {
+            world.resource_mut::<Chronicle>().0.push(Event::NoWay { company: band.id });
+        }
     }
     let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
     if !gait.rooted && !gait.halted {
-        advance(world, &lie, band, &mut route, &will, gait);
+        advance(world, &lie, band, &mut route, &will, gait, &s.roster.men[band.men()]);
     }
     let halt = route.arrived && !before.2;
     ranks::form(world, &lie, band, &mut route, (&will, gait), halt, s);
@@ -235,10 +241,10 @@ fn will_of(world: &World, map: &Map, band: &Band, now: &Affairs, route: &Route) 
 }
 
 /// Lay the way to an order's place, setting off from amid the men.
-fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, astar: &mut AStar, route: &mut Route, order: &Order) {
+fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, paths: &mut Paths, route: &mut Route, order: &Order) {
     let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
     let men = &s.roster.men[band.men()];
-    let front = Spot { at: men[0].body.pos, layer: men[0].body.layer };
+    let front = way::vanguard(men, band.middle);
     let in_ranks = route.order.is_some() && dist2(route.anchor, band.middle) < fx!("9") && route.layer == front.layer;
     let from = if order.subject != 0 && in_ranks && order.task == Task::Attack {
         Spot { at: route.anchor, layer: route.layer }
@@ -272,8 +278,14 @@ fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, astar: &mut AStar
     // Nobody goes the long way round a castle after an enemy he did not name.
     let own = get::<Orders>(world, band.id).is_some_and(|o| same_business(&o.now, order));
     let chase = !own && order.task == Task::Attack;
-    if in_time {
-        let way = astar.search(&lie, from, goal, if chase { CHASE_BUDGET } else { ROUTE_BUDGET });
+    // Nothing need be looked at for a straight way over open ground.
+    let known = Some(paths.search(&lie, from, goal, 0)).filter(|w| w.whole).map(|w| w.points);
+    let known = known.or_else(|| with_the_others(world, &lie, band, s, from, goal, order));
+    let in_time = in_time || known.is_some();
+    if let Some(way) = known {
+        found = way;
+    } else if in_time {
+        let way = paths.search(&lie, from, goal, if chase { CHASE_BUDGET } else { ROUTE_BUDGET });
         s.spent += way.looked;
         short |= !way.whole;
         found = way.points;
@@ -320,6 +332,42 @@ fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, astar: &mut AStar
     ranks::fall_in(band, route, order, from.at == band.middle, s);
 }
 
+/// Companies sent off together go by one way: whoever finds a comrade's in sight
+/// at both ends falls in with it and need not look for his own.
+fn with_the_others(world: &World, lie: &Lie, band: &Band, s: &Scratch, from: Spot, goal: Spot, order: &Order) -> Option<Vec<Spot>> {
+    // A short way is soon found, and one's own is better.
+    if order.subject != 0 || dist2(from.at, goal.at) < LONG_WAY * LONG_WAY {
+        return None;
+    }
+    let ours = company_def(band.kind);
+    let mut best: Option<(Fx, Vec<Spot>)> = None;
+    for mate in s.roster.bands.iter().filter(|b| b.owner == band.owner && b.id != band.id) {
+        let theirs = company_def(mate.kind);
+        let Some(route) = world.get::<Route>(mate.entity) else { continue };
+        let together = route.order.is_some_and(|o| o.issued == order.issued && o.task == order.task && o.subject == 0);
+        if !together || route.short || route.points.len() < 2 || (ours.domain, ours.role) != (theirs.domain, theirs.role) {
+            continue;
+        }
+        let near = |a: Spot, b: Spot| a.layer == b.layer && dist2(a.at, b.at) < SHARED * SHARED && lie.clear(a.at, b.at, a.layer);
+        // Their way from the standard on, and one point before it.
+        let points = &route.points[usize::from(route.next).saturating_sub(1).min(route.points.len() - 1)..];
+        let Some(off) = points.iter().rposition(|&p| near(p, goal)) else { continue };
+        let Some(on) = points[..=off].iter().rposition(|&p| near(from, p)) else { continue };
+        // Slantwise onto the leg, not back to where it begins.
+        let slant = points.get(on + 1).filter(|n| on < off && n.layer == points[on].layer).map(|n| Spot {
+            at: saladin_sim::step_toward(points[on].at, n.at, SHARED, Fx::ZERO).pos,
+            layer: n.layer,
+        });
+        let join = slant.filter(|q| lie.clear(from.at, q.at, from.layer)).unwrap_or(points[on]);
+        let way: Vec<Spot> = [from, join].into_iter().chain(points[on + 1..=off.max(on)].iter().copied()).chain([goal]).collect();
+        let long: Fx = way.windows(2).map(|w| dist(w[0].at, w[1].at)).sum();
+        if best.as_ref().is_none_or(|b| long < b.0) {
+            best = Some((long, way));
+        }
+    }
+    best.map(|b| b.1)
+}
+
 /// The layer an order would have a company stand on: walls, gatehouses and stairs
 /// are held from above, every other building is gone up to and entered.
 fn layer_wanted(world: &World, kind: CompanyKind, order: &Order) -> Layer {
@@ -361,7 +409,7 @@ fn looks_again(world: &World, band: &Band, order: &Order, tick: u64) -> bool {
 }
 
 /// Walk the standard on along its way.
-fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Order, gait: Gait) {
+fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Order, gait: Gait, men: &[Man]) {
     if route.arrived {
         return;
     }
@@ -372,9 +420,16 @@ fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Ord
     }
     let here = Tile::under(route.anchor);
     let pace = if order.pace > Fx::ZERO && !gait.runs { order.pace.min(gait.speed) } else { gait.speed };
-    let mut left = pace * TICK * lie.pace(here, route.layer) * ranks::patience(band, route);
+    let mut left = pace * TICK * lie.pace(here, route.layer) * ranks::patience(band, route, men);
     while let Some(&goal) = route.points.get(usize::from(route.next)) {
         let gap = dist(route.anchor, goal.at);
+        let last = usize::from(route.next) + 1 == route.points.len();
+        if last && gap < WHEEL && order.subject == 0 && !route.short && turns(route.heading, order.facing) {
+            // The line is wheeled out on the last steps, not after them.
+            (route.anchor, route.layer) = (goal.at, goal.layer);
+            route.next += 1;
+            break;
+        }
         if gap > left {
             // Hard by an enemy the line faces him, not the last inches of its way.
             route.heading = if order.task == Task::Attack && gap < fx!("2") {
@@ -406,6 +461,10 @@ fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Ord
     } else if get::<Building>(world, order.subject).is_some() && dist2(order.at, route.anchor) > fx!("0.25") {
         route.heading = heading_of(order.at.sub(route.anchor));
     }
+}
+
+fn turns(from: u8, to: u8) -> bool {
+    turn(from, to, 1) != to % HEADINGS as u8
 }
 
 /// Whether the next tile of a way can no longer be gone onto: a gate has shut, a

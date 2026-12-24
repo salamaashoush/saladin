@@ -379,6 +379,8 @@ pub struct Wits {
     pub traded: u64,
     pub gave: u64,
     pub levied: u64,
+    /// When the bell was last rung to call the people in.
+    pub rung: u64,
     pub scouted: u64,
     /// Corner of the road the host is gathering at now.
     pub leg: Option<Tile>,

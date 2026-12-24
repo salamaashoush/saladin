@@ -5,7 +5,7 @@ use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::army::ArmyFacts;
 use crate::facts::tell::{Advice, Counsel, Tidings, Weight};
 use crate::facts::focus::{Focus, FocusFacts};
-use crate::facts::town::{Stock, TownFacts};
+use crate::facts::town::{Stock, TownFacts, care, smoke};
 use crate::facts::war::{Banner, WarFacts};
 use crate::keys::Binding;
 use crate::kit;
@@ -194,6 +194,7 @@ fn mood_cell(c: &Common, f: &TownFacts) -> El {
     };
     let (ration, by_ration) = words::ration(f.policy.ration);
     let (tax, by_tax) = words::tax(f.policy.tax);
+    let by_homes = f.served.iter().map(|&n| care(n, f.homes)).sum::<i32>() + smoke(f.smoked, f.homes);
     row(6.)
         .pad(7., 4.)
         .rigid()
@@ -203,9 +204,15 @@ fn mood_cell(c: &Common, f: &TownFacts) -> El {
         .tip(
             Tip::new(
                 format!("Mood: {word}"),
-                format!("{} now, moving to {}.\nRations, {}: {by_ration:+}. Tax, {}: {by_tax:+}.", f.mood, f.mood_to, ration.to_lowercase(), tax.to_lowercase()),
+                format!(
+                    "{} now, moving to {}.\nRations, {}: {by_ration:+}. Tax, {}: {by_tax:+}. The homes: {by_homes:+}.",
+                    f.mood,
+                    f.mood_to,
+                    ration.to_lowercase(),
+                    tax.to_lowercase()
+                ),
             )
-            .deep("At 50 and above people arrive. Under 25 they leave, one every 12 seconds. A bakery, a shrine and a market lift it by up to 10 each.")
+            .deep("At 50 and above people arrive. Under 25 they leave, one every 12 seconds. A well, a bakery, a shrine and a market lift it by up to 10 each, as far as they reach the homes.")
             .keys(c.key(Binding::Town)),
         )
         .kid(icon(if f.mood < WELCOMING { Icon::MoodLow } else { Icon::Mood }, 28.).tint(bright))
@@ -279,8 +286,8 @@ fn dangers(counsel: &Counsel) -> Option<El> {
     Some(row(5.).key(0).aligned_self(AlignSelf::FlexStart).kid(line).kids(rest))
 }
 
-fn ledger(c: Common, facts: (Res<TownFacts>, Res<ArmyFacts>, Res<FocusFacts>), counsel: Res<Counsel>, mode: Res<Mode>) -> Option<El> {
-    let (f, a, focus) = facts;
+fn ledger(c: Common, facts: (Res<TownFacts>, Res<ArmyFacts>, Res<FocusFacts>, Res<WarFacts>), counsel: Res<Counsel>, mode: Res<Mode>) -> Option<El> {
+    let (f, a, focus, war) = facts;
     if !c.clear() || f.standing.is_empty() {
         return None;
     }
@@ -290,6 +297,18 @@ fn ledger(c: Common, facts: (Res<TownFacts>, Res<ArmyFacts>, Res<FocusFacts>), c
     let wanted = |g: Good| asked.get(g) > 0;
     let lesser_goods = Good::ALL.iter().copied().filter(|g| !FIRST.contains(g));
     let (shown, hidden): (Vec<Good>, Vec<Good>) = lesser_goods.filter(|&g| f.shown[g as usize] || wanted(g)).partition(|&g| all || wanted(g) || f.short[g as usize].is_some());
+    // Whose goods these are has to be said when they are not one's own.
+    let whose = c.me.watching.then(|| war.banner(c.me.id)).flatten().map(|b| {
+        row(7.)
+            .key(3)
+            .aligned_self(AlignSelf::FlexStart)
+            .h(34.)
+            .pad(9., 0.)
+            .round(4.)
+            .fill(theme::NIGHT.with_alpha(0.72))
+            .kid(kit::shield(l, c.prefs.dyes, b, 21.))
+            .kid(text(format!("The town of {}", b.name), Type::Strong))
+    });
     let main = row(0.)
         .kid(food_cell(&f))
         .kid(divider().margin(3., 0., 3., 0.))
@@ -338,7 +357,7 @@ fn ledger(c: Common, facts: (Res<TownFacts>, Res<ArmyFacts>, Res<FocusFacts>), c
                 )
             })
     });
-    Some(col(space::SMALL).pin(Some(c.canvas.margin() + 14.), Some(12.), None, None).kid(panel).maybe(dangers(&counsel).map(|d| d.key(2))).maybe(more))
+    Some(col(space::SMALL).pin(Some(c.canvas.margin() + 14.), Some(12.), None, None).kid(panel).maybe(whose).maybe(dangers(&counsel).map(|d| d.key(2))).maybe(more))
 }
 
 fn cause_bar(c: &Common, b: &Banner, right: bool, w: f32, h: f32, me: &Banner) -> El {
@@ -598,7 +617,8 @@ pub(super) fn plugin(app: &mut App) {
                     .or_else(resource_changed::<ArmyFacts>)
                     .or_else(resource_changed::<Counsel>)
                     .or_else(resource_changed::<FocusFacts>)
-                    .or_else(resource_changed::<Mode>),
+                    .or_else(resource_changed::<Mode>)
+                    .or_else(|me: Res<crate::facts::Me>, war: Res<WarFacts>| me.watching && war.is_changed()),
             ),
             cause.pipe(mount::<CauseSlot>).run_if(common_changed.or_else(resource_changed::<WarFacts>).or_else(resource_changed::<Link>)),
             system

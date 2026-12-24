@@ -137,6 +137,10 @@ fn line_cost(ground: &impl Ground, a: V2, b: V2, layer: Layer, limit: Fx) -> Opt
 /// Rounding over the tiles of one leg.
 const HAIR: Fx = crate::fx!("0.001");
 const CLIMB: Fx = crate::fx!("3");
+/// How much the search trusts the straight line to the goal. At 1.7 ways over
+/// generated ground cost 4 in 100 more than the best and the search looks at a
+/// quarter of the tiles; at 2 it is 8 in 100, and a detour begins to show.
+const EAGER: Fx = crate::fx!("1.7");
 const ROOT2: Fx = crate::fx!("1.4142135");
 const AROUND: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
 const NOBODY: u32 = u32::MAX;
@@ -224,7 +228,7 @@ impl AStar {
         let guess = |t: Tile| {
             let (dx, dy) = ((t.tx - goal.tx).abs(), (t.ty - goal.ty).abs());
             let slack = Fx::from_num(dx.max(dy)) + (ROOT2 - Fx::ONE) * Fx::from_num(dx.min(dy)) - ROOT2;
-            slack.max(Fx::ZERO)
+            slack.max(Fx::ZERO) * EAGER
         };
         for (n, cost) in footholds(from) {
             self.reach(n, cost, NOBODY);
@@ -292,7 +296,9 @@ impl AStar {
     }
 
     fn offer(&mut self, n: u32, cost: Fx, from: u32, guess: Fx) {
-        if cost < self.cost_of(n) {
+        // A tile once gone on from is not gone on from again: that is where an eager
+        // search would lose what it has won.
+        if cost < self.cost_of(n) && !(self.seen[n as usize].turn == self.turn && self.seen[n as usize].done) {
             self.reach(n, cost, from);
             self.open.push(Reverse((cost + guess, n)));
         }

@@ -12,13 +12,12 @@ pub mod pick;
 pub mod pose;
 pub mod props;
 pub mod rig;
-pub mod scaffold;
+pub mod ladders;
 pub mod scene;
 pub mod shape;
 pub mod showcase;
 pub mod simplify;
 pub mod structures;
-pub mod texture;
 pub mod view;
 
 use bevy::prelude::*;
@@ -41,7 +40,7 @@ impl Plugin for ActorsPlugin {
                 models::ModelsPlugin,
                 figures::FiguresPlugin,
                 structures::StructuresPlugin,
-                scaffold::ScaffoldPlugin,
+                ladders::LaddersPlugin,
                 props::PropsPlugin,
                 banners::BannersPlugin,
                 marks::MarksPlugin,

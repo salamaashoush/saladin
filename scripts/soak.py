@@ -1,191 +1,134 @@
 #!/usr/bin/env python3
-"""Run bot matches across seeds and presets and report what breaks.
+"""Plays bots against each other over many maps and reports what goes wrong.
 
-Launches `saladin-headless` itself, steps a match in chunks, and after every
-chunk asks the game what must never be true (`{"query": "invariants"}`) plus a
-handful of things only a WATCHER can see — a site with a crew that banks no
-work, a town whose stockpile never moves, a match that never resolves. A
-violation is printed with the seed and tick that produced it, which is a repro.
+    cargo build --release -p saladin-protocol --bin saladin-headless
+    python3 scripts/soak.py --seeds 10 --minutes 30
+    python3 scripts/soak.py --seeds 7,31 --theatre Isles --out ~/soak
 
-    python3 scripts/soak.py --seeds 8 --minutes 10
-    python3 scripts/soak.py --seeds 1,7,31 --preset 3 --minutes 20 --keep-going
+After every twenty seconds of game time each match is asked for what must never
+be true, and watched for what only a watcher sees: a site whose masons get
+nothing done, a town standing about, a company that marches without moving. A
+finding has to last. It is printed with its map and tick, and the replay of its
+match is kept.
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import pathlib
 import subprocess
 import sys
 import time
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
+from devctl import Line, Refused, stop
 
-from devctl import Devctl, DevctlError, draw, wait_for  # noqa: E402
-
-BIN = "target/release/saladin-headless"
-CHUNK = 400  # ticks between checks: 20 s of game time
-
-
-class Finding:
-    def __init__(self, seed: int, preset: int, tick: int, rule: str, detail: str) -> None:
-        self.seed, self.preset, self.tick, self.rule, self.detail = seed, preset, tick, rule, detail
-
-    def __str__(self) -> str:
-        return f"seed {self.seed} preset {self.preset} tick {self.tick}: {self.rule} — {self.detail}"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BINARY = ROOT / "target/release/saladin-headless"
+CHUNK = 400
+# Chunks a thing has to stay wrong for: a minute of game time.
+PATIENCE = 3
+ROWS = ["Raising", "Settler", "Realm", "Route", "Orders", "Company", "Contact", "Owner", "Mind"]
 
 
-def stalled_sites(g: Devctl, memory: dict) -> list[tuple[str, str]]:
-    """A foundation with a crew on it must bank work. One that does not is the
-    class of bug that hides best: the cost is paid, the crew is committed, and
-    nothing anywhere says the building will never rise."""
-    out = []
-    for b in g.state(kinds=["buildings"]).buildings:
-        if b.complete:
-            memory.pop(b.id, None)
-            continue
-        was = memory.get(b.id)
-        if was is not None and b.builders > 0 and b.progress <= was[0]:
-            stuck = was[1] + 1
-            memory[b.id] = (b.progress, stuck)
-            if stuck == 3:  # three chunks = a minute of game time
-                out.append((
-                    "site banks no work",
-                    f"{b.kind} {b.id} at {b.xy}, crew {b.builders}, progress {b.progress:.3f}",
-                ))
-        else:
-            memory[b.id] = (b.progress, 0)
-    return out
-
-
-def confirmed(g: Devctl, settle: int = 20) -> list[dict]:
-    """Violations that survive a second look.
-
-    The sim is a state machine mid-stride: a hand walking to a node emptied
-    this instant holds a dead id until the next gather tick, four ticks later,
-    and a sampler that lands in that window reports it forever. Everything the
-    soak prints has to be worth chasing, so a finding must still be there after
-    the world has moved on.
-    """
-    first = {(v["rule"], v["id"]): v for v in g.invariants()["violations"]}
+def broken(line: Line) -> dict[tuple, str]:
+    """Rules broken now and still broken a second later. Between two beats a
+    hand may hold on to something that has just gone."""
+    first = line.query("invariants")["broken"]
     if not first:
-        return []
-    g.step(settle)
-    again = {(v["rule"], v["id"]) for v in g.invariants()["violations"]}
-    return [v for k, v in first.items() if k in again]
+        return {}
+    line.ask(step=20)
+    again = line.query("invariants")["broken"]
+    return {("rule broken", str(b)): "" for b in first if b in again}
 
 
-def idle_hands(g: Devctl, players: list[int], memory: dict) -> list[tuple[str, str]]:
-    """Half a town standing still with nothing to do is not a strategy — for a
-    BOT. The scripted seat has no brain and nobody driving it, so its peasants
-    are idle by definition and flagging them is noise.
-
-    It has to LAST. A bot re-rations its workforce on the brain beat and the
-    handoff leaves a trough; measured on Continental seed 22, nine of fifteen
-    hands stood idle and were all back at work within thirty seconds of game
-    time. A minute over the line is a stalled economy; one chunk is a shift
-    change.
-    """
-    out = []
-    for p in players:
-        peasants = g.state(kinds=["units"], player=p).units_of(p, "Peasant")
-        if len(peasants) < 4:
-            memory.pop(p, None)
-            continue
-        idle = [u for u in peasants if u.gather_state == "Idle" and not u.job_site]
-        if len(idle) * 2 <= len(peasants):
-            memory.pop(p, None)
-            continue
-        run = memory.get(p, 0) + 1
-        memory[p] = run
-        if run == 3:
-            out.append((
-                "town standing idle",
-                f"player {p}: {len(idle)} of {len(peasants)} peasants idle for a minute, "
-                f"ids {[u.id for u in idle][:6]}",
-            ))
+def standstills(rows: dict, last: dict) -> dict[tuple, str]:
+    """What has not moved since the last look, though somebody is at it."""
+    out = {}
+    before = last.get("Raising", {})
+    for site, row in rows["Raising"].items():
+        crew = [k for k, s in rows["Settler"].items() if s["work"] == int(site) and s["errand"] == "Working"]
+        if crew and site in before and row["done"] <= before[site]["done"]:
+            out["masons get nothing done", site] = f"{len(crew)} at work, {row['done']:.2f} done"
+    for player in rows["Mind"]:
+        town = [s for k, s in rows["Settler"].items() if rows["Owner"][k] == int(player)]
+        idle = [s for s in town if s["errand"] == "Idle"]
+        if len(town) >= 4 and len(idle) * 2 > len(town):
+            out["a town stands about", player] = f"{len(idle)} of {len(town)} idle"
+    routes = last.get("Route", {})
+    for company, row in rows["Company"].items():
+        route, was = rows["Route"][company], routes.get(company)
+        marching = not route["arrived"] and not rows["Contact"][company]["locked"]
+        if marching and was and not was["arrived"] and route["anchor"] == was["anchor"]:
+            task = rows["Orders"][company]["now"]["task"]
+            out["a company marches without moving", company] = f"{row['kind']}, {task}, at {route['anchor']}"
     return out
 
 
-def soak(seed: int, preset: int, ticks: int, port: int, verbose: bool) -> list[Finding]:
-    proc = subprocess.Popen(
-        [BIN, "--port", str(port), "--seed", str(seed), "--preset", str(preset),
-         "--ai", "2", "--difficulty", "Hard"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.STDOUT,
-    )
-    found: list[Finding] = []
+def soak(seed: int, port: int, args: argparse.Namespace) -> tuple[list[str], str]:
+    replay = args.out / f"{args.theatre.lower()}-{seed}.replay"
+    command = [args.binary, "--port", str(port), "--seed", str(seed), "--theatre", args.theatre]
+    command += ["--bots", str(args.bots), "--difficulty", args.difficulty, "--replay", str(replay)]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    found: dict[str, str] = {}
+    tick, end = 0, "still at war"
     try:
-        g = wait_for(port, seconds=60)
-        sites: dict = {}
-        idlers: dict = {}
-        seen_rules: set[str] = set()
-        while True:
-            info = g.step(CHUNK)
-            tick = info["tick"]
-            for v in confirmed(g):
-                key = v["rule"]
-                if key in seen_rules:
-                    continue
-                seen_rules.add(key)
-                found.append(Finding(seed, preset, tick, v["rule"], f"row {v['id']}: {v['detail']}"))
-            players = [p.player_id for p in g.state(kinds=["players"]).players if p.bot]
-            for rule, detail in stalled_sites(g, sites) + idle_hands(g, players, idlers):
-                if rule in seen_rules:
-                    continue
-                seen_rules.add(rule)
-                found.append(Finding(seed, preset, tick, rule, detail))
-            if verbose and tick % (CHUNK * 10) == 0:
-                s = g.state(kinds=["players", "buildings", "units"])
-                print(f"    tick {tick}: {len(s.units)} units, {len(s.buildings)} buildings, "
-                      f"hash {s.hash}")
-            if tick >= ticks:
-                return found
-    except DevctlError as e:
-        found.append(Finding(seed, preset, -1, "the channel died", str(e)))
-        return found
+        line = Line(port, process)
+        last: dict = {}
+        runs: dict[tuple, int] = {}
+        while tick < args.minutes * 60 * 20:
+            tick = line.ask(step=CHUNK)["tick"]
+            for (rule, what), detail in broken(line).items():
+                found.setdefault(rule, f"tick {tick}: {rule}: {what} {detail}")
+            rows = line.query("state", types=ROWS)
+            now = standstills(rows, last)
+            runs = {key: runs.get(key, 0) + 1 for key in now}
+            for (rule, what), run in runs.items():
+                if run >= PATIENCE:
+                    found.setdefault(rule, f"tick {tick}: {rule}: {what}, {now[rule, what]}")
+            last = rows
+            winner = line.query("tick")["winner"]
+            if winner is not None:
+                end = f"team {winner} won at {tick / 1200:.0f} min"
+                break
+    except Refused as why:
+        found["gone"] = f"tick {tick}: {why}"
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        stop(process)
+        said = process.stderr.read().decode().strip()
+    if said:
+        found["said"] = said[-600:]
+    if not found:
+        replay.unlink(missing_ok=True)
+    return list(found.values()), end
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--seeds", default="6", help="a count, or a comma list of seeds")
-    ap.add_argument("--preset", type=int, default=0)
-    ap.add_argument("--minutes", type=float, default=10.0, help="game time per seed")
-    ap.add_argument("--port", type=int, default=7900)
-    ap.add_argument("--verbose", action="store_true")
-    args = ap.parse_args()
-
-    seeds = (
-        [int(s) for s in args.seeds.split(",")]
-        if "," in args.seeds or not args.seeds.isdigit() or len(args.seeds) > 3
-        else list(range(1, int(args.seeds) + 1))
-    )
-    ticks = int(args.minutes * 60 * 20)
-    print(f"soak: {len(seeds)} seeds x {args.minutes} min of game time, preset {args.preset}")
-
-    all_found: list[Finding] = []
-    for i, seed in enumerate(seeds):
-        t0 = time.time()
-        found = soak(seed, args.preset, ticks, args.port + i, args.verbose)
-        mark = "CLEAN" if not found else f"{len(found)} finding(s)"
-        print(f"  seed {seed}: {mark} ({time.time() - t0:.1f}s)")
-        for f in found:
-            print(f"    {f}")
-        all_found += found
-
-    print()
-    if not all_found:
-        print(f"clean over {len(seeds)} seeds")
-        return 0
-    print(f"{len(all_found)} finding(s) over {len(seeds)} seeds:")
-    for f in all_found:
-        print(f"  {f}")
-    return 1
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seeds", default="6", help="how many, or a comma list of them")
+    parser.add_argument("--minutes", type=float, default=20.0, help="game time for each")
+    parser.add_argument("--theatre", default="Outremer")
+    parser.add_argument("--bots", type=int, default=3)
+    parser.add_argument("--difficulty", default="Hard")
+    parser.add_argument("--jobs", type=int, default=6, help="matches at once")
+    parser.add_argument("--port", type=int, default=7900, help="the first of as many ports as there are maps")
+    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "target/soak", help="where replays of bad matches go")
+    parser.add_argument("--binary", type=pathlib.Path, default=BINARY)
+    args = parser.parse_args()
+    seeds = [int(s) for s in args.seeds.split(",")] if "," in args.seeds else list(range(1, int(args.seeds) + 1))
+    args.out = args.out.expanduser().resolve()
+    args.out.mkdir(parents=True, exist_ok=True)
+    began, bad = time.time(), 0
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        matches = {seed: pool.submit(soak, seed, args.port + i, args) for i, seed in enumerate(seeds)}
+        for seed, match in matches.items():
+            found, end = match.result()
+            print(f"map {seed}: {end}, {len(found) or 'nothing'} wrong", flush=True)
+            for finding in found:
+                print(f"    {finding}", flush=True)
+            bad += bool(found)
+    print(f"{bad} of {len(seeds)} matches with something wrong, {time.time() - began:.0f} s")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
