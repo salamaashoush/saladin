@@ -51,6 +51,8 @@ const CLIMB: f32 = 0.07;
 const STAIRS: f32 = 0.24;
 /// Lift a man has yet to make at which he is on a ladder rather than a stair.
 const HANGING: f32 = 0.3;
+/// How far below another on the same ladder a man keeps.
+const APART: f32 = 0.35;
 /// How far out from the middle of a wall a ladder touches it, and how far out
 /// it stands.
 const LADDER_HEAD: f32 = 0.46;
@@ -77,6 +79,7 @@ struct Man {
     lift: f32,
     /// Where he left the ground, until he is up.
     from: Option<Vec2>,
+    ladder: Option<u64>,
 }
 
 /// Where somebody who moves in long steps is drawn between two of them.
@@ -606,6 +609,13 @@ impl Describer<'_> {
         self.works.cell(tile(at)).map_or(0.0, |cell| deck(cell.kind, cell.level, cell.facing, tile(at), at))
     }
 
+    /// The ladder a man going from here up to there would take.
+    fn ladder_near(&self, from: Vec2, to: Vec2) -> Option<LadderDraw> {
+        let way = |l: &LadderDraw| l.foot.xz().distance(from) + l.head.xz().distance(to);
+        let standing = self.scene.ladders.iter().filter(|l| l.up >= 1.0 && l.head.xz().distance(to) < 2.5);
+        standing.min_by(|a, b| way(a).total_cmp(&way(b))).copied()
+    }
+
     fn men(&mut self, rows: &SimRows, happened: &Happenings) {
         let companies: HashMap<u64, _> =
             rows.companies.iter().map(|(id, _, _, o, r, d, n)| (id.0, (o, r, d, n))).collect();
@@ -619,10 +629,19 @@ impl Describer<'_> {
             let before = self.memory.men.get(&id.0).copied();
             let still = before.is_none_or(|b| b.at.distance_squared(at) < 1e-5);
             let wanted = self.lift(body);
-            let rungs = before.and_then(|b| if b.lift < 0.05 { Some(b.at) } else { b.from });
+            let rungs = before.and_then(|b| b.from.or((b.lift < 0.05).then_some(b.at)));
             let rungs = rungs.filter(|_| before.is_some_and(|b| wanted - b.lift > HANGING));
             let pace = if rungs.is_some() { CLIMB } else { STAIRS };
-            let lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
+            let ladder = rungs.and_then(|from| self.ladder_near(from, at));
+            let mut lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
+            if let Some((ladder, from)) = ladder.zip(before) {
+                let mut others = self.memory.men.iter().filter(|(other, b)| **other != id.0 && b.ladder == Some(ladder.id));
+                if others.any(|(other, b)| {
+                    (b.lift - from.lift).abs() < 0.01 && *other < id.0 || b.lift > from.lift && b.lift < from.lift + APART
+                }) {
+                    lift = from.lift;
+                }
+            }
             let mut foot = self.ground(at);
             if def.domain == Domain::Sea {
                 foot.y = water_height_at(self.field, at.x, at.y);
@@ -630,7 +649,13 @@ impl Describer<'_> {
             foot.y += lift;
             // He hangs on the rungs until he is up, whatever tile he counts as on.
             if let Some(from) = rungs {
-                let on = from.lerp(at, 0.45 * lift / wanted);
+                let risen = lift / wanted;
+                let on = ladder.map_or(from.lerp(at, 0.45 * risen), |l| {
+                    // He steps over to it, and off it at the top.
+                    let rung = l.foot.xz().lerp(l.head.xz(), risen);
+                    let on = from.lerp(rung, (risen / 0.15).min(1.0));
+                    on.lerp(at, ((risen - 0.9) / 0.1).max(0.0))
+                });
                 (foot.x, foot.z) = (on.x, on.y);
             }
             let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
@@ -656,10 +681,12 @@ impl Describer<'_> {
                     draw.facing = yaw_toward(*target - at);
                 }
             }
-            if let Some(from) = rungs {
+            if let Some(from) = rungs.filter(|_| lift > 0.02) {
                 draw.activity = Activity::Climb;
-                if from.distance_squared(at) > 0.01 {
-                    draw.facing = yaw_toward(at - from);
+                draw.selected = false;
+                let up = ladder.map_or(at - from, |l| (l.head - l.foot).xz());
+                if up.length_squared() > 0.01 {
+                    draw.facing = yaw_toward(up);
                 }
             }
             let mut man = Man {
@@ -669,6 +696,7 @@ impl Describer<'_> {
                 at,
                 lift,
                 from: rungs,
+                ladder: ladder.map(|l| l.id),
             };
             if let Some(before) = before {
                 if health.hp < before.hp && def.role != Role::Hull {
@@ -1251,8 +1279,8 @@ pub fn describe(
         memory: &mut memory,
         scene: &mut scene,
     };
-    describer.men(&rows, &happened);
     describer.ladders(&rows);
+    describer.men(&rows, &happened);
     describer.leaders(&rows);
     describer.settlers(&rows);
     describer.structures(&rows);
