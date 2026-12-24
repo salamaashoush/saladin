@@ -420,6 +420,10 @@ fn carry_out(
                 m.nav.results = t;
                 None
             }
+            A::Hear(cue) => {
+                cues.write(cue);
+                None
+            }
             A::SettingsTab(t) => {
                 m.nav.settings = t;
                 None

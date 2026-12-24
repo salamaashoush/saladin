@@ -45,6 +45,7 @@ pub mod pace {
     pub const QUICK: f32 = 0.12;
     pub const CALM: f32 = 0.22;
     pub const GRAND: f32 = 0.45;
+    pub const STATELY: f32 = 0.9;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
