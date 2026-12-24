@@ -1,13 +1,14 @@
 //! Buildings and walls: one mesh, one material and one batch per type and
 //! culture, with everything that differs between two of a kind in a table row.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::gltf::Gltf;
-use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoaderSettings};
+use bevy::image::{ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -16,22 +17,23 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bytemuck::{Pod, Zeroable};
+use saladin_bridge::GraphicsQuality;
 
-use super::catalogue::{CATALOGUE, TILE_PIECES};
+use super::catalogue::CATALOGUE;
 use super::figures::seed;
 use super::material::{Rows, SHOT_MATERIAL, pack_colour};
 use super::models::{Geometry, Node, load_geometry};
 use super::scene::{ActorId, ActorScene, Side, Stage, StructureDraw, StructureLook, colour};
 use super::shape::{Shape, class, solid};
-use super::texture::{Purpose, prepare};
 use super::view::{Lens, level};
 use crate::render::core::frame::{FRAME_PARAMS, Frame};
+use crate::render::core::quality::ActiveQuality;
 
 const LEVELS: usize = 3;
 /// Footprint in pixels below which each coarser mesh takes over.
 const BORDERS: [f32; LEVELS - 1] = [190.0, 74.0];
 pub const MAX_PIECES: usize = 8192;
-const DIRECTORY: &str = "models_v2/buildings";
+const DIRECTORY: &str = "models_v2/packed";
 /// Seconds a gate takes to swing.
 const SWING: f32 = 1.4;
 
@@ -108,21 +110,88 @@ pub struct StructureModel {
     pub sites: Sites,
 }
 
-struct Loading {
-    levels: Vec<Handle<Gltf>>,
-    images: [Handle<Image>; 3],
-}
-
 struct Baked {
     levels: Vec<Mesh>,
-    images: [Option<Image>; 3],
     bounds: Aabb,
     sites: Sites,
 }
 
+/// Which page of textures each asset is drawn from.
+#[derive(serde::Deserialize)]
+struct Pack {
+    assets: BTreeMap<String, String>,
+}
+
+static PACK: LazyLock<Pack> = LazyLock::new(|| {
+    let path = crate::asset_root().join(DIRECTORY).join("pages.json");
+    let read = std::fs::read(&path).map_err(|e| e.to_string());
+    read.and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())).unwrap_or_else(|problem| {
+        error!("{}: {problem}", path.display());
+        Pack { assets: BTreeMap::new() }
+    })
+});
+
+/// The asset a name stands for on this side. Great works differ by faith, and
+/// what belongs to neither side has one model.
+fn asset(name: &str, side: Side) -> Option<String> {
+    let great = match side {
+        Side::Ayyubid => "madrasa",
+        Side::Crusader => "cathedral",
+    };
+    let name = name.replace("{great}", great);
+    [side.key(), "neutral"].map(|of| format!("{name}_{of}")).into_iter().find(|key| PACK.assets.contains_key(key))
+}
+
+fn folder(tier: GraphicsQuality) -> &'static str {
+    match tier {
+        GraphicsQuality::Low => "low",
+        GraphicsQuality::Medium => "medium",
+        GraphicsQuality::High => "high",
+        GraphicsQuality::Ultra => "ultra",
+    }
+}
+
+type Maps = [Handle<Image>; 3];
+
+/// Textures shared by everything drawn from them.
+struct Page {
+    solid: Handle<StructureMaterial>,
+    cut: Handle<StructureMaterial>,
+    maps: Maps,
+    tier: &'static str,
+    /// The same page for another tier, on its way in.
+    next: Option<(Maps, &'static str)>,
+}
+
+fn maps(server: &AssetServer, page: &str, tier: &str) -> Maps {
+    ["basecolor_team", "normal", "orm"].map(|map| {
+        server
+            .load_builder()
+            .with_settings(move |settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = map == "basecolor_team";
+                settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    mag_filter: ImageFilterMode::Linear,
+                    min_filter: ImageFilterMode::Linear,
+                    mipmap_filter: ImageFilterMode::Linear,
+                    anisotropy_clamp: 8,
+                    ..default()
+                });
+            })
+            .load(format!("{DIRECTORY}/{tier}/{page}_{map}.ktx2"))
+    })
+}
+
+fn wear(base: &mut StandardMaterial, [colour, normal, data]: &Maps) {
+    base.base_color_texture = Some(colour.clone());
+    base.normal_map_texture = Some(normal.clone());
+    base.metallic_roughness_texture = Some(data.clone());
+    base.occlusion_texture = Some(data.clone());
+}
+
 enum Entry {
     Absent,
-    Loading(Loading),
+    Loading(Vec<Handle<Gltf>>),
     Baking(Task<Result<Baked, String>>),
     Ready(StructureModel),
 }
@@ -131,36 +200,18 @@ enum Entry {
 pub struct StructureModels {
     entries: HashMap<String, Entry>,
     wanted: Vec<String>,
+    pages: HashMap<String, Page>,
 }
 
 impl StructureModels {
     pub fn get(&mut self, name: &str, side: Side) -> Option<&StructureModel> {
-        let key = format!("{name}_{}", side.key());
-        if !self.entries.contains_key(&key) {
-            let there = crate::asset_root().join(format!("{DIRECTORY}/{key}.glb")).is_file();
-            if there && !self.wanted.contains(&key) {
-                self.wanted.push(key.clone());
-            } else if !there {
-                self.entries.insert(key.clone(), Entry::Absent);
-            }
+        let key = asset(name, side)?;
+        if !self.entries.contains_key(&key) && !self.wanted.contains(&key) {
+            self.wanted.push(key.clone());
         }
         match self.entries.get(&key) {
             Some(Entry::Ready(model)) => Some(model),
             _ => None,
-        }
-    }
-
-    fn absent(&mut self, name: &str, side: Side) -> bool {
-        self.get(name, side);
-        matches!(self.entries.get(&format!("{name}_{}", side.key())), Some(Entry::Absent))
-    }
-
-    /// The file a look draws with today: its own, or its stand-in.
-    pub fn file(&mut self, look: StructureLook, side: Side) -> &'static str {
-        let spec = CATALOGUE.structure(look);
-        match &spec.instead {
-            Some(instead) if self.absent(&spec.file, side) => instead,
-            _ => &spec.file,
         }
     }
 
@@ -177,7 +228,8 @@ impl Plugin for StructuresPlugin {
         app.add_plugins(MaterialPlugin::<StructureMaterial>::default())
             .init_resource::<StructureModels>()
             .init_resource::<Town>()
-            .add_systems(Update, (start_loads, bake_loaded, collect_baked).chain())
+            .add_systems(Update, (start_loads, bake_loaded, collect_baked, follow_tier).chain())
+            .add_systems(OnExit(saladin_bridge::Screen::Playing), let_go)
             .add_systems(Update, (match_structures, animate_structures).chain().in_set(super::ActorSystems::Draw))
             .add_systems(PostUpdate, upload.before(bevy::asset::AssetEventSystems));
         let heaps = [1, 2, 3].map(|n| app.world_mut().resource_mut::<Assets<Mesh>>().add(heap(n).to_mesh()));
@@ -194,24 +246,44 @@ impl Plugin for StructuresPlugin {
 fn start_loads(mut models: ResMut<StructureModels>, server: Res<AssetServer>) {
     let models = &mut *models;
     for key in models.wanted.drain(..) {
-        let path = |suffix: &str| format!("{DIRECTORY}/{key}{suffix}");
-        let there = |suffix: &str| crate::asset_root().join(path(suffix)).is_file();
         let levels = ["", "_lod1", "_lod2"]
             .iter()
-            .map(|level| format!("{level}.glb"))
-            .filter(|suffix| there(suffix))
-            .map(|suffix| load_geometry(&server, path(&suffix)))
+            .map(|level| format!("{DIRECTORY}/meshes/{key}{level}.glb"))
+            .filter(|path| crate::asset_root().join(path).is_file())
+            .map(|path| load_geometry(&server, path))
             .collect();
-        let images = [("_basecolor_team.png", true), ("_normal.png", false), ("_orm.png", false)].map(|(suffix, is_srgb)| {
-            server
-                .load_builder()
-                .with_settings(move |settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = is_srgb;
-                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
-                })
-                .load(path(suffix))
-        });
-        models.entries.insert(key, Entry::Loading(Loading { levels, images }));
+        models.entries.insert(key, Entry::Loading(levels));
+    }
+}
+
+/// Art is kept for one match at a time.
+fn let_go(mut models: ResMut<StructureModels>) {
+    *models = StructureModels::default();
+}
+
+/// Brings in the pages of another tier, and changes to them once they are here.
+fn follow_tier(
+    quality: Res<ActiveQuality>,
+    server: Res<AssetServer>,
+    mut models: ResMut<StructureModels>,
+    mut materials: ResMut<Assets<StructureMaterial>>,
+) {
+    let tier = folder(quality.tier);
+    for (name, page) in &mut models.pages {
+        if page.tier == tier {
+            page.next = None;
+        } else if page.next.as_ref().is_none_or(|(_, coming)| *coming != tier) {
+            page.next = Some((maps(&server, name, tier), tier));
+        }
+        let here = page.next.as_ref().is_some_and(|(maps, _)| maps.iter().all(|map| server.is_loaded_with_dependencies(map)));
+        if here && let Some((maps, tier)) = page.next.take() {
+            for handle in [&page.solid, &page.cut] {
+                if let Some(mut material) = materials.get_mut(handle) {
+                    wear(&mut material.base, &maps);
+                }
+            }
+            (page.maps, page.tier) = (maps, tier);
+        }
     }
 }
 
@@ -220,26 +292,18 @@ fn bake_loaded(
     server: Res<AssetServer>,
     geometry: Geometry,
     meshes: Res<Assets<Mesh>>,
-    images: Res<Assets<Image>>,
-    support: Option<Res<CompressedImageFormatSupport>>,
 ) {
-    let compress = support.is_some_and(|s| s.0.contains(CompressedImageFormats::BC));
     for (key, entry) in &mut models.entries {
         let Entry::Loading(loading) = entry else { continue };
-        if loading.levels.iter().any(|h| server.load_state(h).is_failed())
-            || loading.images.iter().any(|h| server.load_state(h).is_failed())
-        {
+        if loading.is_empty() || loading.iter().any(|h| server.load_state(h).is_failed()) {
             error!("{key}: its art could not be loaded");
             *entry = Entry::Absent;
             continue;
         }
-        if !loading.levels.iter().all(|h| server.is_loaded_with_dependencies(h))
-            || !loading.images.iter().all(|h| server.is_loaded_with_dependencies(h))
-        {
+        if !loading.iter().all(|h| server.is_loaded_with_dependencies(h)) {
             continue;
         }
         let levels: Option<Vec<Vec<(Node, Vec<Mesh>)>>> = loading
-            .levels
             .iter()
             .map(|h| {
                 let nodes = geometry.nodes(h)?;
@@ -252,17 +316,16 @@ fn bake_loaded(
                     .collect()
             })
             .collect();
-        let sources: Option<Vec<Image>> = loading.images.iter().map(|h| images.get(h).cloned()).collect();
-        let (Some(levels), Some(sources)) = (levels, sources) else {
+        let Some(levels) = levels else {
             error!("{key}: its art is not in the expected layout");
             *entry = Entry::Absent;
             continue;
         };
-        *entry = Entry::Baking(AsyncComputeTaskPool::get().spawn(async move { bake(levels, &sources, compress) }));
+        *entry = Entry::Baking(AsyncComputeTaskPool::get().spawn(async move { bake(levels) }));
     }
 }
 
-fn bake(levels: Vec<Vec<(Node, Vec<Mesh>)>>, sources: &[Image], compress: bool) -> Result<Baked, String> {
+fn bake(levels: Vec<Vec<(Node, Vec<Mesh>)>>) -> Result<Baked, String> {
     let mut sites = Sites::default();
     for (node, _) in &levels[0] {
         if node.name.starts_with("Smoke") {
@@ -281,11 +344,9 @@ fn bake(levels: Vec<Vec<(Node, Vec<Mesh>)>>, sources: &[Image], compress: bool) 
     sites.roof = roof(&levels[0], points, low, high);
     // Leaves swing and sails turn outside the resting box.
     let slack = Vec3::new(0.35, 0.05, 0.35);
-    let purposes = [Purpose::Colour, Purpose::Normal, Purpose::Data];
     Ok(Baked {
         bounds: Aabb::from_min_max(low - slack, high + slack),
         levels,
-        images: std::array::from_fn(|i| prepare(&sources[i], purposes[i], compress)),
         sites,
     })
 }
@@ -376,37 +437,50 @@ fn merge(nodes: Vec<(Node, Vec<Mesh>)>) -> Result<Mesh, String> {
 
 fn collect_baked(
     mut models: ResMut<StructureModels>,
+    quality: Res<ActiveQuality>,
+    server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StructureMaterial>>,
 ) {
-    for (key, entry) in &mut models.entries {
+    let StructureModels { entries, pages, .. } = &mut *models;
+    for (key, entry) in entries {
         let Entry::Baking(task) = entry else { continue };
+        let name = &PACK.assets[key];
+        let page = pages.entry(name.clone()).or_insert_with(|| {
+            let tier = folder(quality.tier);
+            let maps = maps(&server, name, tier);
+            let mut material = |cut: bool| {
+                let mut base = StandardMaterial {
+                    perceptual_roughness: 1.0,
+                    metallic: 1.0,
+                    alpha_mode: if cut { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque },
+                    cull_mode: if cut { None } else { Some(Face::Back) },
+                    double_sided: cut,
+                    ..default()
+                };
+                wear(&mut base, &maps);
+                materials.add(StructureMaterial {
+                    base,
+                    extension: StructureExtension { frame: FRAME_PARAMS, rows: STRUCTURE_ROWS },
+                })
+            };
+            Page { solid: material(false), cut: material(true), maps, tier, next: None }
+        });
+        if page.maps.iter().any(|map| server.load_state(map).is_failed()) {
+            error!("{name}: its textures could not be loaded");
+            *entry = Entry::Absent;
+            continue;
+        }
+        if !page.maps.iter().all(|map| server.is_loaded_with_dependencies(map)) {
+            continue;
+        }
         let Some(baked) = block_on(poll_once(task)) else { continue };
         *entry = match baked {
             Ok(baked) => {
                 let handles: Vec<Handle<Mesh>> = baked.levels.into_iter().map(|m| meshes.add(m)).collect();
-                let [colour, normal, data] = baked.images.map(|image| image.map(|image| images.add(image)));
-                let mut material = |cut: bool| {
-                    materials.add(StructureMaterial {
-                        base: StandardMaterial {
-                            base_color_texture: colour.clone(),
-                            normal_map_texture: normal.clone(),
-                            metallic_roughness_texture: data.clone(),
-                            occlusion_texture: data.clone(),
-                            perceptual_roughness: 1.0,
-                            metallic: 1.0,
-                            alpha_mode: if cut { AlphaMode::Mask(0.5) } else { AlphaMode::Opaque },
-                            cull_mode: if cut { None } else { Some(Face::Back) },
-                            double_sided: cut,
-                            ..default()
-                        },
-                        extension: StructureExtension { frame: FRAME_PARAMS, rows: STRUCTURE_ROWS },
-                    })
-                };
                 Entry::Ready(StructureModel {
-                    solid: material(false),
-                    cut: material(true),
+                    solid: page.solid.clone(),
+                    cut: page.cut.clone(),
                     levels: std::array::from_fn(|i| handles[i.min(handles.len() - 1)].clone()),
                     bounds: baked.bounds,
                     sites: baked.sites,
@@ -483,34 +557,62 @@ fn tiles(height: &str, links: u8) -> Vec<Piece> {
     out
 }
 
-impl StructureModels {
-    pub fn pieces(&mut self, look: StructureLook, side: Side, links: u8) -> Vec<Piece> {
-        let spec = CATALOGUE.structure(look);
-        if let Some(height) = &spec.tiles {
-            let kit: Vec<String> = TILE_PIECES
-                .iter()
-                .map(|piece| match *piece {
-                    "wall_side" | "wall_corner" => format!("{piece}_{height}"),
-                    whole => whole.into(),
-                })
-                .collect();
-            if kit.iter().all(|file| !self.absent(file, side)) {
-                return tiles(height, links);
-            }
-        }
-        let file = self.file(look, side);
-        match &spec.arm {
-            Some(arm) if !self.absent(arm, side) => posts(file, arm, links),
-            _ if look == StructureLook::Palisade => posts(file, "wall_arm", links),
-            _ => vec![Piece { file: file.into(), at: Transform::IDENTITY }],
+/// Pieces that make a line, or stand in one, fall into a heap that can be
+/// crossed. A house leaves its burnt shell.
+fn falls_flat(look: StructureLook) -> bool {
+    use StructureLook as L;
+    let spec = CATALOGUE.structure(look);
+    spec.arm.is_some()
+        || spec.tiles.is_some()
+        || matches!(look, L::Gatehouse | L::Tower | L::GreatTower | L::Stair | L::HighStair | L::Stakes)
+}
+
+/// The meshes a building is drawn with, and how many at the end of the list
+/// are what the masons work on rather than the work itself.
+pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
+    let spec = CATALOGUE.structure(draw.look);
+    let side = draw.livery.side;
+    let whole = |file: String| Piece { file, at: Transform::IDENTITY };
+    if let Some(height) = &spec.tiles {
+        return (tiles(height, draw.links), 0);
+    }
+    if let Some(arm) = &spec.arm {
+        return (posts(&spec.file, arm, draw.links), 0);
+    }
+    if draw.stage == Stage::Rubble && !falls_flat(draw.look) {
+        let burnt = format!("{}_burnt", spec.file);
+        if asset(&burnt, side).is_some() {
+            return (vec![whole(burnt)], 0);
         }
     }
+    let mut out = vec![whole(spec.file.clone())];
+    if matches!(draw.stage, Stage::Rising(_)) {
+        let frame = format!("{}_frame", spec.file);
+        if asset(&frame, side).is_some() {
+            out.push(whole(frame));
+        }
+        let plot = format!("plot_{}", spec.size);
+        if spec.depth.is_none() && !falls_flat(draw.look) && asset(&plot, side).is_some() {
+            // The building's foot is stretched; the plot is cut to size.
+            out.push(Piece { file: plot, at: Transform::from_scale(Vec3::splat(1.0 / spec.stretch())) });
+        }
+    }
+    let works = out.len() - 1;
+    (out, works)
+}
+
+/// Shares of the frame and of the walls that stand when a site is this far on.
+fn risen(done: f32) -> (f32, f32) {
+    let done = done.clamp(0.0, 1.0);
+    ((0.12 + done * 1.8).min(1.0), ((done - 0.25) / 0.75).clamp(0.0, 0.999))
 }
 
 #[derive(Component)]
 pub struct Structure {
     pub draw: StructureDraw,
     row: u32,
+    /// The row of the frame and the plot, while there are any.
+    works: Option<u32>,
     level: usize,
     pieces: Vec<Entity>,
     files: Vec<String>,
@@ -602,7 +704,7 @@ fn match_structures(
                 && old.livery.side == draw.livery.side
                 && old.links == draw.links
                 && holed(&old) == holed(draw)
-                && (old.stage == Stage::Rubble) == (draw.stage == Stage::Rubble);
+                && std::mem::discriminant(&old.stage) == std::mem::discriminant(&draw.stage);
             if same {
                 if old != *draw {
                     structure.draw = *draw;
@@ -611,35 +713,39 @@ fn match_structures(
                 continue;
             }
             // Build the new shape before taking the old one away.
-            let pieces = models.pieces(draw.look, draw.livery.side, draw.links);
+            let (pieces, _) = pieces(draw);
             if pieces.iter().any(|p| models.get(&p.file, draw.livery.side).is_none()) {
                 continue;
             }
             town.rows.give_back(structure.row);
+            structure.works.into_iter().for_each(|row| town.rows.give_back(row));
             commands.entity(current.expect("just looked up")).despawn();
             town.structures.remove(&draw.id);
         } else if current.is_some() {
             continue;
         }
         let side = draw.livery.side;
-        let pieces = models.pieces(draw.look, side, draw.links);
+        let (pieces, works) = pieces(draw);
         let ready: Option<Vec<StructureModel>> = pieces.iter().map(|p| models.get(&p.file, side).cloned()).collect();
         let Some(ready) = ready else { continue };
         let Some(row) = town.rows.take(StructureRow::default()) else {
             warn_once!("more than {MAX_PIECES} structures at once; the rest are not drawn");
             break;
         };
+        let second = if works > 0 { town.rows.take(StructureRow::default()) } else { None };
+        let first_work = pieces.len() - works;
         let cut = holed(draw);
         let children: Vec<Entity> = pieces
             .iter()
             .zip(&ready)
-            .map(|(piece, model)| {
+            .enumerate()
+            .map(|(n, (piece, model))| {
                 commands
                     .spawn((
                         PieceOf,
                         Mesh3d(model.levels[1].clone()),
                         MeshMaterial3d(if cut { model.cut.clone() } else { model.solid.clone() }),
-                        MeshTag::new(row),
+                        MeshTag::new(second.filter(|_| n >= first_work).unwrap_or(row)),
                         model.bounds,
                         NoAutoAabb,
                         piece.at,
@@ -651,6 +757,7 @@ fn match_structures(
         let structure = Structure {
             draw: *draw,
             row,
+            works: second,
             level: 1,
             pieces: children.clone(),
             files: pieces.into_iter().map(|p| p.file).collect(),
@@ -659,7 +766,7 @@ fn match_structures(
             sites: ready[0].sites.clone(),
         };
         let entity = commands.spawn((structure, foot(draw), Visibility::default())).add_children(&children).id();
-        if draw.stage == Stage::Rubble {
+        if draw.stage == Stage::Rubble && falls_flat(draw.look) {
             let size = CATALOGUE.structure(draw.look).size.round().clamp(1.0, 3.0) as usize;
             commands.entity(entity).with_child((
                 Mesh3d(heaps.0[size - 1].clone()),
@@ -680,6 +787,7 @@ fn match_structures(
         }
         let Ok((structure, _)) = structures.get(*entity) else { return true };
         rows.give_back(structure.row);
+        structure.works.into_iter().for_each(|row| rows.give_back(row));
         commands.entity(*entity).despawn();
         false
     });
@@ -715,9 +823,11 @@ fn animate_structures(
         }
         let (built, flags) = match draw.stage {
             Stage::Plan => (1.0, FLAG_PLAN),
+            Stage::Rising(done) if structure.works.is_some() => (risen(done).1, 0),
             // The first courses are there as soon as work begins.
             Stage::Rising(done) => (0.2 + 0.799 * done.clamp(0.0, 1.0), 0),
             Stage::Standing => (1.0, 0),
+            Stage::Rubble if !falls_flat(draw.look) => (1.0, 0),
             Stage::Rubble => (1.0, FLAG_RUBBLE),
         };
         let row = StructureRow {
@@ -725,7 +835,12 @@ fn animate_structures(
             flags,
             seed: seed(draw.id, 3),
             built,
-            damage: if matches!(draw.stage, Stage::Rising(_)) { 0.0 } else { (1.0 - draw.health).clamp(0.0, 1.0) },
+            damage: match draw.stage {
+                Stage::Rising(_) => 0.0,
+                // A burnt shell is modelled as it stands.
+                Stage::Rubble if !falls_flat(draw.look) => 0.0,
+                _ => (1.0 - draw.health).clamp(0.0, 1.0),
+            },
             fire: draw.fire,
             head: spec.height / spec.stretch(),
             reach: spec.size * 0.5 / spec.stretch(),
@@ -733,6 +848,9 @@ fn animate_structures(
             turn: structure.turn,
         };
         town.rows.set(structure.row, row);
+        if let (Some(works), Stage::Rising(done)) = (structure.works, draw.stage) {
+            town.rows.set(works, StructureRow { built: risen(done).0, ..row });
+        }
         let Some(eye) = eye else { continue };
         let finest = level(eye.pixels(draw.at, spec.size.max(1.6)), BORDERS, structure.level);
         if finest != structure.level {
@@ -789,6 +907,35 @@ mod tests {
     }
 
     #[test]
+    fn every_look_has_a_model_and_a_page_on_both_sides() {
+        for (look, spec) in &CATALOGUE.structures {
+            for side in [Side::Ayyubid, Side::Crusader] {
+                let key = asset(&spec.file, side).unwrap_or_else(|| panic!("{look:?}: nothing called {}", spec.file));
+                let page = &PACK.assets[&key];
+                assert!(crate::asset_root().join(DIRECTORY).join(format!("meshes/{key}.glb")).is_file(), "{key}");
+                for tier in ["low", "medium", "high", "ultra"] {
+                    assert!(crate::asset_root().join(DIRECTORY).join(format!("{tier}/{page}_orm.ktx2")).is_file(), "{page}");
+                }
+            }
+        }
+        assert_eq!(asset("{great}_stage1", Side::Crusader).unwrap(), "cathedral_stage1_crusader");
+        assert_eq!(asset("well", Side::Ayyubid).unwrap(), "well_neutral");
+    }
+
+    #[test]
+    fn a_site_shows_its_plot_then_its_frame_then_its_walls() {
+        let livery = crate::render::actors::scene::Livery { side: Side::Crusader, colour: 0 };
+        let draw = |look, stage| StructureDraw { stage, ..StructureDraw::new(1, look, livery, Vec3::ZERO, 0.0) };
+        let named = |look, stage| pieces(&draw(look, stage)).0.into_iter().map(|p| p.file).collect::<Vec<_>>();
+        assert_eq!(named(StructureLook::Bakery, Stage::Rising(0.5)), ["bakery", "bakery_frame", "plot_2"]);
+        assert_eq!(named(StructureLook::Bakery, Stage::Standing), ["bakery"]);
+        assert_eq!(named(StructureLook::Bakery, Stage::Rubble), ["bakery_burnt"]);
+        assert_eq!(named(StructureLook::Gatehouse, Stage::Rubble), ["gatehouse_wide"], "its heap can be crossed");
+        let (frame, walls) = risen(0.4);
+        assert!(frame > walls && risen(0.0).1 == 0.0 && risen(1.0).0 == 1.0);
+    }
+
+    #[test]
     fn the_row_is_the_size_the_shader_steps_by() {
         assert_eq!(size_of::<StructureRow>(), 64);
     }
@@ -798,7 +945,7 @@ mod tests {
         let mut app = super::super::models::tests::asset_app();
         app.finish();
         app.cleanup();
-        let handle = load_geometry(app.world().resource::<AssetServer>(), format!("{DIRECTORY}/gatehouse_crusader.glb"));
+        let handle = load_geometry(app.world().resource::<AssetServer>(), format!("{DIRECTORY}/meshes/gatehouse_crusader.glb"));
         let started = std::time::Instant::now();
         while !app.world().resource::<AssetServer>().is_loaded_with_dependencies(&handle) {
             app.update();

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use saladin_bridge::act::Pick;
 use saladin_bridge::{Groups, Selection};
 use saladin_protocol::{
-    Building, Commander, Company, Fate, GameId, Housed, Node as Deposit, Owner, Raising, Settler, Soldier, Works,
+    Building, Commander, Company, Fate, GameId, Housed, Node as Deposit, Owner, Raising, Settler, Site, Soldier, Works,
 };
 use saladin_sim::{CompanyKind, Tile};
 
@@ -280,6 +280,7 @@ pub fn prune(world: &mut World) {
     now.other = now.other.filter(|id| {
         let sight = world.resource::<saladin_bridge::Sighted>();
         row::<Deposit>(world, *id).is_some()
+            || row::<Site>(world, *id).is_some()
             || sight.0.companies.iter().any(|c| c.id == *id)
             || sight.0.people.iter().any(|p| p.0 == *id)
             || sight.0.buildings.iter().any(|b| b.id == *id)

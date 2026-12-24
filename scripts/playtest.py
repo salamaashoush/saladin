@@ -16,27 +16,23 @@ script exits nonzero at the first that fails.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import os
 import pathlib
-import socket
 import subprocess
 import sys
 import time
+
+from devctl import Line, Refused, stop
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ME = 1
 
 
-class Refused(RuntimeError):
-    """The game would not do as asked."""
+class Client(Line):
+    """A client of our own, run without a window."""
 
-
-class Client:
-    """A running client and the line to it."""
-
-    def __init__(self, out: pathlib.Path, binary: pathlib.Path, port: int, size: str) -> None:
+    def __init__(self, out: pathlib.Path, binary: pathlib.Path, port: int, size: str, **more: str) -> None:
         self.out = out
         out.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ)
@@ -46,34 +42,11 @@ class Client:
             SALADIN_CAPTURE_SIZE=size,
             XDG_CONFIG_HOME=str(out / "config"),
             XDG_DATA_HOME=str(out / "data"),
+            **more,
         )
         self.log = open(out / "client.log", "w")
         self.process = subprocess.Popen([binary], cwd=ROOT, env=env, stdout=self.log, stderr=self.log)
-        self.file = self._connect(port).makefile("rw")
-
-    def _connect(self, port: int) -> socket.socket:
-        for _ in range(300):
-            if self.process.poll() is not None:
-                break
-            try:
-                return socket.create_connection(("127.0.0.1", port), timeout=120)
-            except OSError:
-                time.sleep(0.1)
-        raise Refused(f"the client did not come up; see {self.out / 'client.log'}")
-
-    def ask(self, **request) -> dict:
-        self.file.write(json.dumps(request) + "\n")
-        self.file.flush()
-        line = self.file.readline()
-        if not line:
-            raise Refused(f"the client is gone; see {self.out / 'client.log'}")
-        answer = json.loads(line)
-        if not answer.get("ok", True):
-            raise Refused(f"{request}: {answer}")
-        return answer
-
-    def query(self, query: str, **request) -> dict:
-        return self.ask(query=query, **request)
+        super().__init__(port, self.process)
 
     def act(self, name: str, **request) -> None:
         self.query("act", name=name, **request)
@@ -116,11 +89,7 @@ class Client:
         self.query("clock", speed=times)
 
     def close(self) -> None:
-        self.process.terminate()
-        try:
-            self.process.wait(10)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
+        stop(self.process)
         self.log.close()
 
 

@@ -263,6 +263,7 @@ fn inventory(world: &mut World) -> Value {
     let mut eyes: SystemState<crate::game::sight::Eyes> = SystemState::new(world);
     let eyes = eyes.get(world).expect("the match has eyes while its map is here");
     let own = |owner: &Owner| eyes.all() || teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
+    let planned = |owner: &Owner| teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
     for (id, owner, body, aboard, soldier) in rows.iter(world) {
         placed.insert(id.0, Placed {
             at: flat(body.pos),
@@ -282,7 +283,7 @@ fn inventory(world: &mut World) -> Value {
             at: crate::render::sync::drawn_centre(building.kind, building.at, building.facing),
             afloat: false,
             aboard: false,
-            shown: drawn && own(owner),
+            shown: drawn && own(owner) && (building.state != saladin_sim::BuildState::Blueprint || planned(owner)),
         });
     }
     for (id, node) in nodes.iter(world) {

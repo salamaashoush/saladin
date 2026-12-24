@@ -196,6 +196,21 @@ pub enum StructureLook {
     GreatWorkFootings,
     GreatWorkWalls,
     GreatWork,
+    // Places nobody built, which change hands.
+    VillageA,
+    VillageB,
+    VillageC,
+    Waterhole,
+    Spring,
+    Khan,
+    Post,
+    CityGround,
+    Sanctuary,
+    CityGate,
+    CityTower,
+    CityWall,
+    CityQuarterA,
+    CityQuarterB,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -39,7 +39,7 @@ pub fn is_set(name: &str) -> bool {
 
 /// Whether a script started this run rather than a player.
 pub fn scripted(set: impl Fn(&str) -> bool) -> bool {
-    ["SALADIN_CAPTURE", "SALADIN_AUTO", "SALADIN_SHOT_PATH", "SALADIN_DEVCTL"].into_iter().any(set)
+    ["SALADIN_CAPTURE", "SALADIN_AUTO", "SALADIN_DEVCTL"].into_iter().any(set)
 }
 
 /// Whether the picture is drawn aside with no window on the screen. A script
@@ -82,7 +82,11 @@ pub fn skirmish(seed: u64, theatre: Theatre, faction: Faction) -> MatchSetup {
 pub fn from_env() -> MatchSetup {
     let theatre = read("SALADIN_THEATRE").and_then(Theatre::from_u8).unwrap_or_default();
     let faction = read("SALADIN_FACTION").and_then(Faction::from_u8).unwrap_or(Faction::Ayyubid);
-    skirmish(read("SALADIN_SEED").unwrap_or(1), theatre, faction)
+    let mut setup = skirmish(read("SALADIN_SEED").unwrap_or(1), theatre, faction);
+    if is_set("SALADIN_OPEN") {
+        setup.rules = setup.rules.without(Rules::FOG);
+    }
+    setup
 }
 
 pub fn setup(app: &mut App) {
