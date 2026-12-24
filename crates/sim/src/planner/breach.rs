@@ -34,6 +34,9 @@ pub struct Means {
     pub fire: bool,
 }
 
+/// Time a way in one tile wide costs over a gate, against the breaking of it.
+const FILE: Fx = crate::fx!("1.35");
+
 /// One piece that has to go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Blow {
@@ -105,6 +108,9 @@ pub fn way_in(map: &GameMap, pieces: &[Memory], goal: Tile, from: V2, means: &Me
         .iter()
         .map(|m| {
             let (how, secs) = fastest(m, means)?;
+            // A host files through a hole of one tile, and loses more there than
+            // the stones took.
+            let secs = if structure_def(m.kind).size == (1, 1) && how != Method::Escalade { secs * FILE } else { secs };
             Some((how, secs * (100 + SWEPT * swept(centre(m.kind, m.at, m.facing)).min(4)) / 100))
         })
         .collect();

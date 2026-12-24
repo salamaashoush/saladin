@@ -20,6 +20,10 @@ pub const HOME: Fx = fx!("42");
 const STARTLED: Fx = fx!("0.8");
 /// Tiles from his Keep within which a building belongs to the castle.
 const WORKS: Fx = fx!("24");
+/// Tiles from which the men of a company can be counted.
+const COUNTED: Fx = fx!("14");
+/// Ticks in which a count from afar comes down by one man.
+const RECOUNT: u64 = 5 * TICKS_PER_SECOND;
 const ASKS: usize = 6;
 
 /// Everything told this tick that a bot listens to.
@@ -151,6 +155,14 @@ pub fn look(world: &mut World, h: &Hand, mind: &mut Mind) {
                 let ticks = tick - old.tick;
                 if (1..=FRESH).contains(&ticks) {
                     s.going = s.at.sub(old.at).scale(Fx::from_num(20) / Fx::from_num(ticks));
+                }
+                // Half a company behind a hill is still a company. Only from close by
+                // is a smaller number a loss and not a worse view.
+                if let (Seen::Company { men: before, .. }, Seen::Company { men, .. }) = (old.what, &mut s.what)
+                    && !h.bands.iter().any(|b| dist2(b.at, s.at) <= COUNTED * COUNTED)
+                {
+                    let gone = (tick / RECOUNT).saturating_sub(old.tick / RECOUNT);
+                    *men = (*men).max(before.saturating_sub(gone.min(99) as _));
                 }
                 *old = s;
             }

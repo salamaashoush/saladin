@@ -165,6 +165,7 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         let young = h.tick - p.made < h.ch.patience * 2 * SECOND;
         (p.goal, p.place.centre(), worth, if young { FIRM * 2 + gain } else { LOOSE + gain / 4 }, p.goal == Goal::Learn)
     });
+    see_the_castle(desk, h, mind, &f, &table);
     let mut best: Option<Plan> = None;
     let mut look: Option<Plan> = None;
     for l in &lines {
@@ -199,7 +200,7 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         if worth < STIR || hope < h.ch.nerve || best.as_ref().is_some_and(|b| b.worth >= worth) {
             continue;
         }
-        if let Some(mut p) = devise(desk, h, mind, &f, a, goal, place) {
+        if let Some(mut p) = devise(desk, h, mind, &f, (a, hope), goal, place) {
             (p.worth, p.hope) = (worth, hope);
             let last = h.cause.left * 4 < saladin_sim::cause::CAUSE_START && p.goal != Goal::Learn;
             if let Some(player) = asked {
@@ -251,6 +252,22 @@ fn wonder(h: &Hand, mind: &mut Mind) {
     }
 }
 
+/// A host sent against a castle nobody had seen from near chooses its way in
+/// once the walls are before it.
+fn see_the_castle(desk: &mut Desk, h: &Hand, mind: &mut Mind, f: &Force, table: &Table) {
+    let blind = |p: &Plan| {
+        p.goal == Goal::Besiege && !p.steps.iter().any(|s| matches!(s.step, Step::Breach { .. } | Step::Storm { .. } | Step::Offer { .. }))
+    };
+    let Some(old) = mind.plan.as_ref().filter(|p| blind(p)) else { return };
+    let (against, hope) = (old.against, old.hope);
+    let Some(a) = table.about.iter().find(|a| a.spot == Spot::Seat && a.owner == against && a.keep != 0) else { return };
+    if let Some(p) = devise(desk, h, mind, f, (a, hope.max(75)), Goal::Besiege, Tile::under(a.at)).filter(|p| p.goal == Goal::Besiege) {
+        let old = mind.plan.as_mut().expect("read above");
+        (old.steps, old.method, old.reason, old.at, old.since) = (p.steps, p.method, p.reason, 0, h.tick);
+        mind.wits.leg = None;
+    }
+}
+
 fn goal_at(a: &About) -> Goal {
     match a.spot {
         Spot::Site(_) => Goal::Claim,
@@ -264,7 +281,9 @@ fn goal_at(a: &About) -> Goal {
 fn stay_because(t: &Table, h: &Hand) -> Reason {
     let theirs = t.war.theirs.iter().map(|x| x.power).max().unwrap_or_default().round().to_num::<i32>().clamp(0, 99) as u8;
     let ours = t.war.ours.power.round().to_num::<i32>().clamp(0, 99) as u8;
-    if theirs > ours {
+    if h.secs() as i32 > CITY_FROM && t.about.iter().any(|a| a.spot == Spot::Site(SiteKind::City) && a.owner == h.player) {
+        Reason::CityOurs
+    } else if theirs > ours {
         Reason::Stronger { ours, theirs }
     } else if h.secs() > 300 && t.about.iter().any(|a| a.spot == Spot::Seat && a.walled) {
         Reason::TooStrong
@@ -548,7 +567,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
     sites.sort_by_key(|s| (ground.walk(&home_field, s.at.centre()).unwrap_or(Fx::MAX), s.site));
     for s in sites.into_iter().take(11) {
         let secs = h.secs() as i32;
-        if s.kind == SiteKind::City && (secs < CITY_FROM - 60 || !h.rules.has(saladin_sim::Rules::CAMPAIGN)) {
+        if s.kind == SiteKind::City && (secs < CITY_FROM - h.skill.foresight || !h.rules.has(saladin_sim::Rules::CAMPAIGN)) {
             continue;
         }
         let friendly = s.owner == h.player || h.allies().any(|a| a == s.owner);
@@ -714,7 +733,7 @@ fn hosts(h: &Hand, mind: &Mind) -> Vec<Cluster> {
 }
 
 /// Turn a line on the table into steps on the ground.
-fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, a: &About, goal: Goal, place: Tile) -> Option<Plan> {
+fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About, u8), goal: Goal, place: Tile) -> Option<Plan> {
     let theirs = whole(&a.foes);
     let ours = whole(&f.bands);
     let mut p = blank(h, goal, Method::Direct, a.spot, a.at, Reason::Growing);
@@ -759,7 +778,7 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, a: &About, goal: Go
             p.steps.push(step(Step::Hold { at: p.place }, Test::Taken { site: a.id }, 100));
         }
         Goal::Besiege => {
-            if !eyes::current(h, mind, a.at, 200 * SECOND) {
+            if !eyes::current(h, mind, a.at, if hope >= 75 { 600 } else { 240 } * SECOND) {
                 let tried = mind.wits.lessons.iter().any(|l| l.goal == Goal::Learn && dist2(l.place.centre(), a.at) < 200);
                 if !tried {
                     let tick = mind.wits.rivals.iter().find(|r| r.player == a.owner).map_or(0, |r| r.seen);

@@ -1,0 +1,16 @@
+[package]
+name = "pack_ground"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: the game never compiles the C++ encoders this needs.
+[workspace]
+
+[dependencies]
+ctt = { version = "0.7", default-features = false, features = ["encoder-bc7enc", "ispc-prebuilt", "rayon"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+
+[profile.dev]
+opt-level = 3

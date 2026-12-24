@@ -10,22 +10,32 @@ name = "saladin-client"
 path = "src/main.rs"
 
 [dependencies]
+saladin-bridge.workspace = true
 saladin-protocol.workspace = true
 saladin-sim.workspace = true
 # The protocol's headless Bevy subcrates unify with this umbrella.
-bevy = { version = "0.20.1", features = ["x11", "wayland", "wav"] }
+bevy = { version = "0.20.1", features = [
+    "x11", "wayland", "wav",
+    "pbr_clustered_decals", "pbr_light_textures", "bluenoise_texture",
+] }
+bytemuck = { version = "1.25", features = ["derive"] }
+half = "2.7"
+wgpu-types = "30"
 serde.workspace = true
 serde_json.workspace = true
 toml = "1.2.3"
-# Baked-model GLB parsing (scripts/bake_models). utils-only: GLB blobs are
-# embedded, so no image/import machinery.
 gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 local-ip-address = "0.6.15"
 
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
+wesl = { version = "0.6.0", features = ["naga-ext"] }
+
 [features]
 dev = ["bevy/dynamic_linking"]
+hot-shaders = ["bevy/file_watcher", "bevy/embedded_watcher"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4.4", features = ["wasm_js"] }

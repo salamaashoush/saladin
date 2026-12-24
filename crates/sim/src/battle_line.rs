@@ -3,11 +3,13 @@
 
 use crate::companies::{CompanyKind, Role, company_def};
 use crate::formation::{formation_pitch, heading_axes, heading_of, rotate};
-use crate::math::{Fx, V2};
+use crate::math::{Fx, V2, dist};
 use crate::orders::Shape;
 
 const GAP: Fx = crate::fx!("1.2");
 const RANK_GAP: Fx = crate::fx!("2.5");
+/// Companies whose ways differ by more than this are no longer one body.
+const TOGETHER: Fx = crate::fx!("16");
 
 #[derive(Clone, Copy, Debug)]
 pub struct Muster {
@@ -47,10 +49,10 @@ pub fn slot_offset(shape: Shape, slot: i32, men: i32, files: u8, pitch: Fx) -> V
         Shape::Column => 2.min(n),
         Shape::Square => i32::from(default_files(n / 3 + 1)).min(n),
         Shape::Wedge => {
-            let row = (slot + 1) / 2;
-            let side = if slot % 2 == 0 { Fx::ONE } else { -Fx::ONE };
-            let back = Fx::from_num(row) * pitch;
-            return V2::new(side * back, -back);
+            let row = slot.isqrt();
+            let abreast = (n - row * row).min(2 * row + 1);
+            let x = Fx::from_num(slot - row * row) - Fx::from_num(abreast - 1) / 2;
+            return V2::new(x * pitch, -Fx::from_num(row) * pitch);
         }
     };
     let (file, rank) = (slot % files, slot / files);
@@ -62,6 +64,69 @@ pub fn slot_offset(shape: Shape, slot: i32, men: i32, files: u8, pitch: Fx) -> V
 /// World position of man `slot`.
 pub fn slot_at(at: V2, facing: u8, shape: Shape, slot: i32, men: i32, files: u8, pitch: Fx) -> V2 {
     at.add(rotate(slot_offset(shape, slot, men, files, pitch), facing))
+}
+
+/// Where a man goes whose own place is barred: the `nth` place of further ranks
+/// behind the company.
+pub fn spare_at(at: V2, facing: u8, nth: i32, men: i32, files: u8, pitch: Fx) -> V2 {
+    let first = ranks(men, files) * i32::from(files.max(1));
+    slot_at(at, facing, Shape::Line, first + nth, i32::MAX, files, pitch)
+}
+
+/// Ranks `men` make in `files`.
+pub fn ranks(men: i32, files: u8) -> i32 {
+    let files = i32::from(files.max(1));
+    (men.max(1) + files - 1) / files
+}
+
+/// Give every man the place nearest his own: those ahead make the front rank,
+/// and within a rank each keeps his side, so nobody crosses anybody. `at` holds
+/// where men stand and `slots` receives their places.
+pub fn dress(at: &[V2], facing: V2, shape: Shape, files: u8, order: &mut Vec<(Fx, Fx, u16)>, slots: &mut Vec<u8>) {
+    let right = V2::new(facing.y, -facing.x);
+    let along = |p: &V2, axis: V2| p.x * axis.x + p.y * axis.y;
+    order.clear();
+    order.extend(at.iter().enumerate().map(|(n, p)| (-along(p, facing), along(p, right), n as u16)));
+    order.sort_unstable();
+    slots.clear();
+    slots.resize(at.len(), 0);
+    let mut slot = 0;
+    let mut rest = &mut order[..];
+    let mut n = 0;
+    while !rest.is_empty() {
+        let abreast = if shape == Shape::Wedge { 2 * n + 1 } else { usize::from(files.max(1)) };
+        let (rank, behind) = rest.split_at_mut(abreast.min(rest.len()));
+        (rest, n) = (behind, n + 1);
+        rank.sort_unstable_by_key(|m| (m.1, m.2));
+        for m in rank.iter() {
+            slots[usize::from(m.2)] = slot;
+            slot += 1;
+        }
+    }
+}
+
+/// Fill the places of the fallen: the man behind steps up, and only where the
+/// file has run out does the last man come round. `slots` come in order and keep
+/// their men; places run from zero without gaps afterwards.
+pub fn close_up(slots: &mut [u8], files: u8) {
+    let files = usize::from(files.max(1));
+    let mut held = [None; 256];
+    for (n, s) in slots.iter().enumerate() {
+        held[usize::from(*s)] = Some(n);
+    }
+    for place in 0..slots.len() {
+        if held[place].is_some() {
+            continue;
+        }
+        let behind = (place + files..256).step_by(files).find(|&p| held[p].is_some());
+        let Some(from) = behind.or_else(|| (place..256).rev().find(|&p| held[p].is_some())) else { return };
+        held[place] = held[from].take();
+    }
+    for (place, man) in held.iter().enumerate() {
+        if let Some(n) = man {
+            slots[*n] = place as u8;
+        }
+    }
 }
 
 /// Which row of the line a company belongs to, front first.
@@ -132,8 +197,7 @@ pub fn battle_line(companies: &[Muster], at: V2, facing: Option<u8>, width: Fx, 
             let place = rotate(V2::new(x + span / 2, -depth), facing);
             out.push(Station { id: c.id, at: at.add(place), facing, files });
             x += span + GAP;
-            let ranks = (c.men.max(1) + i32::from(files) - 1) / i32::from(files);
-            deepest = deepest.max(pitch(c.kind) * Fx::from_num(ranks - 1));
+            deepest = deepest.max(pitch(c.kind) * Fx::from_num(ranks(c.men, files) - 1));
         }
         depth += deepest + RANK_GAP;
     }
@@ -141,6 +205,29 @@ pub fn battle_line(companies: &[Muster], at: V2, facing: Option<u8>, width: Fx, 
         return in_file(companies, &out, at, facing);
     }
     out
+}
+
+/// Pace for each company of a line, so that a group standing together arrives
+/// together: the last to come goes at the pace of the slowest or better, and
+/// nobody dawdles below four fifths of that.
+pub fn paces(companies: &[Muster], line: &[Station]) -> Vec<Fx> {
+    let slowest = companies.iter().map(|c| company_def(c.kind).speed).min().unwrap_or(Fx::ZERO);
+    let ways: Vec<(Fx, Fx)> = line
+        .iter()
+        .map(|s| {
+            let c = companies.iter().find(|c| c.id == s.id);
+            c.map_or((Fx::ZERO, slowest), |c| (dist(c.pos, s.at), company_def(c.kind).speed))
+        })
+        .collect();
+    let near = ways.iter().map(|w| w.0).min().unwrap_or(Fx::ZERO);
+    let far = ways.iter().map(|w| w.0).max().unwrap_or(Fx::ZERO);
+    if far - near > TOGETHER {
+        return ways.iter().map(|_| slowest).collect();
+    }
+    let time = ways.iter().map(|w| w.0 / w.1.min(slowest * 5 / 4)).max().unwrap_or(Fx::ZERO);
+    ways.iter()
+        .map(|&(way, own)| if time <= Fx::ZERO { slowest } else { (way / time).clamp(slowest * 4 / 5, own) })
+        .collect()
 }
 
 /// The same companies one behind another: horse, foot, engines, missiles.
@@ -167,7 +254,6 @@ fn in_file(companies: &[Muster], line: &[Station], at: V2, facing: u8) -> Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::dist;
 
     fn v(x: i32, y: i32) -> V2 {
         V2::new(Fx::from_num(x), Fx::from_num(y))
@@ -233,5 +319,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn men_told_to_turn_about_do_not_cross_each_other() {
+        let places: Vec<V2> = (0..12)
+            .map(|s| slot_at(v(20, 20), 0, Shape::Line, s, 12, 6, crate::fx!("0.9")))
+            .collect();
+        let (mut order, mut slots) = (Vec::new(), Vec::new());
+        // They stood facing +x and now face -x: the rear rank leads.
+        dress(&places, v(-1, 0), Shape::Line, 6, &mut order, &mut slots);
+        let mut seen = slots.clone();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..12).collect::<Vec<u8>>());
+        assert!(slots[6..].iter().all(|s| *s < 6), "the rear rank does not lead: {slots:?}");
+        let goal = |n: usize| slot_at(v(16, 20), 8, Shape::Line, i32::from(slots[n]), 12, 6, crate::fx!("0.9"));
+        for a in 0..12 {
+            for b in 0..12 {
+                let (from, to) = (places[a].y - places[b].y, goal(a).y - goal(b).y);
+                assert!(from * to >= Fx::ZERO, "{a} and {b} cross");
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_that_stands_together_arrives_together() {
+        let army = mixed();
+        let line = battle_line(&army, v(40, 10), Some(0), Fx::ZERO, Shape::Line);
+        let slowest = company_def(CompanyKind::Mangonel).speed;
+        let times: Vec<Fx> = paces(&army, &line)
+            .into_iter()
+            .zip(&line)
+            .map(|(pace, s)| {
+                assert!(pace >= slowest * 4 / 5);
+                dist(army.iter().find(|c| c.id == s.id).unwrap().pos, s.at) / pace
+            })
+            .collect();
+        let (first, last) = (times.iter().min().unwrap(), times.iter().max().unwrap());
+        assert!(*last - *first < Fx::from_num(4), "they straggle in: {times:?}");
+    }
+
+    #[test]
+    fn the_man_behind_steps_into_a_gap() {
+        // Twelve in two ranks of six lose the second man of the front.
+        let mut slots: Vec<u8> = (0..12).filter(|s| *s != 1).collect();
+        close_up(&mut slots, 6);
+        assert_eq!(slots, [0, 2, 3, 4, 5, 6, 1, 8, 9, 10, 7]);
+        let mut few = vec![3, 9];
+        close_up(&mut few, 6);
+        assert_eq!(few, [1, 0]);
     }
 }

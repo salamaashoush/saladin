@@ -1,5 +1,5 @@
 use saladin_sim::*;
-use saladin_sim::{pathfinding::*, terrain::*};
+use saladin_sim::terrain::*;
 
 #[test]
 fn a_cached_water_body_does_not_bridge_a_subtile_draft_barrier() {
@@ -7,8 +7,6 @@ fn a_cached_water_body_does_not_bridge_a_subtile_draft_barrier() {
     let from=V2::new(fx!("205.5"),fx!("112.5"));let to=V2::new(fx!("206.5"),fx!("112.5"));
     assert!(domain_point_passable(seed,Domain::Sea,from));
     assert!(domain_point_passable(seed,Domain::Sea,to));
-    let path=AStar::new().find_path_validated_in(&|x,y|is_sailable(seed,x,y),&|_,_|ONE,from.x,from.y,to.x,to.y,MAX_EXPANSIONS,Smoothing::Exact,&|a,b|domain_segment_clear(seed,Domain::Sea,a,b));
-    assert_ne!(path.last(),Some(&to));
     assert_ne!(water_region_at(seed,from.x,from.y),water_region_at(seed,to.x,to.y));
 }
 

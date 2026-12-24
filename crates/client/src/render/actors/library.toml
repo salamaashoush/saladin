@@ -1,0 +1,365 @@
+# Which files draw what. `{side}` becomes `ayyubid` or `crusader`. Paths are
+# relative to the asset root and leave off the extension. `#` counts up to
+# `variants`; which one a figure wears follows from its id.
+
+[figures.settler]
+files = ["models_v2/units/settler_man_{side}_#", "models_v2/units/settler_woman_{side}_#"]
+motion = "tool"
+tunic = 0.55
+kit = "worker"
+variants = 4
+
+[figures.levy]
+files = ["models_v2/units/levy_{side}_#"]
+motion = "spear"
+tunic = 0.85
+variants = 4
+
+[figures.sergeant]
+files = ["models_v2/units/sergeant_crusader_#"]
+motion = "sword"
+tunic = 0.95
+variants = 4
+
+[figures.spear_guard]
+files = ["models_v2/units/spear_guard_ayyubid_#"]
+motion = "spear"
+tunic = 0.95
+variants = 4
+
+[figures.archer]
+files = ["models_v2/units/archer_ayyubid_#"]
+motion = "bow"
+tunic = 0.95
+variants = 4
+
+[figures.crossbowman]
+files = ["models_v2/units/crossbowman_crusader_#"]
+motion = "crossbow"
+tunic = 0.95
+variants = 4
+
+[figures.naffatun]
+files = ["models_v2/units/naffatun_ayyubid_#"]
+motion = "pot"
+tunic = 0.95
+variants = 3
+
+[figures.priest]
+files = ["models_v2/units/{priest}_{side}_#"]
+motion = "staff"
+tunic = 0.25
+variants = 3
+
+[figures.captain]
+files = ["models_v2/units/captain_{side}_#"]
+motion = "sword"
+tunic = 0.95
+variants = 3
+
+[figures.bearer]
+files = ["models_v2/units/bearer_{side}_#"]
+motion = "staff"
+tunic = 0.95
+kit = "standard"
+variants = 2
+
+[figures.commander]
+files = ["models_v2/units/commander_{side}_1"]
+motion = "sabre"
+tunic = 0.95
+caparison = 0.95
+
+[figures.knight]
+files = ["models_v2/units/knight_crusader_#"]
+motion = "lance"
+tunic = 0.95
+caparison = 0.95
+variants = 4
+
+[figures.turcopole]
+files = ["models_v2/units/turcopole_crusader_#"]
+motion = "horse_bow"
+tunic = 0.95
+variants = 4
+
+[figures.turkmen]
+files = ["models_v2/units/turkmen_ayyubid_#"]
+motion = "horse_bow"
+tunic = 0.95
+variants = 4
+
+[figures.mamluk]
+files = ["models_v2/units/mamluk_ayyubid_#"]
+motion = "sabre"
+tunic = 0.95
+caparison = 0.95
+variants = 4
+
+[figures.ram]
+files = ["models_v2/units/ram_{side}"]
+motion = "ram"
+tunic = 0.9
+
+[figures.mangonel]
+files = ["models_v2/units/mangonel_{side}"]
+motion = "mangonel"
+tunic = 0.9
+
+[figures.trebuchet]
+files = ["models_v2/units/trebuchet_{side}"]
+motion = "trebuchet"
+tunic = 0.9
+
+[figures.barge]
+files = ["models_v2/units/barge_{side}"]
+motion = "hull"
+tunic = 0.8
+
+[figures.skiff]
+files = ["models_v2/units/skiff_{side}"]
+motion = "hull"
+tunic = 0.8
+
+[figures.camel]
+files = ["models_v2/units/camel_bales", "models_v2/units/camel_chests", "models_v2/units/camel_jars"]
+motion = "camel"
+
+[figures.ox]
+files = ["models_v2/units/ox_#"]
+motion = "ox"
+variants = 3
+
+[figures.cart]
+files = ["models_v2/units/cart_grain_{side}", "models_v2/units/cart_stone_{side}", "models_v2/units/cart_timber_{side}"]
+motion = "cart"
+tunic = 0.8
+
+[figures.deer]
+files = ["models/props/animal_deer"]
+motion = "deer"
+
+[figures.boar]
+files = ["models/props/animal_boar"]
+motion = "boar"
+
+[figures.gull]
+files = ["models/props/gull_body"]
+join = ["models/props/gull_wing_left", "models/props/gull_wing_right"]
+motion = "gull"
+
+# `size` is the footprint in tiles, `height` the wall head that construction
+# climbs to. `instead` names what to draw until a building has its own file.
+
+[structures.keep]
+file = "keep"
+size = 3.0
+height = 4.3
+smoke = 0.5
+
+[structures.house]
+file = "house"
+size = 2.0
+height = 1.7
+smoke = 0.35
+
+[structures.store]
+file = "storehouse"
+instead = "barracks"
+size = 2.0
+height = 1.7
+
+[structures.market]
+file = "market"
+instead = "house"
+size = 3.0
+authored = 2.0
+height = 2.3
+
+[structures.shrine]
+file = "mosque"
+size = 3.0
+authored = 2.0
+height = 4.4
+
+[structures.farm]
+file = "farm"
+instead = "house"
+size = 2.0
+height = 1.2
+
+[structures.mill]
+file = "mill"
+size = 2.0
+height = 2.1
+turn = 0.09
+
+[structures.bakery]
+file = "bakery"
+size = 2.0
+height = 1.8
+smoke = 1.0
+
+[structures.fishery]
+file = "fishing_hut"
+instead = "house"
+size = 2.0
+height = 1.5
+smoke = 0.4
+
+[structures.smithy]
+file = "blacksmith"
+size = 2.0
+height = 1.9
+smoke = 1.2
+
+[structures.pitch_works]
+file = "pitch_works"
+instead = "blacksmith"
+size = 2.0
+height = 1.8
+smoke = 1.6
+
+[structures.barracks]
+file = "barracks"
+size = 3.0
+authored = 2.0
+height = 2.9
+smoke = 0.3
+
+[structures.stable]
+file = "stable"
+instead = "barracks"
+size = 3.0
+authored = 2.0
+height = 2.2
+
+[structures.workshop]
+file = "siege_workshop"
+instead = "blacksmith"
+size = 3.0
+authored = 2.0
+height = 2.3
+smoke = 0.5
+
+[structures.harbour]
+file = "harbour"
+instead = "barracks"
+size = 3.0
+authored = 2.0
+height = 2.4
+
+[structures.camp]
+file = "camp"
+instead = "house"
+size = 3.0
+authored = 2.0
+height = 1.9
+smoke = 0.6
+
+[structures.palisade]
+file = "palisade"
+arm = "palisade_arm"
+instead = "wall"
+size = 1.0
+height = 1.2
+
+[structures.wall]
+file = "wall"
+arm = "wall_arm"
+tiles = "low"
+size = 1.0
+height = 1.35
+deck = 1.05
+
+[structures.high_wall]
+file = "wall"
+arm = "wall_arm"
+tiles = "high"
+size = 1.0
+height = 2.0
+deck = 1.7
+
+[structures.stair]
+file = "stair_low"
+instead = "wall"
+size = 1.0
+height = 1.1
+deck = 1.05
+
+[structures.high_stair]
+file = "stair_high"
+instead = "wall"
+size = 1.0
+height = 1.8
+deck = 1.7
+
+[structures.tower]
+file = "tower_large"
+instead = "tower"
+size = 2.0
+height = 3.4
+deck = 2.55
+
+[structures.great_tower]
+file = "great_tower"
+instead = "tower_large"
+size = 3.0
+height = 4.2
+deck = 3.0
+
+[structures.gatehouse]
+file = "gatehouse_wide"
+size = 2.0
+depth = 1.0
+height = 3.4
+deck = 2.4
+
+[structures.stakes]
+file = "stakes"
+instead = "wall"
+size = 1.0
+height = 0.6
+
+# Scenery. `sway` is how far the tip moves in a full gust; `tall` and `wide`
+# are the drum a pointer has to hit. All in tiles.
+
+[props]
+tree_broadleaf = { sway = 0.07, tall = 2.2, wide = 0.9 }
+tree_broadleaf_tall = { sway = 0.08, tall = 2.8, wide = 1.0 }
+tree_conifer = { sway = 0.06, tall = 2.6, wide = 0.6 }
+tree_olive = { sway = 0.05, tall = 1.8, wide = 0.8 }
+tree_palm = { sway = 0.12, tall = 2.5, wide = 0.7 }
+stone_a = { tall = 0.53, wide = 0.62 }
+stone_b = { tall = 0.52, wide = 0.62 }
+stone_c = { tall = 0.56, wide = 0.7 }
+gold_a = { tall = 0.54, wide = 0.6 }
+gold_b = { tall = 0.5, wide = 0.6 }
+food_berry = { sway = 0.02, tall = 0.63, wide = 0.6 }
+food_deer_carcass = { tall = 0.42, wide = 0.7 }
+food_boar_carcass = { tall = 0.44, wide = 0.6 }
+fish_school = { tall = 0.16, wide = 0.6 }
+fish_shoal = { tall = 0.18, wide = 0.9 }
+crop_stubble = { tall = 0.11, wide = 0.85 }
+crop_shoots = { sway = 0.03, tall = 0.26, wide = 0.85 }
+crop_green = { sway = 0.07, tall = 0.5, wide = 0.85 }
+crop_ripe = { sway = 0.09, tall = 0.62, wide = 0.85 }
+crop_lodged = { sway = 0.02, tall = 0.14, wide = 0.9 }
+ruin_arch = {}
+ruin_circle = {}
+ruin_columns = {}
+prop_acacia = { sway = 0.06 }
+prop_boulder = {}
+prop_deadfall = {}
+prop_dune_grass = { sway = 0.05 }
+prop_fern = { sway = 0.04 }
+prop_flowers = { sway = 0.04 }
+prop_olive = { sway = 0.05 }
+prop_palm = { sway = 0.12 }
+prop_pebbles = {}
+prop_pine = { sway = 0.06 }
+prop_reeds = { sway = 0.07 }
+prop_rock = {}
+prop_sapling = { sway = 0.05 }
+prop_shrub = { sway = 0.03 }
+prop_tussock = { sway = 0.04 }

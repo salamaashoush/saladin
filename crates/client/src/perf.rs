@@ -1,10 +1,11 @@
-//! F3-togglable perf overlay (port of the TS perf HUD): smoothed FPS + frame
-//! time + entity tallies.
+//! Frame time, tallies and the slowest GPU spans, toggled with F3.
 
 use crate::UiFont;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
-use saladin_protocol::{Building, ResourceNode, Unit};
+use saladin_protocol::{Building, Settler, Soldier};
+
+const GPU_ROWS: usize = 16;
 
 #[derive(Component)]
 pub struct PerfText;
@@ -45,9 +46,9 @@ pub fn update_perf(
     keys: Res<ButtonInput<KeyCode>>,
     diagnostics: Res<DiagnosticsStore>,
     mut visible: ResMut<PerfVisible>,
-    q_units: Query<(), With<Unit>>,
-    q_buildings: Query<(), With<Building>>,
-    q_nodes: Query<(), With<ResourceNode>>,
+    soldiers: Query<(), With<Soldier>>,
+    settlers: Query<(), With<Settler>>,
+    buildings: Query<(), With<Building>>,
     mut q: Query<(&mut Text, &mut Visibility), With<PerfText>>,
 ) {
     if keys.just_pressed(KeyCode::F3) {
@@ -66,14 +67,18 @@ pub fn update_perf(
         .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
         .and_then(|d| d.smoothed())
         .unwrap_or(0.0);
-    let line = format!(
-        "FPS {:.0}  ({:.2}ms)\nunits {}  bld {}  nodes {}",
+    let mut line = format!(
+        "FPS {:.0}  ({:.2}ms)\nsoldiers {}  settlers {}  buildings {}",
         fps,
         ms,
-        q_units.iter().count(),
-        q_buildings.iter().count(),
-        q_nodes.iter().count(),
+        soldiers.iter().count(),
+        settlers.iter().count(),
+        buildings.iter().count(),
     );
+    let spans = crate::render::core::timings::gpu_spans(&diagnostics);
+    for (name, ms) in spans.iter().take(GPU_ROWS) {
+        line.push_str(&format!("\n{name}  {ms:.2}"));
+    }
     // the harness reads a frame time out of a PNG otherwise, which is a poor
     // way to sample five runs
     if std::env::var("SALADIN_PERF").is_ok() {

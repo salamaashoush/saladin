@@ -1,11 +1,15 @@
 use super::*;
-use saladin_sim::battle_line::{self, battle_line};
+use saladin_sim::battle_line::{self, Station, battle_line};
 use saladin_sim::companies::*;
-use saladin_sim::{Domain, Fx, Goods, Order, Shape, Task, dist2, strength_of};
+use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Goods, Order, Shape, Task, dist2, strength_of};
 
 const MERGE_REACH: Fx = saladin_sim::fx!("12");
-const HONOURS_AT: [u16; 3] = [20, 60, 140];
+pub(crate) const HONOURS_AT: [u16; 3] = [20, 60, 140];
 const YARD_QUEUE: usize = 5;
+/// How long men who were told to run hear nothing else.
+const RUNNING_BLIND: u64 = 8 * TICKS_PER_SECOND;
+/// Shields and spears take this long to come up off the ground.
+const UNBRACE: u64 = TICKS_PER_SECOND;
 const STANDARD_PRICE: Goods = Goods::of(&[(Good::Gold, 60)]);
 
 pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) -> Result<(), Why> {
@@ -101,6 +105,32 @@ pub fn men_of(world: &World, company: u64) -> Vec<(u64, Entity)> {
     out.into_iter().map(|(_, id, e)| (id, e)).collect()
 }
 
+/// Let everybody out of a building or a hull: their ids in order. Those who were
+/// indoors had no place in the ranks, so their companies number off afresh.
+pub(crate) fn turn_out(world: &mut World, host: u64) -> Vec<u64> {
+    let mut housed = world.query::<(&GameId, Entity, &Housed, Option<&Member>)>();
+    let mut inside: Vec<(u64, Entity, u64)> = housed
+        .iter(world)
+        .filter(|(_, _, h, _)| h.host == host)
+        .map(|(id, e, _, m)| (id.0, e, m.map_or(0, |m| m.0)))
+        .collect();
+    inside.sort_unstable_by_key(|i| i.0);
+    let mut companies: Vec<u64> = inside.iter().map(|i| i.2).filter(|&c| c != 0).collect();
+    companies.sort_unstable();
+    companies.dedup();
+    for (_, e, _) in &inside {
+        world.entity_mut(*e).remove::<Housed>();
+    }
+    for company in companies {
+        for (slot, (_, e)) in men_of(world, company).into_iter().enumerate() {
+            if let Some(mut s) = world.get_mut::<Soldier>(e) {
+                s.slot = slot as u8;
+            }
+        }
+    }
+    inside.into_iter().map(|i| i.0).collect()
+}
+
 fn own_company(world: &World, player: u64, id: u64) -> Result<Entity, Why> {
     let e = own(world, player, id)?;
     if world.get::<Company>(e).is_none() {
@@ -122,10 +152,14 @@ fn own_companies(world: &World, player: u64, mut ids: Vec<u64>) -> Result<Vec<u6
     if ids.is_empty() { Err(last) } else { Ok(ids) }
 }
 
-fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: bool) -> Result<(), Why> {
+/// Where an intent would put every one of these companies, in the order they
+/// are told. The ghost under the cursor asks this and the order obeys it, so
+/// what a player is shown is what he gets.
+pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> Result<Vec<(battle_line::Muster, Station)>, Why> {
     let ids = own_companies(world, player, ids)?;
+    let intent = up_the_wall(world, player, *intent);
     let tick = world.resource::<Tick>().0;
-    let map = world.resource::<Map>().clone();
+    let map = world.resource::<Map>();
     let mut at = intent.at;
     if intent.subject != 0 {
         at = place_of_subject(world, intent.subject).ok_or(Why::Gone)?;
@@ -135,7 +169,6 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
     if intent.width < Fx::ZERO || !map.contains(Tile::under(at)) {
         return Err(Why::NoWay);
     }
-
     let muster: Vec<battle_line::Muster> = ids
         .iter()
         .filter_map(|&id| {
@@ -147,42 +180,96 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
             })
         })
         .collect();
-    let pace = muster.iter().map(|m| company_def(m.kind).speed).min().unwrap_or(Fx::ZERO);
-    let line = battle_line(&muster, at, intent.facing, intent.width, intent.shape);
-    let mut given = 0;
+    let mut out = Vec::with_capacity(muster.len());
     let mut last = Why::NoWay;
-    for s in line {
+    for mut s in battle_line(&muster, at, intent.facing, intent.width, intent.shape) {
+        if get::<Orders>(world, s.id)
+            .is_some_and(|o| o.now.task == Task::Withdraw && tick < o.now.issued + RUNNING_BLIND)
+        {
+            last = Why::NotNow;
+            continue;
+        }
         let Some(m) = muster.iter().find(|m| m.id == s.id) else { continue };
         let domain = company_def(m.kind).domain;
         // Each company keeps its own place in the line where the ground allows,
         // and otherwise closes on the point that was clicked.
         let reach = |p: V2, r: i32| map.nearest_open(domain, p, r).filter(|&p| map.connected(domain, m.pos, p));
-        let subject_only = intent.subject != 0;
-        let Some(place) = (if subject_only { None } else { reach(s.at, 3) }).or_else(|| reach(at, 12)) else {
+        let refuge = (intent.task == Task::Withdraw).then(|| refuge(world, player, m.pos)).flatten();
+        let own_place = if intent.subject != 0 { None } else { reach(s.at, 3) };
+        let Some(place) = refuge.and_then(|r| reach(r, 12)).or(own_place).or_else(|| reach(at, 12)) else {
             continue;
         };
+        s.at = place;
+        s.facing %= saladin_sim::formation::HEADINGS as u8;
+        out.push((*m, s));
+    }
+    if out.is_empty() { Err(last) } else { Ok(out) }
+}
+
+fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: bool) -> Result<(), Why> {
+    let intent = up_the_wall(world, player, intent);
+    let (muster, line): (Vec<_>, Vec<_>) = stations(world, player, ids, &intent)?.into_iter().unzip();
+    let paces = battle_line::paces(&muster, &line);
+    let tick = world.resource::<Tick>().0;
+    let mut given = false;
+    for (s, pace) in line.into_iter().zip(paces) {
         let order = Order {
             task: intent.task,
-            at: place,
+            at: s.at,
             subject: intent.subject,
-            facing: s.facing % saladin_sim::formation::HEADINGS as u8,
+            facing: s.facing,
             files: s.files,
             shape: intent.shape,
             pace: if intent.task == Task::Withdraw { Fx::ZERO } else { pace },
             issued: tick,
         };
-        let mut orders = get_mut::<Orders>(world, s.id).ok_or(Why::Gone)?;
-        if orders.give(order, queued) {
-            given += 1;
-        } else {
-            last = Why::QueueFull;
+        if !get_mut::<Orders>(world, s.id).ok_or(Why::Gone)?.give(order, queued) {
+            continue;
+        }
+        given = true;
+        // A new order takes men out of the fight they are in, or into another.
+        if !queued && let Some(mut contact) = get_mut::<Contact>(world, s.id) {
+            *contact = Contact::default();
+        }
+        if let Some(mut d) = get_mut::<DrillState>(world, s.id)
+            && !queued
+            && d.drill == Drill::Brace
+            && !matches!(intent.task, Task::Hold)
+        {
+            (d.drill, d.until) = (Drill::None, tick + UNBRACE);
         }
     }
-    if given == 0 { Err(last) } else { Ok(()) }
+    if given { Ok(()) } else { Err(Why::QueueFull) }
+}
+
+/// The nearest place of his own where a beaten man is safe.
+pub(crate) fn refuge(world: &World, player: u64, from: V2) -> Option<V2> {
+    let mut all = world.try_query::<(&GameId, &Owner, &Building)>()?;
+    all.iter(world)
+        .filter(|(_, o, b)| o.0 == player && b.standing() && b.def().store)
+        .map(|(id, _, b)| (dist2(b.centre(), from), id.0, b.centre()))
+        .min_by_key(|b| (b.0, b.1))
+        .map(|b| b.2)
+}
+
+/// Nobody can stand inside a wall, so whoever is sent to his own goes up on it.
+fn up_the_wall(world: &World, player: u64, intent: Intent) -> Intent {
+    let team = get::<Realm>(world, player).map(|r| r.team);
+    let wall = world.resource::<Works>().cell(Tile::under(intent.at)).filter(|c| {
+        Some(c.team) == team
+            && c.state == BuildState::Standing
+            && matches!(c.kind, BuildingKind::Wall | BuildingKind::Stair)
+    });
+    match wall {
+        Some(c) if intent.subject == 0 && matches!(intent.task, Task::March | Task::Occupy) => {
+            Intent { task: Task::Occupy, subject: c.id, ..intent }
+        }
+        _ => intent,
+    }
 }
 
 /// Where something one may attack, guard or enter now stands.
-pub(crate) fn place_of_subject(world: &World, id: u64) -> Option<V2> {
+pub fn place_of_subject(world: &World, id: u64) -> Option<V2> {
     let e = entity(world, id)?;
     if let Some(r) = world.get::<Route>(e) {
         return Some(r.anchor);
@@ -222,8 +309,13 @@ fn drill_all(world: &mut World, player: u64, ids: Vec<u64>, drill: Drill) -> Res
             Drill::Charge => (5, 25),
             Drill::Feign => (6, 25),
         };
+        let set = state.drill == Drill::Brace;
         state.drill = drill;
-        state.until = if secs == 0 { u64::MAX } else { tick + secs * TICKS_PER_SECOND };
+        state.until = match drill {
+            Drill::None => if set { tick + UNBRACE } else { 0 },
+            Drill::Brace => u64::MAX,
+            Drill::Charge | Drill::Feign => tick + secs * TICKS_PER_SECOND,
+        };
         if rest > 0 {
             state.ready_at = tick + rest * TICKS_PER_SECOND;
         }
@@ -343,7 +435,7 @@ fn merge(world: &mut World, player: u64, into: u64, from: Vec<u64>) -> Result<()
 }
 
 /// Close the ranks: slots run from zero without gaps.
-pub(crate) fn dress(world: &mut World, company: u64) {
+fn dress(world: &mut World, company: u64) {
     for (n, (_, e)) in men_of(world, company).into_iter().enumerate() {
         if let Some(mut s) = world.get_mut::<Soldier>(e) {
             s.slot = n as u8;
@@ -367,7 +459,7 @@ pub fn strength_led(world: &mut World, player: u64) -> (Fx, Fx) {
         .iter(world)
         .filter(|(o, _)| o.0 == player)
         .flat_map(|(_, y)| &y.queue)
-        .map(|m| strength_of(m.kind, i32::from(company_def(m.kind).men)))
+        .map(|m| strength_of(m.kind, i32::from(company_def(m.kind).men) - i32::from(m.out)))
         .sum();
     let mut keeps = world.query::<(&Owner, &Building)>();
     let tier = keeps
@@ -412,7 +504,7 @@ fn raise(world: &mut World, player: u64, at: u64, kind: CompanyKind, count: u8) 
             break;
         }
         if let Some(mut yard) = world.get_mut::<Yard>(e) {
-            yard.queue.push(Muster { kind, done: Fx::ZERO, paid: def.price });
+            yard.queue.push(Muster::new(kind, def.price));
         }
     }
     raised
@@ -453,7 +545,7 @@ fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
     let id = setup::new_company(world, player, kind, men, near[0].2, 0);
     for (slot, (_, settler, pos)) in near.into_iter().enumerate() {
         despawn(world, settler);
-        let soldier = Soldier { kind, slot: slot as u8, cooldown: 0, target: 0 };
+        let soldier = Soldier::new(kind, slot as u8);
         spawn(world, (Owner(player), Member(id), soldier, Body::at(pos, 0), Health::full(company_def(kind).hp)));
     }
     Ok(())
@@ -479,19 +571,15 @@ fn unload(world: &mut World, player: u64, host: u64, to: V2) -> Result<(), Why> 
     own(world, player, host)?;
     let from = place_of_subject(world, host).ok_or(Why::Gone)?;
     let map = world.resource::<Map>().clone();
-    let mut housed = world.query::<(&GameId, &Housed)>();
-    let mut inside: Vec<u64> = housed.iter(world).filter(|(_, h)| h.host == host).map(|(id, _)| id.0).collect();
-    inside.sort_unstable();
-    if inside.is_empty() {
+    if !world.query::<&Housed>().iter(world).any(|h| h.host == host) {
         return Err(Why::Nothing);
     }
     let landing = map
         .nearest_open(Domain::Land, to, 8)
         .filter(|p| dist2(*p, from) <= saladin_sim::fx!("36"))
         .ok_or(Why::TooFar)?;
-    for id in inside {
+    for id in turn_out(world, host) {
         let e = entity(world, id).ok_or(Why::Gone)?;
-        world.entity_mut(e).remove::<Housed>();
         if let Some(mut b) = world.get_mut::<Body>(e) {
             b.pos = landing;
         }
@@ -502,7 +590,7 @@ fn unload(world: &mut World, player: u64, host: u64, to: V2) -> Result<(), Why> 
             let heading = world.get::<Route>(c).map_or(0, |r| r.heading);
             world.entity_mut(c).insert(Orders::stand(Order::stand(landing, heading, tick)));
             if let Some(mut r) = world.get_mut::<Route>(c) {
-                r.anchor = landing;
+                *r = Route { anchor: landing, heading, ..Route::default() };
             }
         }
     }

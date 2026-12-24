@@ -1,8 +1,5 @@
 //! What a player across the table would notice about the opponent.
 
-#[path = "../examples/siege/stand_in.rs"]
-mod stand_in;
-
 use bevy_app::App;
 use bevy_ecs::prelude::With;
 use saladin_protocol::PlayerCommand as C;
@@ -11,7 +8,6 @@ use saladin_protocol::save::{Loaded, save};
 use saladin_protocol::setup::{raise_company, raise_piece, spawn_settler};
 use saladin_protocol::systems::bot::{says, story};
 use saladin_protocol::*;
-use saladin_sim::fortress::Climber;
 use saladin_sim::sight::Memory;
 use saladin_sim::mind::{Goal, Method, Reason, Step};
 use saladin_sim::*;
@@ -45,10 +41,6 @@ fn meadow(put: &[(i32, i32, i32, i32, char)]) -> GameMap {
 /// Player 1 in the north-west corner, player 2 in the south-east, and a third,
 /// on the side of whoever `team` says, in the south-west.
 fn field(map: GameMap, who: &[(Control, u8)]) -> App {
-    begun(map, who, true)
-}
-
-fn begun(map: GameMap, who: &[(Control, u8)], fights: bool) -> App {
     let seats = (1..)
         .zip(who)
         .map(|(player, &(control, team))| SeatSetup {
@@ -62,9 +54,6 @@ fn begun(map: GameMap, who: &[(Control, u8)], fights: bool) -> App {
     let setup = MatchSetup { map: map.spec(), rules: Rules::ALL, seats };
     let mut app = App::new();
     app.add_plugins(SimPlugin);
-    if fights {
-        stand_in::install(&mut app);
-    }
     app.insert_resource(Map(Arc::new(map)));
     push(&mut app, 0, C::Begin(setup));
     run(&mut app, 1);
@@ -366,7 +355,7 @@ fn its_castle_never_shuts_its_own_people_in() {
     for (n, map) in [meadow(&[]), meadow(&ground)].into_iter().enumerate() {
         let mut app = field(map, &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
         raise_piece(app.world_mut(), 1, BuildingKind::Store, t(22, 14), 0, 1);
-        let mut climber = Climber::default();
+        let mut astar = AStar::default();
         for minute in 0..14 {
             for _ in 0..30 {
                 let mut t = get_mut::<Treasury>(app.world_mut(), 1).unwrap();
@@ -383,15 +372,9 @@ fn its_castle_never_shuts_its_own_people_in() {
                 if !w.resource::<Works>().may_stand(0, from, Layer::Ground, false) {
                     continue;
                 }
-                let way = w.resource::<Works>().route(
-                    w.resource::<Map>(),
-                    &mut climber,
-                    0,
-                    CompanyKind::Sergeants,
-                    (from, Layer::Ground),
-                    (to, Layer::Ground),
-                );
-                assert!(!way.is_empty(), "ground {n}, minute {minute}: shut in at {from:?}");
+                let [from, to] = [from, to].map(|t| Spot { at: t.centre(), layer: Layer::Ground });
+                let way = systems::path_between(w, &mut astar, 0, CompanyKind::Sergeants, from, to);
+                assert!(!way.is_empty(), "ground {n}, minute {minute}: shut in at {:?}", from.at);
             }
         }
         let w = app.world_mut();
@@ -425,8 +408,7 @@ fn finish(app: &mut App) {
 #[test]
 fn two_machines_and_a_loaded_save_think_the_same() {
     let who = [(hard(Persona::Raider), 0), (hard(Persona::Zealot), 1), (Control::Bot { difficulty: Difficulty::Easy, persona: Persona::Steward }, 0)];
-    // Without the stand-in for walking and fighting, which keeps state of its own.
-    let mut both = [0, 1].map(|_| begun(meadow(&[(50, 50, 8, 4, '=')]), &who, false));
+    let mut both = [0, 1].map(|_| field(meadow(&[(50, 50, 8, 4, '=')]), &who));
     for app in &mut both {
         army(app, 1, CompanyKind::Turcopoles, 2, 30, 30);
         army(app, 1, CompanyKind::Sergeants, 3, 36, 30);

@@ -70,6 +70,9 @@ pub struct Skill {
     pub mercy: u64,
     /// Seconds between two things it orders in its town.
     pub town: u64,
+    /// Seconds before the City begins to count at which it sets out for it;
+    /// below zero for one who has to be shown first.
+    pub foresight: i32,
     /// Out of a hundred: how much of its character's guile it can carry off.
     pub craft: u8,
 }
@@ -77,13 +80,13 @@ pub struct Skill {
 pub fn skill(level: Difficulty) -> &'static Skill {
     match level {
         Difficulty::Easy => {
-            &Skill { look: 80, think: 200, act: 48, blur: 40, depth: 1, hands: 1, mercy: 900, town: 20, craft: 25 }
+            &Skill { look: 80, think: 200, act: 48, blur: 40, depth: 1, hands: 1, mercy: 900, town: 20, foresight: -120, craft: 25 }
         }
         Difficulty::Normal => {
-            &Skill { look: 40, think: 140, act: 24, blur: 20, depth: 2, hands: 2, mercy: 500, town: 8, craft: 65 }
+            &Skill { look: 40, think: 140, act: 24, blur: 20, depth: 2, hands: 2, mercy: 500, town: 8, foresight: 0, craft: 65 }
         }
         Difficulty::Hard => {
-            &Skill { look: 10, think: 100, act: 8, blur: 5, depth: 3, hands: 3, mercy: 0, town: 3, craft: 100 }
+            &Skill { look: 10, think: 100, act: 8, blur: 5, depth: 3, hands: 3, mercy: 0, town: 3, foresight: 75, craft: 100 }
         }
     }
 }

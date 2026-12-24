@@ -1,11 +1,12 @@
 //! Recorded impacts and weapon releases alongside world ambience.
-//! Playback follows projectiles, strikes, work poses and dying render roots.
+//! Playback follows projectiles, strikes, work and deaths as the scene describes them.
 
 use super::synth::*;
 use crate::camera::CameraState;
 use crate::environment::ShoreList;
-use crate::render::sync::{Activity, AnimState, Dying};
+use crate::render::actors::scene::{Activity, ActorId, ActorScene, ShotLook, Stage};
 use bevy::audio::{AudioPlayer, AudioSink, AudioSource, PlaybackMode, PlaybackSettings, Volume};
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 const SFX_GAIN: f32 = 0.65;
@@ -316,9 +317,9 @@ fn one_shot(commands: &mut Commands, h: Handle<AudioSource>, vol: f32, speed: f3
 pub fn projectile_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
-    q_new: Query<&crate::fx::Arrow, Added<crate::fx::Arrow>>,
+    scene: Res<ActorScene>,
     time: Res<Time>,
     mut last_bow: Local<f32>,
     mut flip: Local<u32>,
@@ -326,67 +327,84 @@ pub fn projectile_sfx(
     let Some(bank) = bank else { return };
     let m = super::master(&cfg);
     let now = time.elapsed_secs();
-    for a in &q_new {
+    for a in &scene.shots {
         let Some(vol) = earshot(&cam, a.from.x, a.from.z).map(|v| v * m) else { continue };
-        if a.stone {
+        if a.look == ShotLook::Stone {
             one_shot(&mut commands, bank.siege_launch.clone(), vol, 1.0);
         } else if now - *last_bow > 0.09 {
             *last_bow = now;
             *flip = flip.wrapping_add(1);
-            let takes = if a.crossbow { &bank.crossbow } else { &bank.bow };
+            let takes = if a.look == ShotLook::Bolt { &bank.crossbow } else { &bank.bow };
             let h = takes[*flip as usize % takes.len()].clone();
             one_shot(&mut commands, h, vol * 0.8, 1.0);
         }
     }
 }
 
-/// Deaths and building collapses, from the render layer's dying ghosts.
+/// What stood or stirred at the last description, to hear what has changed.
+#[derive(Default)]
+pub struct Heard {
+    revision: u64,
+    figures: HashMap<ActorId, Vec3>,
+    ruins: HashSet<ActorId>,
+}
+
+/// Men falling and buildings coming down.
 pub fn death_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
-    q_new: Query<(&Dying, &Transform), Added<Dying>>,
+    scene: Res<ActorScene>,
+    mut heard: Local<Heard>,
     mut flip: Local<u32>,
 ) {
     let Some(bank) = bank else { return };
+    if heard.revision == scene.revision {
+        return;
+    }
+    heard.revision = scene.revision;
     let m = super::master(&cfg);
-    for (d, tf) in &q_new {
-        let Some(vol) = earshot(&cam, tf.translation.x, tf.translation.z).map(|v| v * m) else {
-            continue;
-        };
-        if d.rubble > 0.0 {
-            one_shot(&mut commands, bank.collapse.clone(), vol, 1.0);
-        } else {
-            *flip = flip.wrapping_add(1);
-            let h = bank.death[*flip as usize % bank.death.len()].clone();
-            one_shot(&mut commands, h, vol * 0.7, 0.9 + (*flip % 4) as f32 * 0.07);
+    for at in scene.fallen.iter().filter_map(|id| heard.figures.get(id)) {
+        let Some(vol) = earshot(&cam, at.x, at.z).map(|v| v * m) else { continue };
+        *flip = flip.wrapping_add(1);
+        let h = bank.death[*flip as usize % bank.death.len()].clone();
+        one_shot(&mut commands, h, vol * 0.7, 0.9 + (*flip % 4) as f32 * 0.07);
+    }
+    let ruins = || scene.structures.iter().filter(|draw| draw.stage == Stage::Rubble);
+    for draw in ruins().filter(|draw| !heard.ruins.contains(&draw.id)) {
+        if let Some(vol) = earshot(&cam, draw.at.x, draw.at.z) {
+            one_shot(&mut commands, bank.collapse.clone(), vol * m, 1.0);
         }
     }
+    heard.ruins = ruins().map(|draw| draw.id).collect();
+    heard.figures = scene.figures.iter().map(|draw| (draw.id, draw.at)).collect();
 }
 
 pub fn combat_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
-    units: Query<(Entity, &AnimState, &Transform)>,
-    mut previous: Local<bevy::platform::collections::HashMap<Entity, i32>>,
-    mut strikes: Local<Vec<(f32, Entity)>>,
+    scene: Res<ActorScene>,
+    mut swings: Local<HashMap<ActorId, f32>>,
     mut variant: Local<usize>,
 ) {
     let Some(bank) = bank else { return };
-    previous.retain(|entity, _| units.contains(*entity));
-    strikes.clear();
-    for (entity, unit, transform) in &units {
-        let prior = previous.insert(entity, unit.attack_cd).unwrap_or(unit.attack_cd);
-        if unit.attack_cd <= prior || !unit.engaged || saladin_sim::unit_def(unit.kind).ranged {
+    let mut strikes = Vec::new();
+    let mut now = HashMap::with_capacity(swings.len());
+    for draw in scene.figures.iter().filter(|draw| draw.activity == Activity::Fight && draw.look.strikes()) {
+        let Some(beat) = draw.beat else { continue };
+        now.insert(draw.id, beat.phase);
+        // The blow lands where the cycle starts over.
+        if swings.get(&draw.id).is_none_or(|before| beat.phase + 0.3 > *before) {
             continue;
         }
-        if let Some(volume) = earshot(&cam, transform.translation.x, transform.translation.z) {
-            strikes.push((volume, entity));
+        if let Some(volume) = earshot(&cam, draw.at.x, draw.at.z) {
+            strikes.push((volume, draw.id));
         }
     }
+    *swings = now;
     strikes.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let balance = 0.65 / (strikes.len().clamp(1, 4) as f32).sqrt();
     for &(volume, _) in strikes.iter().take(4) {
@@ -400,10 +418,10 @@ pub fn combat_sfx(
 pub fn crowd_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     time: Res<Time>,
-    q_anim: Query<(&AnimState, &Transform)>,
+    scene: Res<ActorScene>,
     mut next_chop: Local<f32>,
     mut next_reap: Local<f32>,
     mut flip: Local<u32>,
@@ -413,12 +431,13 @@ pub fn crowd_sfx(
     let now = time.elapsed_secs();
     let (mut chops, mut reaps) = (0.0_f32, 0.0_f32);
     let (mut cv, mut rv) = (0.0_f32, 0.0_f32);
-    for (a, tf) in &q_anim {
-        let Some(vol) = earshot(&cam, tf.translation.x, tf.translation.z) else { continue };
-        if !a.harvest {
+    for draw in &scene.figures {
+        let reaping = draw.activity == Activity::Reap;
+        if !reaping && !matches!(draw.activity, Activity::Chop | Activity::Dig | Activity::Build | Activity::Hammer) {
             continue;
         }
-        if a.activity == Activity::Reap {
+        let Some(vol) = earshot(&cam, draw.at.x, draw.at.z) else { continue };
+        if reaping {
             reaps += 1.0;
             rv = rv.max(vol);
         } else {
@@ -461,7 +480,7 @@ pub fn stop_ambience(mut commands: Commands, q: Query<Entity, Or<(With<WindLoop>
 pub fn ambience(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     shore: Option<Res<ShoreList>>,
     time: Res<Time>,
@@ -540,31 +559,43 @@ pub fn ambience(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::actors::scene::{Beat, FigureDraw, FigureLook, Livery};
 
     #[test]
     fn melee_audio_follows_strikes_instead_of_a_combat_metronome() {
         let mut app = App::new();
         app.init_resource::<Assets<AudioSource>>().init_resource::<CameraState>()
-            .init_resource::<crate::config::UserConfig>()
+            .init_resource::<saladin_bridge::Settings>()
             .add_systems(Startup, bake_sfx).add_systems(Update, combat_sfx);
+        app.init_resource::<ActorScene>();
         let center = app.world().resource::<CameraState>().center;
-        for (kind, engaged) in [(saladin_sim::UnitKind::Spearman, true),
-            (saladin_sim::UnitKind::Archer, true), (saladin_sim::UnitKind::Spearman, false)] {
-            app.world_mut().spawn((Transform::from_translation(center), AnimState {
-                kind, engaged, moving: false, combat: true, attack_cd: 0, braced: false,
-                charging: false, routing: false, harvest: false, work_until: 0.0,
-                activity: Activity::None, carrying: false, phase: 0.0, stride: 1.0,
-            }));
-        }
+        let describe = |app: &mut App, phase: f32| {
+            let mut scene = app.world_mut().resource_mut::<ActorScene>();
+            scene.begin(0.05);
+            for (id, look, activity) in [
+                (1, FigureLook::SpearGuard, Activity::Fight),
+                (2, FigureLook::Archer, Activity::Fight),
+                (3, FigureLook::SpearGuard, Activity::Idle),
+            ] {
+                let mut draw = FigureDraw::new(id, look, Livery::default(), center, 0.0);
+                draw.activity = activity;
+                draw.beat = Some(Beat { phase, seconds: 1.0 });
+                scene.figures.push(draw);
+            }
+        };
+        describe(&mut app, 0.9);
         app.update();
         let world = app.world_mut();
         assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 0);
-        for mut unit in world.query::<&mut AnimState>().iter_mut(world) { unit.attack_cd = 10; }
+        describe(&mut app, 0.0);
         app.update();
         let world = app.world_mut();
         assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 1,
             "ranged fire and approaching troops must not clang swords");
-        for _ in 0..20 { app.update(); }
+        for step in 1..20 {
+            describe(&mut app, step as f32 * 0.04);
+            app.update();
+        }
         let world = app.world_mut();
         assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 1,
             "combat activity without another strike invented repeated impacts");
@@ -593,7 +624,7 @@ fn chop(rng: &mut Rng32) -> Vec<f32> {
         app.init_resource::<Assets<AudioSource>>()
             .init_resource::<Time>()
             .init_resource::<CameraState>()
-            .insert_resource(crate::config::UserConfig { master_volume: 0.0, ..default() })
+            .insert_resource(saladin_bridge::Settings { master_volume: 0.0, ..default() })
             .add_systems(Startup, bake_sfx)
             .add_systems(Update, ambience);
         for _ in 0..12 { app.update(); }

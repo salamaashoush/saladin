@@ -4,14 +4,11 @@
 //! What a mover or a fighter needs to know about a castle is asked of
 //! `Works` in the protocol crate, which knows where each piece stands:
 //! `may_stand`, `may_step`, `pace`, `vantage`, `in_touch`. This file holds the
-//! rules those answers are made of, and a search over both layers.
+//! rules those answers are made of.
 
 use crate::enums::u8_enum;
-use crate::map::Tile;
 use crate::math::Fx;
 use crate::structures::{BuildingKind, Footing, GateStance, structure_def};
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 u8_enum!(Layer { Ground = 0, Walkway = 1 } default Ground);
 
@@ -34,27 +31,6 @@ pub fn may_stand(work: Option<Work>, layer: Layer, engine: bool) -> bool {
         (Layer::Ground, Some(_)) => false,
         (Layer::Walkway, Some(Footing::Walkway(_) | Footing::Climb(_) | Footing::Gate(_))) => !engine,
         (Layer::Walkway, _) => false,
-    }
-}
-
-/// Whether one step to a neighbouring tile is possible. Changing layer needs a
-/// climb: from beside it on the ground up onto it, or down off it.
-pub fn may_step(
-    from: Option<Work>,
-    from_layer: Layer,
-    to: Option<Work>,
-    to_layer: Layer,
-    engine: bool,
-) -> bool {
-    if !may_stand(to, to_layer, engine) {
-        return false;
-    }
-    let climb =
-        |w: Option<Work>| w.is_some_and(|w| matches!(w.footing, Footing::Climb(_) | Footing::Gate(_)));
-    match (from_layer, to_layer) {
-        (Layer::Ground, Layer::Ground) | (Layer::Walkway, Layer::Walkway) => true,
-        (Layer::Ground, Layer::Walkway) => climb(to),
-        (Layer::Walkway, Layer::Ground) => climb(from),
     }
 }
 
@@ -146,15 +122,17 @@ pub enum Tool {
 pub fn bite(tool: Tool, kind: BuildingKind) -> Fx {
     use BuildingKind as B;
     match (tool, kind) {
-        (Tool::Ram, B::Gatehouse) => crate::fx!("0.5"),
-        (Tool::Ram, B::Wall | B::Stair) => crate::fx!("0.25"),
-        (Tool::Ram, B::Tower | B::Keep) => crate::fx!("0.2"),
-        (Tool::Ram, B::GreatTower) => crate::fx!("0.12"),
-        (Tool::Stone, B::Wall | B::Stair) => crate::fx!("0.6"),
-        (Tool::Stone, B::Gatehouse | B::Keep) => crate::fx!("0.4"),
-        (Tool::Stone, B::GreatTower) => crate::fx!("0.7"),
+        (Tool::Ram, B::Gatehouse) => crate::fx!("0.065"),
+        (Tool::Ram, B::Wall | B::Stair) => crate::fx!("0.05"),
+        (Tool::Ram, B::Tower | B::Keep) => crate::fx!("0.05"),
+        (Tool::Ram, B::GreatTower) => crate::fx!("0.03"),
+        (Tool::Stone, B::Wall | B::Stair) => crate::fx!("0.15"),
+        (Tool::Stone, B::Gatehouse) => crate::fx!("0.05"),
+        (Tool::Stone, B::Keep) => crate::fx!("0.1"),
+        (Tool::Stone, B::Tower) => crate::fx!("0.25"),
+        (Tool::Stone, B::GreatTower) => crate::fx!("0.2"),
         (Tool::Axe, B::Wall | B::Stair | B::Tower | B::GreatTower) => Fx::ZERO,
-        (Tool::Axe, B::Gatehouse | B::Keep) => crate::fx!("0.3"),
+        (Tool::Axe, B::Gatehouse | B::Keep) => crate::fx!("0.1"),
         (Tool::Ram | Tool::Stone | Tool::Axe, _) => Fx::ONE,
     }
 }
@@ -163,11 +141,11 @@ pub fn bite(tool: Tool, kind: BuildingKind) -> Fx {
 /// there is nothing to dig under.
 pub fn sap_secs(kind: BuildingKind, level: u8) -> Option<Fx> {
     let secs = match kind {
-        BuildingKind::Wall => 60 + 20 * i64::from(level.saturating_sub(1)),
-        BuildingKind::Stair => 60,
-        BuildingKind::Gatehouse => 90,
-        BuildingKind::Tower => 110,
-        BuildingKind::GreatTower => 160,
+        BuildingKind::Wall => 90 + 40 * i64::from(level.saturating_sub(1)),
+        BuildingKind::Stair => 90,
+        BuildingKind::Gatehouse => 130,
+        BuildingKind::Tower => 160,
+        BuildingKind::GreatTower => 240,
         _ => return None,
     };
     Some(Fx::from_num(secs))
@@ -181,7 +159,7 @@ pub fn burn_secs(kind: BuildingKind) -> Option<i32> {
     use BuildingKind as B;
     match kind {
         B::Palisade | B::Stakes => Some(16),
-        B::Gatehouse => Some(45),
+        B::Gatehouse => Some(170),
         B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep | B::Ditch | B::Road | B::PitchTrench => None,
         B::Farm | B::House | B::Store | B::Camp => Some(35),
         _ => Some(50),
@@ -193,123 +171,6 @@ pub fn burn_secs(kind: BuildingKind) -> Option<i32> {
 /// up or down between their tiles brings them together.
 pub fn in_touch(a: Layer, b: Layer, way_between: bool) -> bool {
     a == b || way_between
-}
-
-/// A* over both layers, for whoever must get onto a wall, along it, or off it.
-/// Buffers are kept between searches; ties break by cell, the same everywhere.
-#[derive(Default)]
-pub struct Climber {
-    side: i32,
-    round: u32,
-    seen: Vec<u32>,
-    cost: Vec<Fx>,
-    came: Vec<u32>,
-    heap: BinaryHeap<Reverse<(Fx, u32)>>,
-}
-
-const DIAGONAL: Fx = crate::fx!("1.4142");
-
-impl Climber {
-    /// The way from one standing place to another as tiles with their layer,
-    /// start excluded; empty when there is none within `budget` tiles looked at.
-    /// `may_step` judges one step between edge neighbours, or on the spot
-    /// between corner neighbours whose two shared edges are open as well.
-    pub fn search(
-        &mut self,
-        side: i32,
-        may_step: impl Fn((Tile, Layer), (Tile, Layer)) -> bool,
-        cost: impl Fn(Tile, Layer) -> Fx,
-        from: (Tile, Layer),
-        to: (Tile, Layer),
-        budget: usize,
-    ) -> Vec<(Tile, Layer)> {
-        let inside = |t: Tile| (0..side).contains(&t.tx) && (0..side).contains(&t.ty);
-        if !inside(from.0) || !inside(to.0) || from == to {
-            return Vec::new();
-        }
-        let n = (side * side * 2) as usize;
-        if self.side != side {
-            *self = Climber {
-                side,
-                seen: vec![0; n],
-                cost: vec![Fx::ZERO; n],
-                came: vec![0; n],
-                ..Default::default()
-            };
-        }
-        self.round += 1;
-        self.heap.clear();
-        let cell = |(t, l): (Tile, Layer)| ((t.ty * side + t.tx) * 2) as u32 + l as u32;
-        let place = |c: u32| {
-            let i = (c / 2) as i32;
-            (Tile::new(i % side, i / side), if c % 2 == 1 { Layer::Walkway } else { Layer::Ground })
-        };
-        let left = |t: Tile| {
-            let (dx, dy) = ((t.tx - to.0.tx).abs(), (t.ty - to.0.ty).abs());
-            Fx::from_num(dx.max(dy) - dx.min(dy)) + DIAGONAL * Fx::from_num(dx.min(dy))
-        };
-        let (start, goal) = (cell(from), cell(to));
-        self.seen[start as usize] = self.round;
-        self.cost[start as usize] = Fx::ZERO;
-        self.came[start as usize] = start;
-        self.heap.push(Reverse((left(from.0), start)));
-        let mut looked = 0;
-        while let Some(Reverse((f, at))) = self.heap.pop() {
-            if at == goal {
-                let mut way = vec![to];
-                let mut c = at;
-                while self.came[c as usize] != start {
-                    c = self.came[c as usize];
-                    way.push(place(c));
-                }
-                way.reverse();
-                return way;
-            }
-            let here = place(at);
-            let spent = self.cost[at as usize];
-            if f > spent + left(here.0) {
-                continue;
-            }
-            looked += 1;
-            if looked > budget {
-                return Vec::new();
-            }
-            let offer = |next: (Tile, Layer), length: Fx, me: &mut Climber| {
-                let total = spent + length * cost(next.0, next.1).max(Fx::ONE);
-                let c = cell(next);
-                let i = c as usize;
-                if me.seen[i] != me.round || total < me.cost[i] {
-                    me.seen[i] = me.round;
-                    me.cost[i] = total;
-                    me.came[i] = at;
-                    me.heap.push(Reverse((total + left(next.0), c)));
-                }
-            };
-            let mut open = [false; 4];
-            for (i, (dx, dy)) in STAIR_FOOT.into_iter().enumerate() {
-                let t = here.0.step(dx, dy);
-                if !inside(t) {
-                    continue;
-                }
-                open[i] = may_step(here, (t, here.1));
-                if open[i] {
-                    offer((t, here.1), Fx::ONE, self);
-                }
-                let other = if here.1 == Layer::Ground { Layer::Walkway } else { Layer::Ground };
-                if may_step(here, (t, other)) {
-                    offer((t, other), Fx::ONE, self);
-                }
-            }
-            for i in 0..4 {
-                let j = (i + 1) % 4;
-                let t = here.0.step(STAIR_FOOT[i].0 + STAIR_FOOT[j].0, STAIR_FOOT[i].1 + STAIR_FOOT[j].1);
-                if open[i] && open[j] && inside(t) && may_step(here, (t, here.1)) {
-                    offer((t, here.1), DIAGONAL, self);
-                }
-            }
-        }
-        Vec::new()
-    }
 }
 
 #[cfg(test)]
@@ -331,18 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_is_entered_only_by_a_climb() {
-        let (wall, stair) = (work(Footing::Walkway(1)), work(Footing::Climb(1)));
-        let (g, w) = (Layer::Ground, Layer::Walkway);
-        assert!(!may_step(None, g, wall, g, false), "through the wall");
-        assert!(!may_step(None, g, wall, w, false), "straight up its face");
-        assert!(may_step(None, g, stair, w, false));
-        assert!(may_step(stair, w, wall, w, false));
-        assert!(!may_step(wall, w, None, g, false), "off the top");
-        assert!(may_step(stair, w, None, g, false));
-    }
-
-    #[test]
     fn a_ditch_stops_engines_and_a_shut_gate_stops_everyone() {
         let g = Layer::Ground;
         assert!(may_stand(work(Footing::Trench), g, false));
@@ -350,46 +199,6 @@ mod tests {
         let gate = |open| Some(Work { footing: Footing::Gate(1), friendly: true, open });
         assert!(may_stand(gate(true), g, true) && !may_stand(gate(false), g, false));
         assert!(!gate_open(GateStance::Auto, true, true), "an automatic gate opened on an enemy");
-    }
-
-    #[test]
-    fn a_way_onto_a_wall_leads_through_its_stair() {
-        // A wall along x = 5 with a stair behind it at (6, 7), foot to the south.
-        let stair = Tile::new(6, 7);
-        let piece = |t: Tile| {
-            if t == stair {
-                work(Footing::Climb(1))
-            } else if t.tx == 5 {
-                work(Footing::Walkway(1))
-            } else {
-                None
-            }
-        };
-        let step = |a: (Tile, Layer), b: (Tile, Layer)| {
-            let foot = stair.step(0, 1);
-            let through = |up: Tile, down: Tile| up != stair || down == foot;
-            let fits = match (a.1, b.1) {
-                (Layer::Ground, Layer::Walkway) => through(b.0, a.0),
-                (Layer::Walkway, Layer::Ground) => through(a.0, b.0),
-                _ => true,
-            };
-            fits && may_step(piece(a.0), a.1, piece(b.0), b.1, false)
-        };
-        let mut c = Climber::default();
-        let mut go = |from, to| c.search(16, step, |_, _| Fx::ONE, from, to, 4000);
-        let top = (Tile::new(5, 2), Layer::Walkway);
-        let way = go((Tile::new(12, 2), Layer::Ground), top);
-        assert_eq!(way.last(), Some(&top));
-        let up = way.windows(2).find(|w| w[0].1 != w[1].1).expect("it never climbed");
-        assert_eq!((up[0].0, up[1].0), (stair.step(0, 1), stair));
-        assert!(go((Tile::new(2, 2), Layer::Ground), top).is_empty(), "up the outer face");
-        assert!(
-            go((Tile::new(2, 2), Layer::Ground), (Tile::new(12, 2), Layer::Ground)).is_empty(),
-            "through it"
-        );
-        let along = go((Tile::new(5, 14), Layer::Walkway), top);
-        assert_eq!(along.len(), 12);
-        assert!(along.iter().all(|p| p.1 == Layer::Walkway));
     }
 
     #[test]

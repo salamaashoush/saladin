@@ -142,6 +142,8 @@ pub enum Event {
     CommanderDown { player: u64, by: u64 },
     Raised { company: u64 },
     Finished { building: u64 },
+    /// A great work has reached this stage. Everybody hears of it.
+    Hallowed { building: u64, owner: u64, stage: u8 },
     Razed { building: u64, owner: u64 },
     SiteTaken { site: u64, by: u64 },
     TermsOffered { place: u64, by: u64 },
@@ -168,12 +170,35 @@ impl Plugin for SimPlugin {
             .init_resource::<Works>()
             .init_resource::<StateHash>()
             .init_resource::<Chronicle>()
+            .init_resource::<systems::Wounds>()
+            .init_resource::<systems::Shocks>()
             .init_resource::<Refusals>()
             .init_resource::<CommandQueue>()
             .insert_resource(rows::Rows::sim())
             .init_schedule(SimSchedule);
         app.edit_schedule(SimSchedule, systems::build);
     }
+}
+
+/// Take the match out of the world, so another can begin in it.
+pub fn clear(world: &mut World) {
+    let rows: Vec<Entity> = world.query_filtered::<Entity, With<GameId>>().iter(world).collect();
+    for e in rows {
+        world.despawn(e);
+    }
+    systems::forget(world);
+    Works::rebuild(world);
+    world.remove_resource::<Map>();
+    world.insert_resource(Tick::default());
+    world.insert_resource(NextEntityId::default());
+    world.insert_resource(SimRng::default());
+    world.insert_resource(Match::default());
+    world.insert_resource(Vision::default());
+    world.insert_resource(BotOrders::default());
+    world.insert_resource(StateHash::default());
+    world.insert_resource(Chronicle::default());
+    world.insert_resource(Refusals::default());
+    world.insert_resource(CommandQueue::default());
 }
 
 /// Advance the match by exactly one tick.

@@ -144,6 +144,10 @@ uv run scripts/bake_voices.py          # Chatterbox TTS bark bake -> assets/voic
    # (view_size, min 4 = close-up model inspection), SALADIN_YAW,
    # SALADIN_PERF=1 (starts the F3 frame-time overlay on, so a shot can be
    # read as a benchmark).
+   # SALADIN_LIGHT=dawn|day|golden|dusk|night, SALADIN_QUALITY=low|medium|high|
+   # ultra, SALADIN_TONEMAP=tony|agx|none, SALADIN_GRADE=0, SALADIN_CLOUDS=0,
+   # SALADIN_FOG=1 (previews fog of war), SALADIN_TAA=1 (scripted runs use SMAA
+   # otherwise), SALADIN_MAP_VIEW=1..10 (paints a baked world map).
 
 cargo run -p saladin-protocol --bin saladin-headless -- --port 7777 --seed 4
                                        # THE SIM WITH NO WINDOW on a scripted
@@ -719,6 +723,15 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
   pipelines have settled; screenshot capture observes the same readiness gate.
 - Render = shared mesh+material handles per kind×team so Bevy
   auto-instances; sim→render reconciliation in `render/sync.rs`.
+- The renderer's shared parts are plugins under `render/`: `core` (one
+  `FrameParams` storage buffer written once a frame, quality tiers, climate
+  palettes, world maps baked off the main thread), `sky` (one of five light keys
+  chosen from the world seed, cascades fitted to visible ground, sky fill, cloud
+  shadows as the sun's own texture) and `post` (haze, mist, fog of war and the
+  parchment border before tonemapping, the grade after it). Only
+  `core/sim_source.rs` reads worldgen. WESL helpers live in
+  `render/shaders/lib`; a test compiles every function in them. Build with
+  `--features hot-shaders` to edit shaders while the game runs.
 - **Terrain ships CONTINUOUS FIELDS, never a biome label.** `build_fields`
   bakes N x N arrays — palette (biome colour modulated by the worldgrid's own
   moisture + temperature, with a large-scale relief AO baked in), land
@@ -736,7 +749,7 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
   parity and interior detail vertices jitter +-0.15 tile, so a silhouette is
   an irregular edge instead of a run of identical teeth. `HeightField` samples
   the same half-tile lattice the mesh is built on. Camera: configurable temporal
-  antialiasing or SMAA High, SSAO, AgX and procedural hemispherical lighting.
+  antialiasing or SMAA, SSAO, TonyMcMapface and the grade in `render/post`.
   Scripted screenshots force SMAA; TAA jitter uses render-frame count and keeps
   advancing when simulation time is frozen. Camera cuts reset TAA history.
 - Baked model UV1.x encodes surface class: stone 0, timber 1, metal 2, cloth 3,

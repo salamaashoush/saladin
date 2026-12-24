@@ -6,10 +6,10 @@ pub mod sfx;
 pub mod synth;
 pub mod voice;
 
-use crate::GameState;
+use saladin_bridge::Screen;
 use bevy::prelude::*;
 
-pub use voice::{Bark, VoiceQueue};
+pub use voice::{Bark, Speaker, VoiceQueue};
 
 pub fn register(app: &mut App) {
     app.init_resource::<VoiceQueue>();
@@ -26,14 +26,16 @@ pub fn register(app: &mut App) {
             sfx::crowd_sfx,
             sfx::ambience,
         )
-            .run_if(in_state(GameState::Playing)),
+            .after(crate::render::actors::ActorSystems::Describe)
+            .before(crate::render::actors::ActorSystems::Draw)
+            .run_if(in_state(Screen::Playing)),
     );
-    app.add_systems(OnExit(GameState::Playing), sfx::stop_ambience);
+    app.add_systems(OnExit(Screen::Playing), sfx::stop_ambience);
 }
 
 /// Settings master volume, 0..1. Bevy's GlobalVolume only applies when a sink
 /// SPAWNS, so every spawn multiplies this in and the persistent sinks retune
 /// per frame — the settings buttons take effect immediately.
-pub fn master(cfg: &crate::config::UserConfig) -> f32 {
+pub fn master(cfg: &saladin_bridge::Settings) -> f32 {
     cfg.master_volume.clamp(0.0, 1.0)
 }

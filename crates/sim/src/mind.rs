@@ -177,6 +177,8 @@ pub enum Reason {
     NarrowGround { width: u8 },
     Bait,
     Weary { lost: u8 },
+    /// It holds the City and need only keep it.
+    CityOurs,
     Growing,
     /// Something else promises more.
     Better,

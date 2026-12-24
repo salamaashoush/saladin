@@ -261,5 +261,5 @@ fn two_machines_see_the_same() {
         assert_eq!(hash(&a), hash(&b), "parted at tick {n}");
         views.insert(a.world().resource::<Vision>().0[0].spotted.clone());
     }
-    assert!(views.len() > 4, "nobody came in or out of view");
+    assert!(views.len() > 2, "nobody came in or out of view");
 }

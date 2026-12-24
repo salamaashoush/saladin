@@ -1,0 +1,80 @@
+// The colour of the country before any texture. Ground and grass both start
+// here, so a meadow and the blades standing in it cannot disagree.
+
+import package::render::shaders::lib::{
+    material::{cover_a_at, frame, map_sampler, water_at},
+    noise::value_noise,
+    palette::{dry, lush, luminance},
+    world::world_map,
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var tone_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var land_map: texture_2d<f32>;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(118) var crowd_map: texture_2d<f32>;
+
+// How firmly somebody stands on this spot at this moment, 0..1.
+fn crowd_at(world: vec2<f32>) -> f32 {
+    let at = clamp((world - frame.crowd.xy) * frame.crowd.z, vec2<f32>(0.0), vec2<f32>(1.0));
+    return textureSampleLevel(crowd_map, map_sampler, at, 0.0).x;
+}
+
+// Turf of the reference climate, which the tones were picked for.
+const HOME_LUSH: vec3<f32> = vec3<f32>(0.2016, 0.2747, 0.0685);
+const HOME_DRY: vec3<f32> = vec3<f32>(0.4851, 0.3712, 0.1221);
+
+struct Tone {
+    color: vec3<f32>,
+    // share of the soil drawn in furrows
+    furrows: f32,
+}
+
+// Slow drifts of light and dark, and of green and straw, that no tile repeats.
+fn drift(world: vec2<f32>) -> vec2<f32> {
+    let broad = value_noise(world / 90.0 + 3.1);
+    let middle = value_noise(world / 28.0 + 17.7);
+    let close = value_noise(world / 9.0 + 41.3);
+    return vec2<f32>(broad * 0.34 + middle * 0.36 + close * 0.30, broad * 0.45 + middle * 0.35 + (1.0 - close) * 0.20) - 0.5;
+}
+
+fn country(world: vec2<f32>) -> Tone {
+    let raw = world_map(tone_map, map_sampler, world, frame.focus.w);
+    let wander = drift(world);
+    let turf = cover_a_at(world);
+    let climate = mix(
+        vec3<f32>(1.0),
+        clamp(lush(frame) / HOME_LUSH, vec3<f32>(0.78), vec3<f32>(1.22)),
+        turf.x,
+    ) * mix(
+        vec3<f32>(1.0),
+        clamp(dry(frame) / HOME_DRY, vec3<f32>(0.78), vec3<f32>(1.22)),
+        turf.y,
+    );
+    // Swells and hollows of growth a few tiles across, drawn out downwind.
+    let along = vec2<f32>(dot(world, frame.wind.xy), dot(world, vec2<f32>(-frame.wind.y, frame.wind.x)));
+    let swath = value_noise(along * vec2<f32>(0.10, 0.24) + 61.0) * 0.6 + value_noise(along * vec2<f32>(0.27, 0.55) + 13.0) * 0.4;
+    let bands = (smoothstep(0.34, 0.66, swath) - 0.5) * 0.20 * (turf.x + turf.y);
+    var color = raw.rgb * climate * (1.0 + wander.x * 0.40 + bands);
+    let straw = vec3<f32>(1.22, 1.02, 0.72);
+    let sap = vec3<f32>(0.84, 1.03, 0.82);
+    color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 1.5, 0.6) * (turf.x + turf.y));
+    // Ground that drinks from a stream stays green through the dry months.
+    let l = world_map(land_map, map_sampler, world, frame.focus.w);
+    let reach = water_at(world).shore + (value_noise(world * 0.8 + 8.3) - 0.5) * 1.6;
+    let drinks = (1.0 - smoothstep(0.5, 2.6, reach)) * smoothstep(0.35, 0.65, l.z) * (1.0 - smoothstep(0.25, 0.6, l.w));
+    color = mix(color, lush(frame) * vec3<f32>(0.62, 0.80, 0.60), drinks * 0.72);
+    return Tone(color, raw.a * (1.0 - drinks));
+}
+
+struct Land {
+    litter: f32,
+    // tiles inside the edge of a road, negative beside it
+    road: f32,
+    fresh: f32,
+    rock: f32,
+}
+
+fn land_at(world: vec2<f32>) -> Land {
+    let l = world_map(land_map, map_sampler, world, frame.focus.w);
+    return Land(l.x, (l.y - 0.5) * 8.0, l.z, l.w);
+}

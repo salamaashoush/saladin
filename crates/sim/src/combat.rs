@@ -17,6 +17,54 @@ pub fn blow(attack: i32, kind: DamageType, armor: ArmorClass, multiplier: Fx) ->
     raw.floor().to_num::<i32>().max(1)
 }
 
+/// What a blow gains or loses by falling downhill, per tile of drop, and at most.
+const SLOPE_EDGE: Fx = crate::fx!("0.12");
+const SLOPE_MOST: Fx = crate::fx!("0.24");
+
+/// Advantage of standing `drop` tiles above the man one strikes at.
+pub fn height_edge(drop: Fx) -> Fx {
+    Fx::ONE + (drop * SLOPE_EDGE).clamp(-SLOPE_MOST, SLOPE_MOST)
+}
+
+/// Tiles of range a missile gains from a drop, never more than two.
+pub fn height_reach(drop: Fx) -> Fx {
+    (drop / 2).clamp(-Fx::ONE, Fx::from_num(2))
+}
+
+/// A rider must cover this much ground before his charge means anything.
+pub const RUN_UP: Fx = crate::fx!("3");
+/// Foot that charge in a wedge hit this much harder.
+pub const WEDGE_BLOW: Fx = crate::fx!("3");
+/// What a set spear does to the horse that rides onto it.
+pub const SPEAR_BLOW: Fx = crate::fx!("14");
+/// Spears held against horse that has lost its speed, from the front.
+pub const SPEARS_KEEP_OFF: Fx = crate::fx!("1.8");
+/// Shields up: missiles and blows from the front.
+pub const SHIELDED: Fx = crate::fx!("0.6");
+pub const WARDED: Fx = crate::fx!("0.7");
+/// A bowman with a knife.
+pub const SIDEARM: Fx = crate::fx!("0.5");
+/// A flat bolt lobbed over the heads of friends.
+pub const LOBBED: Fx = crate::fx!("0.6");
+/// Loosed from the saddle at speed.
+pub const FROM_THE_SADDLE: Fx = crate::fx!("0.7");
+
+/// Shots in a hundred that strike. Distance and a moving mark spoil the aim.
+pub fn aim(gap: Fx, range: Fx, moving: bool) -> i32 {
+    let far = (gap / range.max(Fx::ONE)).min(Fx::ONE) * 35;
+    95 - far.to_num::<i32>() - if moving { 15 } else { 0 }
+}
+
+/// How well one blow lands, from a number in 0..100: never the same twice.
+pub fn luck_of(roll: i32) -> Fx {
+    crate::fx!("0.7") + Fx::from_num(roll) * crate::fx!("0.006")
+}
+
+/// Shots in a hundred that find a friend when the mark stands in a melee.
+pub fn stray(friends: i32, foes: i32) -> i32 {
+    if friends <= 0 { 0 } else { 25 * friends / (friends + foes.max(1)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -28,5 +76,21 @@ mod tests {
             assert!(hit(DamageType::Siege) >= 4 * hit(soft));
         }
         assert_eq!(blow(1, DamageType::Pierce, ArmorClass::Stone, Fx::ONE), 1);
+    }
+
+    #[test]
+    fn the_man_uphill_has_the_better_of_it() {
+        assert!(height_edge(Fx::ONE) > Fx::ONE && height_edge(-Fx::ONE) < Fx::ONE);
+        assert_eq!(height_edge(Fx::from_num(50)), height_edge(Fx::from_num(3)));
+        assert!(height_reach(Fx::from_num(3)) > Fx::ONE);
+    }
+
+    #[test]
+    fn a_far_and_moving_mark_is_harder_to_hit() {
+        let range = Fx::from_num(8);
+        assert!(aim(Fx::ONE, range, false) > aim(range, range, false));
+        assert!(aim(range, range, true) >= 40);
+        assert_eq!(stray(0, 3), 0);
+        assert!(stray(1, 3) < stray(3, 1));
     }
 }

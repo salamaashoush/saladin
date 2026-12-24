@@ -1,232 +1,322 @@
 #!/usr/bin/env python3
-"""An agent playing Saladin through devctl, keyboard untouched.
+"""Plays the opening of a skirmish in the real client and photographs each step.
 
-Founds nothing itself: it attaches to a game that is already up, then builds a
-base, raises an army, marches it at the enemy keep and asserts what happened.
-Works against either host — `saladin-headless` (stepped, deterministic) or the
-windowed client (its own clock, and screenshots).
+    cargo build -p saladin-client
+    python3 scripts/playtest.py --out /tmp/play
 
-    cargo run -p saladin-protocol --bin saladin-headless -- --port 7777 --seed 4
-    python3 scripts/playtest.py --port 7777 --record /tmp/repro.jsonl
-
-    SALADIN_DEVCTL=7777 cargo run -p saladin-client --bin saladin-client
-    python3 scripts/playtest.py --port 7777 --shot /tmp/fight.png
-
-Re-run a recording against a fresh runner on the same seed:
-
-    python3 scripts/playtest.py --port 7777 --replay /tmp/repro.jsonl
+The client runs without a window. Orders are given with its own pointer and
+keys, held by the script, so this takes the road a player's hand takes: a town
+is laid out, a wall is drawn, a company is raised, boxed, and marched to a front
+drawn on the ground. Every step is checked against the simulation's rows; the
+script exits nonzero at the first that fails.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import math
+import os
+import pathlib
+import socket
+import subprocess
 import sys
+import time
 
-sys.path.insert(0, __file__.rsplit("/", 1)[0])
-
-from devctl import (  # noqa: E402
-    AttackMove,
-    AutoGather,
-    Build,
-    CancelSite,
-    Devctl,
-    DevctlError,
-    Repair,
-    Row,
-    Train,
-    wait_for,
-)
-
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 ME = 1
 
 
-def keep_of(g: Devctl, player: int) -> Row:
-    for b in g.state(kinds=["buildings"], player=player).buildings:
-        if b.kind == "Keep":
-            return b
-    raise DevctlError(f"player {player} has no keep")
+class Refused(RuntimeError):
+    """The game would not do as asked."""
 
 
-def enemies(g: Devctl) -> list[int]:
-    return [p.player_id for p in g.state(kinds=["players"]).players if p.player_id != ME]
+class Client:
+    """A running client and the line to it."""
 
-
-def reachable(g: Devctl, site: Row, patience: int = 60) -> bool:
-    """Did a crew actually get to the foundation? `walk_to` drops a hand whose
-    A* comes back empty, so a site nobody can reach never gains a builder and
-    never gains a point of work."""
-    for _ in range(4):
-        g.advance(patience)
-        now = next(
-            (b for b in g.state(kinds=["buildings"], player=ME).buildings if b.id == site.id),
-            None,
+    def __init__(self, out: pathlib.Path, binary: pathlib.Path, port: int, size: str) -> None:
+        self.out = out
+        out.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env.update(
+            SALADIN_DEVCTL=str(port),
+            SALADIN_CAPTURE="1",
+            SALADIN_CAPTURE_SIZE=size,
+            XDG_CONFIG_HOME=str(out / "config"),
+            XDG_DATA_HOME=str(out / "data"),
         )
-        if now is None:
-            return False
-        if now.builders > 0 or now.progress > 0:
-            return True
-    return False
+        self.log = open(out / "client.log", "w")
+        self.process = subprocess.Popen([binary], cwd=ROOT, env=env, stdout=self.log, stderr=self.log)
+        self.file = self._connect(port).makefile("rw")
 
-
-def found(g: Devctl, kind: str, near: Row, builders: list[int], span: int = 14) -> Row | None:
-    """Plant `kind` on the first tile near `near` the sim will accept.
-
-    The ghost's rules are the command's rules, so an agent finds a legal site
-    exactly as a player does: try one, read the refusal, try the next. Without
-    the feedback channel this loop is blind — a bad site and an empty
-    stockpile look identical from outside, and only one of them is fixed by
-    moving.
-    """
-    cx, cz = near.xy
-    g.feedback()
-    seen: set[str] = set()
-    for r in range(3, span):
-        for dx, dz in ((r, 0), (0, r), (-r, 0), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)):
-            at = (round(cx + dx), round(cz + dz))
-            for _ in range(6):
-                before = {b.id for b in g.state(kinds=["buildings"], player=ME).buildings}
-                g.cmd(Build(player_id=ME, kind=kind, pos=at, builders=builders))
-                g.advance(6)
-                new = [
-                    b
-                    for b in g.state(kinds=["buildings"], player=ME).buildings
-                    if b.id not in before and b.kind == kind
-                ]
-                if new:
-                    site = new[0]
-                    if reachable(g, site):
-                        return site
-                    # founded on ground the crew cannot walk to: the placement
-                    # rules only promise a walkable tile BORDERS the footprint,
-                    # not that anyone can get to it once your own buildings ring
-                    # it. Take the refund and look elsewhere.
-                    print(f"  {kind} at {at}: no route for the crew, cancelling")
-                    g.cmd(CancelSite(player_id=ME, building=site.id))
-                    g.advance(6)
-                    break
-                why = [f["error"] for f in g.feedback()]
-                if "CannotAfford" in why:
-                    # the site is fine, the purse is not: let the hands work
-                    g.advance(600)
-                    continue
-                for w in why:
-                    if w not in seen:
-                        seen.add(w)
-                        print(f"  {kind}: {w}")
+    def _connect(self, port: int) -> socket.socket:
+        for _ in range(300):
+            if self.process.poll() is not None:
                 break
-    return None
+            try:
+                return socket.create_connection(("127.0.0.1", port), timeout=120)
+            except OSError:
+                time.sleep(0.1)
+        raise Refused(f"the client did not come up; see {self.out / 'client.log'}")
+
+    def ask(self, **request) -> dict:
+        self.file.write(json.dumps(request) + "\n")
+        self.file.flush()
+        line = self.file.readline()
+        if not line:
+            raise Refused(f"the client is gone; see {self.out / 'client.log'}")
+        answer = json.loads(line)
+        if not answer.get("ok", True):
+            raise Refused(f"{request}: {answer}")
+        return answer
+
+    def query(self, query: str, **request) -> dict:
+        return self.ask(query=query, **request)
+
+    def act(self, name: str, **request) -> None:
+        self.query("act", name=name, **request)
+
+    def hand(self, *steps: dict) -> None:
+        self.query("hand", do=list(steps))
+        while self.query("client")["script_left"]:
+            time.sleep(0.01)
+        time.sleep(0.1)
+
+    def shot(self, name: str, **camera) -> None:
+        request = {"screenshot": str(self.out / f"{name}.png")}
+        if camera:
+            request["camera"] = camera
+        self.ask(**request)
+        print(f"  shot {name}.png")
+
+    def rows(self) -> dict:
+        return self.query("state")
+
+    def until(self, what: str, test, seconds: float = 90.0):
+        end = time.time() + seconds
+        while time.time() < end:
+            found = test()
+            if found:
+                return found
+            time.sleep(0.1)
+        raise Refused(f"never happened: {what}")
+
+    def speed(self, times: float) -> None:
+        self.query("clock", speed=times)
+
+    def close(self) -> None:
+        self.process.terminate()
+        try:
+            self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.log.close()
 
 
-def playtest(g: Devctl, shot: str | None) -> int:
-    host = g.tick()
-    print(f"attached: seed {host['seed']}, tick {host['tick']}, may_step={host['may_step']}")
+def xy(v: dict) -> tuple[float, float]:
+    return v["x"], v["y"]
 
-    # a freshly launched host has queued its Join but not yet run the tick it
-    # lands on: there is no keep to build near until the match has started
-    for _ in range(40):
-        if g.state(kinds=["players"]).players:
-            break
-        g.advance(10)
 
-    mine = keep_of(g, ME)
-    foes = enemies(g)
-    if not foes:
-        raise DevctlError("no opponent in this match")
-    foe = foes[0]
-    print(f"my keep {mine.id} at {mine.xy}; opponent is player {foe}")
+def own(rows: dict, table: str) -> dict[int, dict]:
+    """Rows of a table that belong to the player."""
+    mine = {k for k, owner in rows["Owner"].items() if owner == ME}
+    return {int(k): row for k, row in rows[table].items() if k in mine}
 
-    # ── a base ───────────────────────────────────────────────────────────────
-    hands = [u.id for u in g.state(kinds=["units"], player=ME).units_of(ME, "Peasant")]
-    print(f"{len(hands)} peasants to hand")
-    g.cmd(AutoGather(player_id=ME))
 
-    raised = {}
-    for kind, crew in (("House", hands[:2]), ("Barracks", hands[:3]), ("Farm", hands[:2])):
-        site = found(g, kind, mine, crew)
-        if site is None:
-            raise DevctlError(f"could not site a {kind} anywhere near the keep")
-        raised[kind] = site.id
-        print(f"founded {kind} {site.id} at {site.xy}")
+def buildings(rows: dict, kind: str) -> dict[int, dict]:
+    return {k: b for k, b in own(rows, "Building").items() if b["kind"] == kind}
 
-    g.advance(600)
-    # Whatever is still a foundation gets a crew put on it. The hands named at
-    # founding are the ones already raising the last site, and AutoGather takes
-    # them back the moment they are done — Repair IS the verb that reassigns
-    # them, founding and mending being one loop.
-    site_ids = {b.id for b in g.state(kinds=["buildings"], player=ME).buildings if not b.complete}
-    for bid in site_ids & set(raised.values()):
-        for hand in hands[:2]:
-            g.cmd(Repair(player_id=ME, unit=hand, building=bid))
-        g.advance(600)
 
-    done = {b.id: b for b in g.state(kinds=["buildings"], player=ME).buildings}
-    for kind, bid in raised.items():
-        b = done.get(bid)
-        assert b is not None, f"the {kind} vanished — {g.feedback()}"
-        print(f"  {kind}: {b.state} progress {b.progress:.2f} crew {b.builders}")
-        assert b.complete, f"the {kind} never topped out: {g.feedback()}"
+SIZES = {"House": (2, 2), "Store": (2, 2), "Farm": (4, 4), "Barracks": (3, 3)}
 
-    # ── an army ──────────────────────────────────────────────────────────────
-    for _ in range(6):
-        g.cmd(Train(player_id=ME, kind="Spearman"))
-    g.advance(1600)
-    army = [u.id for u in g.state(kinds=["units"], player=ME).units_of(ME, "Spearman")]
-    print(f"army: {len(army)} spearmen")
-    assert army, f"nothing was trained: {g.feedback()} / {g.state(kinds=['players']).player(ME).stock}"
 
-    # ── the attack ───────────────────────────────────────────────────────────
-    theirs = keep_of(g, foe)
-    before = theirs.hp
-    g.cmd(AttackMove(player_id=ME, units=army, target=theirs.pos, formation=1))
-    print(f"marching on the enemy keep at {theirs.xy} (hp {before})")
+def site(game: Client, kind: str, near: tuple[float, float], taken: set, reach: int = 14) -> tuple[int, int]:
+    """The nearest corner tile where the rules allow this building, a lane apart
+    from everything placed before."""
+    wide, deep = SIZES[kind]
+    spots = [(dx, dy) for dx in range(-reach, reach + 1) for dy in range(-reach, reach + 1)]
+    for dx, dy in sorted(spots, key=lambda s: s[0] ** 2 + s[1] ** 2):
+        x, y = int(near[0]) + dx, int(near[1]) + dy
+        ground = {(x + i, y + j) for i in range(-1, wide + 1) for j in range(-1, deep + 1)}
+        if ground & taken:
+            continue
+        if game.query("probe", player=ME, kind=kind, at=[x, y])["fits"]:
+            taken |= ground
+            return x, y
+    raise Refused(f"no room for a {kind}")
 
-    contact = None
-    for _ in range(20):
-        g.advance(300)
-        s = g.state()
-        theirs = s.by_id(theirs.id)
-        mine_now = s.units_of(ME, "Spearman")
-        fighting = [u for u in mine_now if u.attack_target]
-        if theirs is None or theirs.hp < before or fighting:
-            contact = (theirs, mine_now, fighting)
-            break
 
+def lay_out(game: Client, kind: str, corner: tuple[int, int], shot: str | None = None) -> None:
+    wide, deep = SIZES[kind]
+    middle = [corner[0] + wide / 2, corner[1] + deep / 2]
+    game.act("build", kind=kind)
+    game.hand({"at": middle}, {"wait": 3})
+    hint = game.query("client")["hint"]
+    if hint["fault"]:
+        raise Refused(f"{kind} at {corner}: {hint['fault']}")
     if shot:
-        aim = contact[1][0].pos if contact and contact[1] else theirs.pos
-        print("screenshot:", g.screenshot(shot, camera={"pos": aim, "zoom": 14}))
+        game.shot(shot)
+    game.hand({"down": "left"}, {"up": "left"})
+    game.until(f"a blueprint of a {kind}", lambda: buildings(game.rows(), kind), 10)
+    print(f"  {kind} laid out at {corner}")
 
-    assert contact, "the column never reached the enemy in 300 seconds"
-    theirs, mine_now, fighting = contact
-    print(
-        f"CONTACT at tick {g.tick()['tick']}: {len(fighting)} of {len(mine_now)} engaged; "
-        f"enemy keep {'destroyed' if theirs is None else f'{theirs.hp}/{before} hp'}"
-    )
-    return 0
+
+def standing(game: Client, kind: str, seconds: float = 120.0) -> int:
+    def up():
+        done = [k for k, b in buildings(game.rows(), kind).items() if b["state"] == "Standing"]
+        return done and done[0]
+
+    found = game.until(f"a standing {kind}", up, seconds)
+    print(f"  {kind} stands at tick {game.query('tick')['tick']}")
+    return found
+
+
+def sound(game: Client) -> None:
+    broken = game.query("invariants")["broken"]
+    if broken:
+        raise Refused(f"the simulation is broken: {broken[:3]}")
+    drawn = game.query("render")
+    if drawn["problems"]:
+        raise Refused(f"the picture is wrong: {drawn['problems'][:3]}")
+
+
+def play(game: Client, seed: int, theatre: int) -> None:
+    print("skirmish")
+    game.act("skirmish", seed=seed, theatre=theatre)
+    game.until("a match on the screen", lambda: (c := game.query("client"))["screen"] == "Playing" and c["ready"], 120)
+    time.sleep(1.0)
+    rows = game.rows()
+    keep = next(iter(buildings(rows, "Keep").values()))["at"]
+    home = keep["tx"] + 1.5, keep["ty"] + 1.5
+    game.shot("1-start", pos=list(home), zoom=16)
+    sound(game)
+
+    print("town")
+    taken = {(keep["tx"] + x, keep["ty"] + y) for x in range(-3, 6) for y in range(-3, 6)}
+    barracks = site(game, "Barracks", (home[0] + 6, home[1] + 3), taken)
+    house = site(game, "House", (home[0] + 1, home[1] + 7), taken)
+    farm = site(game, "Farm", (home[0] - 8, home[1] + 2), taken)
+    lay_out(game, "Barracks", barracks, "2-plan")
+    lay_out(game, "House", house)
+    lay_out(game, "Farm", farm)
+    game.shot("3-blueprints")
+    game.speed(6)
+    game.until("a barracks half built", lambda: own(game.rows(), "Raising"), 60)
+    time.sleep(3)
+    game.shot("4-building")
+    hall = standing(game, "Barracks")
+    standing(game, "House")
+    standing(game, "Farm")
+    game.speed(1)
+    sound(game)
+    game.shot("5-town")
+
+    print("wall")
+    game.act("build", kind="Palisade")
+    y = home[1] + 11
+    game.hand({"at": [home[0] - 5, y]}, {"down": "left"}, {"at": [home[0] + 6, y]}, {"wait": 3})
+    print("  ", game.query("client")["hint"])
+    game.shot("6-wall-plan")
+    game.hand({"up": "left"}, {"key": "escape"})
+    line = game.until("a line of palisade", lambda: buildings(game.rows(), "Palisade"), 10)
+    print(f"  {len(line)} pieces laid out")
+
+    print("company")
+    before = set(own(game.rows(), "Company"))
+    middle = barracks[0] + 1.5, barracks[1] + 1.5
+    game.hand({"at": middle}, {"down": "left"}, {"up": "left"})
+    held = game.query("client")["selection"]["building"]
+    if held != hall:
+        raise Refused(f"a click on the barracks took {held}, not {hall}")
+    game.speed(6)
+
+    def can_pay():
+        wood, food, gold = (game.rows()["Treasury"][str(ME)][i] for i in (0, 6, 3))
+        return wood >= 40 and food >= 100 and gold >= 20
+
+    game.until("the price of a company", can_pay, 180)
+    game.ask(cmd={"Raise": {"at": hall, "kind": "SpearGuard", "count": 1}})
+    fresh = game.until("a new company", lambda: set(own(game.rows(), "Company")) - before, 120).pop()
+    print(f"  company {fresh} begins to form at tick {game.query('tick')['tick']}")
+
+    def men(rows: dict) -> list[tuple[float, float]]:
+        return [xy(rows["Body"][k]["pos"]) for k, of in rows["Member"].items() if of == fresh]
+
+    def formed():
+        rows = game.rows()
+        return not rows["Yard"][str(hall)]["queue"] and rows["Route"][str(fresh)]["arrived"]
+
+    game.until("the whole company at its flag", formed, 240)
+    game.speed(1)
+    time.sleep(1.5)
+    ranks = men(game.rows())
+    print(f"  {len(ranks)} men formed at tick {game.query('tick')['tick']}")
+    first = ranks[0]
+    game.shot("7-raised", pos=list(first), zoom=12)
+    game.hand({"at": first}, {"down": "left"}, {"up": "left"})
+    held = game.query("client")["selection"]["companies"]
+    if held != [fresh]:
+        raise Refused(f"a click on one of its men took {held}, not [{fresh}]")
+
+    print("march")
+    rows = game.rows()
+    anchor = xy(rows["Route"][str(fresh)]["anchor"])
+    goal = open_ground(game, anchor, 13)
+    middle = [(anchor[0] + goal[0]) / 2, (anchor[1] + goal[1]) / 2]
+    game.shot("8-selected", pos=middle, zoom=14)
+    ahead = goal[0] - anchor[0], goal[1] - anchor[1]
+    far = math.hypot(*ahead)
+    wing = [goal[0] - ahead[1] / far * 3.2, goal[1] + ahead[0] / far * 3.2]
+    game.hand({"at": goal}, {"down": "right"}, {"at": wing}, {"wait": 3})
+    game.shot("9-front")
+    game.hand({"up": "right"})
+    order = game.until("an order", lambda: (o := game.rows()["Orders"][str(fresh)]["now"])["task"] == "March" and o, 5)
+    print(f"  marching to {xy(order['at'])}, facing {order['facing']}, {order['files']} abreast")
+    time.sleep(2.0)
+    game.shot("10-marching")
+
+    def arrived():
+        rows = game.rows()
+        there = xy(rows["Orders"][str(fresh)]["now"]["at"])
+        return all(math.dist(man, there) < 5.0 for man in men(rows))
+
+    game.until("the company on its ground", arrived, 60)
+    time.sleep(1.5)
+    game.shot("11-arrived")
+    sound(game)
+    print(f"done at tick {game.query('tick')['tick']}")
+
+
+def open_ground(game: Client, start: tuple[float, float], far: float) -> list[float]:
+    """Somewhere this far off that men can walk to."""
+    for turn in range(16):
+        angle = turn * math.tau / 16
+        goal = [start[0] + math.cos(angle) * far, start[1] + math.sin(angle) * far]
+        way = game.query("path", **{"from": list(start), "to": goal, "player": ME})
+        points = [list(start)] + [list(xy(p)) for p in way["points"]]
+        if way["reaches"] and sum(math.dist(a, b) for a, b in zip(points, points[1:])) < far * 1.2:
+            return goal
+    raise Refused("nowhere to march")
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--port", type=int, default=7777)
-    ap.add_argument("--record", metavar="FILE", help="log the request stream for a repro")
-    ap.add_argument("--replay", metavar="FILE", help="re-run a recording and pin the state hash")
-    ap.add_argument("--shot", metavar="PNG", help="screenshot the fight (windowed client only)")
-    args = ap.parse_args()
-
-    g = wait_for(args.port)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=pathlib.Path, required=True, help="folder for the pictures and the log")
+    parser.add_argument("--binary", type=pathlib.Path, default=ROOT / "target/debug/saladin-client")
+    parser.add_argument("--port", type=int, default=7790)
+    parser.add_argument("--seed", type=int, default=3)
+    parser.add_argument("--theatre", type=int, default=0)
+    parser.add_argument("--size", default="1600x900")
+    args = parser.parse_args()
+    game = Client(args.out, args.binary, args.port, args.size)
     try:
-        if args.replay:
-            end = g.replay(args.replay)
-            print(f"replayed {args.replay} to tick {end.get('tick')}, hash {end.get('hash')}")
-            return 0
-        if args.record:
-            g.record(args.record)
-        code = playtest(g, args.shot)
-        if args.record:
-            g.stop_recording()
-            print(f"recorded to {args.record}")
-        return code
+        play(game, args.seed, args.theatre)
+    except Refused as why:
+        print(f"FAILED: {why}")
+        return 1
     finally:
-        g.close()
+        game.close()
+    return 0
 
 
 if __name__ == "__main__":

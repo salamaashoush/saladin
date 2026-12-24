@@ -503,8 +503,11 @@ fn grants(world: &mut World, desk: &mut Desk, h: &Hand) {
     mine.sort_unstable_by_key(|s| s.0);
     let villages = mine.iter().filter(|s| s.1 == SiteKind::Village).map(|s| s.0);
     // More banners first for those who live by them, then income.
+    // Stores nobody can spend are worth less than men who can be led.
+    let rich = h.has(Good::Food) > 500 && h.has(Good::Gold) > 300 && h.has(Good::Wood) > 400;
     for (n, site) in villages.enumerate() {
         let want = match h.persona {
+            _ if rich && h.cause.left >= 4_000 => Grant::Fief,
             Persona::Raider | Persona::Zealot if n < 2 => Grant::Fief,
             Persona::Besieger if n == 0 => Grant::Fief,
             _ if h.cause.left < 5_000 && n > 0 => Grant::Endowment,

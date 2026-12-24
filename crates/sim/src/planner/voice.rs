@@ -81,7 +81,7 @@ pub fn why(r: &Reason, against: u64, n: &Names) -> String {
         }
         Reason::Outnumbered { ours, theirs } => format!("we are {ours} to his {theirs}"),
         Reason::Stronger { ours, theirs } if ours >= theirs => {
-            format!("my {ours} companies would not beat the {theirs} he has there")
+            format!("{} of mine, as they are, would not beat his {theirs}", companies(ours))
         }
         Reason::Stronger { ours, theirs } => format!("he has {theirs} there and I have {ours}"),
         Reason::Divided { near, far } => {
@@ -110,6 +110,7 @@ pub fn why(r: &Reason, against: u64, n: &Names) -> String {
         Reason::NarrowGround { width } => format!("the way is only {} wide there", count(width, "man", "men")),
         Reason::Bait => "it looks like bait, with more of them close behind".into(),
         Reason::Weary { lost } => format!("we lost {} and must rest", companies(lost)),
+        Reason::CityOurs => "the City is ours, and every day there costs him".into(),
         Reason::Growing => "we grow faster than we could win by fighting now".into(),
         Reason::Better => "something else matters more now".into(),
         Reason::StepFailed { step } => format!("{} did not work", doing(&step)),
@@ -269,7 +270,7 @@ mod tests {
             Reason::TooStrong, Reason::Thirsty, Reason::Hungry, Reason::BlindSince { at, tick: 0 }, Reason::CameThisWayBefore { at },
             Reason::AllyAsked { player: 3 }, Reason::AllyPressed { player: 3 }, Reason::HomeThreatened { theirs: 1 },
             Reason::CauseRunningOut, Reason::CityBleeds, Reason::Riches, Reason::WaterOnTheWay, Reason::NarrowGround { width: 4 },
-            Reason::Bait, Reason::Weary { lost: 2 }, Reason::Growing, Reason::Better, Reason::CityOpen, Reason::StepFailed { step: Step::Withdraw },
+            Reason::Bait, Reason::Weary { lost: 2 }, Reason::Growing, Reason::Better, Reason::CityOpen, Reason::CityOurs, Reason::StepFailed { step: Step::Withdraw },
         ];
         for &goal in Goal::ALL {
             for &method in Method::ALL {

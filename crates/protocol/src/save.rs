@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Only this version is read. Raise it whenever a row changes shape.
-pub const SAVE_VERSION: u16 = 14;
+pub const SAVE_VERSION: u16 = 16;
 const MAGIC: &[u8; 4] = b"SLDN";
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +94,7 @@ impl Loaded {
         for e in old {
             world.despawn(e);
         }
+        crate::systems::forget(world);
         world.insert_resource(Map(map));
         for id in self.0.ids {
             world.spawn(GameId(id));
