@@ -2,9 +2,10 @@
 
 use crate::common::*;
 use bevy_app::App;
+use bevy_ecs::entity::Entity;
 use saladin_sim::labour::Calling;
 use saladin_protocol::*;
-use saladin_sim::placement::{Site, berth, check};
+use saladin_sim::placement::{self, berth, check};
 use saladin_sim::*;
 
 fn lay(seed: u64, theatre: Theatre, players: u8) -> App {
@@ -18,7 +19,7 @@ fn map(app: &App) -> std::sync::Arc<GameMap> {
 
 struct Alone(Vec<V2>);
 
-impl Site for Alone {
+impl placement::Site for Alone {
     fn piece(&self, _: Tile) -> Option<(BuildingKind, bool)> {
         None
     }
@@ -144,5 +145,26 @@ fn an_island_town_can_live_by_its_boats() {
         let before = fish(&mut app);
         tick(&mut app, 2400);
         assert!(fish(&mut app) < before, "seed {seed}: nobody took a fish");
+    }
+}
+
+#[test]
+fn a_khan_on_real_ground_is_joined_to_its_lord_and_sends_him_camels() {
+    for (seed, &theatre) in (41..).zip(Theatre::ALL) {
+        let mut app = lay(seed, theatre, 2);
+        let map = map(&app);
+        let keep = map.seats()[0].keep.centre();
+        let w = app.world_mut();
+        let mut sites = w.query::<(Entity, &saladin_protocol::Site)>();
+        let khans = sites.iter(w).filter(|(_, s)| s.kind == SiteKind::Khan);
+        let (e, khan) = khans.map(|(e, s)| (dist2(s.at.centre(), keep), e, *s)).min_by_key(|k| (k.0, k.1)).map(|k| (k.1, k.2)).unwrap();
+        assert!(!map.passable(Domain::Land, khan.at) && map.connected(Domain::Land, khan.at.centre(), keep), "{theatre:?} {seed}");
+        w.get_mut::<Owner>(e).unwrap().0 = 1;
+        let mut home = 0;
+        for _ in 0..6000 {
+            step(app.world_mut());
+            home += app.world().resource::<Chronicle>().0.iter().filter(|e| matches!(e, Event::CaravanHome { owner: 1, .. })).count();
+        }
+        assert!(home > 0, "{theatre:?} {seed}: no caravan came from {:?} to {:?}", khan.at, map.seats()[0].keep);
     }
 }

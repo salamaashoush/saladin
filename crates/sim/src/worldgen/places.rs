@@ -12,7 +12,7 @@ use super::noise::Noise;
 use super::parcels::{self, Parcels};
 use super::passes::{Flaw, Terrain};
 use super::theatre::Dice;
-use crate::biomes::biome_def;
+use crate::biomes::{Biome, biome_def};
 use crate::fx;
 use crate::map::{NodeKind, SiteKind};
 use crate::math::Fx;
@@ -215,6 +215,18 @@ impl Survey<'_> {
     }
 }
 
+/// Round each Keep nothing grows or lies about: its people camp there.
+pub const CAMP: i32 = 8;
+
+pub fn clear_camps(seats: &[usize], t: &Terrain, c: &Climate, cover: &mut [Cover]) {
+    for (i, _) in seats.iter().flat_map(|&s| disc(s, CAMP)) {
+        let bare = matches!(cover[i].family(), Family::Grass | Family::Field) && cover[i].biome() != Biome::OliveGrove;
+        if !bare && t.walkable[i] && !c.stream(i) && !c.wadi(i) {
+            cover[i] = Cover::Pasture;
+        }
+    }
+}
+
 /// Open ground from the middle of the City outward, on which it is fought for.
 const FIELD: i32 = 14;
 
@@ -357,6 +369,7 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
     // A scene keeps the crops it was drawn with.
     let kept: Vec<bool> = m.cover.iter().zip(&plain).map(|(now, then)| now != then).collect();
     let parcels = parcels::divide(s.crew, l.seed, c, m, s.road, &kept);
+    clear_camps(s.seats, t, c, &mut m.cover);
     ground = buildable(t, c, &m.cover);
     // Paint can narrow the building ground, never under a site.
     for i in taken.iter().take(players).chain(sites.iter().map(|(_, i)| i)) {
@@ -488,7 +501,7 @@ fn dress(s: &Survey, m: &mut Mosaic, spots: &[usize], taken: &mut Vec<usize>, si
                 && c.slope[i] < fx!("0.4")
         })
         .collect();
-    for (at, reach) in s.seats.iter().map(|&at| (at, 3)).chain(sites.iter().map(|&(kind, at)| (at, kind.reach() + 3))) {
+    for (at, reach) in s.seats.iter().map(|&at| (at, CAMP)).chain(sites.iter().map(|&(kind, at)| (at, kind.reach() + 3))) {
         disc(at, reach).for_each(|(i, _)| free[i] = false);
     }
     let mut scenes: Vec<(Scene, usize)> = Vec::new();
@@ -692,7 +705,7 @@ fn stock(
         disc(p.gate.cell, 7).for_each(|(j, _)| open[j] = false);
     }
     for &seat in s.seats {
-        disc(seat, 7).for_each(|(j, _)| open[j] = false);
+        disc(seat, CAMP).for_each(|(j, _)| open[j] = false);
     }
     for &(kind, at) in sites.iter() {
         disc(at, if kind == SiteKind::City { FIELD } else { 4 }).for_each(|(j, _)| open[j] = false);

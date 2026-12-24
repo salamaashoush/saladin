@@ -30,7 +30,17 @@ pub(super) fn generate(spec: MapSpec, threads: Option<usize>) -> GameMap {
     // Lakes carry boats of their own, apart from the sea.
     let sail: Vec<bool> = covers.iter().map(|b| biome_sailable(*b) || *b == Biome::Lake).collect();
     let land = world.walkable.clone();
-    let land_region = label_regions(size, &land);
+    let mut land_region = label_regions(size, &land);
+    // A site belongs to the ground before its gates, though none can stand in it.
+    for s in &world.sites {
+        let door = s.at.step(0, s.kind.reach() + 1);
+        let around = land_region[(door.ty * size + door.tx) as usize];
+        let r = s.kind.reach();
+        for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|&(dx, dy)| s.kind.covers(dx, dy)) {
+            let t = s.at.step(dx, dy);
+            land_region[(t.ty * size + t.tx) as usize] = around;
+        }
+    }
     let sea_region = label_regions(size, &sail);
     let salt: Vec<RegionId> = sea_region.iter().zip(&marine).map(|(r, m)| if *m { *r } else { NO_REGION }).collect();
     let cost = cells.iter().map(|&i| pace(g.cover[i], g.slope[i], g.road[i] == Fx::ONE)).collect();

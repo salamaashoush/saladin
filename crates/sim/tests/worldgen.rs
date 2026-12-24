@@ -91,9 +91,9 @@ fn known_seeds_lay_known_ground() {
 }
 
 const GOLDEN: [&str; 12] = [
-    "a8efaeb30b29f534", "9a8232cad3f5bfb0", "c64c26b8aa3df43a", "6fa2d869ed92d6f1",
-    "9ad5f403607f1527", "5842cf8adfe90863", "c62fa231f17923ce", "1689379053bb313a",
-    "85405bdc4c2e862c", "87497c92f07350de", "28585912b8cf6b5e", "efe4415f9b62af13",
+    "7799b6d0487364a6", "9c35e883e2e2d338", "0dc544f5e15ebc87", "f4b5732b98e549e3",
+    "7477ec7998f52cc4", "bc3806ec3c5daa7f", "f1a7aa2e2764ba03", "9f1e6ee409f0b273",
+    "2c1e2785126e21b9", "e18f81cabf9dd2b7", "edcb8f6aacb03efd", "52af821aa081ba7c",
 ];
 
 #[test]

@@ -160,6 +160,7 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
         trips = from(&seats, ways.between_seats());
     }
     let seats = seats;
+    places::clear_camps(&seats, &t, &c, &mut m.cover);
     let from_seats = |step: &[u32]| from(&seats, step);
     // Roads even out a little, never this much.
     if to_enemies(&seats, &trips) > 40 {

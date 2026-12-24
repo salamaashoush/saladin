@@ -239,6 +239,12 @@ fn every_keep_has_open_ground_for_a_town_and_nothing_under_it() {
                 (t.tx - seat.keep.tx).abs() <= 1 && (t.ty - seat.keep.ty).abs() <= 1
             };
             assert_eq!(map.nodes().iter().find(under), None, "{:?} seat {slot}", map.spec());
+            let camp = |t: Tile| dist2(t.centre(), seat.keep.centre()) <= 64;
+            assert!(map.nodes().iter().all(|n| !camp(Tile::under(n.pos))), "{:?} seat {slot}: a deposit in the camp", map.spec());
+            for t in tiles(&map).filter(|t| camp(*t) && map.passable(Domain::Land, *t)) {
+                let hides = matches!(map.tile(t).cover, Biome::Forest | Biome::Pine | Biome::OliveGrove | Biome::Scrub);
+                assert!(!hides, "{:?} seat {slot}: growth in the camp at {t:?}", map.spec());
+            }
             for other in &map.seats()[slot + 1..] {
                 assert!(dist2(seat.keep.centre(), other.keep.centre()) >= fx!("2500"), "{:?}: towns collide", map.spec());
             }
