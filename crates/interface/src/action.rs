@@ -214,6 +214,8 @@ pub enum Setting {
     Motion(bool),
     Lessons(bool),
     HoldTips(bool),
+    /// Every good in the ledger, not only those that matter now.
+    AllGoods(bool),
     Dial(Dial, f32),
     /// Take the name, or the relay's address, as typed.
     Name,

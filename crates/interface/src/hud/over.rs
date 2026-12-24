@@ -294,7 +294,7 @@ fn told(c: &Common, e: &Ended, tallies: &[(u64, Tally)], won: bool) -> El {
         .tall()
         .when(quiet, |e| e.kid(kit::ink("It ended before anybody could write of it.", Type::Voice)))
         .kid(col(14.).scrolls().kids(told));
-    let head = row(0.).rigid().kid(spacer()).kids(["Slain", "Lost", "Raised", "People", "Goods"].map(|w| row(0.).w(54.).justify(JustifyContent::FlexEnd).kid(text(w, Type::Small).px(13.5))));
+    let head = row(0.).rigid().kid(spacer()).kids(["Slain", "Lost", "Raised", "People", "Goods"].map(|w| row(0.).w(54.).justify(JustifyContent::FlexEnd).kid(text(w, Type::Small).px(14.5))));
     let table = e.war.banners.iter().map(|b| {
         col(3.)
             .key(b.id)

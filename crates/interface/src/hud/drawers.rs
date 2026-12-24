@@ -87,7 +87,7 @@ fn town(c: &Common, f: &TownFacts) -> El {
             .act(policy(r, f.policy.tax))
             .tip(Tip::new(format!("{name} rations"), format!("{eats} food a minute. Mood {by:+}.")))
             .kid(text(name, Type::Strong))
-            .kid(kit::signed(by, Type::Small).px(14.))
+            .kid(kit::signed(by, Type::Small).px(15.))
     }));
     let taxes = label("Tax").kids(Tax::ALL.iter().map(|&t| {
         let (name, by) = words::tax(t);
@@ -100,7 +100,7 @@ fn town(c: &Common, f: &TownFacts) -> El {
             .act(policy(f.policy.ration, t))
             .tip(Tip::new(format!("{name} tax"), format!("{}.{} gold a minute. Mood {by:+}.", gives / 10, gives % 10)))
             .kid(text(name, Type::Strong))
-            .kid(kit::signed(by, Type::Small).px(14.))
+            .kid(kit::signed(by, Type::Small).px(15.))
     }));
     let arrive = if f.mood < WELCOMING {
         "Nobody new comes while the mood is under 50.".to_string()

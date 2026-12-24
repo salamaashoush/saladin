@@ -1,4 +1,4 @@
-//! How large everything is. Screens are designed 1080 units high; the scale
+//! How large everything is. Screens are designed 1000 units high; the scale
 //! makes that so on any monitor, times what the player asked for.
 
 use crate::art::{SurfaceMaterial, Surfaces};
@@ -36,19 +36,22 @@ impl Canvas {
     /// Left and right of what hangs from the top middle. On a small screen it
     /// takes what the ledger and the tidings leave.
     pub fn crown(&self) -> (f32, f32) {
-        if self.narrow() { (650., 345.) } else { (0., 0.) }
+        if self.narrow() { (706., 345.) } else { (0., 0.) }
     }
 
     pub fn narrow(&self) -> bool {
-        self.size.x < 1700.
+        self.size.x < 1850.
     }
 }
 
-/// Text under four fifths of its size cannot be read on a small screen, so
-/// there the design gets more room instead.
+/// The smallest text is 14.5 units, so the scale is what decides whether it is
+/// read from an arm away. A small screen, or a dense one that the desktop
+/// already enlarges, takes more of the picture for it, as far as every panel
+/// still has its place.
 pub fn scale_for(physical: Vec2, window: f32, asked: f32) -> f32 {
-    let wide = physical.x / 1500.;
-    ((physical.y / 1080.).min(wide).max(0.8 * window.min(1.)) * asked).clamp(0.5, 6.)
+    let (x, y) = (physical.x, physical.y);
+    let least = (x / 1500.).min(y / 900.);
+    ((y / 1000.).max(0.9 * window).min(least) * asked).clamp(0.5, 6.)
 }
 
 fn fit(
@@ -94,5 +97,12 @@ mod tests {
             assert!(size.x >= 1490. && size.y >= 890., "{w}x{h}: {size}");
             assert!(s >= 0.8 * 0.99, "{w}x{h}: small text at {s}");
         }
+    }
+
+    #[test]
+    fn a_dense_laptop_gets_larger_text_than_a_monitor() {
+        let of = |w, h, window| scale_for(Vec2::new(w, h), window, 1.);
+        assert!(of(1920., 1080., 1.5) > of(1920., 1080., 1.));
+        assert!(of(2560., 1440., 1.) >= 1.4);
     }
 }

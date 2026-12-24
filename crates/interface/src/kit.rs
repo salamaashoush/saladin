@@ -155,7 +155,7 @@ pub fn cap(key: &str) -> El {
         .round(3.)
         .edge(1., theme::BRASS.with_alpha(0.55))
         .fill(theme::INK.with_alpha(0.75))
-        .kid(text(key, Type::Strong).px(13.).tint(theme::BRASS_LIGHT))
+        .kid(text(key, Type::Strong).px(14.5).tint(theme::BRASS_LIGHT))
 }
 
 /// How many of something, as a small seal at a corner.
@@ -168,7 +168,7 @@ pub fn badge(words: &str, fill: Color) -> El {
         .round(10.)
         .fill(fill)
         .edge(1., theme::INK.with_alpha(0.7))
-        .kid(text(words, Type::Strong).px(13.5).tint(theme::PEARL))
+        .kid(text(words, Type::Strong).px(14.5).tint(theme::PEARL))
 }
 
 pub fn slider(l: &Livery, dial: Dial, value: f32, range: (f32, f32), step: f32, w: f32) -> El {

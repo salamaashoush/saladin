@@ -33,6 +33,7 @@ fn game(l: &Livery, p: &Preferences, s: &Settings) -> Vec<El> {
         entry("Relay", "The machine that carries rooms over the internet.", row(6.).kid(relay_field(l, s)).kid(kit::quiet(l, "Keep", UiAction::Set(Setting::Relay)))),
         entry("Look by the edge", "The view moves when the pointer touches the edge of the screen.", kit::switch(l, s.edge_scroll, UiAction::Set(Setting::EdgeScroll(!s.edge_scroll)))),
         entry("Lessons", "A few words of guidance in a match. Turning them on begins them again.", kit::switch(l, p.lessons, UiAction::Set(Setting::Lessons(!p.lessons)))),
+        entry("All goods in the ledger", "Otherwise the lesser goods show when they run short or are asked for.", kit::switch(l, p.all_goods, UiAction::Set(Setting::AllGoods(!p.all_goods)))),
         entry("Tips that go deeper", "Stay on something and its tip tells the rest. Alt always does.", kit::switch(l, p.hold_tips, UiAction::Set(Setting::HoldTips(!p.hold_tips)))),
         entry("Wait before a tip", "", dial(l, Dial::TipDelay, p.tip_delay, (0., 1.5), 0.05, format!("{:.2} s", p.tip_delay))),
     ]
@@ -108,7 +109,7 @@ fn keys(l: &Livery, nav: &Nav, p: &Preferences) -> El {
             .kid(text(b.label(), Type::Body))
             .kid(spacer())
             .kid(if waiting {
-                row(0.).centred().h(24.).pad(10., 0.).round(3.).fill(l.accent).kid(text("press a key", Type::Strong).px(14.))
+                row(0.).centred().h(24.).pad(10., 0.).round(3.).fill(l.accent).kid(text("press a key", Type::Strong).px(15.))
             } else {
                 kit::cap(&p.keys.name(b)).h(24.).min_w(28.)
             })

@@ -21,10 +21,13 @@ pub fn spirit_colour(s: Spirit) -> Color {
 }
 
 fn mark(device: Icon, c: Color) -> El {
-    el().centred().size(21., 21.).round(10.5).fill(theme::NIGHT.with_alpha(0.86)).edge(1., c.with_alpha(0.75)).kid(icon(device, 14.).tint(c))
+    el().centred().size(24., 24.).round(12.).fill(theme::NIGHT.with_alpha(0.86)).edge(1., c.with_alpha(0.75)).kid(icon(device, 17.).tint(c))
 }
 
-fn card(c: &Common, f: &CompanyFact, held: bool, w: f32) -> El {
+/// Width of the card of the only company in hand.
+const ALONE: f32 = 92.;
+
+fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
     let l = &c.me.livery;
     let dye = c.prefs.dyes.of(c.me.seat, crate::theme::Side::Mine);
     let (task_icon, task) = words::task(f.task);
@@ -60,9 +63,9 @@ fn card(c: &Common, f: &CompanyFact, held: bool, w: f32) -> El {
     let picture = el()
         .centred()
         .wide()
-        .h(58.)
+        .h(if alone { 78. } else { 60. })
         .surface(Surface::shield(l, dye, c.me.seat).lit(held).dimmed(f.spirit == Spirit::Broken))
-        .kid(icon(words::company_icon(f.kind), 38.).tint(theme::PEARL).margin(0., 0., 0., 6.));
+        .kid(icon(words::company_icon(f.kind), if alone { 52. } else { 41. }).tint(theme::PEARL).margin(0., 0., 0., 6.));
     let part = f.men as f32 / f.size.max(1) as f32;
     let select = |add| UiAction::Select { what: Selection { companies: vec![f.id], ..default() }, add };
     let nerve = spirit_colour(f.spirit);
@@ -77,7 +80,7 @@ fn card(c: &Common, f: &CompanyFact, held: bool, w: f32) -> El {
         .kids(alarms.into_iter().filter(|(on, ..)| *on).take(3).map(|(_, i, t)| mark(i, t)));
     let e = col(3.)
         .key(f.id)
-        .w(w)
+        .w(if alone { ALONE } else { w })
         .rigid()
         .surface(Surface::quiet(l).chosen(held))
         .pad(5., 5.)
@@ -88,11 +91,11 @@ fn card(c: &Common, f: &CompanyFact, held: bool, w: f32) -> El {
         .kid(
             row(3.)
                 .justify(JustifyContent::Center)
-                .kid(text(f.men.to_string(), Type::Figure).px(17.).tint(if part < 0.5 { theme::WARN } else { theme::PEARL }))
-                .kid(icon(state.0, 17.).tint(theme::PEARL_DIM)),
+                .kid(text(f.men.to_string(), Type::Figure).px(if alone { 24. } else { 20. }).tint(if part < 0.5 { theme::WARN } else { theme::PEARL }))
+                .kid(icon(state.0, if alone { 24. } else { 19. }).tint(theme::PEARL_DIM)),
         )
-        .kid(kit::bar(l, None, 6., part, theme::GOOD))
-        .kid(kit::bar(l, None, 6., f.nerve as f32 / 100., nerve))
+        .kid(kit::bar(l, None, if alone { 9. } else { 7. }, part, theme::GOOD))
+        .kid(kit::bar(l, None, if alone { 9. } else { 7. }, f.nerve as f32 / 100., nerve))
         .kid(marks);
     let e = e.when(f.group.is_some(), |e| {
         e.kid(row(0.).pin(Some(-4.), Some(-6.), None, None).kid(kit::cap(&f.group.unwrap_or(0).to_string())))
@@ -114,7 +117,7 @@ fn lord_card(c: &Common, f: &LordFact, held: bool, with: Option<&CompanyFact>) -
         .deep("Companies near you hold their nerve and rally sooner. If you are taken, every company feels it and the Cause loses 250. You are back at the Keep in 90 seconds.");
     col(3.)
         .key(u64::MAX)
-        .w(66.)
+        .w(70.)
         .rigid()
         .surface(Surface::quiet(l).chosen(held))
         .pad(5., 5.)
@@ -123,12 +126,12 @@ fn lord_card(c: &Common, f: &LordFact, held: bool, with: Option<&CompanyFact>) -
         .tip(tip)
         .kid(
             el().centred()
-                .size(56., 58.)
+                .size(60., 60.)
                 .surface(Surface::medallion(l, if f.captive.is_some() { theme::PEARL_FAINT } else { dye }))
                 .kid(icon(if f.captive.is_some() { Icon::Captive } else { Icon::Commander }, 38.)),
         )
-        .kid(row(0.).justify(JustifyContent::Center).kid(text(foot, Type::Small).px(14.)))
-        .kid(kit::bar(l, None, 6., f.health as f32 / 100., if f.health < 40 { theme::BAD } else { theme::GOOD }))
+        .kid(row(0.).justify(JustifyContent::Center).kid(text(foot, Type::Small).px(15.)))
+        .kid(kit::bar(l, None, 7., f.health as f32 / 100., if f.health < 40 { theme::BAD } else { theme::GOOD }))
 }
 
 fn cards(c: Common, army: Res<ArmyFacts>, picked: Res<Selection>, groups: Res<Groups>) -> Option<El> {
@@ -136,9 +139,12 @@ fn cards(c: Common, army: Res<ArmyFacts>, picked: Res<Selection>, groups: Res<Gr
         return None;
     }
     let l = &c.me.livery;
-    let room = c.canvas.span() - super::map::SIDE - super::deck::WIDE - 72. - 74.;
+    let room = c.canvas.span() - super::map::SIDE - super::deck::WIDE - 72. - 78.;
     let n = army.companies.len().max(1) as f32;
-    let w = (room / n - 5.).clamp(47., 66.);
+    // The one in hand stands out from its fellows.
+    let alone = picked.companies.len() == 1;
+    let w = if alone && n > 1. { (room - ALONE - 5.) / (n - 1.) } else { room / n } - 5.;
+    let w = w.clamp(47., 72.);
     let tabs = (1..=10).map(|g| g % 10).filter(|&g| !groups.0[g].is_empty()).map(|g| {
         let on = !picked.companies.is_empty() && groups.0[g].iter().all(|id| picked.companies.contains(id));
         row(5.)
@@ -149,7 +155,7 @@ fn cards(c: Common, army: Res<ArmyFacts>, picked: Res<Selection>, groups: Res<Gr
             .act(UiAction::Pick(Pick::Group(g as u8)))
             .act_right(UiAction::Pick(Pick::StoreGroup(g as u8)))
             .tip(Tip::new(format!("Group {g}"), words::count(groups.0[g].len() as i32, "company", "companies")).deep("Press the number to select it, twice to go there. Hold Ctrl with the number to store what is selected.").keys(g.to_string()))
-            .kid(text(g.to_string(), Type::Strong).px(15.).tint(theme::BRASS_LIGHT))
+            .kid(text(g.to_string(), Type::Strong).px(15.5).tint(theme::BRASS_LIGHT))
             .kid(text(groups.0[g].len().to_string(), Type::Small))
     });
     let strip = row(5.)
@@ -157,7 +163,7 @@ fn cards(c: Common, army: Res<ArmyFacts>, picked: Res<Selection>, groups: Res<Gr
         .mark("cards")
         .solid()
         .maybe(army.lord.map(|f| lord_card(&c, &f, picked.commander, army.get(f.with))))
-        .kids(army.companies.iter().map(|f| card(&c, f, picked.companies.contains(&f.id), w)));
+        .kids(army.companies.iter().map(|f| card(&c, f, picked.companies.contains(&f.id), alone && picked.companies.contains(&f.id), w)));
     Some(
         col(8.)
             .align(AlignItems::Center)

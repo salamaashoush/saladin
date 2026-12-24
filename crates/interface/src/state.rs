@@ -86,6 +86,8 @@ pub struct Preferences {
     pub learned: Vec<String>,
     /// Tips deepen by themselves when the pointer stays.
     pub hold_tips: bool,
+    /// The ledger shows every good, not only those that matter now.
+    pub all_goods: bool,
     /// Seconds before a tip shows.
     pub tip_delay: f32,
     pub music: f32,
@@ -102,6 +104,7 @@ impl Default for Preferences {
             lessons: true,
             learned: Vec::new(),
             hold_tips: true,
+            all_goods: false,
             tip_delay: 0.35,
             music: 0.6,
             voices: 0.9,

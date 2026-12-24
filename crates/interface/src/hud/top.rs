@@ -1,9 +1,10 @@
 use super::{Common, common_changed};
-use crate::action::{Drawer, Overlay, PlaybackAsk, UiAction};
+use crate::action::{Drawer, Overlay, PlaybackAsk, Setting, UiAction};
 use crate::art::{Icon, Surface};
 use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::army::ArmyFacts;
-use crate::facts::tell::{Counsel, Tidings, Weight};
+use crate::facts::tell::{Advice, Counsel, Tidings, Weight};
+use crate::facts::focus::{Focus, FocusFacts};
 use crate::facts::town::{Stock, TownFacts};
 use crate::facts::war::{Banner, WarFacts};
 use crate::keys::Binding;
@@ -13,10 +14,11 @@ use crate::state::Playback;
 use crate::theme::{self, Livery, Side, Type, space};
 use crate::words;
 use bevy::prelude::*;
-use saladin_bridge::{Link, Verb};
+use saladin_bridge::{Link, Mode, Verb};
 use saladin_sim::cause::CAUSE_START;
 use saladin_sim::mood::{LEAVING, WELCOMING};
-use saladin_sim::{Fx, Good, SiteKind, V2};
+use saladin_sim::structures::price_at;
+use saladin_sim::{BuildState, Fx, Good, Goods, SiteKind, V2, company_def, structure_def};
 
 struct LedgerSlot;
 struct CauseSlot;
@@ -27,49 +29,123 @@ pub fn place(at: Vec2) -> V2 {
     V2::new(Fx::from_num(at.x), Fx::from_num(at.y))
 }
 
+const PLENTY: i32 = 180;
+
+/// It is gone, or will be before anything can be done about it.
+fn failing(s: &Stock) -> bool {
+    let full = s.room > 0 && s.amount >= s.room;
+    !full && (s.amount == 0 || s.lasts().is_some_and(|t| t < PLENTY))
+}
+
 fn trend(s: &Stock) -> El {
     let net = s.net();
     let (device, c) = match net {
         1.. => (Icon::Up, theme::GOOD),
-        0 => return text("-", Type::Small).px(13.).tint(theme::PEARL_FAINT),
-        _ => (Icon::Down, if s.lasts().is_some_and(|t| t < 180) { theme::BAD } else { theme::WARN }),
+        0 => return text("-", Type::Small).px(14.5).tint(theme::PEARL_FAINT),
+        _ => (Icon::Down, if failing(s) { theme::BAD } else { theme::WARN }),
     };
-    row(1.).kid(icon(device, 11.).tint(c)).kid(text(net.abs().to_string(), Type::Strong).px(13.5).tint(c))
+    row(1.).kid(icon(device, 12.).tint(c)).kid(text(net.abs().to_string(), Type::Strong).px(14.5).tint(c))
 }
 
-fn good_cell(g: Good, f: &TownFacts) -> El {
-    let i = g as usize;
-    let s = &f.stock[i];
-    let short = f.short[i].as_ref();
+fn good_tip(g: Good, f: &TownFacts) -> Tip {
+    let s = &f.stock[g as usize];
     let (line, deep) = words::good_line(g);
     let mut body = format!("{line}\n+{} in, -{} out, a minute.", s.gain, s.loss);
     if s.room > 0 {
         body = format!("{body}\nRoom for {}.", s.room);
     }
-    let mut tip = Tip::new(words::good(g), body).deep(deep);
-    if let Some(why) = short {
-        tip = tip.fault(why.clone());
+    let tip = Tip::new(words::good(g), body).deep(deep);
+    match &f.short[g as usize] {
+        Some(why) => tip.fault(why.clone()),
+        None => tip,
     }
-    let full = s.room > 0 && s.amount >= s.room;
-    let gone = s.amount == 0 || s.lasts().is_some_and(|t| t < 180);
-    let amount = if short.is_some() && gone && !full { theme::BAD } else { theme::PEARL };
-    row(6.)
-        .key(i as u64)
-        .pad(7., 4.)
+}
+
+fn cell(gap: f32) -> El {
+    row(gap).pad(7., 4.).rigid().round(4.).hover_fill(theme::PEARL.with_alpha(0.07))
+}
+
+/// Bread is what the eye looks for first, so it is told in full.
+fn food_cell(f: &TownFacts) -> El {
+    let g = Good::Food;
+    let s = &f.stock[g as usize];
+    let bad = failing(s);
+    let under = match s.lasts() {
+        _ if s.amount == 0 => text("no bread", Type::Strong).px(15.5).tint(theme::BAD),
+        Some(t) if t < 600 => {
+            text(format!("{} left", words::clock(t as u64 * saladin_protocol::TICKS_PER_SECOND)), Type::Strong).px(15.5).tint(if bad { theme::BAD } else { theme::WARN })
+        }
+        _ => trend(s),
+    };
+    let e = cell(8.)
+        .key(g as u64)
+        .tip(good_tip(g, f))
+        .act(UiAction::Drawer(Drawer::Town))
+        .when(bad, |e| e.fill(theme::BAD.with_alpha(0.16)))
+        .kid(icon(words::good_icon(g), 44.))
+        .kid(col(0.).min_w(66.).kid(text(s.amount.to_string(), Type::FigureLarge).px(27.).tint(if bad { theme::BAD } else { theme::PEARL })).kid(under));
+    kit::pulse(e, bad)
+}
+
+fn good_cell(g: Good, f: &TownFacts) -> El {
+    let s = &f.stock[g as usize];
+    let short = f.short[g as usize].is_some();
+    let c = if short && failing(s) { theme::BAD } else { theme::PEARL };
+    cell(5.)
+        .key(g as u64)
+        .tip(good_tip(g, f))
+        .kid(icon(words::good_icon(g), 28.))
+        .kid(col(0.).min_w(36.).kid(text(s.amount.to_string(), Type::Figure).tint(c)).kid(trend(s)))
+}
+
+/// A lesser good: how much there is, and a word only when it fails.
+fn lesser(g: Good, f: &TownFacts, asked: bool) -> El {
+    let s = &f.stock[g as usize];
+    let short = f.short[g as usize].is_some();
+    let c = match short {
+        true if failing(s) => theme::BAD,
+        true => theme::WARN,
+        false => theme::PEARL,
+    };
+    row(4.)
+        .key(g as u64)
+        .pad(6., 2.)
         .rigid()
         .round(4.)
         .hover_fill(theme::PEARL.with_alpha(0.07))
-        .tip(tip)
-        .kid(icon(words::good_icon(g), 30.))
-        .kid(
-            col(0.)
-                .min_w(34.)
-                .kid(text(s.amount.to_string(), Type::Figure).tint(amount))
-                .kid(trend(s)),
-        )
-        .when(short.is_some(), |e| {
-            e.kid(el().size(7., 7.).round(3.5).fill(if gone && !full { theme::BAD } else { theme::WARN }).pin(Some(31.), Some(5.), None, None))
-        })
+        .when(asked, |e| e.fill(theme::BRASS.with_alpha(0.16)))
+        .tip(good_tip(g, f))
+        .kid(icon(words::good_icon(g), 24.))
+        .kid(text(s.amount.to_string(), Type::Strong).px(18.).tint(c))
+}
+
+/// Goods that what is in hand would take or make.
+fn asked_for(c: &Common, focus: &Focus, mode: &Mode) -> Goods {
+    let mut out = Goods::NONE;
+    if let Mode::Build(p) = mode {
+        return price_at(p.kind, p.level);
+    }
+    match focus {
+        Focus::Building(b) => {
+            if let Some(r) = &b.raising {
+                out.add_all(&r.price);
+            }
+            if let Some(r) = b.shop.as_ref().and_then(|s| s.recipe) {
+                out.add_all(&r.takes);
+                out.add(r.gives.0, r.gives.1);
+            }
+            if b.state == BuildState::Standing {
+                for d in structure_def(b.kind).raises.iter().map(|&k| company_def(k)) {
+                    if d.side.is_none_or(|s| s == c.me.livery.faction) {
+                        out.add_all(&d.price);
+                    }
+                }
+            }
+        }
+        Focus::Deposit { kind, .. } => out.add(words::deposit(*kind).0, 1),
+        _ => {}
+    }
+    out
 }
 
 fn divider() -> El {
@@ -97,9 +173,9 @@ fn people_cell(c: &Common, f: &TownFacts) -> El {
                 .min_w(48.)
                 .kid(text(format!("{}/{}", f.people, f.beds), Type::Figure).tint(if crowded { theme::WARN } else { theme::PEARL }))
                 .kid(if waiting > 0 {
-                    text(format!("{waiting} idle"), Type::Strong).px(13.5).tint(theme::WARN)
+                    text(format!("{waiting} idle"), Type::Strong).px(14.5).tint(theme::WARN)
                 } else {
-                    text("all at work", Type::Small).px(13.5)
+                    text("all at work", Type::Small).px(14.5)
                 }),
         )
 }
@@ -135,10 +211,10 @@ fn mood_cell(c: &Common, f: &TownFacts) -> El {
         .kid(icon(if f.mood < WELCOMING { Icon::MoodLow } else { Icon::Mood }, 28.).tint(bright))
         .kid(
             col(0.).min_w(30.).kid(text(f.mood.to_string(), Type::Figure)).kid(match f.mood_to - f.mood {
-                0 => text("steady", Type::Small).px(13.5),
+                0 => text("steady", Type::Small).px(14.5),
                 d => row(1.)
                     .kid(icon(if d > 0 { Icon::Up } else { Icon::Down }, 11.).tint(if d > 0 { theme::GOOD } else { theme::WARN }))
-                    .kid(text(f.mood_to.to_string(), Type::Strong).px(13.5).tint(theme::PEARL_DIM)),
+                    .kid(text(f.mood_to.to_string(), Type::Strong).px(14.5).tint(theme::PEARL_DIM)),
             }),
         )
 }
@@ -159,55 +235,110 @@ fn strength_cell(f: &TownFacts, a: &ArmyFacts) -> El {
             col(0.)
                 .min_w(44.)
                 .kid(text(format!("{led}/{}", f.cap), Type::Figure).tint(if led >= f.cap { theme::WARN } else { theme::PEARL }))
-                .kid(text(format!("{} men", a.men), Type::Small).px(13.5)),
+                .kid(text(format!("{} men", a.men), Type::Small).px(14.5)),
         )
 }
 
-fn ledger(c: Common, f: Res<TownFacts>, a: Res<ArmyFacts>, counsel: Res<Counsel>) -> Option<El> {
+const FIRST: [Good; 4] = [Good::Food, Good::Wood, Good::Stone, Good::Gold];
+
+/// The one thing that cannot wait, in words; the rest stand beside it as
+/// signs until somebody looks.
+fn dangers(counsel: &Counsel) -> Option<El> {
+    // The bread speaks for itself above.
+    let mut all = counsel.0.iter().filter(|a| a.icon != Icon::Food);
+    let first = all.next()?;
+    let act = |a: &Advice| match a.at {
+        Some(at) => UiAction::Look(place(at)),
+        None => UiAction::Drawer(Drawer::Town),
+    };
+    let tip = |a: &Advice| Tip::new("Counsel", a.text.clone()).deep(a.deep);
+    let line = row(space::SMALL)
+        .key(1)
+        .h(36.)
+        .pad(11., 0.)
+        .round(4.)
+        .fill(if first.urgent { theme::ALARM.with_alpha(0.93) } else { theme::NIGHT.with_alpha(0.66) })
+        .edge(1., if first.urgent { theme::BRASS_LIGHT.with_alpha(0.8) } else { Color::NONE })
+        .hover_fill(theme::WALNUT_LIGHT.with_alpha(0.95))
+        .tip(tip(first))
+        .act(act(first))
+        .kid(icon(first.icon, 23.).tint(theme::PEARL))
+        .kid(text(first.text.clone(), if first.urgent { Type::Strong } else { Type::Voice }).px(18.5).tint(theme::PEARL));
+    let rest = all.enumerate().map(|(i, a)| {
+        el().key(2 + i as u64)
+            .centred()
+            .size(36., 36.)
+            .round(18.)
+            .fill(theme::NIGHT.with_alpha(0.72))
+            .edge(1., if a.urgent { theme::WARN } else { theme::BRASS.with_alpha(0.4) })
+            .hover_fill(theme::WALNUT_LIGHT.with_alpha(0.95))
+            .tip(tip(a))
+            .act(act(a))
+            .kid(icon(a.icon, 22.).tint(if a.urgent { theme::WARN } else { theme::PEARL_DIM }))
+    });
+    Some(row(5.).key(0).aligned_self(AlignSelf::FlexStart).kid(line).kids(rest))
+}
+
+fn ledger(c: Common, facts: (Res<TownFacts>, Res<ArmyFacts>, Res<FocusFacts>), counsel: Res<Counsel>, mode: Res<Mode>) -> Option<El> {
+    let (f, a, focus) = facts;
     if !c.clear() || f.standing.is_empty() {
         return None;
     }
     let l = &c.me.livery;
-    // On a narrow screen the four that matter to everybody stay in the first
-    // row and the rest stand under them.
-    let shown: Vec<Good> = Good::ALL.iter().copied().filter(|&g| f.shown[g as usize]).collect();
-    const FIRST: [Good; 4] = [Good::Food, Good::Wood, Good::Stone, Good::Gold];
-    let more: Vec<Good> = shown.iter().copied().filter(|g| !FIRST.contains(g)).collect();
+    let all = c.prefs.all_goods;
+    let asked = asked_for(&c, &focus.0, &mode);
+    let wanted = |g: Good| asked.get(g) > 0;
+    let lesser_goods = Good::ALL.iter().copied().filter(|g| !FIRST.contains(g));
+    let (shown, hidden): (Vec<Good>, Vec<Good>) = lesser_goods.filter(|&g| f.shown[g as usize] || wanted(g)).partition(|&g| all || wanted(g) || f.short[g as usize].is_some());
     let main = row(0.)
-        .kids(FIRST.iter().map(|&g| good_cell(g, &f)))
-        .kid(divider().margin(5., 0., 5., 0.))
+        .kid(food_cell(&f))
+        .kid(divider().margin(3., 0., 3., 0.))
+        .kids(FIRST[1..].iter().map(|&g| good_cell(g, &f)))
+        .kid(divider().margin(3., 0., 3., 0.))
         .kid(people_cell(&c, &f))
         .kid(mood_cell(&c, &f))
         .kid(strength_cell(&f, &a));
     let panel = col(2.)
+        .key(0)
         .surface(Surface::panel(l))
-        .pad(9., 6.)
+        .pad(7., 5.)
         .shadow(16.)
         .solid()
         .aligned_self(AlignSelf::FlexStart)
         .mark("ledger")
-        .kid(main)
-        .when(!more.is_empty(), |e| {
-            e.kid(el().h(1.).fill(theme::BRASS.with_alpha(0.22)).margin(6., 0., 6., 0.))
-                .kid(row(0.).kids(more.iter().map(|&g| good_cell(g, &f))))
-        });
-    let advice = counsel.0.iter().enumerate().map(|(i, a)| {
-        let line = row(space::SMALL)
-            .key(100 + i as u64)
+        .kid(main);
+    let (sign, tip) = if all {
+        ("less".to_string(), Tip::new("Every good", "Press to see only those that run short or are asked for."))
+    } else {
+        let list: Vec<String> = hidden.iter().map(|&g| format!("{} {}", words::good(g), f.stock[g as usize].amount)).collect();
+        (format!("+{} goods", hidden.len()), Tip::new("In the stores", format!("{}.", list.join(", "))).deep("They show by themselves when they run short, and when what you have in hand asks for them. Press to keep them in sight."))
+    };
+    let more = (!shown.is_empty() || !hidden.is_empty()).then(|| {
+        row(1.)
+            .key(1)
             .aligned_self(AlignSelf::FlexStart)
-            .pad(10., 4.)
+            .h(34.)
+            .pad(5., 0.)
             .round(4.)
-            .fill(theme::NIGHT.with_alpha(0.62))
-            .hover_fill(theme::WALNUT_LIGHT.with_alpha(0.92))
-            .tip(Tip::new("Counsel", a.text.clone()).deep(a.deep))
-            .kid(icon(a.icon, 20.).tint(if a.urgent { theme::WARN } else { theme::PEARL_DIM }))
-            .kid(text(a.text.clone(), Type::Voice).px(17.5).tint(if a.urgent { theme::PEARL } else { theme::PEARL_DIM }).lifted());
-        match a.at {
-            Some(at) => line.act(UiAction::Look(place(at))),
-            None => line.act(UiAction::Drawer(Drawer::Town)),
-        }
+            .fill(theme::NIGHT.with_alpha(0.72))
+            .solid()
+            .kids(shown.iter().map(|&g| lesser(g, &f, wanted(g))))
+            .when(all || !hidden.is_empty(), |e| {
+                e.kid(
+                    row(0.)
+                        .key(100)
+                        .centred()
+                        .h(26.)
+                        .pad(8., 0.)
+                        .round(4.)
+                        .hover_fill(theme::PEARL.with_alpha(0.12))
+                        .act(UiAction::Set(Setting::AllGoods(!all)))
+                        .tip(tip)
+                        .kid(text(sign, Type::Strong).px(15.5).tint(theme::BRASS_LIGHT)),
+                )
+            })
     });
-    Some(col(space::SMALL).pin(Some(c.canvas.margin() + 14.), Some(12.), None, None).kid(panel).kid(col(3.).kids(advice)))
+    Some(col(space::SMALL).pin(Some(c.canvas.margin() + 14.), Some(12.), None, None).kid(panel).maybe(dangers(&counsel).map(|d| d.key(2))).maybe(more))
 }
 
 fn cause_bar(c: &Common, b: &Banner, right: bool, w: f32, h: f32, me: &Banner) -> El {
@@ -261,7 +392,9 @@ fn cause(c: Common, war: Res<WarFacts>, link: Res<Link>) -> Option<El> {
     let me = war.banner(c.me.id)?;
     let (ours, theirs): (Vec<&Banner>, Vec<&Banner>) = war.banners.iter().partition(|b| b.team == me.team);
     let rows = ours.len().max(theirs.len());
-    let w = if c.canvas.narrow() { 132. } else { 160. };
+    // What is left between the ledger and the tidings, less crests and numbers.
+    let (left, right) = c.canvas.crown();
+    let w = if c.canvas.narrow() { ((c.canvas.size.x - left - right - 276.) / 2.).clamp(88., 132.) } else { 160. };
     let h = if rows > 3 { 11. } else { 14. };
     let side = |of: &[&Banner], right: bool| {
         col(if rows > 3 { 1. } else { 3. })
@@ -463,7 +596,9 @@ pub(super) fn plugin(app: &mut App) {
                 common_changed
                     .or_else(resource_changed::<TownFacts>)
                     .or_else(resource_changed::<ArmyFacts>)
-                    .or_else(resource_changed::<Counsel>),
+                    .or_else(resource_changed::<Counsel>)
+                    .or_else(resource_changed::<FocusFacts>)
+                    .or_else(resource_changed::<Mode>),
             ),
             cause.pipe(mount::<CauseSlot>).run_if(common_changed.or_else(resource_changed::<WarFacts>).or_else(resource_changed::<Link>)),
             system

@@ -21,6 +21,8 @@ pub const PEARL_FAINT: Color = hex(0x978873);
 pub const VELLUM: Color = hex(0xeedfbd);
 pub const SCRIPT: Color = hex(0x2b1b11);
 pub const SCRIPT_DIM: Color = hex(0x65492f);
+/// Behind words that must not wait.
+pub const ALARM: Color = hex(0x7c2418);
 pub const RUBRIC: Color = hex(0xa62c20);
 pub const GOOD: Color = hex(0x9ccb74);
 pub const WARN: Color = hex(0xf0ae48);
@@ -65,10 +67,10 @@ pub enum Type {
 impl Type {
     pub fn px(self) -> f32 {
         match self {
-            Type::Small => 14.5,
-            Type::Body => 16.5,
-            Type::Strong => 16.5,
-            Type::Figure => 19.,
+            Type::Small => 15.5,
+            Type::Body => 17.,
+            Type::Strong => 17.,
+            Type::Figure => 20.,
             Type::FigureLarge => 30.,
             Type::Heading => 19.,
             Type::Title => 32.,

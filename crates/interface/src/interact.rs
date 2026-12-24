@@ -544,6 +544,7 @@ fn carry_out(
                         }
                     }
                     Setting::HoldTips(on) => m.prefs.hold_tips = on,
+                    Setting::AllGoods(on) => m.prefs.all_goods = on,
                 }
                 (settings != *m.settings).then_some(Shell::Settings(settings))
             }

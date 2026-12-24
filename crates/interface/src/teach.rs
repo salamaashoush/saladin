@@ -245,7 +245,7 @@ fn word(words: &str, act: UiAction) -> El {
         .round(3.)
         .hover_fill(theme::RUBRIC.with_alpha(0.15))
         .act(act)
-        .kid(text(words, Type::Strong).px(15.).tint(theme::SCRIPT))
+        .kid(text(words, Type::Strong).px(15.5).tint(theme::SCRIPT))
 }
 
 /// A frame of light around the thing the lesson speaks of.
