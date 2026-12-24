@@ -7,6 +7,7 @@
 //! town sweep [seeds]                     looks for anybody stuck, on any ground
 //! town cost [players]                    what a tick of it costs
 //! town raid [seeds]                      horsemen among the fields, four times
+//! town idle [seed,seed,..] [theatre]     who stands about in the towns of three Hard bots, and why
 
 mod plan;
 
@@ -14,8 +15,8 @@ use bevy_ecs::prelude::*;
 use plan::*;
 use saladin_protocol::*;
 use saladin_sim::*;
+use std::collections::BTreeMap;
 use std::sync::Arc;
-
 
 #[derive(Default, Clone, Copy)]
 struct Minute {
@@ -105,6 +106,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "raid") {
         return raid(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(12));
+    }
+    if args.first().is_some_and(|a| a == "idle") {
+        return idle(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "cost") {
         return cost(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(8));
@@ -200,36 +204,170 @@ fn sweep(seeds: u64) {
     println!("worst of {} maps: unexplained {} ticks, one load {} s", rows.len(), rows.iter().map(|r| r.2).max().unwrap_or(0), rows.iter().map(|r| r.3).max().unwrap_or(0) / TICKS_PER_SECOND);
 }
 
-/// The same match is played several times and each tick counts at its best, for
-/// the work is the same every time and only the other programs differ.
+/// The match a soak plays: a player who does nothing against three Hard bots.
+fn soaked(spec: MapSpec) -> bevy_app::App {
+    let mut app = bevy_app::App::new();
+    app.add_plugins(SimPlugin);
+    app.finish();
+    app.cleanup();
+    let seats = (0..u64::from(spec.players))
+        .map(|i| SeatSetup {
+            player: i + 1,
+            name: format!("Seat {i}"),
+            faction: if i % 2 == 0 { Faction::Ayyubid } else { Faction::Crusader },
+            team: i as u8,
+            control: match i {
+                0 => Control::Human,
+                _ => Control::Bot { difficulty: Difficulty::Hard, persona: Persona::ALL[(i as usize - 1) % Persona::ALL.len()] },
+            },
+        })
+        .collect();
+    let begin = PlayerCommand::Begin(MatchSetup { map: spec, rules: Rules::default(), seats });
+    app.world_mut().resource_mut::<CommandQueue>().0.push((0, begin));
+    app
+}
+
+/// Every town is looked at each twenty seconds. One where more than half are at
+/// rest is described, and all the time spent at rest is counted by its reason.
+fn idle(args: &[String]) {
+    let seeds: Vec<u64> = args.first().map_or(vec![8], |a| a.split(',').filter_map(|s| s.parse().ok()).collect());
+    let theatre = args.get(1).and_then(|n| Theatre::ALL.iter().find(|t| format!("{t:?}").eq_ignore_ascii_case(n))).copied().unwrap_or_default();
+    let minutes: u64 = std::env::var("TOWN_MINUTES").ok().and_then(|m| m.parse().ok()).unwrap_or(20);
+    let told = |seed: u64| {
+        let mut app = soaked(MapSpec { seed, theatre, players: 4 });
+        let mut said = String::new();
+        let mut why: BTreeMap<String, u64> = BTreeMap::new();
+        let (mut heads, mut crowds) = (0, [0; 5]);
+        for t in 1..=minutes * 60 * TICKS_PER_SECOND {
+            let w = app.world_mut();
+            step(w);
+            if t % 400 != 0 {
+                continue;
+            }
+            for player in 2..=4u64 {
+                let hands: Vec<Settler> = w.query::<(&Settler, &Owner)>().iter(w).filter(|h| h.1.0 == player).map(|h| *h.0).collect();
+                let mut now: BTreeMap<String, u64> = BTreeMap::new();
+                for h in hands.iter().filter(|h| h.errand == Errand::Idle) {
+                    *now.entry(format!("{:?}: {}", h.calling, h.wait.map_or("no reason".into(), |w| w.to_string()))).or_default() += 1;
+                }
+                let resting: u64 = now.values().sum();
+                heads += hands.len() as u64;
+                if hands.len() >= 4 && resting as usize * 2 > hands.len() {
+                    crowds[player as usize] += 1;
+                    let stock = get::<Treasury>(w, player).unwrap().0;
+                    let policy = *get::<Policy>(w, player).unwrap();
+                    let l = systems::ledger(w, player);
+                    said += &format!(
+                        "  {:>4.1} min seat {player}: {resting} of {} rest; shares {:?} callings {:?} room {}\n      stock {:?}\n      {now:?}\n",
+                        t as f64 / 1200.0, hands.len(), policy.labour, l.callings, l.room, stock.0
+                    );
+                }
+                for (k, n) in now {
+                    *why.entry(k).or_default() += n;
+                }
+            }
+        }
+        let mut why: Vec<_> = why.into_iter().collect();
+        why.sort_by_key(|w| std::cmp::Reverse(w.1));
+        let top: Vec<_> = why.iter().take(6).map(|(k, n)| format!("      {:>4.1}% {k}", *n as f64 * 100.0 / heads as f64)).collect();
+        format!("{theatre:?} {seed}: looks with most at rest {:?}\n{said}{}", &crowds[2..], top.join("\n"))
+    };
+    for lot in seeds.chunks(6) {
+        std::thread::scope(|s| {
+            let all: Vec<_> = lot.iter().map(|&seed| s.spawn(move || told(seed))).collect();
+            all.into_iter().for_each(|m| println!("{}", m.join().expect("a match fell over")));
+        });
+    }
+}
+
+/// The parts of a tick, each ending where the next begins.
+const PARTS: [(&str, SimSet); 8] = [
+    ("command", SimSet::Command),
+    ("know", SimSet::Know),
+    ("think", SimSet::Think),
+    ("march", SimSet::March),
+    ("fight", SimSet::Fight),
+    ("work", SimSet::Work),
+    ("campaign", SimSet::Campaign),
+    ("economy", SimSet::Economy),
+];
+
+/// When each part of the last tick was over.
+#[derive(Resource)]
+struct Laps([std::time::Instant; PARTS.len()]);
+
+fn timed(mut app: bevy_app::App) -> bevy_app::App {
+    app.insert_resource(Laps([std::time::Instant::now(); PARTS.len()]));
+    let mut all = app.world_mut().resource_mut::<bevy_ecs::schedule::Schedules>();
+    let schedule = all.get_mut(SimSchedule).expect("the plugin made it");
+    for (n, (_, set)) in PARTS.into_iter().enumerate() {
+        let lap = move |mut laps: ResMut<Laps>| laps.0[n] = std::time::Instant::now();
+        match PARTS.get(n + 1) {
+            Some(next) => schedule.add_systems(lap.after(set).before(next.1).ambiguous_with_all()),
+            None => schedule.add_systems(lap.after(set).before(SimSet::Close).ambiguous_with_all()),
+        };
+    }
+    app
+}
+
+fn spread(mut all: Vec<(f64, u64)>) -> String {
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let part = |of: f64| all[((all.len() - 1) as f64 * of) as usize].0;
+    let mean = all.iter().map(|t| t.0).sum::<f64>() / all.len() as f64;
+    let dear: Vec<_> = all.iter().rev().take(3).map(|t| (t.1, t.0 as u32)).collect();
+    format!("mean {mean:>5.0} median {:>5.0} 99% {:>5.0} worst {:>5.0}   dearest {dear:?}", part(0.5), part(0.99), part(1.0))
+}
+
+/// A match is played for some minutes; the next one is then played several
+/// times from there and each tick counts at its best, for the work is the same
+/// every time and only the other programs differ.
 fn cost(players: u64) {
+    const TICKS: u64 = 1200;
+    const WARM: u64 = 200;
     let map = Arc::new(GameMap::generate(MapSpec { seed: 1, theatre: Theatre::Outremer, players: players as u8 }));
     let minutes = std::env::var("TOWN_MINUTES").ok().and_then(|m| m.parse().ok()).unwrap_or(12);
-    let mut best = vec![f64::MAX; 2400];
+    let mut first = begin(map.clone(), players);
+    let mut stewards: Vec<Steward> = (1..=players).map(|p| Steward::new(p, ALL[1 + p as usize % 3])).collect();
+    let mut since = std::time::Instant::now();
+    for t in 1..=minutes * 60 * TICKS_PER_SECOND {
+        let w = first.world_mut();
+        stewards.iter_mut().for_each(|s| s.think(w));
+        step(w);
+        if t.is_multiple_of(60 * TICKS_PER_SECOND) {
+            println!("minute {:>2}: {:.0} us a tick", t / 60 / TICKS_PER_SECOND, since.elapsed().as_micros() as f64 / 1200.0);
+            since = std::time::Instant::now();
+        }
+    }
+    let kept = save::save(first.world_mut());
+    let mut best = vec![[f64::MAX; PARTS.len() + 1]; TICKS as usize];
     let mut crowd = (0, 0);
-    for _ in 0..5 {
-        let mut app = begin(map.clone(), players);
-        let mut stewards: Vec<Steward> = (1..=players).map(|p| Steward::new(p, ALL[1 + p as usize % 3])).collect();
-        for t in 0..minutes * 60 * TICKS_PER_SECOND + 2400 {
+    for round in 1..=3 {
+        let mut app = timed(begin(map.clone(), players));
+        save::Loaded::read(&kept).expect("just written").restore(app.world_mut(), map.clone()).expect("the same ground");
+        let mut stewards = stewards.clone();
+        for t in 0..WARM + TICKS {
             let w = app.world_mut();
             stewards.iter_mut().for_each(|s| s.think(w));
             let start = std::time::Instant::now();
             step(w);
-            let took = start.elapsed().as_nanos() as f64 / 1e3;
-            if let Some(b) = t.checked_sub(minutes * 60 * TICKS_PER_SECOND).map(|t| &mut best[t as usize]) {
-                *b = b.min(took);
+            let end = start.elapsed().as_nanos() as f64 / 1e3;
+            let Some(best) = t.checked_sub(WARM).map(|t| &mut best[t as usize]) else { continue };
+            let mut last = start;
+            for (b, lap) in best.iter_mut().zip(w.resource::<Laps>().0) {
+                *b = b.min(lap.duration_since(last).as_nanos() as f64 / 1e3);
+                last = lap;
             }
+            best[PARTS.len()] = best[PARTS.len()].min(end);
         }
         let w = app.world_mut();
         crowd = (w.query::<&Settler>().iter(w).count(), w.query::<&Soldier>().iter(w).count());
+        println!("round {round} of 3 played");
     }
-    let mut took: Vec<(f64, u64)> = best.into_iter().zip(minutes * 60 * TICKS_PER_SECOND + 1..).collect();
-    took.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let part = |of: f64| took[((took.len() - 1) as f64 * of) as usize].0;
-    println!("{players} players, {} settlers, {} soldiers", crowd.0, crowd.1);
-    println!("one tick: median {:.0} us, 90% {:.0}, 99% {:.0}, 99.9% {:.0}, worst {:.0}", part(0.5), part(0.9), part(0.99), part(0.999), part(1.0));
-    let mean = took.iter().map(|t| t.0).sum::<f64>() / took.len() as f64;
-    println!("mean {mean:.0} us; the five dearest, by tick: {:?}", took.iter().rev().take(5).map(|t| (t.1, t.0 as u32)).collect::<Vec<_>>());
+    println!("{players} players, {} settlers, {} soldiers; microseconds a tick", crowd.0, crowd.1);
+    let at = minutes * 60 * TICKS_PER_SECOND + WARM + 1;
+    for (n, name) in PARTS.iter().map(|p| p.0).chain(["whole"]).enumerate() {
+        println!("{name:>9}: {}", spread(best.iter().zip(at..).map(|(b, t)| (b[n], t)).collect()));
+    }
 }
 
 /// A plain town is ridden through for a minute in every three, by horse and foot

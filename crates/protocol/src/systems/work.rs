@@ -24,6 +24,8 @@ const TEND_SECS: u16 = 8;
 const FIRST_LOADS: i32 = 5;
 /// Tiles looked at each tick for ways not asked for yet.
 const LOOK_AHEAD: u32 = 3000;
+/// Stores a digger is likely to weigh against each other when he comes home.
+const STORES_WEIGHED: usize = 3;
 /// Realms take turns, a quarter of them each tick.
 const QUARTERS: usize = 4;
 /// Grain a town keeps for each mill; what comes in beyond it is eaten as it is.
@@ -341,11 +343,18 @@ impl Town {
             let aim = Aim { team: self.lords[h.lord].team, place: to, service: false };
             let from = Tile::under(h.body.pos);
             // He will want a store as soon as he has dug something up.
-            if let Dest::Spot(_, at) = dest
-                && let Some(store) = self.nearest_store(h.lord, at.centre(), at.centre())
-            {
-                let home = Aim { place: self.places[store].id, ..aim };
-                self.wishes.push_back((now + 10 * TICKS_PER_SECOND, home, self.places[store].dest(), at));
+            if let Dest::Spot(_, at) = dest {
+                let mut near: Vec<(Fx, usize)> = self
+                    .stores
+                    .iter()
+                    .filter(|s| s.0 == h.lord && !self.places[s.1].feared)
+                    .map(|s| (dist2(self.places[s.1].b.centre(), at.centre()), s.1))
+                    .collect();
+                near.sort_unstable();
+                for (_, store) in near.into_iter().take(STORES_WEIGHED) {
+                    let home = Aim { place: self.places[store].id, ..aim };
+                    self.wishes.push_back((now + 10 * TICKS_PER_SECOND, home, self.places[store].dest(), at));
+                }
             }
             self.wishes.push_front((now + QUARTERS as u64, aim, dest, from));
         }
@@ -959,7 +968,6 @@ impl Town {
         self.near.len() - 1
     }
 
-    /// The deposit whose goods come home soonest.
     /// The deposit that gives most for the time, or simply `any` worth a walk.
     fn pick_node(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind, any: bool) -> Option<(u64, Tile)> {
         let near = self.look_round(world, l, kind);
@@ -1220,9 +1228,21 @@ impl Town {
         }
         all.sort_unstable();
         let any = !all.is_empty();
-        let mut best: Option<(u32, u64)> = None;
-        for (least, n) in all {
-            if best.is_some_and(|b| least > b.0) {
+        // One much further off as the crow flies counts only if no nearer one
+        // can be reached.
+        let store = all.iter().find(|a| self.places[a.1].b.def().store).map_or(u32::MAX, |a| a.0);
+        let handy = all.partition_point(|a| a.0 <= store.saturating_add(store / 4 + 8 * TILE));
+        // Whatever way is known already keeps the search for the others short.
+        let mut best: Option<(u32, u64)> = all[..handy]
+            .iter()
+            .filter_map(|&(_, n)| {
+                let p = &self.places[n];
+                let d = self.flow.known(Aim { team, place: p.id, service: false }, here)?;
+                Some((if p.b.def().store { d } else { d.saturating_sub(STRAIGHT_TO_SHOP) }, p.id))
+            })
+            .min();
+        for (at, (least, n)) in all.into_iter().enumerate() {
+            if best.is_some_and(|b| least > b.0 || at >= handy) {
                 break;
             }
             let (id, dest, store) = (self.places[n].id, self.places[n].dest(), self.places[n].b.def().store);
