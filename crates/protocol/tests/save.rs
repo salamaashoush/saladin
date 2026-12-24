@@ -70,9 +70,7 @@ fn save_restore_resumes_bit_identically() {
     // snapshot mid-match, push through bytes like the real save file
     let snapshot = save::snapshot(a.world_mut());
     let bytes = save::to_bytes(&snapshot);
-    let legacy_bytes = bincode_legacy::serialize(&snapshot).expect("legacy save serializes");
-    assert_eq!(bytes, legacy_bytes, "upgrading the codec must preserve existing saves");
-    let snap = save::from_bytes(&legacy_bytes).expect("legacy savegame parses");
+    let snap = save::from_bytes(&bytes).expect("savegame parses");
 
     let mut b = build();
     save::restore(b.world_mut(), snap);
@@ -85,23 +83,6 @@ fn save_restore_resumes_bit_identically() {
         let hb = b.world().resource::<StateHash>().0;
         assert_eq!(ha, hb, "restored world diverged at step {i}");
     }
-}
-
-#[test]
-fn existing_saves_keep_their_original_terrain_generation() {
-    let mut app = build();
-    let old = save::from_bytes(include_bytes!("fixtures/supply-v4.bin"))
-        .expect("existing v4 save remains loadable");
-    assert_eq!(old.seed, 1);
-    assert_eq!(saladin_sim::seed_bias(old.seed).mainland_gain, saladin_sim::ZERO);
-
-    app.world_mut().resource_mut::<WorldConfig>().seed = saladin_sim::compose_seed(1, 0);
-    let current = save::to_bytes(&save::snapshot(app.world_mut()));
-    assert_eq!(u32::from_le_bytes(current[8..12].try_into().unwrap()), 12);
-    assert!(save::from_bytes(&current).is_some());
-    let mut mislabeled = current;
-    mislabeled[8..12].copy_from_slice(&4u32.to_le_bytes());
-    assert!(save::from_bytes(&mislabeled).is_none());
 }
 
 /// A farm's crop is tied to the farm by `FieldOf`. A restore that drops the
@@ -176,6 +157,7 @@ fn a_stale_save_is_refused() {
     let mut wrong_version = good.clone();
     wrong_version[8] = wrong_version[8].wrapping_add(1);
     assert!(save::from_bytes(&wrong_version).is_none(), "a stale save version was accepted");
+    assert!(save::from_bytes(&good[..good.len() / 2]).is_none(), "a truncated save parsed as a game");
 }
 
 /// A half-built hall, the crew on it and the orders in its queue are sim state,
@@ -390,26 +372,6 @@ fn a_battle_in_progress_survives_the_disk() {
             a.world().resource::<StateHash>().0,
             b.world().resource::<StateHash>().0,
             "the restored battle diverged at step {i}"
-        );
-    }
-}
-
-/// Layouts before v4 cannot be decoded into the current rows. V4 and v5 use
-/// the legacy player decoder, covered by the compatibility tests.
-#[test]
-fn a_stale_save_is_refused_not_misread() {
-    let mut a = build();
-    step(a.world_mut());
-    let bytes = save::to_bytes(&save::snapshot(a.world_mut()));
-    const { assert!(save::SAVE_VERSION >= 3, "SAVE_VERSION 3 added the Crop component to the row") };
-    assert!(save::from_bytes(&bytes).is_some(), "the current version refused its own save");
-    for v in 0u32..4 {
-        let mut stale = bytes.clone();
-        stale[8..12].copy_from_slice(&v.to_le_bytes());
-        assert!(
-            save::from_bytes(&stale).is_none(),
-            "a v{v} save was accepted into a v{} world",
-            save::SAVE_VERSION
         );
     }
 }

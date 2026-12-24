@@ -2,6 +2,7 @@
 //! characters via `KeyboardInput` (layout-aware `text`), backspace, blinking
 //! cursor, placeholder. One input is focused at a time; Escape/Enter blur.
 
+use super::press::{Clicked, PressTarget};
 use super::theme::*;
 use crate::UiFont;
 use bevy::input::ButtonState;
@@ -56,7 +57,7 @@ pub fn text_input(
     width: f32,
 ) -> Entity {
     p.spawn((
-        Button,
+        PressTarget::default(),
         input,
         Node {
             width: Val::Px(width),
@@ -86,13 +87,11 @@ pub fn text_input(
 }
 
 /// Click focuses the clicked input and blurs the rest.
-pub fn focus_text_inputs(mut q: Query<(Entity, &Interaction, &mut TextInput)>) {
-    let Some(target) =
-        q.iter().find(|(_, i, _)| **i == Interaction::Pressed).map(|(e, _, _)| e)
-    else {
+pub fn focus_text_inputs(mut clicks: MessageReader<Clicked>, mut q: Query<(Entity, &mut TextInput)>) {
+    let Some(target) = clicks.read().map(|click| click.0).filter(|e| q.contains(*e)).last() else {
         return;
     };
-    for (e, _, mut t) in q.iter_mut() {
+    for (e, mut t) in q.iter_mut() {
         let want = e == target;
         if t.focused != want {
             t.focused = want;

@@ -11,13 +11,5 @@ serde.workspace = true
 serde_json.workspace = true
 bevy_app.workspace = true
 bevy_ecs.workspace = true
-bevy_time.workspace = true
 bevy_platform.workspace = true
-bincode.workspace = true
-ewebsock.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tungstenite.workspace = true
-
-[dev-dependencies]
-bincode_legacy = { package = "bincode", version = "1.3.3" }
+bitcode.workspace = true

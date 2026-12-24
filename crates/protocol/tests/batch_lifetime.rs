@@ -1,5 +1,5 @@
 use saladin_protocol::net_msg::{Msg, encode};
-use saladin_protocol::{JoinIntent, PlayerCommand, TcpTransport, Transport, WsTransport};
+use saladin_protocol::{JoinIntent, PlayerCommand, TcpTransport, Transport};
 use std::io::Write;
 use std::net::TcpListener;
 use std::sync::mpsc;
@@ -45,24 +45,6 @@ fn tcp_consumes_old_batches_without_discarding_future_orders() {
         let _ = waiting.recv();
     });
     let mut transport = TcpTransport::connect(&addr, "Salama", JoinIntent::Direct).unwrap();
-    consumed_history_is_released(&mut transport);
-    done.send(()).unwrap(); server.join().unwrap();
-}
-
-#[test]
-fn websocket_consumes_old_batches_without_discarding_future_orders() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let (done, waiting) = mpsc::channel();
-    let server = std::thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
-        let mut websocket = tungstenite::accept(socket).unwrap();
-        for message in messages() {
-            websocket.send(tungstenite::Message::Binary(encode(&message).into())).unwrap();
-        }
-        let _ = waiting.recv();
-    });
-    let mut transport = WsTransport::connect(&addr, "Salama", JoinIntent::Direct).unwrap();
     consumed_history_is_released(&mut transport);
     done.send(()).unwrap(); server.join().unwrap();
 }

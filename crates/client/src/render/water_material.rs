@@ -25,7 +25,7 @@ pub struct WaterExtension {
 
 impl MaterialExtension for WaterExtension {
     fn fragment_shader() -> ShaderRef {
-        "embedded://saladin_client/render/water.wgsl".into()
+        "embedded://saladin_client/render/water.wesl".into()
     }
     fn enable_prepass() -> bool {
         false
@@ -80,7 +80,7 @@ fn advance_water(time: Res<Time>, mut materials: ResMut<Assets<WaterMaterial>>) 
 pub struct WaterMaterialPlugin;
 impl Plugin for WaterMaterialPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "water.wgsl");
+        bevy::asset::embedded_asset!(app, "water.wesl");
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .add_systems(Update, advance_water);
     }

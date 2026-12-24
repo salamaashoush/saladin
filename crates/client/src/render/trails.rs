@@ -42,7 +42,7 @@ pub fn inspection(world: &World) -> serde_json::Value {
 
 impl Plugin for TrailPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "trail_field.wgsl");
+        bevy::shader::load_shader_library!(app, "trail_field.wesl");
         app.add_systems(OnEnter(GameState::Playing), setup.after(crate::setup_visuals))
             .add_systems(Update, (record, bind_materials).chain().run_if(in_state(GameState::Playing)));
     }

@@ -1,7 +1,5 @@
 //! Group orders over the REAL relay: two clients on localhost, one issuing
-//! mass army orders, hashes compared every tick. And the v7 handshake, which
-//! is the only thing stopping a v6 peer from bincode-decoding a `GroupMove` as
-//! whatever the old variant table said index 24 was.
+//! mass army orders, hashes compared every tick.
 
 use bevy_app::prelude::*;
 use saladin_protocol::*;
@@ -25,48 +23,6 @@ fn wait_for<F: FnMut() -> bool>(mut f: F, what: &str) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(10));
     }
-}
-
-/// A build one version behind must be REFUSED, not seated. `PlayerCommand`
-/// gained four appended variants in v7 and bincode reads the variant index
-/// positionally, so an old peer handed a `GroupMove` would decode it as garbage
-/// rather than fail. v8 moved no byte of the wire at all and is every bit as
-/// fatal: the crop season changed what a TICK does, and two peers simulating
-/// different rules from identical inputs drift apart in silence.
-#[test]
-fn a_peer_one_version_behind_is_refused() {
-    let addr = "127.0.0.1:39486";
-    spawn_host_relay(addr).expect("relay binds");
-    std::thread::sleep(Duration::from_millis(100));
-
-    use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let msg = bincode_legacy::serialize(&net_msg::Msg::Hello {
-        version: PROTOCOL_VERSION - 1,
-        name: "v6 build".into(),
-        intent: JoinIntent::Direct,
-    })
-    .unwrap();
-    s.write_all(&(msg.len() as u32).to_le_bytes()).unwrap();
-    s.write_all(&msg).unwrap();
-    let mut len = [0u8; 4];
-    s.read_exact(&mut len).unwrap();
-    let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
-    s.read_exact(&mut buf).unwrap();
-    match bincode_legacy::deserialize::<net_msg::Msg>(&buf).unwrap() {
-        net_msg::Msg::Reject { reason } => match reason {
-            RejectReason::VersionMismatch { server, client } => {
-                assert_eq!(server, PROTOCOL_VERSION);
-                assert_eq!(client, PROTOCOL_VERSION - 1);
-            }
-            other => panic!("expected a version mismatch, got {other:?}"),
-        },
-        other => panic!("a v{} peer was not refused: {other:?}", PROTOCOL_VERSION - 1),
-    }
-    assert_eq!(
-        PROTOCOL_VERSION, 22,
-        "versioned world seeds require matching peers"
-    );
 }
 
 /// The lockstep guarantee for the new verbs: nothing crosses the wire but the

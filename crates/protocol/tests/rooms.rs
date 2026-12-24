@@ -38,24 +38,18 @@ fn version_mismatch_is_rejected_cleanly() {
     // hand-roll a Hello with the wrong version over a raw socket
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    let msg = bincode_legacy::serialize(&saladin_protocol::net_msg::Msg::Hello {
-        version: PROTOCOL_VERSION + 999,
+    let mut msg = net_msg::encode(&net_msg::Msg::Hello {
         name: "old build".into(),
         intent: JoinIntent::Direct,
-    })
-    .unwrap();
+    });
+    msg[..2].copy_from_slice(&(PROTOCOL_VERSION - 1).to_le_bytes());
     s.write_all(&(msg.len() as u32).to_le_bytes()).unwrap();
     s.write_all(&msg).unwrap();
     let mut len = [0u8; 4];
     s.read_exact(&mut len).unwrap();
     let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
     s.read_exact(&mut buf).unwrap();
-    match bincode_legacy::deserialize::<saladin_protocol::net_msg::Msg>(&buf).unwrap() {
-        saladin_protocol::net_msg::Msg::Reject { reason } => {
-            assert!(matches!(reason, RejectReason::VersionMismatch { .. }), "got {reason:?}");
-        }
-        other => panic!("expected Reject, got {other:?}"),
-    }
+    assert!(matches!(net_msg::decode(&buf), Ok(net_msg::Msg::Reject { .. })), "the relay must answer, not hang up");
     // the rejected client never appears in the healthy client's roster
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(ok.lobby().players.len(), 1);

@@ -1,12 +1,12 @@
 //! Transport-agnostic relay brain: many concurrent ROOMS, each its own lobby +
-//! lockstep batch stream. The TCP and WebSocket relays are thin socket loops
-//! around this — they hand every decoded `Msg` to a `ClientHandle` and drain a
+//! lockstep batch stream. The TCP relay is a thin socket loop
+//! around this — it hands every decoded `Msg` to a `ClientHandle` and drains a
 //! per-client mailbox. Both sides of an internet match connect OUTBOUND to a
 //! relay running this, so NAT traversal needs zero configuration.
 
 use crate::PlayerCommand;
 use crate::net_msg::{
-    JoinIntent, LobbyPlayer, Msg, PROTOCOL_VERSION, ROOM_CODE_ALPHABET, ROOM_CODE_LEN,
+    JoinIntent, LobbyPlayer, Msg, ROOM_CODE_ALPHABET, ROOM_CODE_LEN,
     RejectReason, normalize_room_code,
 };
 use saladin_sim::{AiDifficulty, Faction};
@@ -176,12 +176,9 @@ impl Rooms {
         hello: &Msg,
         mailbox: Sender<Msg>,
     ) -> Result<ClientHandle, RejectReason> {
-        let Msg::Hello { version, name, intent } = hello else {
+        let Msg::Hello { name, intent } = hello else {
             return Err(RejectReason::BadHandshake);
         };
-        if *version != PROTOCOL_VERSION {
-            return Err(RejectReason::VersionMismatch { server: PROTOCOL_VERSION, client: *version });
-        }
 
         let mut rooms = self.rooms.lock().unwrap();
         let (code, room_arc) = match intent {
@@ -385,7 +382,7 @@ mod tests {
 
     fn join(rooms: &Arc<Rooms>, name: &str) -> (ClientHandle, Receiver<Msg>) {
         let (send, recv) = mpsc::channel();
-        let client = rooms.join(&Msg::Hello { version: PROTOCOL_VERSION, name: name.into(), intent: JoinIntent::Direct }, send).unwrap();
+        let client = rooms.join(&Msg::Hello { name: name.into(), intent: JoinIntent::Direct }, send).unwrap();
         (client, recv)
     }
 
@@ -466,7 +463,7 @@ mod tests {
             host.handle(Msg::AddAi { difficulty: AiDifficulty::Normal, faction: Faction::Ayyubid });
         }
         let (send, _) = mpsc::channel();
-        let result = rooms.join(&Msg::Hello { version: PROTOCOL_VERSION, name: "Opponent".into(), intent: JoinIntent::Direct }, send);
+        let result = rooms.join(&Msg::Hello { name: "Opponent".into(), intent: JoinIntent::Direct }, send);
         assert!(matches!(result, Err(RejectReason::RoomFull)));
         assert_eq!(host.room.lock().unwrap().seats.len(), MAX_ROOM_PLAYERS);
     }

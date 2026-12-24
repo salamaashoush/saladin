@@ -39,10 +39,6 @@ pub const ORDER_STOP: u8 = 4;
 /// +X. Integer by construction — no trig anywhere in the sim.
 pub const HEADINGS: u8 = 16;
 
-fn v2_zero() -> V2 {
-    V2::ZERO
-}
-
 /// A mobile unit: ownership + movement intent + gather/combat state.
 #[derive(Component, Clone, Debug, Serialize, Deserialize)]
 pub struct Unit {
@@ -61,7 +57,6 @@ pub struct Unit {
     /// rounded every attack_rate UP to the next tick — a Spearman's declared
     /// 1.0 s was really 1.2 s — and cost a fixed-point subtract per unit per
     /// combat tick for the privilege.
-    #[serde(default)]
     pub attack_cd: i32,
     pub stance: Stance,
     pub morale: Fx,
@@ -74,28 +69,19 @@ pub struct Unit {
     pub job_site: u64,
     pub path: Vec<V2>,
     pub path_idx: usize,
-    #[serde(default)]
     pub heading: u8,
     /// `ORDER_*` — what the player/AI last asked for, as opposed to where the
     /// unit happens to be walking this tick.
-    #[serde(default)]
     pub order: u8,
-    #[serde(default = "v2_zero")]
     pub order_target: V2,
     /// Where the standing order was issued from. `home` cannot serve: Move,
     /// SetStance and the rout all overwrite it, so it is three things at once.
-    #[serde(default = "v2_zero")]
     pub anchor: V2,
-    #[serde(default)]
     pub engage_slot: u8,
-    #[serde(default)]
     pub charge_cd: i32,
-    #[serde(default)]
     pub rally_cd: i32,
-    #[serde(default)]
     pub setup_timer: Fx,
     /// Fraction of this unit's ration actually issued last supply tick.
-    #[serde(default)]
     pub ration: Fx,
     /// Uneaten forage travels with this soldier, never through the shared stockpile.
     pub foraged_food: Fx,
@@ -234,11 +220,9 @@ pub struct ResourceNode {
     pub res_type: ResourceType,
     pub remaining: i32,
     /// Natural maximum — regrowth never carries a node past it.
-    #[serde(default)]
     pub cap: i32,
     /// Regained per economy tick. Zero means a finite deposit: a felled wood,
     /// a mined-out seam and a hunted herd stay gone.
-    #[serde(default)]
     pub regen: i32,
 }
 
@@ -295,7 +279,6 @@ pub struct Player {
     pub slot: u8,
     pub tech_mask: u64,
     /// Consecutive starving economy ticks — drives the grace/ramp escalation.
-    #[serde(default)]
     pub hunger: i32,
     /// Bread already withdrawn from stock but not yet consumed; always less than one.
     pub food_credit: Fx,
@@ -312,19 +295,16 @@ pub struct Bot {
     pub scout_id: u64,
     pub threat_timer: Fx,
     /// Soldier count when the last assault wave launched — the retreat baseline.
-    #[serde(default)]
     pub wave_launched: i32,
     /// Seconds before the bot probes the shoreline again. A waterside site scan
     /// walks the whole ring perimeter, so a bot that cannot place a hut must not
     /// re-ask every window — but it must ASK AGAIN: a LATCH here meant one
     /// blocked probe (a peasant standing on the only legal tile, a tightened
     /// siting rule) disabled fishing for that bot for the rest of the match.
-    #[serde(default)]
     pub waterside_cd: Fx,
     /// Latch for the famine steer's hysteresis: entered at the food cushion,
     /// left at half again. Without it the whole workforce changes trade every
     /// time the larder crosses one number.
-    #[serde(default)]
     pub famine: bool,
 }
 

@@ -265,7 +265,7 @@ pub fn update_groundcover(
             if let Some(mesh) = old.mesh { meshes.remove(mesh.id()); }
         }
         let generated = build_chunk(cfg.seed, &field, cx, cy, mask, detail);
-        let bounds = generated.as_ref().and_then(|mesh| mesh.compute_aabb()).map(|mut aabb| {
+        let bounds = generated.as_ref().and_then(|mesh| mesh.get_aabb()).map(|mut aabb| {
             aabb.half_extents += Vec3A::splat(0.25);
             aabb
         });

@@ -1,11 +1,11 @@
 use saladin_protocol::{
     PlayerCommand,
-    net_msg::{self, JoinIntent, LobbyPlayer, Msg, RejectReason},
+    net_msg::{self, FrameError, JoinIntent, LobbyPlayer, Msg, RejectReason},
 };
 use saladin_sim::{AiDifficulty, BuildingKind, Faction, UnitKind, V2, fx};
 
 #[test]
-fn upgraded_codec_preserves_every_message_envelope() {
+fn every_message_survives_the_wire() {
     let player = LobbyPlayer {
         id: 7,
         name: "Salama".into(),
@@ -35,27 +35,21 @@ fn upgraded_codec_preserves_every_message_envelope() {
     ];
     let messages = vec![
         Msg::Hello {
-            version: net_msg::PROTOCOL_VERSION,
             name: "Salama".into(),
             intent: JoinIntent::Direct,
         },
         Msg::Hello {
-            version: net_msg::PROTOCOL_VERSION,
             name: "Salama".into(),
             intent: JoinIntent::CreateRoom,
         },
         Msg::Hello {
-            version: net_msg::PROTOCOL_VERSION,
             name: "Salama".into(),
             intent: JoinIntent::JoinRoom {
                 code: "ABC234".into(),
             },
         },
         Msg::Reject {
-            reason: RejectReason::VersionMismatch {
-                server: 10,
-                client: 9,
-            },
+            reason: RejectReason::RoomNotFound,
         },
         Msg::RoomInfo {
             code: "ABC234".into(),
@@ -98,13 +92,18 @@ fn upgraded_codec_preserves_every_message_envelope() {
         },
     ];
     for message in messages {
-        let old = bincode_legacy::serialize(&message).unwrap();
-        let current = net_msg::encode(&message);
-        assert_eq!(current, old, "wire bytes changed for {message:?}");
-        let decoded_old = net_msg::decode(&old).expect("new reader accepts old bytes");
-        assert_eq!(net_msg::encode(&decoded_old), old);
-        let decoded_new: Msg =
-            bincode_legacy::deserialize(&current).expect("old reader accepts new bytes");
-        assert_eq!(net_msg::encode(&decoded_new), current);
+        let decoded = net_msg::decode(&net_msg::encode(&message)).expect("round trips");
+        assert_eq!(format!("{decoded:?}"), format!("{message:?}"));
+    }
+}
+
+#[test]
+fn a_frame_from_another_build_is_named_not_misread() {
+    let mut frame = net_msg::encode(&Msg::Start);
+    let theirs = net_msg::PROTOCOL_VERSION + 1;
+    frame[..2].copy_from_slice(&theirs.to_le_bytes());
+    assert_eq!(net_msg::decode(&frame).unwrap_err(), FrameError::Version { theirs });
+    for damaged in [&[][..], &[0], &net_msg::PROTOCOL_VERSION.to_le_bytes()] {
+        assert!(net_msg::decode(damaged).is_err());
     }
 }

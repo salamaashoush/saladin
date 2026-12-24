@@ -1,19 +1,15 @@
 //! Wire protocol shared by every relay transport (TCP, WebSocket): handshake,
 //! rooms, lobby state, lockstep frames. One `Msg` enum is the whole protocol —
-//! bincode-encoded, length-prefixed by the transport.
+//! bitcode-encoded, length-prefixed by the transport.
 
 use crate::PlayerCommand;
 use saladin_sim::{AiDifficulty, Faction};
 use serde::{Deserialize, Serialize};
 
-/// Bumped on every wire-incompatible change AND on every change to the SIM
-/// RULES: lockstep ships inputs, so two peers that agree on the wire and
-/// disagree about what a tick does desync silently, and this handshake is the
-/// only thing standing between them. v9 is the sea: two hull kinds and a
-/// Harbour appended to the rosters, fisheries that regrow, and a berth spawn —
-/// not one byte of `Msg` moved, but a v8 peer decodes UnitKind 13 as nothing
-/// and would simulate a different tick.
-pub const PROTOCOL_VERSION: u32 = 22;
+/// Bump on every change to the wire OR to the sim rules. Lockstep ships inputs
+/// only, so two peers that agree on the bytes and disagree about what a tick
+/// does drift apart in silence; this number is what refuses to seat them.
+pub const PROTOCOL_VERSION: u16 = 23;
 
 /// Room codes: 6 chars from an unambiguous alphabet (no 0/O, 1/I/L).
 pub const ROOM_CODE_LEN: usize = 6;
@@ -38,7 +34,6 @@ pub enum JoinIntent {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum RejectReason {
-    VersionMismatch { server: u32, client: u32 },
     RoomNotFound,
     RoomFull,
     MatchStarted,
@@ -48,9 +43,6 @@ pub enum RejectReason {
 impl std::fmt::Display for RejectReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RejectReason::VersionMismatch { server, client } => {
-                write!(f, "version mismatch: server v{server}, your build v{client} — update the game")
-            }
             RejectReason::RoomNotFound => write!(f, "room not found — check the code"),
             RejectReason::RoomFull => write!(f, "room is full"),
             RejectReason::MatchStarted => write!(f, "match already started"),
@@ -73,7 +65,7 @@ pub struct LobbyPlayer {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Msg {
     /// Client → relay, must be the first frame on the connection.
-    Hello { version: u32, name: String, intent: JoinIntent },
+    Hello { name: String, intent: JoinIntent },
     /// Relay → client: handshake failed; the relay closes after sending.
     Reject { reason: RejectReason },
     /// Relay → client: you are in this room (echoed code for the host to share).
@@ -103,14 +95,41 @@ pub enum Msg {
     SyncFailure { failure: crate::net::SyncFailure },
 }
 
-pub fn encode(m: &Msg) -> Vec<u8> {
-    bincode::serde::encode_to_vec(m, bincode::config::legacy()).expect("msg serializes")
+/// Why a frame could not be read. The version leads every frame, outside the
+/// encoded payload, so a peer from another build is identified without having
+/// to parse a layout this build does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameError {
+    Version { theirs: u16 },
+    Malformed,
 }
 
-pub fn decode(bytes: &[u8]) -> Option<Msg> {
-    bincode::serde::decode_from_slice(bytes, bincode::config::legacy())
-        .ok()
-        .map(|(msg, _)| msg)
+impl std::fmt::Display for FrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FrameError::Version { theirs } => {
+                write!(f, "version mismatch: this build speaks v{PROTOCOL_VERSION}, the other side v{theirs}")
+            }
+            FrameError::Malformed => write!(f, "invalid message"),
+        }
+    }
+}
+
+impl std::error::Error for FrameError {}
+
+pub fn encode(msg: &Msg) -> Vec<u8> {
+    let mut frame = PROTOCOL_VERSION.to_le_bytes().to_vec();
+    frame.extend(bitcode::serialize(msg).expect("msg serializes"));
+    frame
+}
+
+pub fn decode(frame: &[u8]) -> Result<Msg, FrameError> {
+    let (version, payload) = frame.split_first_chunk().ok_or(FrameError::Malformed)?;
+    let theirs = u16::from_le_bytes(*version);
+    if theirs != PROTOCOL_VERSION {
+        return Err(FrameError::Version { theirs });
+    }
+    bitcode::deserialize(payload).map_err(|_| FrameError::Malformed)
 }
 
 /// What the lobby/connection currently looks like, for the client UI.

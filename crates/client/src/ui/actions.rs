@@ -1,6 +1,7 @@
 //! Central HUD action dispatch: every button carries a `UiAction`; one system
 //! turns presses into lockstep commands / input-mode changes / state moves.
 
+use super::press::{Clicked, clicked};
 use super::widgets::Disabled;
 use crate::input::{InputMode, MarchQueue};
 use crate::selection::{FormationPick, SelectedBuilding, Selection};
@@ -63,7 +64,8 @@ fn crew_for(
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_actions(
-    q: Query<(&Interaction, &UiAction, &Disabled), Changed<Interaction>>,
+    mut clicks: MessageReader<Clicked>,
+    q: Query<(&UiAction, &Disabled)>,
     local: Res<LocalPlayer>,
     selection: Res<Selection>,
     sel_building: Res<SelectedBuilding>,
@@ -76,8 +78,8 @@ pub fn handle_actions(
     world: Option<Res<saladin_protocol::WorldConfig>>,
 ) {
     let me = local.0;
-    for (interaction, action, disabled) in &q {
-        if *interaction != Interaction::Pressed || disabled.0 {
+    for (action, disabled) in clicked(&mut clicks, &q) {
+        if disabled.0 {
             continue;
         }
         match *action {
@@ -187,10 +189,16 @@ mod crew_tests {
     use super::*;
     use saladin_sim::{Fx, GatherState, V2};
 
+    fn press(app: &mut App, action: UiAction) {
+        let button = app.world_mut().spawn((action, Disabled(false))).id();
+        app.world_mut().write_message(Clicked(button));
+    }
+
     #[test]
     fn automatic_crew_assignment_preserves_pending_orders_but_explicit_selection_can_replace_them() {
         for (explicit, route) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut app = App::new();
+        app.add_message::<Clicked>();
             let mut selection = Selection::default();
             if explicit { selection.set([10]); }
             app.insert_resource(LocalPlayer(1)).insert_resource(selection)
@@ -204,7 +212,7 @@ mod crew_tests {
                     else { entity.insert(saladin_protocol::EnterTarget { host: 100, retry_at: 20, attempt: 0 }); }
                 }
             }
-            app.world_mut().spawn((Interaction::Pressed, UiAction::SendBuilders, Disabled(false)));
+            press(&mut app, UiAction::SendBuilders);
             app.update();
             let orders = &app.world().resource::<LocalInput>().0;
             let expected = if explicit { 10 } else { 20 };
@@ -215,6 +223,7 @@ mod crew_tests {
     #[test]
     fn send_builders_recruits_harvesters_without_reassigning_existing_crew() {
         let mut app = App::new();
+        app.add_message::<Clicked>();
         app.insert_resource(LocalPlayer(1))
             .init_resource::<Selection>()
             .insert_resource(SelectedBuilding { id: Some(90), builders: MAX_BUILDERS - 2, ..default() })
@@ -231,7 +240,7 @@ mod crew_tests {
         }
         app.world_mut().spawn((GameId(1), Owner(1), Pos { pos: V2::ZERO, facing: Fx::ZERO },
             Unit { job_site: 90, gather_state: GatherState::Constructing, ..Unit::new(UnitKind::Peasant, V2::ZERO) }));
-        app.world_mut().spawn((Interaction::Pressed, UiAction::SendBuilders, Disabled(false)));
+        press(&mut app, UiAction::SendBuilders);
         app.world_mut().resource_mut::<MarchQueue>().0.push_back(crate::input::MarchLeg {
             units: vec![10, 20, 30], target: V2::new(Fx::from_num(20), Fx::ZERO), attack_move: false, issued: 0,
         });
@@ -247,6 +256,7 @@ mod crew_tests {
     #[test]
     fn gather_all_releases_carriers_routes_but_preserves_soldiers() {
         let mut app = App::new();
+        app.add_message::<Clicked>();
         app.insert_resource(LocalPlayer(1)).init_resource::<Selection>()
             .init_resource::<SelectedBuilding>().init_resource::<BuildTab>()
             .init_resource::<InputMode>().init_resource::<LocalInput>()
@@ -258,7 +268,7 @@ mod crew_tests {
         app.world_mut().resource_mut::<MarchQueue>().0.push_back(crate::input::MarchLeg {
             units: vec![10, 20], target: V2::new(Fx::from_num(20), Fx::ZERO), attack_move: false, issued: 0,
         });
-        app.world_mut().spawn((Interaction::Pressed, UiAction::GatherAll, Disabled(false)));
+        press(&mut app, UiAction::GatherAll);
         app.update();
         assert_eq!(app.world().resource::<MarchQueue>().0.front().unwrap().units, [20]);
         assert!(matches!(&app.world().resource::<LocalInput>().0[..], [PlayerCommand::AutoGather { player_id: 1 }]));

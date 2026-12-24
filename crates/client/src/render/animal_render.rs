@@ -91,7 +91,7 @@ impl Bounds {
         let points = match mesh.try_attribute(Mesh::ATTRIBUTE_POSITION) {
             Ok(values) => values.as_float3()?,
             Err(_) => {
-                let cached = mesh.compute_aabb()?;
+                let cached = mesh.get_aabb()?;
                 let bounds = Self { min: Vec3::from(cached.min()), max: Vec3::from(cached.max()) };
                 return (bounds.min.is_finite() && bounds.max.is_finite()).then_some(bounds);
             }

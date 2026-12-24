@@ -25,10 +25,8 @@ macro_rules! u8_enum {
     };
 }
 
-// Discriminants are load-bearing: `UNIT_DEFS[kind as usize]`, bincode's variant
-// index, `Building.queue: [u8; QUEUE_CAP]` and `Census` all index by them.
-// APPEND only — removing a kind renumbers every kind after it and turns every
-// saved Knight into a Horse Archer.
+// Discriminants are load-bearing: `UNIT_DEFS[kind as usize]`,
+// `Building.queue: [u8; QUEUE_CAP]` and `Census` all index by them.
 u8_enum!(UnitKind {
     Peasant = 0,
     Spearman = 1,

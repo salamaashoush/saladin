@@ -1,21 +1,20 @@
-#import bevy_pbr::{
+import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
-}
+};
 
-#ifdef PREPASS_PIPELINE
-#import bevy_pbr::{
-    prepass_io::{VertexOutput, FragmentOutput},
-    pbr_deferred_functions::deferred_output,
-}
-#else
-#import bevy_pbr::{
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-}
-#endif
+};
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(100)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> detail: vec4<f32>;
 
 fn hash(p: vec3<f32>) -> f32 {
@@ -43,10 +42,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let pixel = max(max(fwidth(p.x), fwidth(p.y)), fwidth(p.z));
     let fade = 1.0 - smoothstep(0.015, 0.075, pixel);
     var surface = 0.0;
-#ifdef VERTEX_UVS_B
+@if(VERTEX_UVS_B) {
     // UV1.x carries the Blender material class.
     surface = in.uv_b.x;
-#endif
+}
     let wood = step(0.5, surface) * (1.0 - step(1.5, surface));
     let mail = step(5.5, surface) * (1.0 - step(6.5, surface));
     let metal = step(1.5, surface) * (1.0 - step(2.5, surface)) + mail;
@@ -56,7 +55,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let stone = 1.0 - max(max(max(wood, metal), cloth), max(skin, leather));
     var links = 0.0;
     var mail_fade = 0.0;
-#ifdef VERTEX_UVS_A
+@if(VERTEX_UVS_A) {
     let weave = in.uv * 96.0;
     let footprint = max(length(dpdx(weave)), length(dpdy(weave)));
     mail_fade = (1.0 - smoothstep(0.35, 1.1, footprint)) * mail;
@@ -65,7 +64,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let radius = length(cell * vec2<f32>(1.0, 1.3));
     let antialias = max(fwidth(radius), 0.025);
     links = 1.0 - smoothstep(0.07 - antialias, 0.07 + antialias, abs(radius - 0.33));
-#endif
+}
     let grain_pos = mix(p * 19.0, p * vec3<f32>(28.0, 2.0, 28.0), wood);
     let broad = noise(p * 3.4);
     let grain = noise(grain_pos);
@@ -84,13 +83,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if abs(determinant) > 0.0000000001 {
         pbr.N = normalize(abs(determinant) * pbr.N - gradient * detail.z);
     }
-    pbr.material.base_color = alpha_discard(pbr.material, pbr.material.base_color);
-#ifdef PREPASS_PIPELINE
-    return deferred_output(in, pbr);
-#else
+    pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
     var out: FragmentOutput;
+@if(PREPASS_PIPELINE) {
+    out = deferred_output(in, pbr);
+} @else {
     out.color = apply_pbr_lighting(pbr);
     out.color = main_pass_post_lighting_processing(pbr, out.color);
+}
     return out;
-#endif
 }

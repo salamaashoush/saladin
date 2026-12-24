@@ -4,12 +4,15 @@
 //! overlay. Screens rebuild via the digest pattern; text-input values live in
 //! `MpForm` so rebuilds never eat typed text.
 
+use super::press::{Clicked, PressTarget, Touch, clicked};
 use super::text_input::{TextInput, text_input};
 use super::theme::*;
 use super::widgets::Disabled;
 use super::navigation::{ScrollContext, scroll_panels};
 use crate::{GameState, MenuConfig, UiFont, config};
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui::Pressed;
 use saladin_protocol::JoinIntent;
 use saladin_sim::{AiDifficulty, Faction};
 
@@ -126,8 +129,8 @@ pub(super) fn section(p: &mut ChildSpawnerCommands, title: &str, font: &UiFont, 
 pub(super) fn control<C: Component>(p: &mut ChildSpawnerCommands, font: &UiFont, action: C,
     title: &str, detail: &str, active: bool, primary: bool, disabled: bool) {
     let style = MenuButton { active, primary };
-    let color = button_color(&style, disabled, Interaction::None);
-    p.spawn((Button, action, Disabled(disabled), style,
+    let color = button_color(&style, disabled, Touch::Resting);
+    p.spawn((PressTarget::default(), action, Disabled(disabled), style,
         Node { min_height: Val::Px(if primary { 58.0 } else { 42.0 }), min_width: Val::Px(84.0),
             flex_grow: 1.0, flex_shrink: 0.0, padding: UiRect::axes(Val::Px(18.0), Val::Px(12.0)),
             flex_direction: FlexDirection::Column, row_gap: Val::Px(5.0),
@@ -139,14 +142,16 @@ pub(super) fn control<C: Component>(p: &mut ChildSpawnerCommands, font: &UiFont,
         });
 }
 
-fn button_color(style: &MenuButton, disabled: bool, interaction: Interaction) -> Color {
-    if disabled { INK } else if interaction == Interaction::Pressed { Color::srgb(0.30, 0.38, 0.32) }
-    else if interaction == Interaction::Hovered { Color::srgb(0.22, 0.29, 0.26) }
+fn button_color(style: &MenuButton, disabled: bool, touch: Touch) -> Color {
+    if disabled { INK } else if touch == Touch::Held { Color::srgb(0.30, 0.38, 0.32) }
+    else if touch == Touch::Hovered { Color::srgb(0.22, 0.29, 0.26) }
     else if style.primary || style.active { Color::srgb(0.22, 0.29, 0.24) } else { SURFACE }
 }
 
-pub fn feedback(mut buttons: Query<(&Interaction, &MenuButton, &Disabled, &mut BackgroundColor), Changed<Interaction>>) {
-    for (interaction, style, disabled, mut color) in &mut buttons { color.0 = button_color(style, disabled.0, *interaction); }
+pub fn feedback(mut buttons: Query<(&Hovered, Has<Pressed>, &MenuButton, &Disabled, &mut BackgroundColor)>) {
+    for (hovered, held, style, disabled, mut color) in &mut buttons {
+        color.set_if_neq(BackgroundColor(button_color(style, disabled.0, Touch::of(hovered, held))));
+    }
 }
 
 pub fn scroll(
@@ -462,7 +467,8 @@ fn connect(
 
 #[allow(clippy::too_many_arguments)]
 pub fn menu_actions(
-    q: Query<(&Interaction, &MenuAction, &Disabled), Changed<Interaction>>,
+    mut clicks: MessageReader<Clicked>,
+    q: Query<(&MenuAction, &Disabled)>,
     mut cfg: ResMut<MenuConfig>,
     mut user: ResMut<config::UserConfig>,
     mut screen: ResMut<MenuScreen>,
@@ -473,8 +479,8 @@ pub fn menu_actions(
     mut next: ResMut<NextState<GameState>>,
     mut app_exit: MessageWriter<AppExit>,
 ) {
-    for (i, action, disabled) in &q {
-        if *i != Interaction::Pressed || disabled.0 {
+    for (action, disabled) in clicked(&mut clicks, &q) {
+        if disabled.0 {
             continue;
         }
         match action {
@@ -625,13 +631,12 @@ pub fn cleanup_gameover(mut commands: Commands, q: Query<Entity, With<GameOverRo
 }
 
 pub fn gameover_actions(
-    q: Query<&Interaction, (Changed<Interaction>, With<GameOverAction>)>,
+    mut clicks: MessageReader<Clicked>,
+    q: Query<(), With<GameOverAction>>,
     mut next: ResMut<NextState<GameState>>,
 ) {
-    for i in &q {
-        if *i == Interaction::Pressed {
-            next.set(GameState::Menu);
-        }
+    if clicked(&mut clicks, &q).count() > 0 {
+        next.set(GameState::Menu);
     }
 }
 
@@ -782,13 +787,14 @@ pub fn update_lobby(
 }
 
 pub fn lobby_actions(
-    q: Query<(&Interaction, &LobbyAction, &Disabled), Changed<Interaction>>,
+    mut clicks: MessageReader<Clicked>,
+    q: Query<(&LobbyAction, &Disabled)>,
     conn: Res<crate::LobbyConn>,
     mut ai_diff: ResMut<AiAddDiff>,
     mut next: ResMut<NextState<GameState>>,
 ) {
-    for (i, action, disabled) in &q {
-        if *i != Interaction::Pressed || disabled.0 {
+    for (action, disabled) in clicked(&mut clicks, &q) {
+        if disabled.0 {
             continue;
         }
         if let LobbyAction::AiDiff(d) = action {
@@ -849,8 +855,10 @@ mod tests {
             .init_resource::<LobbyMode>()
             .init_resource::<NextState<GameState>>()
             .add_message::<AppExit>()
+            .add_message::<Clicked>()
             .add_systems(Update, menu_actions);
-        app.world_mut().spawn((Interaction::Pressed, MenuAction::Start, Disabled(false)));
+        let start = app.world_mut().spawn((MenuAction::Start, Disabled(false))).id();
+        app.world_mut().write_message(Clicked(start));
         app.update();
         let config = app.world().resource::<MenuConfig>();
         assert!(!config.load, "new skirmish must not silently restore the previous save");

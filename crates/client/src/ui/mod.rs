@@ -8,6 +8,7 @@ pub mod hud;
 pub mod menu;
 pub mod navigation;
 pub mod pause;
+pub mod press;
 pub mod preview;
 pub mod text_input;
 pub mod theme;

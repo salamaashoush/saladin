@@ -213,6 +213,7 @@ fn main() {
     )
     .add_plugins(FrameTimeDiagnosticsPlugin::default())
     .insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::deferred())
+    .add_plugins(ui::press::PressPlugin)
     .add_plugins(render::terrain_material::TerrainMaterialPlugin)
     .add_plugins(render::water_material::WaterMaterialPlugin)
     .add_plugins(render::surface_material::SurfaceMaterialPlugin)
@@ -651,7 +652,7 @@ fn setup_visuals(
             perceptual_roughness: 0.95,
             ..default()
         },
-        // slope-aware rock + grain fragment (assets/shaders/terrain.wgsl)
+        // slope-aware rock + grain fragment (render/terrain.wesl)
         extension,
     });
     for mesh in terrain_chunks {

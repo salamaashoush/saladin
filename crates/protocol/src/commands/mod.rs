@@ -27,9 +27,7 @@ pub use unit_cmds::path_to;
 /// network layer fills `CommandQueue` for tick T with all peers' inputs in a
 /// deterministic order before the sim runs.
 ///
-/// bincode encodes the VARIANT INDEX, so new variants are APPENDED. Inserting
-/// one in the middle silently renumbers every later variant — a Pause would
-/// decode as garbage rather than fail. Any change here bumps PROTOCOL_VERSION.
+/// Any change here bumps PROTOCOL_VERSION: peers of different builds never talk.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum PlayerCommand {
     Join { player_id: u64, name: String, faction: Faction, match_id: u64 },

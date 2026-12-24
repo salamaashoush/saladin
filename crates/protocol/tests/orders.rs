@@ -256,57 +256,6 @@ fn combat_takeover_cancels_a_waiting_plain_move() {
 
 // ── the wire ─────────────────────────────────────────────────────────────────
 
-/// bincode encodes the VARIANT INDEX. A variant inserted rather than appended
-/// silently renumbers every later one, so a Pause would decode as garbage
-/// instead of failing. These indices are the wire contract for v7.
-#[test]
-fn the_new_verbs_are_appended_not_inserted() {
-    let index_of = |c: &PlayerCommand| {
-        let bytes = bincode::serde::encode_to_vec(c, bincode::config::legacy()).expect("encodes");
-        assert_eq!(bytes, bincode_legacy::serialize(c).expect("legacy encoding"));
-        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-    };
-    let at = tile(10, 10);
-    // the variants that existed before this workflow keep the numbers they had
-    assert_eq!(
-        index_of(&PlayerCommand::Join {
-            player_id: 1,
-            name: "a".into(),
-            faction: Faction::Ayyubid,
-            match_id: 1
-        }),
-        0
-    );
-    assert_eq!(index_of(&PlayerCommand::Move { player_id: 1, unit: 2, target: at }), 2);
-    assert_eq!(index_of(&PlayerCommand::Pause { player_id: 1 }), 17);
-    assert_eq!(index_of(&PlayerCommand::CancelTrain { player_id: 1, building: 2 }), 23);
-    // and the four new ones land after every one of them
-    let units = vec![7u64, 9];
-    assert_eq!(
-        index_of(&PlayerCommand::GroupMove {
-            player_id: 1,
-            units: units.clone(),
-            target: at,
-            formation: 0
-        }),
-        24
-    );
-    assert_eq!(
-        index_of(&PlayerCommand::AttackMove {
-            player_id: 1,
-            units: units.clone(),
-            target: at,
-            formation: 3
-        }),
-        25
-    );
-    assert_eq!(
-        index_of(&PlayerCommand::GroupAttack { player_id: 1, units: units.clone(), target: 4 }),
-        26
-    );
-    assert_eq!(index_of(&PlayerCommand::Stop { player_id: 1, units }), 27);
-}
-
 #[test]
 fn every_new_verb_survives_the_wire() {
     let at = V2::new(fx!("12.25"), fx!("200.75"));

@@ -22,7 +22,7 @@ impl Default for GroundCoverExtension {
 }
 
 impl MaterialExtension for GroundCoverExtension {
-    fn vertex_shader() -> ShaderRef { "embedded://saladin_client/render/groundcover.wgsl".into() }
+    fn vertex_shader() -> ShaderRef { "embedded://saladin_client/render/groundcover.wesl".into() }
     fn prepass_vertex_shader() -> ShaderRef { Self::vertex_shader() }
     fn deferred_vertex_shader() -> ShaderRef { Self::vertex_shader() }
 }
@@ -31,7 +31,7 @@ pub struct GroundCoverMaterialPlugin;
 
 impl Plugin for GroundCoverMaterialPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "groundcover.wgsl");
+        bevy::asset::embedded_asset!(app, "groundcover.wesl");
         app.add_plugins(MaterialPlugin::<GroundCoverMaterial>::default());
     }
 }

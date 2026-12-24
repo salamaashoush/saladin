@@ -4,6 +4,7 @@
 //! multiplayer disconnect banner.
 
 use super::assets::UiAssets;
+use super::press::{Clicked, clicked};
 use super::theme::*;
 use super::widgets::{Disabled, label, panel_bg_dark};
 use super::menu::{control, text, INK, RULE, SAND};
@@ -202,7 +203,8 @@ pub fn update_pause_overlay(
 
 #[allow(clippy::too_many_arguments)]
 pub fn pause_actions(
-    q: Query<(&Interaction, &PauseAction, &Disabled), Changed<Interaction>>,
+    mut clicks: MessageReader<Clicked>,
+    q: Query<(&PauseAction, &Disabled)>,
     mut screen: ResMut<PauseScreen>,
     mut user: ResMut<config::UserConfig>,
     mut ui_scale: ResMut<UiScale>,
@@ -212,8 +214,8 @@ pub fn pause_actions(
     mut input: ResMut<crate::LocalInput>,
     mut next: ResMut<NextState<GameState>>,
 ) {
-    for (i, action, disabled) in &q {
-        if *i != Interaction::Pressed || disabled.0 {
+    for (action, disabled) in clicked(&mut clicks, &q) {
+        if disabled.0 {
             continue;
         }
         match action {
@@ -351,6 +353,7 @@ pub fn render_disconnect_banner(
     commands
         .spawn((
             DisconnectBanner,
+            Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(28.0),
@@ -425,10 +428,11 @@ pub fn show_match_failure(
 }
 
 pub fn leave_stopped_match(
-    buttons: Query<&Interaction, (With<LeaveStoppedMatch>, Changed<Interaction>)>,
+    mut clicks: MessageReader<Clicked>,
+    buttons: Query<(), With<LeaveStoppedMatch>>,
     mut next: ResMut<NextState<GameState>>,
 ) {
-    if buttons.iter().any(|i| *i == Interaction::Pressed) { next.set(GameState::Menu); }
+    if clicked(&mut clicks, &buttons).count() > 0 { next.set(GameState::Menu); }
 }
 
 pub fn cleanup_match_failure(
@@ -447,7 +451,8 @@ mod failure_tests {
     #[test]
     fn a_fatal_match_blocks_world_orders_and_exposes_a_working_exit() {
         let mut app = App::new();
-        app.init_resource::<PauseScreen>()
+        app.add_message::<Clicked>()
+            .init_resource::<PauseScreen>()
             .init_resource::<MatchFailure>()
             .init_resource::<crate::LocalInput>()
             .init_resource::<NextState<GameState>>()
@@ -463,7 +468,7 @@ mod failure_tests {
         assert_eq!(app.world().resource::<crate::LocalInput>().0.len(), 1, "stopped matches must not accept further orders");
         assert_eq!(app.world_mut().query_filtered::<Entity, With<MatchFailureRoot>>().iter(app.world()).count(), 1);
         let exit = app.world_mut().query_filtered::<Entity, With<LeaveStoppedMatch>>().single(app.world()).unwrap();
-        app.world_mut().entity_mut(exit).insert(Interaction::Pressed);
+        app.world_mut().write_message(Clicked(exit));
         app.update();
         assert!(matches!(app.world().resource::<NextState<GameState>>(), NextState::Pending(GameState::Menu)));
         assert_eq!(app.world().resource::<crate::LocalInput>().0.len(), 1);

@@ -1,12 +1,14 @@
-#import bevy_pbr::{
-    forward_io::{VertexOutput, FragmentOutput},
-    pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-    mesh_view_bindings as view_bindings,
-    prepass_utils::prepass_depth,
-    view_transformations::{position_ndc_to_world, position_world_to_view},
-    shadows::fetch_directional_shadow,
-}
+import bevy_pbr::{
+    render::{
+        forward_io::{VertexOutput, FragmentOutput},
+        pbr_fragment::pbr_input_from_standard_material,
+        pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+        mesh_view_bindings as view_bindings,
+        view_transformations::{position_ndc_to_world, position_world_to_view},
+        shadows::fetch_directional_shadow,
+    },
+    prepass::utils::prepass_depth,
+};
 
 struct WaterUniform {
     absorption: vec4<f32>,
@@ -15,8 +17,8 @@ struct WaterUniform {
     scene: vec4<f32>,
     sky: vec4<f32>,
 }
-@group(#{MATERIAL_BIND_GROUP}) @binding(100) var<uniform> water: WaterUniform;
-@group(#{MATERIAL_BIND_GROUP}) @binding(101) var flow_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterUniform;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var flow_map: texture_2d<f32>;
 
 fn flow_at(world: vec2<f32>) -> vec2<f32> {
     let extent = vec2<i32>(textureDimensions(flow_map)) - vec2<i32>(1);

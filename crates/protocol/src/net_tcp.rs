@@ -5,8 +5,8 @@
 //! play (`saladin-server`): both peers connect OUTBOUND, so rooms traverse NAT
 //! with zero configuration.
 //!
-//! Flow: a client's first frame is `Hello { version, name, intent }` — the
-//! relay verifies the protocol version and resolves the intent (default room
+//! Flow: a client's first frame is `Hello { name, intent }`; every
+//! frame leads with the protocol version. The relay resolves the intent (default room
 //! for LAN, create/join a coded room for internet), replying `Reject` on any
 //! failure. Then the client sits in the room's LOBBY (`Roster` pushes carry
 //! names/factions/ready flags and the host's map pick) until the host sends
@@ -15,7 +15,7 @@
 
 use crate::PlayerCommand;
 use crate::net::Transport;
-use crate::net_msg::{JoinIntent, LobbyState, Msg, PROTOCOL_VERSION};
+use crate::net_msg::{JoinIntent, LobbyState, Msg, PROTOCOL_VERSION, RejectReason};
 use crate::relay_core::Rooms;
 use saladin_sim::{AiDifficulty, Faction};
 use std::collections::HashMap;
@@ -25,12 +25,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-fn encode(m: &Msg) -> Vec<u8> {
-    crate::net_msg::encode(m)
-}
-
 fn write_msg(s: &mut TcpStream, m: &Msg) -> std::io::Result<()> {
-    let bytes = encode(m);
+    let bytes = crate::net_msg::encode(m);
     s.write_all(&(bytes.len() as u32).to_le_bytes())?;
     s.write_all(&bytes)
 }
@@ -44,7 +40,7 @@ fn read_msg(s: &mut TcpStream) -> std::io::Result<Msg> {
     }
     let mut buf = vec![0u8; n];
     s.read_exact(&mut buf)?;
-    crate::net_msg::decode(&buf).ok_or_else(|| std::io::Error::other("invalid message"))
+    crate::net_msg::decode(&buf).map_err(std::io::Error::other)
 }
 
 // ── client transport ─────────────────────────────────────────────────────────
@@ -88,7 +84,6 @@ impl TcpTransport {
         let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5))?;
         stream.set_nodelay(true).ok();
         write_msg(&mut stream, &Msg::Hello {
-            version: PROTOCOL_VERSION,
             name: name.to_string(),
             intent,
         })?;
@@ -202,7 +197,12 @@ fn serve(listener: TcpListener) {
             reader.set_read_timeout(Some(Duration::from_secs(10))).ok();
             let hello = match read_msg(&mut reader) {
                 Ok(m @ Msg::Hello { .. }) => m,
-                _ => return,
+                // the reply carries this build's version, which is what tells a
+                // mismatched client why it was refused
+                _ => {
+                    let _ = write_msg(&mut reader, &Msg::Reject { reason: RejectReason::BadHandshake });
+                    return;
+                }
             };
             reader.set_read_timeout(None).ok();
             let (out_tx, out_rx) = mpsc::channel::<Msg>();

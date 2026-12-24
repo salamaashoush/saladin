@@ -6,6 +6,7 @@ use super::hud::{
     FORMATION_NAMES, HudBlocker, HudRoot, cargo_lines, crew_line, crop_stage_line,
     farm_line, hands_line, mode_hint_text, price_line, role_lines,
 };
+use super::press::{Clicked, PressTarget, Touch, clicked};
 use super::widgets::Disabled;
 use crate::camera::{CameraState, GameCamera, focus_on};
 use crate::input::{InputMode, PlaceHint};
@@ -13,7 +14,9 @@ use crate::selection::{FormationPick, SelectedBuilding, Selection, SelectionInfo
 use crate::terrain::HeightField;
 use crate::{LocalPlayer, UiFont};
 use bevy::input::mouse::MouseWheel;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::ui::Pressed;
 use bevy::window::PrimaryWindow;
 use saladin_protocol::{Building, EnterTarget, GameId, Owner, Player, Pos, Research, ResourceNode, Tick, Unit};
 use saladin_sim::{
@@ -203,7 +206,7 @@ fn button<C: Component>(p: &mut ChildSpawnerCommands, font: &UiFont, title: &str
     command: C, disabled: bool, kind: ButtonKind) -> Entity {
     let quiet = matches!(kind, ButtonKind::Quiet);
     let primary = matches!(kind, ButtonKind::Primary);
-    let mut button = p.spawn((Button, CommandButton, kind, command, Disabled(disabled),
+    let mut button = p.spawn((PressTarget::default(), CommandButton, kind, command, Disabled(disabled),
         Node { min_height: Val::Px(if primary { 48.0 } else if quiet { 28.0 } else { 38.0 }),
             min_width: Val::Px(if primary { 156.0 } else if quiet { 0.0 } else if detail.is_empty() { 104.0 } else { 152.0 }),
             max_width: Val::Percent(100.0), flex_shrink: 0.0,
@@ -213,7 +216,7 @@ fn button<C: Component>(p: &mut ChildSpawnerCommands, font: &UiFont, title: &str
             align_items: if primary { AlignItems::Center } else { AlignItems::Stretch },
             justify_content: JustifyContent::Center,
             border: UiRect::all(Val::Px(if quiet { 0.0 } else { 1.0 })), ..default() },
-        BackgroundColor(button_color(kind, disabled, Interaction::None)),
+        BackgroundColor(button_color(kind, disabled, Touch::Resting)),
         BorderColor::all(if primary || matches!(kind, ButtonKind::Selected) { ACCENT } else { RULE })));
     button.with_children(|p| {
         let title = words(p, font, title, if primary { 16.0 } else if quiet { 12.0 } else { 14.0 },
@@ -263,7 +266,7 @@ pub fn setup(mut commands: Commands, font: Res<UiFont>, minimap: Res<crate::mini
                     padding: UiRect::left(Val::Px(20.0)), margin: UiRect::left(Val::Px(if i == 0 { 20.0 } else { 0.0 })),
                     align_items: AlignItems::Center, border: UiRect::left(Val::Px(1.0)), ..default() }, BorderColor::all(RULE)));
                 if let Some(resource) = ResourceType::from_u8(i as u8) {
-                    cell.insert((Button, CommandButton, ButtonKind::Quiet, Disabled(false),
+                    cell.insert((PressTarget::default(), CommandButton, ButtonKind::Quiet, Disabled(false),
                         ClientAction::Economy(resource), BackgroundColor(Color::NONE)));
                 }
                 cell.with_children(|p| {
@@ -853,7 +856,7 @@ fn trade_view(p: &mut ChildSpawnerCommands, font: &UiFont, player: &Player) {
 }
 
 pub fn handle_client_actions(
-    buttons: Query<(&Interaction, &ClientAction, &Disabled), Changed<Interaction>>,
+    mut clicks: MessageReader<Clicked>, buttons: Query<(&ClientAction, &Disabled)>,
     local: Res<LocalPlayer>, mut center: ResMut<CommandCenter>,
     mut selection: ResMut<Selection>, mut mode: ResMut<InputMode>,
     mut camera: (ResMut<CameraState>, Query<&mut Transform, With<GameCamera>>, Option<Res<HeightField>>),
@@ -861,8 +864,8 @@ pub fn handle_client_actions(
     entries: Query<(&GameId, &EnterTarget)>,
     pending: Query<&GameId, With<saladin_protocol::PendingRoute>>,
 ) {
-    for (interaction, action, disabled) in &buttons {
-        if *interaction != Interaction::Pressed || disabled.0 { continue; }
+    for (action, disabled) in clicked(&mut clicks, &buttons) {
+        if disabled.0 { continue; }
         let mut focus: Option<V2> = None;
         match *action {
             ClientAction::Overview => {
@@ -908,26 +911,26 @@ pub fn handle_client_actions(
     }
 }
 
-fn button_color(kind: ButtonKind, disabled: bool, interaction: Interaction) -> Color {
+fn button_color(kind: ButtonKind, disabled: bool, touch: Touch) -> Color {
     if matches!(kind, ButtonKind::Quiet) {
-        return if disabled { Color::NONE } else { match interaction {
-            Interaction::Hovered => Color::srgba(0.18, 0.34, 0.28, 0.5),
-            Interaction::Pressed => Color::srgba(0.18, 0.34, 0.28, 0.8),
-            Interaction::None => Color::NONE,
+        return if disabled { Color::NONE } else { match touch {
+            Touch::Hovered => Color::srgba(0.18, 0.34, 0.28, 0.5),
+            Touch::Held => Color::srgba(0.18, 0.34, 0.28, 0.8),
+            Touch::Resting => Color::NONE,
         }};
     }
     if disabled { return INK; }
-    match (kind, interaction) {
-        (_, Interaction::Pressed) => Color::srgb(0.17, 0.29, 0.25),
-        (_, Interaction::Hovered) => Color::srgb(0.23, 0.38, 0.33),
+    match (kind, touch) {
+        (_, Touch::Held) => Color::srgb(0.17, 0.29, 0.25),
+        (_, Touch::Hovered) => Color::srgb(0.23, 0.38, 0.33),
         (ButtonKind::Primary | ButtonKind::Selected, _) => Color::srgb(0.18, 0.34, 0.28),
         _ => ACTION,
     }
 }
 
-pub fn feedback(mut buttons: Query<(&Interaction, &Disabled, &ButtonKind, &mut BackgroundColor), (With<CommandButton>, Changed<Interaction>)>) {
-    for (interaction, disabled, kind, mut fill) in &mut buttons {
-        fill.0 = button_color(*kind, disabled.0, *interaction);
+pub fn feedback(mut buttons: Query<(&Hovered, Has<Pressed>, &Disabled, &ButtonKind, &mut BackgroundColor), With<CommandButton>>) {
+    for (hovered, held, disabled, kind, mut fill) in &mut buttons {
+        fill.set_if_neq(BackgroundColor(button_color(*kind, disabled.0, Touch::of(hovered, held))));
     }
 }
 
@@ -1021,8 +1024,9 @@ mod tests {
             unit.hp = hp; unit.garrisoned_in = aboard;
             app.world_mut().spawn((GameId(id), Owner(owner), Pos { pos: V2::ZERO, facing: saladin_sim::ZERO }, unit));
         }
-        app.world_mut().spawn((Interaction::Pressed, Disabled(false),
-            ClientAction::SelectWorkers(ResourceType::Food, WorkGroup::Gatherers)));
+        let button = app.world_mut().spawn((Disabled(false),
+            ClientAction::SelectWorkers(ResourceType::Food, WorkGroup::Gatherers))).id();
+        app.world_mut().write_message(Clicked(button));
         app.update();
         assert_eq!(app.world().resource::<Selection>().ids(), &[1]);
         assert_eq!(app.world().resource::<CommandCenter>().panel, Panel::Context);
@@ -1063,19 +1067,22 @@ mod tests {
             .insert_resource(LocalPlayer(1))
             .add_systems(Update, (handle_client_actions, super::super::actions::handle_actions).chain());
         app.world_mut().resource_mut::<Selection>().set([10]);
-        app.world_mut().spawn((Interaction::Pressed, ClientAction::Construction, Disabled(false)));
+        let button = app.world_mut().spawn((ClientAction::Construction, Disabled(false))).id();
+        app.world_mut().write_message(Clicked(button));
         app.update();
         assert_eq!(app.world().resource::<CommandCenter>().panel, Panel::Construction);
         assert_eq!(app.world().resource::<Selection>().ids(), [10]);
         assert!(app.world().resource::<crate::LocalInput>().0.is_empty());
-        app.world_mut().spawn((Interaction::Pressed, ClientAction::ChoosePlan,
-            UiAction::Build(BuildingKind::Farm), Disabled(false)));
+        let button = app.world_mut().spawn((ClientAction::ChoosePlan,
+            UiAction::Build(BuildingKind::Farm), Disabled(false))).id();
+        app.world_mut().write_message(Clicked(button));
         app.update();
         assert_eq!(app.world().resource::<CommandCenter>().panel, Panel::Context);
         assert_eq!(*app.world().resource::<InputMode>(), InputMode::Build(BuildingKind::Farm));
         assert!(app.world().resource::<crate::LocalInput>().0.is_empty(), "planning must not bypass a world placement click");
         app.world_mut().resource_mut::<SelectedBuilding>().id = Some(42);
-        app.world_mut().spawn((Interaction::Pressed, UiAction::TrainAt(UnitKind::Peasant), Disabled(false)));
+        let button = app.world_mut().spawn((UiAction::TrainAt(UnitKind::Peasant), Disabled(false))).id();
+        app.world_mut().write_message(Clicked(button));
         app.update();
         assert!(matches!(app.world().resource::<crate::LocalInput>().0.as_slice(),
             [saladin_protocol::PlayerCommand::TrainAt { player_id: 1, building: 42, kind: UnitKind::Peasant }]));

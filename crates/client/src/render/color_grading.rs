@@ -2,7 +2,7 @@ use bevy::asset::AssetEventSystems;
 use bevy::prelude::*;
 use bevy::shader::{Shader, Source};
 
-const LIBRARY: &str = "embedded://bevy_core_pipeline/tonemapping/tonemapping_shared.wgsl";
+const LIBRARY: &str = "embedded://bevy_core_pipeline/tonemapping.wesl";
 const SHADOW_BLEND: &str = "levels.y = ((level - midtone_range.x) * LEVEL_MARGIN_DIV) + 0.5;\n        levels.z = 1.0 - levels.y;";
 const CONTINUOUS_SHADOW_BLEND: &str = "levels.y = ((level - midtone_range.x) * LEVEL_MARGIN_DIV) + 0.5;\n        levels.x = 1.0 - levels.y;";
 
@@ -27,13 +27,13 @@ fn correct_shadow_blend(library: Res<GradingLibrary>, mut shaders: ResMut<Assets
     let Some(shader) = shaders.get(&library.0) else {
         return;
     };
-    let Source::Wgsl(source) = &shader.source else {
-        panic!("tonemapping library must be WGSL")
+    let Source::Wesl(source) = &shader.source else {
+        panic!("tonemapping library must be WESL")
     };
     if let Some(source) = corrected_source(source) {
-        // Bevy 0.19.1 blends highlights into the shadow/midtone boundary. Keep
+        // Bevy 0.20.1 blends highlights into the shadow/midtone boundary. Keep
         // its asset ID so every material and camera uses the corrected library.
-        shaders.get_mut(&library.0).unwrap().source = Source::Wgsl(source.into());
+        shaders.get_mut(&library.0).unwrap().source = Source::Wesl(source.into());
     }
 }
 
@@ -71,8 +71,8 @@ mod tests {
         loop {
             app.update();
             if let Some(shader) = app.world().resource::<Assets<Shader>>().get(&handle) {
-                let Source::Wgsl(source) = &shader.source else {
-                    panic!("expected WGSL")
+                let Source::Wesl(source) = &shader.source else {
+                    panic!("expected WESL")
                 };
                 let source = source.to_string();
                 return (app, handle, source);
@@ -92,8 +92,8 @@ mod tests {
         app.update();
         let shaders = app.world().resource::<Assets<Shader>>();
         let shader = shaders.get(&handle).unwrap();
-        let Source::Wgsl(source) = &shader.source else {
-            panic!("expected WGSL")
+        let Source::Wesl(source) = &shader.source else {
+            panic!("expected WESL")
         };
         assert!(source.contains(CONTINUOUS_SHADOW_BLEND));
         assert_eq!(
@@ -106,11 +106,11 @@ mod tests {
             .resource_mut::<Assets<Shader>>()
             .get_mut(&handle)
             .unwrap()
-            .source = Source::Wgsl(original.into());
+            .source = Source::Wesl(original.into());
         app.update();
         let shaders = app.world().resource::<Assets<Shader>>();
-        let Source::Wgsl(source) = &shaders.get(&handle).unwrap().source else {
-            panic!("expected WGSL")
+        let Source::Wesl(source) = &shaders.get(&handle).unwrap().source else {
+            panic!("expected WESL")
         };
         assert!(
             source.contains(CONTINUOUS_SHADOW_BLEND),

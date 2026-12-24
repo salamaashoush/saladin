@@ -12,16 +12,13 @@ publish = false
 saladin-sim = { path = "crates/sim" }
 saladin-protocol = { path = "crates/protocol" }
 fixed = { version = "1.31.0", features = ["serde"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-bincode = { version = "2.0.1", default-features = false, features = ["std", "serde"] }
-ewebsock = "0.8.0"
-tungstenite = "0.30.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+bitcode = { version = "0.6.9", default-features = false, features = ["std", "serde"] }
 # Headless ECS/app subcrates — no render. The client adds the full `bevy` umbrella.
-bevy_app = "0.19.1"
-bevy_ecs = "0.19.1"
-bevy_time = "0.19.1"
-bevy_platform = "0.19.1"
+bevy_app = "0.20.1"
+bevy_ecs = "0.20.1"
+bevy_platform = "0.20.1"
 
 [profile.dev]
 opt-level = 1

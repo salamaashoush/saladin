@@ -23,7 +23,7 @@ impl MaterialExtension for SurfaceExtension {
     fn deferred_fragment_shader() -> ShaderRef { Self::fragment_shader() }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://saladin_client/render/surface.wgsl".into()
+        "embedded://saladin_client/render/surface.wesl".into()
     }
 }
 
@@ -31,7 +31,7 @@ pub struct SurfaceMaterialPlugin;
 
 impl Plugin for SurfaceMaterialPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "surface.wgsl");
+        bevy::asset::embedded_asset!(app, "surface.wesl");
         app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default());
     }
 }

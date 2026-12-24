@@ -1,6 +1,6 @@
 # Saladin — Bevy/Rust RTS
 
-Historic RTS (Crusades-era) built on **Bevy 0.19** with **deterministic
+Historic RTS (Crusades-era) built on **Bevy 0.20** with **deterministic
 lockstep multiplayer**. The repo root is the cargo workspace. The old TypeScript/SpacetimeDB game was deleted; it exists only in
 git history and is NOT a reference — design correctness here directly.
 
@@ -114,12 +114,9 @@ uv run scripts/bake_voices.py          # Chatterbox TTS bark bake -> assets/voic
    # (gitignored; engine falls back to procedural formant voices per missing
    # file — see client/src/audio/voice.rs. TTS_DEVICE=cpu if CUDA acts up.)
 ./shot.sh /tmp/out.png [SALADIN_*=...]   # screenshot harness: builds nothing,
-   # rm's the stale shot, runs SALADIN_AUTO=1 (override with SALADIN_AUTO=x in
-   # args), FAILS LOUDLY if no screenshot was written. ALWAYS use this over a
-   # raw `SALADIN_AUTO=1 cargo run` — a crashed run otherwise leaves the
-   # previous /tmp/saladin_shot.png in place and you stare at a STALE shot
-   # (burned an hour TWICE now). `cargo build` FIRST so the 30s timeout
-   # doesn't eat the build. Inspect via `magick out.png -crop ... && view`.
+   # sets SALADIN_AUTO=1 (override in args), stops the app once the PNG is whole,
+   # and fails loudly on a crash or a renderer error (log beside the PNG). Each
+   # run has its own temp dir, so runs may overlap. `cargo build` first.
    # Modes: menu | sp | mp | settings | lobby | pause | research | market |
    # layout (computed-rect dump) | soil (farm siting + fertility overlay) |
    # farm (FIVE farms finished through the REAL construction path so their
@@ -176,7 +173,7 @@ python3 scripts/soak.py --seeds 10 --minutes 12 [--preset n]
                                        # corpse-chasing and self-walling bugs.
 ```
 
-Multiplayer (all menu-driven; protocol v22 handshake rejects mismatched builds):
+Multiplayer (all menu-driven; every frame leads with the protocol version, which rejects mismatched builds):
 - Host LAN: embeds the relay (port 5000), self-connects, shows LAN IPs.
 - Join by IP: text input (LAN/port-forwarded hosts).
 - Host Internet / Join Room: both sides connect OUTBOUND to a public relay
@@ -191,8 +188,6 @@ Multiplayer (all menu-driven; protocol v22 handshake rejects mismatched builds):
   (the reader thread's fd clone otherwise keeps dead clients seated).
 Lockstep = inputs only on the wire; client count barely affects cost. TCP is
 intentional (lockstep needs reliable+ordered; UDP buys nothing at 20 Hz).
-`net_ws.rs` (ewebsock) shares the same wire protocol for a future browser
-build but has a known client-side stall — unused.
 
 ## devctl: driving the game from outside (protocol/src/devctl/)
 
@@ -210,7 +205,7 @@ cost. Full protocol table in the README; two rules govern every change here.
    tick apart (each stalls until the other has submitted), so a per-round
    compare never fires and passes vacuously.
    A debug action with no command (spawn ten knights) needs a NEW variant
-   APPENDED (bincode encodes the index), `PROTOCOL_VERSION` bumped, and a gate
+   and a `PROTOCOL_VERSION` bump, and a gate
    in SIM STATE — an env-var gate means the peer without it refuses what the
    devctl peer applied, which is a desync. None exists today.
 2. **READS NEVER MUTATE.** `state.rs` goes through `World::try_query`, which
@@ -705,7 +700,7 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
 
 ## Client notes
 
-- Bevy 0.19: `TextFont { font: handle.into(), font_size: FontSize::Px(13.0) }`;
+- Bevy 0.20: `TextFont { font: handle.into(), font_size: FontSize::Px(13.0) }`;
   do NOT downgrade to 0.18 (its text renderer shreds glyphs on this machine).
 - Perspective camera: 40-degree vertical field of view, dolly distance derived
   from `view_size`. Ground picking and cursor-anchored zoom intersect the rendered
@@ -732,7 +727,7 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
   one smoothstepped bilinear `tap` (plain bilinear is C0 and its kinks print a
   one-tile lattice down any steep face). Vertex COLOR.rgb = palette, COLOR.a =
   rock exposure, UV_0 = (fertility, land), UV_1 = (aridity, rock hue).
-  `render/terrain.wgsl` then does what vertex data structurally cannot: a
+  `render/terrain.wesl` then does what vertex data structurally cannot: a
   3-octave value-noise BUMP NORMAL (each octave rotated so the lattice never
   streaks, triplanar on steep ground, faded at its own Nyquist limit from
   `fwidth`), triplanar rock with hue-shifted strata banded on world Y, a scree
@@ -746,7 +741,7 @@ Every gameplay fix ships with a test (`crates/protocol/tests/`).
   advancing when simulation time is frozen. Camera cuts reset TAA history.
 - Baked model UV1.x encodes surface class: stone 0, timber 1, metal 2, cloth 3,
   skin 4 and leather 5.
-  `render/surface.wgsl` shades buildings and unit rigs through `SurfaceMaterial`.
+  `render/surface.wesl` shades buildings and unit rigs through `SurfaceMaterial`.
   Exact-white vertex colors mark ownership cloth; protect them during AO baking.
 - Units are RIGS, not single meshes: `unit_rig(kind)` returns parts tagged
   `RigGroup` (Body/legs/arms/wheel slots) with joint pivots; mesh verts are

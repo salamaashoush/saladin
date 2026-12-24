@@ -1,6 +1,6 @@
-@group(#{MATERIAL_BIND_GROUP}) @binding(101) var trail_map: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(102) var trail_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(103) var<uniform> trail_settings: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var trail_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var trail_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> trail_settings: vec4<f32>;
 
 fn trail_weight(position: vec2<f32>, time: f32) -> f32 {
     if trail_settings.w == 0.0 { return 0.0; }

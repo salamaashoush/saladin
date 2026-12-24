@@ -23,6 +23,7 @@ impl Default for PerfVisible {
 pub fn setup_perf(mut commands: Commands, font: Res<UiFont>) {
     commands.spawn((
         PerfText,
+        Pickable::IGNORE,
         Text::new(""),
         TextFont { font: font.0.clone().into(), font_size: FontSize::Px(12.0), ..default() },
         TextColor(Color::srgb(0.61, 0.94, 0.42)),

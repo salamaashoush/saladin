@@ -97,7 +97,7 @@ impl MaterialExtension for TerrainExtension {
     fn fragment_shader() -> ShaderRef {
         // embedded: release binaries ship without an assets directory, and a
         // missing material shader doesn't degrade — the terrain vanishes
-        "embedded://saladin_client/render/terrain.wgsl".into()
+        "embedded://saladin_client/render/terrain.wesl".into()
     }
 }
 
@@ -141,7 +141,7 @@ pub struct TerrainMaterialPlugin;
 
 impl Plugin for TerrainMaterialPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "terrain.wgsl");
+        bevy::asset::embedded_asset!(app, "terrain.wesl");
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default());
         app.add_systems(Update, (drive_soil_overlay, drive_sky_clock));
     }

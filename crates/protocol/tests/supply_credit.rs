@@ -162,31 +162,3 @@ fn a_foraged_fraction_stays_with_the_man_beside_the_herd() {
     assert_eq!(q.iter(world).find(|(g, _)| g.0 == 21).unwrap().1.ration, ZERO,
         "forage crossed the map to a soldier with no nearby herd");
 }
-
-#[test]
-fn genuine_old_player_layouts_gain_zero_credit_without_moving_other_rows() {
-    let fixture = include_bytes!("fixtures/supply-v4.bin");
-    for version in [4u32, 5] {
-        let mut bytes = fixture.to_vec();
-        bytes[8..12].copy_from_slice(&version.to_le_bytes());
-        let legacy = save::from_bytes(&bytes).expect("old player layout loads");
-        assert_eq!(legacy.seed, 1);
-        let current = save::to_bytes(&legacy);
-        assert_eq!(u32::from_le_bytes(current[8..12].try_into().unwrap()), save::SAVE_VERSION);
-        let mut restored = app();
-        save::restore(restored.world_mut(), legacy);
-        let p = player_state(&mut restored);
-        assert_eq!(p.name, "Salama");
-        assert_eq!((p.stock.wood, p.stock.stone, p.stock.food, p.stock.gold), (11, 13, 7, 17));
-        assert_eq!((p.color, p.slot, p.tech_mask, p.hunger), (2, 3, 5, 2));
-        assert_eq!(p.food_credit, ZERO);
-        let world = restored.world_mut();
-        let mut q = world.query::<(&GameId, &Pos, &Unit)>();
-        let (id, pos, unit) = q.iter(world).next().unwrap();
-        assert_eq!(id.0, 20);
-        assert_eq!(pos.pos, V2::new(fx!("70.25"), fx!("71.5")));
-        assert_eq!(unit.kind, UnitKind::Spearman);
-        assert_eq!(unit.foraged_food, ZERO);
-        assert!(save::from_bytes(&current).is_some());
-    }
-}

@@ -34,7 +34,7 @@ fn publish_readiness(cache: Res<PipelineCache>, readiness: Res<RenderReadiness>)
     if cache.waiting_pipelines().next().is_some() {
         readiness.reset();
     } else {
-        let _ = readiness.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_add(1)));
+        let _ = readiness.0.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_add(1)));
     }
 }
 

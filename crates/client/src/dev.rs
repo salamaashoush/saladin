@@ -79,7 +79,7 @@ pub fn setup(app: &mut App) {
         app.add_systems(Update, auto_command_view.after(selection::publish_selection));
     }
     // SALADIN_AUTO: headless render verification for CI / agent runs — save a
-    // framebuffer screenshot to /tmp/saladin_shot.png at ~6s. Values:
+    // framebuffer screenshot to SALADIN_SHOT_PATH at ~6s. Values:
     //   1     skip the menu, shoot in-game
     //   menu  shoot the main menu
     //   mp    shoot the multiplayer screen
@@ -1702,7 +1702,7 @@ pub fn debug_layout(
     q_bar: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform), With<ui::command_center::CommandCatalogue>>,
     q_card: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform), With<ui::command_center::CommandDeck>>,
     q_text: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform, &Text)>,
-    q_btn: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform, &Children), With<Button>>,
+    q_btn: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform, &Children), With<bevy::ui_widgets::Button>>,
     q_txt_of: Query<&Text>,
 ) {
     if *done || time.elapsed_secs() < 5.0 {
@@ -1744,7 +1744,7 @@ pub fn auto_screenshot(time: Res<Time>, mut done: Local<bool>, mut commands: Com
     }
     *done = true;
     let shot = capture.map_or_else(Screenshot::primary_window, |c| Screenshot::image(c.0.clone()));
-    commands.spawn(shot).observe(save_to_disk("/tmp/saladin_shot.png"));
+    commands.spawn(shot).observe(save_to_disk(std::env::var("SALADIN_SHOT_PATH").unwrap_or_else(|_| "/tmp/saladin_shot.png".into())));
 }
 
 /// Naval harness: put a hull at the nearest berth to the keep, a party on the
@@ -1949,15 +1949,16 @@ pub fn auto_ferry(world: &mut World, mut done: Local<bool>) {
 fn auto_start_from_menu(
     time: Res<Time>,
     mut stage: Local<u8>,
-    mut buttons: Query<(&ui::menu::MenuAction, &mut Interaction)>,
+    mut clicks: MessageWriter<ui::press::Clicked>,
+    buttons: Query<(Entity, &ui::menu::MenuAction)>,
 ) {
     if time.elapsed_secs() < 1.0 || *stage >= 2 { return; }
     let wanted = if *stage == 0 {
         ui::menu::MenuAction::Goto(ui::menu::MenuScreen::Singleplayer)
     } else { ui::menu::MenuAction::Start };
-    for (action, mut interaction) in &mut buttons {
+    for (entity, action) in &buttons {
         if *action == wanted {
-            *interaction = Interaction::Pressed;
+            clicks.write(ui::press::Clicked(entity));
             *stage += 1;
             break;
         }
@@ -1966,12 +1967,13 @@ fn auto_start_from_menu(
 
 fn auto_open_economy(
     time: Res<Time>, mut done: Local<bool>,
-    mut buttons: Query<(&ui::command_center::ClientAction, &mut Interaction)>,
+    mut clicks: MessageWriter<ui::press::Clicked>,
+    buttons: Query<(Entity, &ui::command_center::ClientAction)>,
 ) {
     if *done || time.elapsed_secs() < 2.0 { return; }
-    for (action, mut interaction) in &mut buttons {
+    for (entity, action) in &buttons {
         if matches!(action, ui::command_center::ClientAction::Economy(saladin_sim::ResourceType::Food)) {
-            *interaction = Interaction::Pressed;
+            clicks.write(ui::press::Clicked(entity));
             *done = true;
             break;
         }

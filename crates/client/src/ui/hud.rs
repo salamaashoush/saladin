@@ -328,6 +328,7 @@ pub fn render_toasts(
         .spawn((
             ToastUi,
             HudRoot,
+            Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(100.0),

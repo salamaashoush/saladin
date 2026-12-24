@@ -1,23 +1,22 @@
 // World fields control material coverage; tiled albedo, roughness and normals
 // supply local surface detail. The title diorama has no world substrate map.
 
-#import bevy_pbr::{
+import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
-}
-#import "embedded://saladin_client/render/trail_field.wgsl"::trail_weight
+};
+import super::trail_field::trail_weight;
 
-#ifdef PREPASS_PIPELINE
-#import bevy_pbr::{
-    prepass_io::{VertexOutput, FragmentOutput},
-    pbr_deferred_functions::deferred_output,
-}
-#else
-#import bevy_pbr::{
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
-}
-#endif
+};
 
 struct TerrainExtension {
     // warm ochre scarp and cool alpine stone; uv_b.y picks between them
@@ -39,17 +38,17 @@ struct TerrainExtension {
     sky: vec4<f32>,
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(100)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> terrain: TerrainExtension;
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(115) var<uniform> layers: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(115) var<uniform> layers: vec4<f32>;
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(109) var substrate_map: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(110) var substrate_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(111) var surface_albedo: texture_2d_array<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(112) var surface_sampler: sampler;
-@group(#{MATERIAL_BIND_GROUP}) @binding(113) var surface_normal: texture_2d_array<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(114) var<uniform> surface: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var substrate_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var substrate_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var surface_albedo: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(112) var surface_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var surface_normal: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(114) var<uniform> surface: vec4<f32>;
 
 struct GroundSurface {
     color: vec3<f32>,
@@ -90,11 +89,11 @@ fn ground_surface(wp: vec3<f32>, tw: vec3<f32>, rocky: f32, wear: f32) -> Ground
         gradient * (1.0 - coverage.w) * (1.0 - wear * 0.75), roughness);
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(105)
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
 var channel_map: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(106)
+@group(constants::MATERIAL_BIND_GROUP) @binding(106)
 var flow_map: texture_2d<f32>;
-@group(#{MATERIAL_BIND_GROUP}) @binding(107)
+@group(constants::MATERIAL_BIND_GROUP) @binding(107)
 var<uniform> channels: vec4<f32>;
 
 fn channel_sample(world: vec2<f32>) -> vec4<f32> {
@@ -236,14 +235,14 @@ fn fragment(
 
     var arid = 0.0;
     var rock_hue = 0.5;
-#ifdef VERTEX_UVS_B
+@if(VERTEX_UVS_B) {
     arid = clamp(in.uv_b.x, 0.0, 1.0);
     rock_hue = clamp(in.uv_b.y, 0.0, 1.0);
-#endif
+}
     var exposure = 0.0;
-#ifdef VERTEX_COLORS
+@if(VERTEX_COLORS) {
     exposure = clamp(in.color.a, 0.0, 1.0);
-#endif
+}
     var wet = 1.0 - clamp(in.uv.y, 0.0, 1.0);
     var channel = vec4<f32>(0.0);
     var channel_weight = 0.0;
@@ -413,7 +412,7 @@ fn fragment(
     // soil overlay: while a farm is being sited, wash the ground in how well
     // it would grow — barren red through to deep green on the best alluvium
     if terrain.overlay.x > 0.0 {
-#ifdef VERTEX_UVS_A
+@if(VERTEX_UVS_A) {
         let soil = clamp(in.uv.x, 0.0, 1.0);
         let land = 1.0 - wet;
         let barren = vec3<f32>(0.32, 0.06, 0.05);
@@ -424,11 +423,11 @@ fn fragment(
         // banded contours so the eye reads discrete quality steps, not a wash
         let band = 0.85 + 0.15 * step(0.5, fract(soil * 8.0));
         base = vec4<f32>(mix(base.rgb, tint * band, terrain.overlay.x * land * 0.7), base.a);
-#endif
+}
     }
 
     pbr_input.material.base_color = base;
-    pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+    pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
     // The bump goes in LAST: it must not disturb any mask above, and the
     // tangential projection keeps it face-aligned on a cliff and flat-aligned
@@ -446,13 +445,13 @@ fn fragment(
         pbr_input.N = normalize(pbr_input.N - water_gradient * wet);
     }
 
-#ifdef PREPASS_PIPELINE
-    let out = deferred_output(in, pbr_input);
-#else
     var out: FragmentOutput;
+@if(PREPASS_PIPELINE) {
+    out = deferred_output(in, pbr_input);
+} @else {
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-#endif
+}
 
     return out;
 }
