@@ -47,6 +47,11 @@ impl Line {
         }
     }
 
+    /// Speaks for the other side of a match on this machine alone.
+    pub fn speak_for(&mut self, player: u64, command: PlayerCommand) -> bool {
+        matches!(self, Self::Alone(line) if line.speak_for(player, command))
+    }
+
     pub fn tell(&mut self, message: &Msg) {
         if let Self::Wire(line) = self {
             line.tell(message);

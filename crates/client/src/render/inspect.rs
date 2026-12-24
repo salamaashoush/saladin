@@ -44,6 +44,10 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = crate::control::script::panels(world);
             ask.ok(v);
         }
+        "speak" => match speak(world, &ask) {
+            Ok(()) => ask.ok(json!({})),
+            Err(why) => ask.err(why),
+        },
         "client" => {
             let v = client(world);
             ask.ok(v);
@@ -56,8 +60,17 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = crate::render::core::memory::report(world);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act)")),
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act, speak)")),
     }
+}
+
+/// Gives an order for the other side of a match on this machine alone.
+fn speak(world: &mut World, ask: &ClientAsk) -> Result<(), String> {
+    let player = ask.req.get("for").and_then(Value::as_u64).ok_or("speak needs the player it is for")?;
+    let command = saladin_protocol::devctl::command_from_json(ask.req.get("command").ok_or("speak needs a command")?)?;
+    let mut session = world.get_resource_mut::<crate::game::session::Session>().ok_or("no match is running")?;
+    let line = session.line.get_mut().expect("held for a moment only");
+    if line.speak_for(player, command) { Ok(()) } else { Err("that player speaks for himself".into()) }
 }
 
 /// Starts and leaves matches, and picks up a building to place, the way the

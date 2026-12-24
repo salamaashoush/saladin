@@ -1,10 +1,12 @@
-//! Writes a saved game with a finished castle under attack, for looking at in
-//! the client: a thick wall with men on it, towers, a gate, a town at work, and
-//! a besieger with a ram.
+//! Writes a saved game an hour into a war: a walled town with men on its walls
+//! and a field army before the gate, and the player's host drawn up to meet
+//! them. `scripts/battle.py` takes it up in the client and fights it out.
 //!
 //! ```text
-//! cargo run -p saladin-protocol --example castle_save -- <file> [ticks] [seed]
+//! cargo run --release -p saladin-protocol --example castle_save -- <file> [seed] [ticks]
 //! ```
+//! Prints a line of JSON saying where everything stands. Without a seed it
+//! takes the first map with room for a castle and a battlefield.
 
 use bevy_app::App;
 use bevy_ecs::entity::Entity;
@@ -15,39 +17,36 @@ use saladin_sim::*;
 use std::sync::Arc;
 
 const HALF: i32 = 11;
+/// Tiles from the Keep to where the two armies will meet.
+const FIELD: i32 = 27;
+const LORD: u64 = 2;
 
-fn put(app: &mut App, kind: BuildingKind, at: Tile, facing: u8, level: u8) -> Option<u64> {
+fn put(app: &mut App, kind: BuildingKind, at: Tile, facing: u8) -> Option<u64> {
     let world = app.world_mut();
     let map = world.resource::<Map>();
     let clear = placement::covered(kind, at, facing)
         .all(|t| map.buildable(t) && world.resource::<Works>().cell(t).is_none());
-    clear.then(|| raise_piece(world, 1, kind, at, facing, level))
+    clear.then(|| raise_piece(world, LORD, kind, at, facing, 1))
 }
 
-fn castle(app: &mut App, keep: Tile) -> Vec<u64> {
+/// The castle; returns the gate and the wall that looks on the field.
+fn castle(app: &mut App, keep: Tile) -> (Option<u64>, Vec<(i32, u64)>) {
     let at = |x: i32, y: i32| keep.step(x, y);
-    put(app, BuildingKind::Gatehouse, at(0, HALF), 0, 1);
+    let gate = put(app, BuildingKind::Gatehouse, at(0, HALF), 0);
     for (x, y) in [(-HALF, -HALF), (HALF - 1, -HALF), (-HALF, HALF - 1), (HALF - 1, HALF - 1)] {
-        put(app, BuildingKind::Tower, at(x, y), 0, 1);
+        put(app, BuildingKind::Tower, at(x, y), 0);
     }
-    let mut walls = Vec::new();
-    for depth in 0..3 {
-        let h = HALF - depth;
-        for n in -h..=h {
-            for (x, y) in [(n, h), (n, -h), (h, n), (-h, n)] {
-                // The passage behind the gate, and a stair up either side.
-                if y > 0 && y < HALF && (0..2).contains(&x) {
-                    continue;
-                }
-                let wall = put(app, BuildingKind::Wall, at(x, y), 0, 1);
-                if y == HALF && depth == 0 {
-                    walls.extend(wall);
-                }
+    let mut front = Vec::new();
+    for n in -HALF..=HALF {
+        for (x, y) in [(n, HALF), (n, -HALF), (HALF, n), (-HALF, n)] {
+            let wall = put(app, BuildingKind::Wall, at(x, y), 0);
+            if y == HALF {
+                front.extend(wall.map(|id| (x, id)));
             }
         }
     }
     for x in [-5, 6] {
-        put(app, BuildingKind::Stair, at(x, HALF - 3), 2, 1);
+        put(app, BuildingKind::Stair, at(x, HALF - 1), 2);
     }
     let town = [
         (BuildingKind::Mill, -7, -6),
@@ -55,22 +54,59 @@ fn castle(app: &mut App, keep: Tile) -> Vec<u64> {
         (BuildingKind::Smithy, 5, -6),
         (BuildingKind::House, 5, -2),
         (BuildingKind::House, 5, 1),
+        (BuildingKind::House, 5, 5),
         (BuildingKind::Store, -7, 2),
+        (BuildingKind::Well, -4, 6),
         (BuildingKind::Shrine, -2, -8),
     ];
     for (kind, x, y) in town {
-        put(app, kind, at(x, y), 0, 1);
+        put(app, kind, at(x, y), 0);
     }
-    walls
+    (gate, front)
+}
+
+fn laid(seed: u64) -> GameMap {
+    GameMap::generate(MapSpec { seed, theatre: Theatre::default(), players: 2 })
+}
+
+/// How much of the ground the castle and the armies need can be stood on. A
+/// castle whose ring cannot close has none.
+fn room(map: &GameMap) -> usize {
+    let keep = map.seats()[1].keep;
+    let mut ring = (-HALF..=HALF).flat_map(|n| [(n, HALF), (n, -HALF), (HALF, n), (-HALF, n)]);
+    if !ring.all(|(x, y)| map.buildable(keep.step(x, y))) {
+        return 0;
+    }
+    let ground = (-HALF - 1..=FIELD + 24).flat_map(|y| (-13..=13).map(move |x| (x, y)));
+    ground.filter(|&(x, y)| map.buildable(keep.step(x, y))).count()
+}
+
+fn clear_ground(app: &mut App, keep: Tile) {
+    let world = app.world_mut();
+    let field = |t: Tile| (t.tx - keep.tx).abs() < 16 && (HALF..FIELD + 24).contains(&(t.ty - keep.ty));
+    let mut nodes = world.query::<(Entity, &Node)>();
+    let under: Vec<Entity> = nodes
+        .iter(world)
+        .filter(|(_, n)| field(Tile::under(n.at)) || world.resource::<Works>().cell(Tile::under(n.at)).is_some())
+        .map(|(e, _)| e)
+        .collect();
+    under.into_iter().for_each(|e| {
+        world.despawn(e);
+    });
 }
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next().expect("a file to write");
-    let mut number = |or: u64| args.next().map_or(or, |v| v.parse().expect("a number"));
-    let (ticks, seed) = (number(400), number(3));
+    let mut number = || args.next().map(|v| v.parse::<u64>().expect("a number"));
+    let all = 27 * (HALF + FIELD + 26) as usize;
+    let seed = number().unwrap_or_else(|| {
+        (1..200).find(|&s| room(&laid(s)) * 100 >= all * 92).expect("some map has room for a castle and a field")
+    });
+    let ticks = number().unwrap_or(500);
 
-    let spec = MapSpec { seed, theatre: Theatre::default(), players: 2 };
+    let map = laid(seed);
+    let spec = map.spec();
     let seat = |player: u64, name: &str, faction| SeatSetup {
         player,
         name: name.into(),
@@ -78,70 +114,79 @@ fn main() {
         team: player as u8 - 1,
         control: Control::Human,
     };
-    let seats = vec![seat(1, "Salama", Faction::Ayyubid), seat(2, "Besieger", Faction::Crusader)];
+    let seats = vec![seat(1, "Salama", Faction::Ayyubid), seat(LORD, "Castellan", Faction::Crusader)];
     let mut app = App::new();
     app.add_plugins(SimPlugin);
-    app.insert_resource(Map(Arc::new(GameMap::generate(spec))));
+    app.insert_resource(Map(Arc::new(map)));
     let tell = |app: &mut App, player: u64, command: C| {
         app.world_mut().resource_mut::<CommandQueue>().0.push((player, command));
     };
     tell(&mut app, 0, C::Begin(MatchSetup { map: spec, rules: Rules::ALL, seats }));
     step(app.world_mut());
 
-    let keep = app.world().resource::<Map>().seats()[0].keep;
-    let walls = castle(&mut app, keep);
-    let world = app.world_mut();
-    let mut nodes = world.query::<(Entity, &Node)>();
-    let under: Vec<Entity> = nodes
-        .iter(world)
-        .filter(|(_, n)| world.resource::<Works>().cell(Tile::under(n.at)).is_some())
-        .map(|(e, _)| e)
-        .collect();
-    for e in under {
-        world.despawn(e);
-    }
+    let keep = app.world().resource::<Map>().seats()[1].keep;
+    let (gate, front) = castle(&mut app, keep);
+    clear_ground(&mut app, keep);
     let near = |x: i32, y: i32| keep.step(x, y).centre();
-    let bows: Vec<u64> = [-6, 6]
-        .into_iter()
-        .map(|x| raise_company(world, 1, CompanyKind::Archers, 12, near(x, 5), 4))
-        .collect();
-    let guard = raise_company(world, 1, CompanyKind::SpearGuard, 12, near(0, 5), 4);
-    (0..10).for_each(|n| {
-        spawn_settler(world, 1, near(n % 5 - 2, 3 + n / 5));
-    });
-    let foes = [
-        (CompanyKind::Sergeants, 16, -7, HALF + 12),
-        (CompanyKind::Sergeants, 16, 7, HALF + 12),
-        (CompanyKind::Crossbows, 12, 0, HALF + 16),
-        (CompanyKind::Ram, 1, 1, HALF + 10),
-    ];
-    let foes: Vec<u64> =
-        foes.into_iter().map(|(kind, men, x, y)| raise_company(world, 2, kind, men, near(x, y), 12)).collect();
-    let goods = Goods::of(&[(Good::Wood, 900), (Good::Stone, 900), (Good::Grain, 60), (Good::Iron, 40), (Good::Food, 900)]);
-    let mut stock = world.resource::<GameIndex>().get(1).and_then(|e| world.get_mut::<Treasury>(e)).expect("a lord");
-    stock.0 = goods;
-
-    let on = |task, subject| Intent { subject, ..Intent::to(task, V2::ZERO) };
-    for (company, wall) in bows.iter().copied().zip([walls[walls.len() / 4], walls[walls.len() * 3 / 4]]) {
-        tell(&mut app, 1, C::Order { companies: vec![company], intent: on(Task::Occupy, wall), queued: false });
-    }
-    let hold = Intent { facing: Some(4), ..Intent::to(Task::Hold, near(0, 6)) };
-    tell(&mut app, 1, C::Order { companies: vec![guard], intent: hold, queued: false });
-    for _ in 0..ticks / 2 {
-        step(app.world_mut());
-    }
-    tell(&mut app, 2, C::Order { companies: foes, intent: on(Task::Attack, walls[walls.len() / 2]), queued: false });
-    for _ in 0..ticks / 2 {
-        step(app.world_mut());
-    }
-    // Set on the wall by hand, each man over his own stretch of it.
-    let row: Vec<V2> = (2..HALF - 1).flat_map(|x| [near(-x, HALF), near(x + 1, HALF)]).collect();
     let world = app.world_mut();
-    let mut men = world.query::<(&Member, &mut Body)>();
-    let archers = men.iter_mut(world).filter(|(m, _)| bows.contains(&m.0));
-    for ((_, mut body), at) in archers.zip(row) {
-        *body = Body { pos: at, heading: 4, layer: Layer::Walkway, ..*body };
+    let mut company = |player: u64, kind: CompanyKind, x: i32, y: i32| {
+        let facing = if player == LORD { 4 } else { 12 };
+        raise_company(world, player, kind, usize::from(company_def(kind).men), near(x, y), facing)
+    };
+    use CompanyKind as K;
+    let mut host = Vec::new();
+    for (kind, x, y) in [
+        (K::SpearGuard, -6, 0),
+        (K::SpearGuard, 0, 0),
+        (K::SpearGuard, 6, 0),
+        (K::Archers, -3, 3),
+        (K::Archers, 4, 3),
+        (K::Mamluks, -11, 1),
+        (K::Mamluks, 11, 1),
+        (K::Naffatun, 0, 5),
+        (K::Ram, -2, 7),
+        (K::Mangonel, 4, 7),
+        (K::SpearGuard, -9, 11),
+        (K::SpearGuard, -3, 11),
+        (K::SpearGuard, 3, 11),
+        (K::SpearGuard, 9, 11),
+        (K::Archers, -5, 14),
+        (K::Archers, 4, 14),
+        (K::Mangonel, 9, 8),
+    ] {
+        host.push((format!("{kind:?}"), company(1, kind, x, FIELD + 10 + y)));
+    }
+    let field: Vec<(String, u64)> = [(K::Sergeants, -4, 0), (K::Sergeants, 3, 0), (K::Crossbows, 0, -3), (K::Knights, 9, -1)]
+        .into_iter()
+        .map(|(kind, x, y)| (format!("{kind:?}"), company(LORD, kind, x, FIELD - 7 + y)))
+        .collect();
+    let bows = [company(LORD, K::Crossbows, -5, 7), company(LORD, K::Crossbows, 6, 7)];
+    let guard = company(LORD, K::Sergeants, 0, 5);
+    for n in 0..14 {
+        spawn_settler(world, LORD, near(n % 7 - 3, 3 + n / 7));
+    }
+    for (player, goods) in [
+        (1, [(Good::Wood, 700), (Good::Stone, 300), (Good::Food, 900), (Good::Gold, 300)]),
+        (LORD, [(Good::Wood, 900), (Good::Stone, 900), (Good::Grain, 60), (Good::Food, 900)]),
+    ] {
+        let lord = world.resource::<GameIndex>().get(player).expect("a lord");
+        world.get_mut::<Treasury>(lord).expect("a lord has goods").0 = Goods::of(&goods);
+    }
+    let post = |x: i32| front.iter().min_by_key(|(at, _)| (at - x).abs()).map(|w| w.1);
+    for (bows, x) in bows.into_iter().zip([-5, 6]) {
+        if let Some(subject) = post(x) {
+            let intent = Intent { subject, ..Intent::to(Task::Occupy, V2::ZERO) };
+            tell(&mut app, LORD, C::Order { companies: vec![bows], intent, queued: false });
+        }
+    }
+    for _ in 0..ticks {
+        step(app.world_mut());
     }
     std::fs::write(&path, save::save(app.world_mut())).expect("the file can be written");
-    println!("{path} at tick {}, keep at {keep:?}", app.world().resource::<Tick>().0);
+    let say = serde_json::json!({
+        "seed": seed, "tick": app.world().resource::<Tick>().0,
+        "keep": [keep.tx, keep.ty], "half": HALF, "field": FIELD,
+        "gate": gate, "wall": front, "host": host, "army": field, "bows": bows, "guard": guard,
+    });
+    println!("{say}");
 }

@@ -8,9 +8,9 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use saladin_bridge::Selection;
 use saladin_protocol::{
-    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Map,
+    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map,
     Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
-    Yard,
+    Yard, systems::LADDER_SECS,
 };
 use saladin_sim::companies::Role;
 use saladin_sim::constants::FARM_RIPE_GRACE as RIPE_GRACE;
@@ -44,7 +44,13 @@ const ROUTE: u32 = 0xE8C46A;
 const RUIN_TICKS: u64 = 600;
 const STAGGER_TICKS: u64 = 7;
 /// How fast a man climbs to a wall walk, in tiles a tick.
-const CLIMB: f32 = 0.16;
+const CLIMB: f32 = 0.09;
+/// Lift a man has yet to make at which he is on a ladder rather than a stair.
+const HANGING: f32 = 0.3;
+/// How far out from the middle of a wall a ladder touches it, and how far out
+/// it stands.
+const LADDER_HEAD: f32 = 0.46;
+const LADDER_FOOT: f32 = 0.95;
 
 /// Ids the renderer needs for things the simulation keeps in one row, held
 /// clear of the simulation's own small, sequential ones.
@@ -65,6 +71,8 @@ struct Man {
     reels_until: u64,
     at: Vec2,
     lift: f32,
+    /// Where he last stood on the ground.
+    from: Vec2,
 }
 
 /// Where somebody who moves in long steps is drawn between two of them.
@@ -156,6 +164,7 @@ pub struct SimRows<'w, 's> {
         Without<Housed>,
     >,
     buildings: Query<'w, 's, Piece>,
+    ladders: Query<'w, 's, (&'static GameId, &'static Building, &'static Ladder)>,
     nodes: Query<'w, 's, (&'static GameId, &'static Node)>,
 }
 
@@ -584,6 +593,13 @@ impl Describer<'_> {
                 foot.y = water_height_at(self.field, at.x, at.y);
             }
             foot.y += lift;
+            // He hangs on the rungs until he is up, whatever tile he counts as on.
+            let hanging = wanted - lift > HANGING;
+            let from = before.map_or(at, |b| if b.lift < 0.05 { b.at } else { b.from });
+            if hanging {
+                let rungs = from.lerp(at, 0.45 * lift / wanted);
+                (foot.x, foot.z) = (rungs.x, rungs.y);
+            }
             let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
             let look = match soldier.kind {
                 _ if bearer => FigureLook::Bearer,
@@ -613,6 +629,7 @@ impl Describer<'_> {
                 reels_until: before.map_or(0, |b| b.reels_until),
                 at,
                 lift,
+                from,
             };
             if let Some(before) = before {
                 if health.hp < before.hp && def.role != Role::Hull {
@@ -654,6 +671,23 @@ impl Describer<'_> {
         if soldier.kind == CompanyKind::Ram {
             self.burst(BurstLook::Debris, short, draw.at - there, 2.0);
             self.burst(BurstLook::Dust, short, draw.at - there, 2.0);
+        }
+    }
+
+    fn ladders(&mut self, rows: &SimRows) {
+        for (id, building, ladder) in &rows.ladders {
+            let (wall, foot) = (flat(building.at.centre()), flat(ladder.foot.centre()));
+            let out = (foot - wall).normalize_or_zero();
+            if !self.eyes.sees(ladder.foot.centre()) {
+                continue;
+            }
+            let walk = deck(building.kind, building.level, building.facing, building.at, wall);
+            self.scene.ladders.push(LadderDraw {
+                id: id.0,
+                foot: self.ground(wall + out * LADDER_FOOT),
+                head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * walk,
+                up: (ladder.done / LADDER_SECS).to_num(),
+            });
         }
     }
 
@@ -1075,6 +1109,7 @@ pub fn describe(
         scene: &mut scene,
     };
     describer.men(&rows, &happened);
+    describer.ladders(&rows);
     describer.leaders(&rows);
     describer.settlers(&rows);
     describer.structures(&rows);

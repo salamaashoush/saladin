@@ -89,9 +89,9 @@ class Client:
         found = [b for b in self.query("panels")["buttons"] if not b["shut"] and (b["does"] or "").startswith(does)]
         return found[0] if found else None
 
-    def click(self, does: str, seconds: float = 10.0) -> None:
+    def click(self, does: str, seconds: float = 10.0, button: str = "left") -> None:
         at = self.until(f"a button for {does}", lambda: self.button(does), seconds)["at"]
-        self.hand({"screen": at}, {"wait": 2}, {"down": "left"}, {"wait": 1}, {"up": "left"}, {"wait": 3})
+        self.hand({"screen": at}, {"wait": 2}, {"down": button}, {"wait": 1}, {"up": button}, {"wait": 3})
 
     def shot(self, name: str, **camera) -> None:
         request = {"screenshot": str(self.out / f"{name}.png")}
