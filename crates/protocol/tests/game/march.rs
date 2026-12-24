@@ -1,0 +1,330 @@
+//! How an army answers the hand that leads it.
+
+use crate::common::*;
+use bevy_app::App;
+use saladin_protocol::*;
+use saladin_sim::battle_line::{pitch, slot_at};
+use saladin_sim::*;
+
+fn bodies(app: &App, company: u64) -> Vec<Body> {
+    commands::men_of(app.world(), company).iter().map(|m| *app.world().get::<Body>(m.1).unwrap()).collect()
+}
+
+/// The furthest any man is from his place in a halted line.
+fn disorder(app: &App, company: u64) -> Fx {
+    let (route, order) = (part::<Route>(app, company), part::<Orders>(app, company).now);
+    let kind = part::<Company>(app, company).kind;
+    let at: Vec<V2> = men(app, company).iter().map(|m| m.1).collect();
+    let n = at.len() as i32;
+    let place = |i: usize| slot_at(route.anchor, route.heading, order.shape, i as i32, n, route.files, pitch(kind));
+    at.iter().enumerate().map(|(i, p)| dist(*p, place(i))).max().unwrap()
+}
+
+#[test]
+fn every_man_steps_off_on_the_tick_of_the_order() {
+    let mut app = meadow(70);
+    let kinds = [CompanyKind::Sergeants, CompanyKind::Knights, CompanyKind::Crossbows, CompanyKind::Levy];
+    let ids: Vec<u64> = kinds.iter().enumerate().map(|(n, &k)| raise(&mut app, 1, k, (30, 14 + 12 * n as i32), 0)).collect();
+    for goal in [(60, 30), (8, 30), (30, 60), (12, 10), (50, 55)] {
+        tick(&mut app, 30);
+        let before: Vec<Vec<Body>> = ids.iter().map(|&i| bodies(&app, i)).collect();
+        send(&mut app, 1, &ids, Task::March, goal);
+        tick(&mut app, 1);
+        for (id, was) in ids.iter().zip(&before) {
+            let still = bodies(&app, *id).iter().zip(was).filter(|(a, b)| a.pos == b.pos).count();
+            assert_eq!(still, 0, "{still} men of {id} stood still when sent to {goal:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hundred_companies_ordered_at_once_all_set_off_at_once() {
+    let mut app = meadow(120);
+    let ids: Vec<u64> = (0..100).map(|n| raise(&mut app, 1, CompanyKind::Sergeants, (8 + n % 10 * 8, 8 + n / 10 * 5), 0)).collect();
+    for y in (0..100).filter(|y| y % 25 != 0) {
+        build(&mut app, 1, BuildingKind::Palisade, (95, y), 0);
+    }
+    let before: Vec<V2> = ids.iter().map(|&i| men(&app, i)[0].1).collect();
+    for &id in &ids {
+        send(&mut app, 1, &[id], Task::March, (110, 60));
+    }
+    tick(&mut app, 1);
+    let still = ids.iter().zip(&before).filter(|(id, was)| men(&app, **id)[0].1 == **was).count();
+    assert_eq!(still, 0, "companies waited for a way to be found");
+}
+
+#[test]
+fn a_halted_company_stands_in_its_ranks_within_two_seconds() {
+    let mut app = meadow(70);
+    for (n, kind) in [CompanyKind::Sergeants, CompanyKind::Knights, CompanyKind::Levy].into_iter().enumerate() {
+        let id = raise(&mut app, 1, kind, (12, 14 + 16 * n as i32), 0);
+        let at = Tile::new(45, 14 + 16 * n as i32).centre();
+        for (shape, facing) in [(Shape::Line, 4), (Shape::Wedge, 8), (Shape::Square, 0), (Shape::Column, 12)] {
+            let at = if facing == 8 { at.sub(V2::new(Fx::from_num(20), Fx::ZERO)) } else { at };
+            let intent = Intent { shape, facing: Some(facing), ..Intent::to(Task::March, at) };
+            give(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+            tick(&mut app, 1);
+            let mut waited = 0;
+            while !part::<Route>(&app, id).arrived {
+                tick(&mut app, 1);
+                waited += 1;
+                assert!(waited < 700, "{kind:?} never arrived");
+            }
+            tick(&mut app, 40);
+            assert_eq!(part::<Route>(&app, id).heading, facing);
+            assert!(disorder(&app, id) < fx!("0.3"), "{kind:?} in {shape:?} is {} out", disorder(&app, id));
+        }
+    }
+}
+
+#[test]
+fn ranks_hold_together_on_the_way() {
+    let mut app = meadow(70);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (10, 20), 0);
+    send(&mut app, 1, &[id], Task::March, (60, 45));
+    tick(&mut app, 40);
+    let mut lines = 0;
+    while !part::<Route>(&app, id).arrived {
+        tick(&mut app, 1);
+        let at = men(&app, id);
+        let widest = at.iter().flat_map(|a| at.iter().map(move |b| dist(a.1, b.1))).max().unwrap();
+        assert!(widest < fx!("6"), "the company is strung out over {widest} tiles");
+        lines += 1;
+    }
+    assert!(lines > 200);
+}
+
+/// A wall across the meadow with a gate two tiles wide.
+fn walled() -> App {
+    let mut app = meadow(70);
+    for y in (0..70).filter(|y| !(30..32).contains(y)) {
+        build(&mut app, 1, BuildingKind::Wall, (35, y), 0);
+    }
+    build(&mut app, 1, BuildingKind::Gatehouse, (35, 30), 1);
+    app
+}
+
+#[test]
+fn companies_meeting_in_a_gate_flow_through_it() {
+    let mut app = walled();
+    let west: Vec<u64> = (0..2).map(|n| raise(&mut app, 1, CompanyKind::Sergeants, (22, 24 + 12 * n), 0)).collect();
+    let east: Vec<u64> = (0..2).map(|n| raise(&mut app, 1, CompanyKind::Sergeants, (48, 24 + 12 * n), 8)).collect();
+    send(&mut app, 1, &west, Task::March, (52, 30));
+    send(&mut app, 1, &east, Task::March, (18, 30));
+    // Nobody may spend two seconds within a third of a tile while his company marches.
+    let mut past: Vec<Vec<(u64, V2)>> = Vec::new();
+    for _ in 0..500 {
+        tick(&mut app, 1);
+        let now: Vec<(u64, V2)> = west
+            .iter()
+            .chain(&east)
+            .filter(|&&id| !part::<Route>(&app, id).arrived)
+            .flat_map(|&id| men(&app, id))
+            .collect();
+        if let Some(then) = past.len().checked_sub(40).map(|n| &past[n]) {
+            for (id, at) in &now {
+                let stood = then.iter().any(|(i, p)| i == id && dist(*p, *at) < fx!("0.3"));
+                assert!(!stood, "{id} is stuck at {at:?}");
+            }
+        }
+        past.push(now);
+    }
+    let wall = Fx::from_num(35);
+    assert!(west.iter().all(|&id| men(&app, id).iter().all(|m| m.1.x > wall)), "someone stayed west");
+    assert!(east.iter().all(|&id| men(&app, id).iter().all(|m| m.1.x < wall)), "someone stayed east");
+}
+
+#[test]
+fn a_shut_enemy_wall_is_walked_round() {
+    let mut app = meadow(60);
+    for y in 10..60 {
+        build(&mut app, 2, BuildingKind::Wall, (30, y), 0);
+    }
+    let id = raise(&mut app, 1, CompanyKind::Knights, (20, 40), 0);
+    send(&mut app, 1, &[id], Task::March, (40, 40));
+    tick(&mut app, 600);
+    assert!(men(&app, id).iter().all(|m| m.1.x > Fx::from_num(31)), "{:?}", men(&app, id));
+}
+
+#[test]
+fn a_mixed_group_arrives_together_with_its_bowmen_behind() {
+    let mut app = meadow(90);
+    let bows = raise(&mut app, 1, CompanyKind::Crossbows, (24, 40), 0);
+    let foot = raise(&mut app, 1, CompanyKind::Sergeants, (14, 30), 0);
+    let horse = raise(&mut app, 1, CompanyKind::Knights, (16, 50), 0);
+    let ids = [bows, foot, horse];
+    let intent = Intent { facing: Some(0), ..Intent::to(Task::March, Tile::new(65, 40).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: ids.to_vec(), intent, queued: false });
+    let mut at = [0; 3];
+    for t in 1..900 {
+        tick(&mut app, 1);
+        for (n, &id) in ids.iter().enumerate() {
+            if at[n] == 0 && part::<Route>(&app, id).arrived {
+                at[n] = t;
+            }
+        }
+    }
+    let (first, last) = (at.iter().min().unwrap(), at.iter().max().unwrap());
+    assert!(*first > 0 && last - first < 80, "arrived at {at:?}");
+    let x = |id| part::<Route>(&app, id).anchor.x;
+    assert!(x(bows) < x(foot) - Fx::ONE, "the crossbows stand in front of the foot");
+}
+
+#[test]
+fn a_march_passes_an_enemy_and_an_advance_stops_to_fight_him() {
+    for (task, fights) in [(Task::March, false), (Task::Advance, true)] {
+        let mut app = meadow(80);
+        let id = raise(&mut app, 1, CompanyKind::Sergeants, (12, 40), 0);
+        let foe = raise(&mut app, 2, CompanyKind::Levy, (36, 46), 12);
+        let hold = Intent { facing: Some(12), ..Intent::to(Task::Hold, Tile::new(36, 46).centre()) };
+        give(&mut app, 2, PlayerCommand::Order { companies: vec![foe], intent: hold, queued: false });
+        send(&mut app, 1, &[id], task, (64, 40));
+        tick(&mut app, 900);
+        assert_eq!(strength(&app, foe) < 16, fights, "{task:?}");
+        // The fight done, it goes on to where it was sent.
+        tick(&mut app, if fights { 900 } else { 0 });
+        let anchor = part::<Route>(&app, id).anchor;
+        assert!(dist(anchor, Tile::new(64, 40).centre()) < Fx::ONE, "{task:?} ended at {anchor:?}");
+    }
+}
+
+#[test]
+fn men_locked_in_a_fight_leave_it_on_the_tick_they_are_told() {
+    let mut app = meadow(70);
+    let ours = raise(&mut app, 1, CompanyKind::Sergeants, (30, 30), 0);
+    let theirs = raise(&mut app, 2, CompanyKind::SpearGuard, (38, 30), 8);
+    send(&mut app, 1, &[ours], Task::Advance, (38, 30));
+    send(&mut app, 2, &[theirs], Task::Advance, (30, 30));
+    while !part::<Contact>(&app, ours).locked {
+        tick(&mut app, 1);
+    }
+    tick(&mut app, 30);
+    let before: Vec<V2> = men(&app, ours).iter().map(|m| m.1).collect();
+    send(&mut app, 1, &[ours], Task::March, (10, 30));
+    tick(&mut app, 1);
+    let gone = men(&app, ours).iter().zip(&before).filter(|(a, b)| a.1.x < b.x).count();
+    assert!(gone * 2 >= before.len(), "only {gone} turned away");
+    tick(&mut app, 10);
+    let away = men(&app, ours).iter().zip(&before).filter(|(a, b)| a.1.x < b.x - fx!("0.4")).count();
+    assert!(away == strength(&app, ours), "only {away} got away: {:?}", men(&app, ours));
+    tick(&mut app, 50);
+    assert!(part::<Route>(&app, ours).anchor.x < Fx::from_num(28), "they were drawn back in");
+}
+
+#[test]
+fn orders_queue_and_a_patrol_goes_round() {
+    let mut app = meadow(60);
+    let id = raise(&mut app, 1, CompanyKind::Turcopoles, (10, 10), 0);
+    send(&mut app, 1, &[id], Task::Patrol, (30, 10));
+    let back = Intent::to(Task::Patrol, Tile::new(30, 30).centre());
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent: back, queued: true });
+    let mut visits = [0, 0];
+    for _ in 0..1500 {
+        tick(&mut app, 1);
+        for (n, p) in [(30, 10), (30, 30)].into_iter().enumerate() {
+            let near = dist(part::<Route>(&app, id).anchor, Tile::new(p.0, p.1).centre()) < fx!("0.3");
+            visits[n] += usize::from(near);
+        }
+    }
+    assert!(visits.iter().all(|&v| v >= 3), "{visits:?}");
+}
+
+#[test]
+fn a_company_mans_a_wall_by_its_stair_and_comes_down_again() {
+    let mut app = meadow(60);
+    for x in 24..40 {
+        build(&mut app, 1, BuildingKind::Wall, (x, 30), 0);
+    }
+    build(&mut app, 1, BuildingKind::Stair, (31, 31), 0);
+    let id = raise(&mut app, 1, CompanyKind::Crossbows, (31, 40), 12);
+    let top = app.world().resource::<Works>().cell(Tile::new(34, 30)).unwrap().id;
+    let intent = Intent { subject: top, ..Intent::to(Task::Occupy, Tile::new(34, 30).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+    tick(&mut app, 500);
+    let up = bodies(&app, id);
+    assert!(up.iter().all(|b| b.layer == Layer::Walkway), "{up:?}");
+    let mut tiles: Vec<Tile> = up.iter().map(|b| Tile::under(b.pos)).collect();
+    tiles.sort_unstable();
+    tiles.dedup();
+    assert_eq!(tiles.len(), up.len(), "men stand on each other's feet on the wall");
+    send(&mut app, 1, &[id], Task::March, (31, 45));
+    tick(&mut app, 500);
+    let down = bodies(&app, id);
+    assert!(down.iter().all(|b| b.layer == Layer::Ground && b.pos.y > Fx::from_num(40)), "{down:?}");
+}
+
+#[test]
+fn a_barge_takes_a_company_across() {
+    let mut rows = vec!["....................".to_string(); 20];
+    for row in &mut rows[8..14] {
+        *row = "~~~~~~~~~~~~~~~~~~~~".into();
+    }
+    (rows[2], rows[17]) = ("..1.................".into(), ".................2..".into());
+    let mut app = drawn(&rows.join("\n"));
+    let hull = setup::raise_company(app.world_mut(), 1, CompanyKind::Barge, 1, Tile::new(10, 9).centre(), 0);
+    let foot = raise(&mut app, 1, CompanyKind::Sergeants, (10, 5), 4);
+    let intent = Intent { subject: hull, ..Intent::to(Task::Occupy, Tile::new(10, 9).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![foot], intent, queued: false });
+    tick(&mut app, 200);
+    let aboard = |app: &App| commands::men_of(app.world(), foot).iter().filter(|m| app.world().get::<Housed>(m.1).is_some()).count();
+    assert_eq!(aboard(&app), 12);
+    send(&mut app, 1, &[hull], Task::March, (10, 12));
+    tick(&mut app, 120);
+    assert_eq!(ask(&mut app, 1, PlayerCommand::Unload { host: hull, to: Tile::new(10, 14).centre() }), Ok(()));
+    tick(&mut app, 100);
+    assert_eq!(aboard(&app), 0);
+    assert!(men(&app, foot).iter().all(|m| m.1.y >= Fx::from_num(14)), "{:?}", men(&app, foot));
+}
+
+#[test]
+fn the_commander_rides_with_his_company() {
+    let mut app = meadow(70);
+    let id = raise(&mut app, 1, CompanyKind::Knights, (12, 12), 0);
+    assert_eq!(ask(&mut app, 1, PlayerCommand::Ride { with: id, to: None }), Ok(()));
+    send(&mut app, 1, &[id], Task::March, (55, 40));
+    tick(&mut app, 500);
+    let w = app.world_mut();
+    let at = w.query::<(&Commander, &Owner, &Body)>().iter(w).find(|c| c.1.0 == 1).unwrap().2.pos;
+    let gap = dist(at, part::<Route>(&app, id).anchor);
+    assert!(gap < fx!("6"), "he is {gap} tiles from his men");
+}
+
+#[test]
+fn an_army_sent_round_a_wall_sets_off_at_once_and_arrives_whole() {
+    let mut app = meadow(100);
+    for y in 0..70 {
+        build(&mut app, 1, BuildingKind::Palisade, (50, y), 0);
+    }
+    let ids: Vec<u64> = (0..12)
+        .map(|n| raise(&mut app, 1, CompanyKind::Sergeants, (20 + n % 3 * 5, 15 + n / 3 * 9), 0))
+        .collect();
+    let before: Vec<Body> = ids.iter().flat_map(|&id| bodies(&app, id)).collect();
+    send(&mut app, 1, &ids, Task::March, (75, 30));
+    tick(&mut app, 2);
+    let after: Vec<Body> = ids.iter().flat_map(|&id| bodies(&app, id)).collect();
+    assert!(before.iter().zip(&after).all(|(a, b)| a.pos != b.pos), "somebody waited for a way");
+    tick(&mut app, 1600);
+    for &id in &ids {
+        assert!(bodies(&app, id).iter().all(|b| b.pos.x > Fx::from_num(55)), "{:?}", part::<Route>(&app, id));
+    }
+}
+
+#[test]
+fn a_company_wheels_into_line_as_it_arrives() {
+    let mut app = meadow(80);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (10, 20), 0);
+    let intent = Intent { facing: Some(4), ..Intent::to(Task::March, Tile::new(50, 20).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+    // Forty tiles at two a second, and half a second to dress the ranks.
+    tick(&mut app, 20 * 20 + 10);
+    let route = part::<Route>(&app, id);
+    assert!(route.arrived);
+    for (slot, (_, at)) in men(&app, id).into_iter().enumerate() {
+        let off = (0..12)
+            .map(|s| battle_line::slot_at(route.anchor, 4, Shape::Line, s, 12, route.files, battle_line::pitch(CompanyKind::Sergeants)))
+            .map(|p| dist(p, at))
+            .min()
+            .unwrap();
+        assert!(off < fx!("0.3"), "man {slot} is {off} from any place");
+    }
+}

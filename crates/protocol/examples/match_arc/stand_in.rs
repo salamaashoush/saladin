@@ -190,7 +190,7 @@ fn refill(world: &mut World, lay: &Lay, tick: u64) {
         if !get_mut::<Treasury>(world, b.owner).is_some_and(|mut t| t.0.pay(&price)) {
             continue;
         }
-        let soldier = Soldier { kind: b.kind, slot: b.men as u8, cooldown: 0, target: 0 };
+        let soldier = Soldier::new(b.kind, b.men as u8);
         let at = world.resource::<Map>().nearest_open(def.domain, b.at, 6).unwrap_or(b.at);
         spawn(world, (Owner(b.owner), Member(b.id), soldier, Body::at(at, 0), Health::full(def.hp)));
     }

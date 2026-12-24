@@ -3,11 +3,13 @@
 
 mod army;
 mod campaign;
+mod castle;
 mod realm;
 mod town;
 
 pub use army::*;
 pub use campaign::*;
+pub use castle::*;
 pub use realm::*;
 pub use town::*;
 
@@ -28,6 +30,7 @@ pub(crate) fn rows(r: &mut Rows) {
     town::rows(r);
     realm::rows(r);
     campaign::rows(r);
+    castle::rows(r);
 }
 
 /// The name every peer knows an entity by. A Bevy `Entity` differs between

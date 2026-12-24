@@ -1,6 +1,7 @@
 //! A drawn country and the few things a test of a campaign does to it.
 
 use bevy_app::App;
+use bevy_ecs::prelude::*;
 use saladin_protocol::Event;
 use saladin_protocol::*;
 use saladin_sim::*;
@@ -55,7 +56,18 @@ pub fn begin(map: Arc<GameMap>, teams: &[u8]) -> App {
     order(&mut app, 0, PlayerCommand::Begin(setup));
     tick(&mut app, 1);
     assert_eq!(app.world().resource::<Match>().phase, Phase::Running);
+    empty_towns(&mut app);
     app
+}
+
+/// Send the townspeople away, so that only the war moves a treasury.
+fn empty_towns(app: &mut App) {
+    let w = app.world_mut();
+    let people: Vec<Entity> = w.query_filtered::<Entity, With<Settler>>().iter(w).collect();
+    people.into_iter().for_each(|e| w.despawn(e).then_some(()).unwrap());
+    for mut p in w.query::<&mut Policy>().iter_mut(w) {
+        (p.ration, p.tax) = (Ration::None, Tax::None);
+    }
 }
 
 pub fn order(app: &mut App, player: u64, c: PlayerCommand) {

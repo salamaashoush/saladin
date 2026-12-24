@@ -52,7 +52,8 @@ fn a_company_splits_and_joins_without_gaining_anything() {
     let nerve = get::<Nerve>(app.world(), id).unwrap().now;
     assert!(nerve > fx!("60") && nerve < fx!("70"), "nerve is not the men's mean: {nerve}");
 
-    let picked: Vec<u64> = men(&app, id).iter().step_by(3).map(|m| m.0).collect();
+    let mut picked: Vec<u64> = men(&app, id).iter().step_by(3).map(|m| m.0).collect();
+    picked.sort_unstable();
     ask(&mut app, 1, C::Detach { men: picked.clone() }).unwrap();
     let new = *companies(&mut app, 1).last().unwrap();
     let mut got: Vec<u64> = men(&app, new).iter().map(|m| m.0).collect();
@@ -130,6 +131,8 @@ fn check_build_of(app: &bevy_app::App, kind: BuildingKind, at: Tile) -> Result<(
 #[test]
 fn a_blueprint_costs_nothing_blocks_nobody_and_is_undone_whole() {
     let mut app = field();
+    // With no builders allowed, a drawing stays a drawing.
+    ask(&mut app, 1, C::SetLabour { shares: [1, 1, 1, 1, 0] }).unwrap();
     let before = stock(&app, 1);
     let line = |x| C::Draw {
         kind: BuildingKind::Palisade,

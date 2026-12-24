@@ -4,8 +4,9 @@ pub const MAX_PLAYERS: usize = 8;
 pub const MAX_TEAMS: u8 = 4;
 
 /// One colour per seat, spaced around the wheel.
+/// Colours no country wears: each has to stand out on turf, straw, sand and rock.
 pub const PLAYER_COLORS: [u32; MAX_PLAYERS] = [
-    0x2e7d32, 0xb71c1c, 0x1565c0, 0x6a1b9a, 0xef6c00, 0x00838f, 0xf9a825, 0xad1457,
+    0x1a63d8, 0xc41e1a, 0xf2b705, 0x7a2bc4, 0x00a39b, 0xee6a08, 0xe8e2d0, 0xd83a8c,
 ];
 
 /// Systems a match may switch off: scenarios teach with them, and a season

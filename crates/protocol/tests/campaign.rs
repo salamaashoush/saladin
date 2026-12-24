@@ -136,11 +136,12 @@ fn crowned(m: u64) -> (App, u64) {
 fn a_site_falls_to_whoever_stands_there_alone_and_sooner_when_nobody_held_it() {
     let mut app = war(levant(), &[0, 1]);
     let village = site(&mut app, SiteKind::Village, 0);
-    let ours = host(&mut app, 1, CompanyKind::Sergeants, 1, 22, 62)[0];
+    let ours = host(&mut app, 1, CompanyKind::Sergeants, 1, 26, 62)[0];
     assert_eq!(took(&secs(&mut app, 17), village), None);
     assert_eq!(took(&secs(&mut app, 5), village), Some(1));
 
-    let theirs = host(&mut app, 2, CompanyKind::Archers, 1, 18, 58)[0];
+    // Too far apart to come to blows, and both near enough to count.
+    let theirs = host(&mut app, 2, CompanyKind::SpearGuard, 1, 14, 58)[0];
     let events = secs(&mut app, 40);
     assert_eq!(took(&events, village), None, "a village changed hands under its garrison");
     assert!(events.iter().any(|e| matches!(e, Event::SiteThreatened { by: 2, .. })));
@@ -173,11 +174,24 @@ fn the_city_is_not_sneaked_and_opens_to_a_host() {
         w.query_filtered::<&Owner, With<Company>>().iter(w).filter(|o| o.0 == 0).count()
     };
     assert_eq!(militia(&mut app), CITY_MILITIA);
-    host(&mut app, 1, CompanyKind::Sergeants, 3, 100, 100);
-    assert_eq!(took(&secs(&mut app, 60), city), None);
-    host(&mut app, 1, CompanyKind::Sergeants, 2, 100, 102);
-    assert_eq!(took(&secs(&mut app, 22), city), Some(1));
+    host(&mut app, 1, CompanyKind::Sergeants, 2, 100, 88);
+    let sneaked = secs(&mut app, 60);
+    assert_eq!(took(&sneaked, city), None);
+    host(&mut app, 1, CompanyKind::Sergeants, 5, 100, 85);
+    let opened = secs(&mut app, 22);
+    assert_eq!(took(&opened, city), Some(1));
     assert_eq!(militia(&mut app), 0, "the militia fights on for an open City");
+}
+
+#[test]
+fn townsmen_fight_whoever_comes_at_them_in_too_small_a_number() {
+    let mut app = war(levant(), &[0, 1]);
+    let few = host(&mut app, 1, CompanyKind::Levy, 1, 100, 90)[0];
+    let intent = Intent::to(Task::Advance, at(100, 100));
+    order(&mut app, 1, PlayerCommand::Order { companies: vec![few], intent, queued: false });
+    let blood = secs(&mut app, 40);
+    let fell = |ours: bool| blood.iter().filter(|e| matches!(e, Event::Fell { company, .. } if (*company == few) == ours)).count();
+    assert!(fell(true) > 0 && fell(false) > 0, "{} of ours and {} of theirs fell", fell(true), fell(false));
 }
 
 #[test]
@@ -202,6 +216,60 @@ fn a_company_marches_on_without_the_man_shut_in_by_rock() {
     order(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
     secs(&mut app, 100);
     assert!(dist(get::<Route>(app.world(), id).unwrap().anchor, at(175, 90)) < fx!("2"));
+}
+
+#[test]
+fn a_long_order_over_mountains_is_carried_out_to_the_end() {
+    // Spurs from either side by turns: at every one the straight line is wrong.
+    let mut land = Country::of('.', 200).put(&[('1', 6, 190), ('2', 190, 6)]);
+    for n in 0..8 {
+        let (x, ys) = (20 + n * 20, if n % 2 == 0 { 0..185 } else { 15..200 });
+        land = land.fill('#', x..x + 3, ys);
+    }
+    let mut app = war(land.map(), &[0, 1]);
+    let id = host(&mut app, 1, CompanyKind::Turcopoles, 1, 10, 20)[0];
+    let intent = Intent::to(Task::March, at(188, 188));
+    order(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+    let told = secs(&mut app, 2);
+    assert!(!told.iter().any(|e| matches!(e, Event::NoWay { .. })), "they gave the way up");
+    let route = get::<Route>(app.world(), id).unwrap();
+    assert!(!route.short && dist(route.points.last().unwrap().at, at(188, 188)) < fx!("2"));
+}
+
+#[test]
+fn a_company_walled_off_says_so() {
+    let mut app = war(levant(), &[0, 1]);
+    for y in 0..200 {
+        build(&mut app, 2, BuildingKind::Wall, 45, y);
+    }
+    let id = host(&mut app, 1, CompanyKind::Sergeants, 1, 30, 100)[0];
+    let intent = Intent::to(Task::March, at(80, 100));
+    order(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+    let told = secs(&mut app, 10);
+    let said = told.iter().filter(|e| matches!(e, Event::NoWay { company } if *company == id)).count();
+    assert_eq!(said, 1, "one order, one word");
+}
+
+#[test]
+fn a_commander_keeps_to_the_way_his_company_went() {
+    let mut land = Country::of('.', 120).put(&[('1', 6, 110), ('2', 110, 6)]);
+    land = land.fill('#', 40..43, 0..100).fill('#', 70..73, 20..120);
+    let mut app = war(land.map(), &[0, 1]);
+    let id = host(&mut app, 1, CompanyKind::Sergeants, 1, 20, 60)[0];
+    let him = commander(&mut app, 1);
+    order(&mut app, 1, PlayerCommand::Ride { with: id, to: None });
+    let intent = Intent::to(Task::March, at(100, 60));
+    order(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+    let mut behind = Fx::ZERO;
+    for s in 0..160 {
+        secs(&mut app, 1);
+        let gap = dist(app.world().get::<Body>(him).unwrap().pos, get::<Route>(app.world(), id).unwrap().anchor);
+        if s > 30 {
+            behind = behind.max(gap);
+        }
+    }
+    assert!(get::<Route>(app.world(), id).unwrap().arrived);
+    assert!(behind < fx!("8"), "he fell {behind} tiles behind");
 }
 
 #[test]

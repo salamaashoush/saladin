@@ -145,3 +145,25 @@ fn a_replay_plays_back_as_it_was_played_and_notices_when_it_does_not() {
         assert_eq!(hash(&a) == hash(&b), faithful);
     }
 }
+
+#[test]
+fn a_recording_of_a_loaded_match_starts_from_its_save() {
+    let mut a = busy();
+    let bytes = save(a.world_mut());
+    let map = a.world().resource::<Map>().0.clone();
+    let mut driver = LockstepDriver::new(1, 2);
+    let mut transport = MemTransport::new(local_relay(&[1], None), 1);
+    driver.record(Replay::after(bytes, 0).unwrap());
+    for t in 0..120 {
+        if t == 40 {
+            driver.push(PlayerCommand::Levy { count: 4 });
+        }
+        assert!(driver.advance(a.world_mut(), &mut transport));
+    }
+    let replay = Replay::decode(&driver.recording().unwrap().encode()).unwrap();
+    assert_eq!(replay.length, a.world().resource::<Tick>().0);
+    let mut b = app();
+    replay.open(b.world_mut(), map).unwrap();
+    assert!((replay.first..replay.ticks).all(|t| replay.play(b.world_mut(), t)));
+    assert_eq!(hash(&a), hash(&b));
+}

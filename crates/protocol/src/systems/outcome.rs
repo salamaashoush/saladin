@@ -9,7 +9,7 @@ use saladin_sim::supply::SUPPLY_RADIUS;
 use saladin_sim::{Boon, BuildingKind, Fx, SiteKind, Toll, dist2, hostile};
 
 pub(super) fn add(schedule: &mut Schedule) {
-    schedule.add_systems(call_roll.after(SimSet::March).before(SimSet::Fight).run_if(super::running));
+    schedule.add_systems(call_roll.after(SimSet::March).before(super::CastleWork).run_if(super::running));
     schedule.add_systems(judge.in_set(SimSet::Close));
 }
 

@@ -8,7 +8,7 @@ use super::synth::*;
 use bevy::audio::{AudioPlayer, AudioSource, PlaybackMode, PlaybackSettings, Volume};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use saladin_sim::UnitKind;
+use saladin_sim::CompanyKind;
 
 pub const VOICE_GAIN: f32 = 0.85;
 
@@ -22,13 +22,33 @@ pub enum Bark {
     Gold = 5,
 }
 
+/// Whoever answers an order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Speaker {
+    Settler,
+    Company(CompanyKind),
+}
+
+impl Speaker {
+    fn all() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Settler).chain(CompanyKind::ALL.iter().copied().map(Self::Company))
+    }
+
+    fn seed(self) -> u32 {
+        match self {
+            Self::Settler => 0,
+            Self::Company(kind) => kind as u32 + 1,
+        }
+    }
+}
+
 /// Commands push here (client-side only); the playback system drains it.
 #[derive(Resource, Default)]
-pub struct VoiceQueue(pub Vec<(UnitKind, Bark)>);
+pub struct VoiceQueue(pub Vec<(Speaker, Bark)>);
 
 #[derive(Resource)]
 pub struct VoiceBank {
-    clips: HashMap<(u8, u8), Vec<Handle<AudioSource>>>,
+    clips: HashMap<(Speaker, Bark), Vec<Handle<AudioSource>>>,
 }
 
 // ── articulation model ───────────────────────────────────────────────────────
@@ -241,21 +261,21 @@ fn creak(rng: &mut Rng32) -> Vec<f32> {
 }
 
 /// Per-kind voice register: base pitch, grit, tempo.
-fn register(kind: UnitKind) -> (f32, f32, f32) {
+fn register(speaker: Speaker) -> (f32, f32, f32) {
+    let Speaker::Company(kind) = speaker else { return (175.0, 0.3, 1.05) };
     match kind {
-        UnitKind::Peasant => (175.0, 0.3, 1.05),
-        UnitKind::Spearman => (135.0, 0.5, 1.0),
-        UnitKind::Archer => (158.0, 0.35, 1.1),
-        UnitKind::Knight => (105.0, 0.55, 0.9),
-        UnitKind::HorseArcher => (150.0, 0.4, 1.15),
-        UnitKind::Mamluk => (120.0, 0.6, 0.95),
-        UnitKind::Crossbowman => (145.0, 0.45, 1.0),
-        UnitKind::Imam => (128.0, 0.12, 0.78),
-        UnitKind::Sergeant => (112.0, 0.58, 0.92),
-        UnitKind::Chaplain => (132.0, 0.14, 0.8),
-        UnitKind::Naffatun => (152.0, 0.5, 1.08),
+        CompanyKind::Levy => (165.0, 0.35, 1.05),
+        CompanyKind::Sergeants => (112.0, 0.58, 0.92),
+        CompanyKind::Crossbows => (145.0, 0.45, 1.0),
+        CompanyKind::Knights => (105.0, 0.55, 0.9),
+        CompanyKind::Turcopoles => (142.0, 0.42, 1.1),
+        CompanyKind::SpearGuard => (135.0, 0.5, 1.0),
+        CompanyKind::Archers => (158.0, 0.35, 1.1),
+        CompanyKind::Turkmens => (150.0, 0.4, 1.15),
+        CompanyKind::Mamluks => (120.0, 0.6, 0.95),
+        CompanyKind::Naffatun => (152.0, 0.5, 1.08),
         // vessels and engines creak instead of speaking
-        UnitKind::Ram | UnitKind::Mangonel | UnitKind::FishingSkiff | UnitKind::Barge => (0.0, 0.0, 1.0),
+        CompanyKind::Ram | CompanyKind::Mangonel | CompanyKind::Barge => (0.0, 0.0, 1.0),
     }
 }
 
@@ -319,23 +339,14 @@ fn word_plan(bark: Bark, variant: u32) -> Vec<Syl> {
     }
 }
 
-fn render_bark(kind: UnitKind, bark: Bark, variant: u32) -> Vec<f32> {
-    let mut rng = Rng32::new((kind as u32 + 1) * 7919 + bark as u32 * 131 + variant * 17);
-    let (base, grit, tempo) = register(kind);
+fn render_bark(speaker: Speaker, bark: Bark, variant: u32) -> Vec<f32> {
+    let mut rng = Rng32::new((speaker.seed() + 1) * 7919 + bark as u32 * 131 + variant * 17);
+    let (base, grit, tempo) = register(speaker);
     if base == 0.0 {
         return creak(&mut rng);
     }
     let base = base * rng.range(0.96, 1.04);
-    let plan = if kind == UnitKind::Imam {
-        // the Imam answers everything with a small rising melisma
-        vec![
-            syl(Onset::Y, V_A, 1.0, 1.12, 0.24, Coda::Open),
-            syl(Onset::None, V_I, 1.18, 1.05, 0.26, Coda::Open),
-            syl(Onset::None, V_A, 1.08, 0.95, 0.3, Coda::M),
-        ]
-    } else {
-        word_plan(bark, variant)
-    };
+    let plan = word_plan(bark, variant);
     let mut out: Vec<f32> = Vec::new();
     let mut t = 0.0;
     for mut s in plan {
@@ -384,28 +395,27 @@ fn bark_name(bark: Bark) -> &'static str {
     }
 }
 
-fn kind_name(kind: UnitKind) -> &'static str {
+/// The voice the recorded clips file this speaker under.
+fn voice_name(speaker: Speaker) -> &'static str {
+    let Speaker::Company(kind) = speaker else { return "peasant" };
     match kind {
-        UnitKind::Peasant => "peasant",
-        UnitKind::Spearman => "spearman",
-        UnitKind::Archer => "archer",
-        UnitKind::Knight => "knight",
-        UnitKind::HorseArcher => "horsearcher",
-        UnitKind::Mamluk => "mamluk",
-        UnitKind::Crossbowman => "crossbowman",
-        UnitKind::Ram => "ram",
-        UnitKind::Mangonel => "mangonel",
-        UnitKind::Imam => "imam",
-        UnitKind::Sergeant => "sergeant",
-        UnitKind::Chaplain => "chaplain",
-        UnitKind::Naffatun => "naffatun",
-        UnitKind::FishingSkiff => "skiff",
-        UnitKind::Barge => "barge",
+        CompanyKind::Levy => "peasant",
+        CompanyKind::Sergeants => "sergeant",
+        CompanyKind::Crossbows => "crossbowman",
+        CompanyKind::Knights => "knight",
+        CompanyKind::Turcopoles | CompanyKind::Turkmens => "horsearcher",
+        CompanyKind::SpearGuard => "spearman",
+        CompanyKind::Archers => "archer",
+        CompanyKind::Mamluks => "mamluk",
+        CompanyKind::Naffatun => "naffatun",
+        CompanyKind::Ram => "ram",
+        CompanyKind::Mangonel => "mangonel",
+        CompanyKind::Barge => "barge",
     }
 }
 
-fn baked_clip(kind: UnitKind, bark: Bark, variant: u32) -> Option<Vec<u8>> {
-    let name = format!("{}_{}_{}.wav", kind_name(kind), bark_name(bark), variant);
+fn baked_clip(speaker: Speaker, bark: Bark, variant: u32) -> Option<Vec<u8>> {
+    let name = format!("{}_{}_{}.wav", voice_name(speaker), bark_name(bark), variant);
     for dir in baked_dirs() {
         if let Ok(bytes) = std::fs::read(dir.join(&name)) {
             return Some(bytes);
@@ -417,21 +427,21 @@ fn baked_clip(kind: UnitKind, bark: Bark, variant: u32) -> Option<Vec<u8>> {
 pub fn bake_voices(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
     let mut clips = HashMap::default();
     let mut baked = 0;
-    for &kind in UnitKind::ALL {
+    for speaker in Speaker::all() {
         for bark in [Bark::Ack, Bark::Attack, Bark::Wood, Bark::Food, Bark::Stone, Bark::Gold] {
             let v: Vec<Handle<AudioSource>> = (0..2)
                 .map(|i| {
-                    let bytes = match baked_clip(kind, bark, i) {
+                    let bytes = match baked_clip(speaker, bark, i) {
                         Some(b) => {
                             baked += 1;
                             b
                         }
-                        None => to_wav(&render_bark(kind, bark, i)),
+                        None => to_wav(&render_bark(speaker, bark, i)),
                     };
                     sources.add(AudioSource { bytes: bytes.into() })
                 })
                 .collect();
-            clips.insert((kind as u8, bark as u8), v);
+            clips.insert((speaker, bark), v);
         }
     }
     if baked > 0 {
@@ -444,7 +454,7 @@ pub fn bake_voices(mut commands: Commands, mut sources: ResMut<Assets<AudioSourc
 pub fn play_voices(
     mut commands: Commands,
     time: Res<Time>,
-    cfg: Res<crate::config::UserConfig>,
+    volumes: super::Volumes,
     mut queue: ResMut<VoiceQueue>,
     bank: Option<Res<VoiceBank>>,
     mut last: Local<f32>,
@@ -454,7 +464,7 @@ pub fn play_voices(
         queue.0.clear();
         return;
     };
-    let Some((kind, bark)) = queue.0.first().copied() else { return };
+    let Some(said) = queue.0.first().copied() else { return };
     queue.0.clear();
     let now = time.elapsed_secs();
     if now - *last < 0.45 {
@@ -462,13 +472,13 @@ pub fn play_voices(
     }
     *last = now;
     *flip = flip.wrapping_add(1);
-    if let Some(v) = bank.clips.get(&(kind as u8, bark as u8)) {
+    if let Some(v) = bank.clips.get(&said) {
         let h = v[*flip as usize % v.len()].clone();
         commands.spawn((
             AudioPlayer(h),
             PlaybackSettings {
                 mode: PlaybackMode::Despawn,
-                volume: Volume::Linear(VOICE_GAIN * super::master(&cfg)),
+                volume: Volume::Linear(VOICE_GAIN * volumes.voices()),
                 ..default()
             },
         ));

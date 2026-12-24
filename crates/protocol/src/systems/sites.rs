@@ -264,6 +264,12 @@ fn claim(world: &mut World, lay: &Lay, i: usize) -> bool {
             }
             s.claimant = by;
             s.claim += claim_step(holder != 0);
+            if holder == 0 && s.kind == SiteKind::City {
+                // Townsmen who open the gate to a host go home.
+                for b in lay.bands.iter().filter(|b| b.owner == 0 && dist2(b.at, s.at.centre()) <= CISTERN_REACH * CISTERN_REACH) {
+                    disband(world, b.id);
+                }
+            }
         }
     }
     let by = s.claimant;
@@ -285,12 +291,6 @@ fn claim(world: &mut World, lay: &Lay, i: usize) -> bool {
     }
     if taken {
         world.entity_mut(e).insert(Owner(by));
-        if s.kind == SiteKind::City {
-            // Townsmen who opened the gate go home.
-            for b in lay.bands.iter().filter(|b| b.owner == 0 && dist2(b.at, s.at.centre()) <= CISTERN_REACH * CISTERN_REACH) {
-                disband(world, b.id);
-            }
-        }
         world.resource_mut::<Chronicle>().0.push(Event::SiteTaken { site: id, by });
     } else if let Some(by) = threat.filter(|_| holder != 0 || s.kind == SiteKind::City) {
         world.resource_mut::<Chronicle>().0.push(Event::SiteThreatened { site: id, by });

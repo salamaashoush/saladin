@@ -1,10 +1,11 @@
 use super::*;
 use saladin_sim::placement::{self, Site as Ground};
-use saladin_sim::structures::{Pen, price_at, structure_def};
+use saladin_sim::labour::room_in;
+use saladin_sim::mood;
+use saladin_sim::prospect::{self, Effect, Neighbour};
+use saladin_sim::structures::{GREAT_CAUSE, Pen, price_at, structure_def};
 use saladin_sim::{BuildState, Fx, Goods};
 
-/// Gold paid for a load sold, and the load it buys, in hundredths.
-const SELL_PCT: i32 = 60;
 const TRADE_MAX: i32 = 1000;
 
 pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) -> Result<(), Why> {
@@ -37,7 +38,7 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
             }
             let hp = *world.get::<Health>(e).ok_or(Why::Gone)?;
             refund(world, player, &price_at(b.kind, b.level).share(hp.hp, hp.max.max(1) * 2));
-            raze(world, building);
+            pull_down(world, building);
             Ok(())
         }
         C::SetGate { building, stance } => {
@@ -78,11 +79,11 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
                 own(world, player, work)?;
             }
             settle(world, player, settlers, |s| {
-                (s.work, s.pinned, s.errand) = (work, true, Errand::ToWork);
+                (s.work, s.pinned, s.errand, s.wait) = (work, true, Errand::ToWork, None);
             })
         }
         C::Release { settlers } => settle(world, player, settlers, |s| {
-            (s.work, s.pinned, s.errand) = (0, false, Errand::Idle);
+            (s.work, s.pinned, s.errand, s.wait) = (0, false, Errand::Idle, None);
         }),
         C::Alarm { on } => {
             get_mut::<Policy>(world, player).ok_or(Why::Gone)?.alarm = on;
@@ -99,6 +100,7 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
             world.get_mut::<Workshop>(e).ok_or(Why::WrongKind)?.paused = paused;
             Ok(())
         }
+        C::Feast => feast(world, player),
         _ => Err(Why::WrongKind),
     }
 }
@@ -156,7 +158,21 @@ impl Ground for Plot<'_> {
 /// Whether `player` may put this here. The ghost, the command and the bot ask
 /// this and nothing else.
 pub fn check_build(world: &World, player: u64, kind: BuildingKind, at: Tile, facing: u8) -> Result<(), Fault> {
+    if kind == BuildingKind::GreatWork
+        && let Some(mut q) = world.try_query::<(&Owner, &Building)>()
+        && q.iter(world).any(|(o, b)| o.0 == player && b.kind == kind && b.state != BuildState::Rubble)
+    {
+        return Err(Fault::OnlyOne);
+    }
     placement::check(world.resource::<Map>(), &Plot::read(world, player), kind, at, facing)
+}
+
+/// The same question for every tile of a line, with one look at the town. A
+/// line's own tiles cannot collide.
+pub fn check_line(world: &World, player: u64, kind: BuildingKind, tiles: &[Tile]) -> Vec<Result<(), Fault>> {
+    let plot = Plot::read(world, player);
+    let map = world.resource::<Map>();
+    tiles.iter().map(|&t| placement::check(map, &plot, kind, t, 0)).collect()
 }
 
 fn fresh_work(batch: u64) -> Raising {
@@ -189,20 +205,11 @@ fn draw(world: &mut World, player: u64, kind: BuildingKind, corners: &[Tile], th
     if corners.is_empty() || corners.len() > placement::LINE_CORNERS || corners.iter().any(|&t| !map.contains(t)) {
         return Err(Why::TooMany);
     }
-    // One look at the town serves the whole line; its own tiles cannot collide.
-    let plot = Plot::read(world, player);
-    let mut fault = None;
-    let fits: Vec<Tile> = placement::line_tiles(corners, thick)
-        .into_iter()
-        .filter(|&t| match placement::check(map, &plot, kind, t, 0) {
-            Ok(()) => true,
-            // A gap where a cliff or an older wall already stands is the wish.
-            Err(f) => {
-                fault.get_or_insert(f);
-                false
-            }
-        })
-        .collect();
+    let tiles = placement::line_tiles(corners, thick);
+    let verdicts = check_line(world, player, kind, &tiles);
+    let fault = verdicts.iter().find_map(|v| v.err());
+    // A gap where a cliff or an older wall already stands is the wish.
+    let fits: Vec<Tile> = tiles.into_iter().zip(&verdicts).filter(|(_, v)| v.is_ok()).map(|(t, _)| t).collect();
     if fits.is_empty() {
         return Err(fault.map_or(Why::Nothing, Why::Place));
     }
@@ -237,13 +244,71 @@ fn cancel(world: &mut World, player: u64, building: u64, whole: bool) -> Result<
     Ok(())
 }
 
-/// Take a building away, letting out whoever was inside.
-pub(crate) fn raze(world: &mut World, id: u64) {
-    let mut housed = world.query::<(Entity, &Housed)>();
-    let inside: Vec<Entity> = housed.iter(world).filter(|(_, h)| h.host == id).map(|(e, _)| e).collect();
-    for e in inside {
-        world.entity_mut(e).remove::<Housed>();
+/// Everything this place would bring with it, good and bad, before it is
+/// built. The interface shows it with the ghost and the bot weighs it.
+pub fn prospect(world: &World, player: u64, kind: BuildingKind, at: Tile, facing: u8) -> Vec<Effect> {
+    let mut town = Vec::new();
+    if let Some(mut q) = world.try_query::<(&GameId, &Owner, &Building)>() {
+        let mut all: Vec<(u64, Building)> = q
+            .iter(world)
+            .filter(|(_, o, b)| o.0 == player && b.state != BuildState::Rubble && b.def().pen == Pen::Single)
+            .map(|(id, _, b)| (id.0, *b))
+            .collect();
+        all.sort_unstable_by_key(|b| b.0);
+        town.extend(all.into_iter().map(|(_, b)| Neighbour { kind: b.kind, at: b.at, facing: b.facing }));
     }
+    let mut deposits = Vec::new();
+    if let Some(mut q) = world.try_query::<&Node>() {
+        deposits.extend(q.iter(world).filter(|n| n.left > 0).map(|n| (n.kind, Tile::under(n.at))));
+    }
+    let team = team_of(world, player);
+    let toll = |t: Tile, service: bool| crate::systems::toll(world, team, t, service);
+    let this = Neighbour { kind, at, facing: facing % 4 };
+    prospect::effects(world.resource::<Map>(), this, &town, &deposits, |t| toll(t, false), |t| toll(t, true))
+}
+
+fn feast(world: &mut World, player: u64) -> Result<(), Why> {
+    let now = world.resource::<Tick>().0;
+    if get::<Feast>(world, player).ok_or(Why::Gone)?.0 > now {
+        return Err(Why::NotNow);
+    }
+    let mut all = world.query_filtered::<&Owner, With<Settler>>();
+    let heads = all.iter(world).filter(|o| o.0 == player).count() as i32;
+    pay(world, player, &mood::feast_price(heads))?;
+    get_mut::<Feast>(world, player).ok_or(Why::Gone)?.0 = now + mood::FEAST_SECS * TICKS_PER_SECOND;
+    Ok(())
+}
+
+/// A building falls to fire or the enemy: with a store goes its share of
+/// everything in the stores.
+pub fn raze(world: &mut World, id: u64) {
+    if let (Some(&b), Some(&Owner(owner))) = (get::<Building>(world, id), get::<Owner>(world, id))
+        && b.standing()
+        && b.def().store
+    {
+        let mut all = world.query::<(&Owner, &Building)>();
+        let room: i32 = all.iter(world).filter(|(o, b)| o.0 == owner && b.standing()).map(|(_, b)| room_in(b.kind, b.level)).sum();
+        let lost = room_in(b.kind, b.level);
+        if let Some(mut t) = get_mut::<Treasury>(world, owner).filter(|_| room > 0) {
+            for good in Good::ALL.iter().copied().filter(|&g| g != Good::Gold) {
+                let part = i64::from(t.0.get(good)) * i64::from(lost) / i64::from(room);
+                t.0.add(good, -(part as i32));
+            }
+        }
+    }
+    pull_down(world, id);
+}
+
+/// Take a building away, letting out whoever was inside.
+fn pull_down(world: &mut World, id: u64) {
+    if let (Some(&b), Some(&Owner(owner))) = (get::<Building>(world, id), get::<Owner>(world, id))
+        && b.kind == BuildingKind::GreatWork
+        && b.standing()
+        && let Some(mut c) = get_mut::<Cause>(world, owner)
+    {
+        c.left -= GREAT_CAUSE[..usize::from(b.level)].iter().sum::<i32>();
+    }
+    super::turn_out(world, id);
     let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
     despawn(world, id);
     world.resource_mut::<Chronicle>().0.push(Event::Razed { building: id, owner });
@@ -267,7 +332,7 @@ fn settle(world: &mut World, player: u64, ids: Vec<u64>, change: impl Fn(&mut Se
     last
 }
 
-/// Goods change hands through gold: anything sells at `SELL_PCT` of its weight.
+/// Goods change hands through gold, at the prices of the day.
 fn trade(world: &mut World, player: u64, sell: Good, amount: i32, buy: Good) -> Result<(), Why> {
     if amount <= 0 || amount > TRADE_MAX || sell == buy {
         return Err(Why::Nothing);
@@ -276,13 +341,20 @@ fn trade(world: &mut World, player: u64, sell: Good, amount: i32, buy: Good) -> 
     if !all.iter(world).any(|(o, b)| o.0 == player && b.kind == BuildingKind::Market && b.standing()) {
         return Err(Why::Place(Fault::Requires(BuildingKind::Market)));
     }
-    let through_gold = sell == Good::Gold || buy == Good::Gold;
-    let pct = if through_gold { SELL_PCT } else { SELL_PCT * SELL_PCT / 100 };
-    let gained = amount * pct / 100;
+    let before = get::<Prices>(world, player).ok_or(Why::Gone)?.0;
+    let (gold, prices) = if sell == Good::Gold { (amount, before) } else { before.sell(sell, amount) };
+    let (gained, change, prices) = if buy == Good::Gold {
+        (gold, 0, prices)
+    } else {
+        let gained = prices.affordable(buy, gold, TRADE_MAX);
+        let (cost, prices) = prices.buy(buy, gained);
+        (gained, gold - cost, prices)
+    };
     if gained == 0 {
         return Err(Why::TooFew);
     }
     pay(world, player, &Goods::of(&[(sell, amount)]))?;
-    refund(world, player, &Goods::of(&[(buy, gained)]));
+    refund(world, player, &Goods::of(&[(buy, gained), (Good::Gold, change)]));
+    get_mut::<Prices>(world, player).ok_or(Why::Gone)?.0 = prices;
     Ok(())
 }

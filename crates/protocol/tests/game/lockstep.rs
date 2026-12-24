@@ -47,6 +47,7 @@ fn peers_with_different_delays_agree_on_every_tick() {
             (a, LockstepDriver::new(p, delay), MemTransport::new(relay.clone(), p), Vec::new())
         })
         .collect();
+    let mut most = 0;
     for round in 0..1600u64 {
         for (i, (app, driver, transport, hashes)) in peers.iter_mut().enumerate() {
             // One is called half as often, another stops for a while.
@@ -59,6 +60,7 @@ fn peers_with_different_delays_agree_on_every_tick() {
             }
             if driver.advance(app.world_mut(), transport) {
                 hashes.push(hash(app));
+                most = most.max(companies(app, 1).len());
             }
             assert_eq!(driver.failure(), None);
         }
@@ -69,7 +71,7 @@ fn peers_with_different_delays_agree_on_every_tick() {
         assert_eq!(p.3[..least], peers[0].3[..least]);
     }
     assert!(peers[0].3.windows(2).filter(|w| w[0] != w[1]).count() > 500);
-    assert!(companies(&mut peers[0].0, 1).len() > 1 || companies(&mut peers[0].0, 2).len() > 1);
+    assert!(most > 1, "no order to split was ever carried out");
 }
 
 #[test]
@@ -147,6 +149,8 @@ struct Client {
     driver: Option<LockstepDriver>,
     net: TcpTransport,
     hashes: Vec<u64>,
+    /// The tick his own part of the match begins with.
+    first: u64,
     map: Arc<GameMap>,
 }
 
@@ -164,7 +168,7 @@ fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
 impl Client {
     fn connect(addr: &str, intent: JoinIntent, map: &Arc<GameMap>) -> Client {
         let net = TcpTransport::connect(addr, "Salama", intent).unwrap();
-        Client { app: app(), driver: None, net, hashes: Vec::new(), map: map.clone() }
+        Client { app: app(), driver: None, net, hashes: Vec::new(), first: 0, map: map.clone() }
     }
 
     fn poll(&mut self) -> bool {
@@ -173,9 +177,19 @@ impl Client {
         if self.driver.is_none() {
             // The room thinks in seeds; this ground stands in for theirs.
             assert_eq!(setup.map, self.map.spec());
-            self.app.insert_resource(Map(self.map.clone()));
+            let Some((tick, save)) = self.net.opening() else { return false };
+            match save {
+                Some(save) => {
+                    let loaded = saladin_protocol::save::Loaded::read(&save).unwrap();
+                    loaded.restore(self.app.world_mut(), self.map.clone()).unwrap();
+                }
+                None => {
+                    self.app.insert_resource(Map(self.map.clone()));
+                }
+            }
+            self.first = tick;
             self.net.tell(&Msg::MapReady { digest: self.map.digest() });
-            self.driver = Some(LockstepDriver::new(lobby.you, 3));
+            self.driver = Some(LockstepDriver::from(lobby.you, 3, tick));
         }
         let driver = self.driver.as_mut().unwrap();
         let played = driver.advance(self.app.world_mut(), &mut self.net);
@@ -238,7 +252,14 @@ fn a_dropped_player_is_minded_comes_back_and_agrees_again() {
     wait("a refusal", || wrong.net.lobby().error);
     let mut b = Client::connect(&addr, JoinIntent::Rejoin { code: code.clone(), token }, &map);
     let mut w = Client::connect(&addr, JoinIntent::Spectate { code }, &map);
-    play_until(&mut [&mut b, &mut w], 1390);
+    let start = Instant::now();
+    while b.driver.is_none() || w.driver.is_none() {
+        for c in [&mut a, &mut b, &mut w] {
+            c.poll();
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the match so far never came");
+    }
+    assert!(b.first >= 1390 && w.first >= 1390, "played {} ticks again rather than taking a snapshot", b.first);
     play_until(&mut [&mut a, &mut b, &mut w], 1700);
     wait("his seat back", || {
         b.poll();
@@ -249,9 +270,42 @@ fn a_dropped_player_is_minded_comes_back_and_agrees_again() {
     let ids = companies(&mut b.app, 2);
     b.driver.as_mut().unwrap().push(PlayerCommand::Split { company: ids[0], men: 4 });
     play_until(&mut [&mut a, &mut b, &mut w], 1800);
-    assert_eq!(a.hashes, b.hashes);
-    assert_eq!(a.hashes, w.hashes);
+    let end = a.tick().min(b.tick()).min(w.tick()) as usize;
+    for late in [&b, &w] {
+        let first = late.first as usize;
+        assert_eq!(a.hashes[first..end], late.hashes[..end - first]);
+    }
     assert_eq!(companies(&mut a.app, 2).len(), ids.len() + 1, "his orders no longer count");
+}
+
+#[test]
+fn a_guest_whose_match_differs_stops_and_leaves_the_others_playing() {
+    let spec = MapSpec { seed: 5, theatre: Theatre::Outremer, players: 2 };
+    let map = Arc::new(GameMap::generate(spec));
+    let addr = spawn_host_relay("127.0.0.1:0").unwrap().to_string();
+    let mut a = Client::connect(&addr, JoinIntent::CreateRoom, &map);
+    let code = wait("a room", || a.net.lobby().room_code);
+    a.net.tell(&Msg::SetMap { seed: spec.seed, theatre: spec.theatre, rules: Rules::ALL });
+    let bot = Msg::AddBot { difficulty: Difficulty::Normal, persona: Persona::Raider, faction: Faction::Crusader, team: 1 };
+    a.net.tell(&bot);
+    a.net.tell(&Msg::SetReady { ready: true });
+    wait("ready", || a.net.lobby().lobby.filter(|l| l.may_start()));
+    a.net.tell(&Msg::Start);
+    play_until(&mut [&mut a], 620);
+    let mut w = Client::connect(&addr, JoinIntent::Spectate { code }, &map);
+    while w.driver.is_none() {
+        a.poll();
+        w.poll();
+    }
+    get_mut::<Treasury>(w.app.world_mut(), 1).unwrap().0.add(Good::Wood, 1);
+    let start = Instant::now();
+    while w.driver.as_ref().unwrap().failure().is_none() {
+        a.poll();
+        w.poll();
+        assert!(start.elapsed() < Duration::from_secs(20), "a watcher drifted and nobody noticed");
+    }
+    let from = a.tick();
+    play_until(&mut [&mut a], from + 100);
 }
 
 #[test]

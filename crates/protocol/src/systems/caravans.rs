@@ -1,9 +1,10 @@
+use super::march::{Joints, Paths};
 use super::sites::{Band, Lay};
 use crate::*;
 use saladin_sim::formation::heading_of;
 use saladin_sim::structures::Footing;
 use saladin_sim::{
-    AStar, Boon, BuildingKind, Domain, Fx, Good, Goods, Layer, Smoothing, SiteKind, Tile, dist2, fx, step_toward,
+    Boon, BuildingKind, Domain, Fx, Good, Goods, Ground, Layer, SiteKind, Spot, Tile, dist2, fx, step_toward,
 };
 
 const EVERY: u64 = 90 * TICKS_PER_SECOND;
@@ -17,10 +18,8 @@ const GUARD_REACH: Fx = fx!("8");
 /// Guards hold off up to this many times their own strength.
 const GUARD_WORTH: i64 = 2;
 const HOME_REACH: Fx = fx!("3.5");
-const ROUTE_BUDGET: usize = 160_000;
-
-#[derive(Resource, Default)]
-struct Drivers(AStar);
+const ROUTE_BUDGET: usize = 24_000;
+const ROAD: Fx = fx!("1.7");
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(
@@ -146,43 +145,60 @@ fn blocked(world: &World, team: u8, c: &Caravan, at: V2) -> bool {
     )
 }
 
+/// The country as a driver of camels sees it.
+struct Country<'a> {
+    joints: &'a Joints,
+    map: &'a GameMap,
+    works: &'a Works,
+    team: u8,
+    from: Tile,
+}
+
+impl Ground for Country<'_> {
+    fn size(&self) -> i32 {
+        self.map.size()
+    }
+
+    fn open(&self, t: Tile, layer: Layer) -> bool {
+        layer == Layer::Ground && (t == self.from || (self.map.passable(Domain::Land, t) && passes(self.works, self.team, t)))
+    }
+
+    /// Laden camels go twice as far to stay on a road. Even a road costs as much
+    /// as the search hopes for, or it would hurry past every one that bends.
+    fn cost(&self, t: Tile, _: Layer) -> Fx {
+        let built = self.works.cell(t).is_some_and(|c| c.kind == BuildingKind::Road);
+        if built || self.map.contains(t) && self.map.tile(t).road { ROAD } else { self.map.move_cost(Domain::Land, t) * ROAD * 2 }
+    }
+
+    fn clear(&self, a: V2, b: V2, layer: Layer) -> bool {
+        self.map.segment_clear(Domain::Land, a, b)
+            && saladin_sim::pathfinding::clear_straight_line(&|x, y| self.open(Tile::new(x, y), layer), a, b)
+    }
+
+    fn direct(&self, _: V2, _: V2) -> bool {
+        false
+    }
+
+    fn joined(&self, a: Tile, b: Tile, _: Layer) -> bool {
+        self.joints.joined(self.map, Domain::Land, a, b)
+    }
+}
+
 /// The way drivers take: along roads wherever one goes roughly the right way.
 /// The last point is on open ground beside the goal.
 fn road(world: &mut World, team: u8, from: V2, goal: V2) -> Option<Vec<V2>> {
-    world.init_resource::<Drivers>();
     let map = world.resource::<Map>().clone();
-    let mut astar = std::mem::take(&mut world.resource_mut::<Drivers>().0);
-    let works = world.resource::<Works>();
-    let here = Tile::under(from);
-    let open = |x, y| {
-        let t = Tile::new(x, y);
-        t == here || (map.passable(Domain::Land, t) && passes(works, team, t))
-    };
-    let cost = |x, y| {
-        let t = Tile::new(x, y);
-        let paved = map.tile(t).road || works.cell(t).is_some_and(|c| c.kind == BuildingKind::Road);
-        if paved { Fx::ONE } else { map.move_cost(Domain::Land, t) * 2 }
-    };
-    let beside = (-3..=3)
+    let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
+    let joints = world.resource::<Joints>();
+    let country = Country { joints, map: &map, works: world.resource::<Works>(), team, from: Tile::under(from) };
+    let to = (-3..=3)
         .flat_map(|dy| (-3..=3).map(move |dx| Tile::under(goal).step(dx, dy)))
-        .filter(|&t| open(t.tx, t.ty) && map.point_clear(Domain::Land, t.centre()) && map.connected(Domain::Land, from, t.centre()))
-        .filter(|t| dist2(t.centre(), goal) <= HOME_REACH * HOME_REACH)
+        .filter(|&t| country.open(t, Layer::Ground) && map.point_clear(Domain::Land, t.centre()))
+        .filter(|t| map.connected(Domain::Land, from, t.centre()) && dist2(t.centre(), goal) <= HOME_REACH * HOME_REACH)
         .min_by_key(|t| (dist2(t.centre(), from), *t));
-    let out = beside.map(|t| t.centre()).map(|to| {
-        astar.find_path_validated_in(
-            &open,
-            &cost,
-            from.x,
-            from.y,
-            to.x,
-            to.y,
-            ROUTE_BUDGET,
-            Smoothing::Exact,
-            &|a, b| map.segment_clear(Domain::Land, a, b),
-        )
-    });
-    world.resource_mut::<Drivers>().0 = astar;
-    out.filter(|p| !p.is_empty())
+    let way = to.map(|t| paths.over(joints, &country, Domain::Land, Spot::ground(from), Spot::ground(t.centre()), ROUTE_BUDGET));
+    world.insert_resource(paths);
+    way.filter(|w| w.whole).map(|w| w.points[1..].iter().map(|p| p.at).collect())
 }
 
 fn walk(map: Option<Res<Map>>, works: Res<Works>, realms: Query<(&GameId, &Realm)>, mut all: Query<(&mut Caravan, &mut Body, &Owner)>) {

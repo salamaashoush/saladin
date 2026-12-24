@@ -145,17 +145,29 @@ fn men_shut_in_starve_and_only_a_cistern_keeps_them_from_thirst() {
         let mut q = w.query::<(&GameId, &Owner, &Building)>();
         q.iter(w).find(|(_, o, b)| o.0 == 1 && b.kind == BuildingKind::Keep).unwrap().0.0
     };
+    for (x, y) in [(20, 20), (51, 21)] {
+        for (dx, dy) in [(12, 0), (-12, 0), (0, 12), (0, -12)] {
+            host(&mut app, 2, CompanyKind::SpearGuard, 1, x + dx, y + dy);
+        }
+    }
     let mut inside = Vec::new();
     for host_id in [camp, keep] {
         let id = host(&mut app, 1, CompanyKind::Sergeants, 1, 40, 40)[0];
         for (_, man) in commands::men_of(app.world(), id) {
             app.world_mut().entity_mut(man).insert(Housed { host: host_id });
         }
-        let siege = Siege { by: 2, since: 0, terms: Terms::None };
-        let e = entity(app.world(), host_id).unwrap();
-        app.world_mut().entity_mut(e).insert(siege);
+        let at = get::<Building>(app.world(), host_id).unwrap().centre();
+        let stays = Order { task: Task::Occupy, subject: host_id, ..Order::stand(at, 0, 0) };
+        *get_mut::<Orders>(app.world_mut(), id).unwrap() = Orders::stand(stays);
         inside.push(id);
     }
+    // The company the realm began with would make the ring round the Keep too thin.
+    let first = {
+        let w = app.world_mut();
+        let mut q = w.query::<(&GameId, &Owner, &Company)>();
+        q.iter(w).filter(|(id, o, _)| o.0 == 1 && !inside.contains(&id.0)).map(|(id, ..)| id.0).next().unwrap()
+    };
+    order(&mut app, 1, PlayerCommand::Disband { company: first });
     secs(&mut app, 20);
     let [camped, kept] = [inside[0], inside[1]].map(|id| supply(&app, id));
     assert_eq!((camped.fed, kept.fed), (Fx::ZERO, Fx::ZERO));

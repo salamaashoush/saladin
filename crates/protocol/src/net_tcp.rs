@@ -2,7 +2,7 @@
 //! TCP is. The relay runs inside a hosting client or alone on a server.
 
 use crate::PlayerCommand;
-use crate::net::{Batch, NetEvent, NetFailure, Transport};
+use crate::net::{Batch, NetEvent, NetFailure, SyncFailure, Transport};
 use crate::net_msg::{JoinIntent, LobbyState, Msg, PROTOCOL_VERSION, RejectReason, decode, encode};
 use crate::relay_core::Rooms;
 use std::collections::HashMap;
@@ -40,6 +40,13 @@ struct ClientState {
     /// Batches before this came as history, where empty ones are left out.
     history: u64,
     active_from: Option<u64>,
+    /// Where to begin, for those who do not begin at the start.
+    opening: Option<(u64, Option<Vec<u8>>)>,
+    agreed: HashMap<u64, u64>,
+    /// Hashes of this machine nobody has confirmed yet.
+    claimed: HashMap<u64, u64>,
+    proved: bool,
+    wanted: bool,
     events: Vec<NetEvent>,
     failure: Option<NetFailure>,
 }
@@ -52,16 +59,43 @@ impl ClientState {
         }
     }
 
+    /// Hold what this machine made of the match against what the players did.
+    /// Somebody who came by a save must agree once before he may join in, or
+    /// he would stop the match for everyone.
+    fn compare(&mut self) {
+        let Self { claimed, agreed, .. } = self;
+        let both: Vec<(u64, u64, u64)> =
+            claimed.iter().filter_map(|(tick, mine)| Some((*tick, *mine, *agreed.get(tick)?))).collect();
+        for (tick, mine, theirs) in both {
+            self.claimed.remove(&tick);
+            self.agreed.remove(&tick);
+            if mine == theirs {
+                self.proved = true;
+            } else {
+                let reports = vec![(crate::commands::RELAY, theirs), (self.lobby.you, mine)];
+                self.fail(NetFailure::Sync(SyncFailure::Mismatch { completed_tick: tick, reports }));
+            }
+        }
+    }
+
     fn hear(&mut self, m: Msg) {
         match m {
             Msg::Batch { tick, batch } => {
                 self.batches.insert(tick, batch);
                 self.head = self.head.max(tick + 1);
             }
-            Msg::History { until, batches } => {
+            Msg::History { from, save, until, batches, agreed } => {
                 self.batches.extend(batches);
+                self.agreed.extend(agreed);
                 (self.head, self.history) = (until, until);
+                self.proved = save.is_none();
+                self.opening = Some((from, save));
             }
+            Msg::Agreed { tick, hash } => {
+                self.agreed.insert(tick, hash);
+                self.compare();
+            }
+            Msg::WantSnapshot => self.wanted = true,
             Msg::ActiveFrom { tick } => self.active_from = Some(tick),
             Msg::PeerLeft { player } => self.events.push(NetEvent::PeerLeft(player)),
             Msg::PeerBack { player } => self.events.push(NetEvent::PeerBack(player)),
@@ -114,6 +148,17 @@ impl TcpTransport {
         Ok(TcpTransport { stream, state, fresh, watching })
     }
 
+    /// Came back, or came to watch, and has to live through what he missed.
+    pub fn returning(&self) -> bool {
+        !self.fresh
+    }
+
+    /// The tick to begin at and the save to begin from, once the relay has
+    /// sent them. Given once.
+    pub fn opening(&mut self) -> Option<(u64, Option<Vec<u8>>)> {
+        if self.fresh { Some((0, None)) } else { self.state.lock().unwrap().opening.take() }
+    }
+
     pub fn lobby(&self) -> LobbyState {
         self.state.lock().unwrap().lobby.clone()
     }
@@ -159,15 +204,32 @@ impl Transport for TcpTransport {
         if self.fresh { Some(0) } else { self.state.lock().unwrap().active_from }
     }
 
-    fn resume(&mut self) {
-        if !self.watching {
+    fn resume(&mut self) -> bool {
+        let ready = !self.watching && self.state.lock().unwrap().proved;
+        if ready {
             self.tell(&Msg::Resume);
         }
+        ready
+    }
+
+    fn wants_snapshot(&mut self) -> bool {
+        std::mem::take(&mut self.state.lock().unwrap().wanted)
+    }
+
+    fn give_snapshot(&mut self, tick: u64, save: Vec<u8>) {
+        self.tell(&Msg::Snapshot { tick, save });
     }
 
     fn report_state(&mut self, completed_tick: u64, hash: u64) {
-        if self.active_from().is_some() && self.failure().is_none() {
+        if self.failure().is_some() {
+            return;
+        }
+        if self.active_from().is_some_and(|from| completed_tick > from) || self.fresh {
             self.tell(&Msg::StateReport { completed_tick, hash });
+        } else {
+            let mut s = self.state.lock().unwrap();
+            s.claimed.insert(completed_tick, hash);
+            s.compare();
         }
     }
 

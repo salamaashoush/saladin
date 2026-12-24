@@ -2,8 +2,9 @@ use crate::rows::Rows;
 use bevy_ecs::prelude::*;
 use saladin_sim::cause::{CAUSE_START, TOLLS};
 use saladin_sim::labour::{CALLINGS, LABOUR_START};
-use saladin_sim::mind::{Plan, Sighting, Thought};
+use saladin_sim::mind::{Plan, Sighting, Thought, Wits};
 use saladin_sim::mood::MOOD_START;
+use saladin_sim::market;
 use saladin_sim::{Call, Choice, Faction, Goods, Moment, Ration, Tax};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,8 @@ pub(super) fn rows(r: &mut Rows) {
     r.component::<Treasury>();
     r.component::<Policy>();
     r.component::<Mood>();
+    r.component::<Prices>();
+    r.component::<Feast>();
     r.component::<Cause>();
     r.component::<Council>();
     r.component::<Tally>();
@@ -20,7 +23,7 @@ pub(super) fn rows(r: &mut Rows) {
 
 /// One player's side of the match. Its `GameId` is the player's id.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[require(Policy, Mood, Cause, Council, Tally)]
+#[require(Policy, Mood, Prices, Feast, Cause, Council, Tally)]
 pub struct Realm {
     pub name: String,
     pub faction: Faction,
@@ -67,6 +70,14 @@ impl Default for Mood {
         Mood(MOOD_START)
     }
 }
+
+/// The tick the last feast ends.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feast(pub u64);
+
+/// What the merchants who come to this realm ask and pay.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prices(pub market::Prices);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
@@ -116,6 +127,9 @@ pub struct Tally {
     pub raised: u32,
     pub lost: u32,
     pub slain: u32,
+    /// Companies that left the field for good, and times the commander was taken.
+    pub shattered: u32,
+    pub captured: u32,
     pub built: u32,
     pub gathered: u64,
 }
@@ -127,4 +141,5 @@ pub struct Mind {
     pub sightings: Vec<Sighting>,
     pub plan: Option<Plan>,
     pub journal: Vec<Thought>,
+    pub wits: Wits,
 }

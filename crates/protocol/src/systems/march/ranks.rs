@@ -1,0 +1,504 @@
+//! Men in their places: ranks behind a moving standard, a line where it halts,
+//! and bodies that give way to friends and not to enemies.
+
+use super::*;
+use saladin_sim::battle_line::{self, pitch, slot_at, slot_offset, spare_at};
+use saladin_sim::steer::{Trail, press, turn, unit};
+use saladin_sim::companies::COMPANY_MAX;
+use saladin_sim::{combat, step_toward};
+
+/// Men may outpace the standard to come up with it, more the further behind.
+const HURRY: Fx = fx!("1.25");
+const RUN: Fx = fx!("1.5");
+/// How far ahead the standard looks for a narrow place.
+const FORESIGHT: Fx = fx!("3");
+/// Places tried behind a halted line for a man who has no room in it.
+const SPARE: usize = 12;
+/// Men look this far back along the way before they ask for one of their own.
+const LOST: Fx = fx!("30");
+/// Further than this from his place a man makes sure he can walk to it.
+const ASTRAY: Fx = fx!("3");
+/// Tiles looked at for one straggler, and for all of them in a tick.
+const ALONE_BUDGET: usize = 3_000;
+const ALONE_TICK: usize = 5_000;
+/// Friends press each other aside by no more than this a tick.
+const SHOVE: Fx = fx!("0.07");
+
+/// How a company moves at present.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Gait {
+    pub speed: Fx,
+    /// Keeps its own pace, whatever the group's.
+    pub runs: bool,
+    pub charges: bool,
+    pub flees: bool,
+    /// Runs in no order at all.
+    pub routs: bool,
+    /// Braced, or only just rising from it: the standard does not stir.
+    pub rooted: bool,
+    /// Enough men are fighting; the rest close up on them.
+    pub halted: bool,
+    /// Whether men may leave their places for the enemy they have picked.
+    pub looses: bool,
+}
+
+impl Gait {
+    pub fn of(kind: CompanyKind, now: &Affairs, layer: Layer, tick: u64) -> Gait {
+        let flees = now.nerve.broken;
+        let runs_off = now.orders.task == Task::Withdraw || now.drill.drill == Drill::Feign;
+        let charges = !flees && now.drill.drill == Drill::Charge;
+        let mut speed = company_def(kind).speed;
+        if flees {
+            speed *= fx!("1.15");
+        } else if runs_off || charges {
+            speed *= fx!("1.3");
+        }
+        match now.orders.shape {
+            Shape::Column => speed *= fx!("1.15"),
+            Shape::Square => speed /= 2,
+            _ => {}
+        }
+        speed *= saladin_sim::water::pace(now.supply.thirst);
+        Gait {
+            speed,
+            runs: flees || runs_off || charges,
+            charges,
+            flees: flees || runs_off,
+            routs: flees,
+            rooted: !flees
+                && (now.drill.drill == Drill::Brace || (now.drill.drill == Drill::None && tick < now.drill.until)),
+            halted: now.meets() && now.contact.locked && layer == Layer::Ground,
+            looses: !flees && !runs_off && now.contact.foe != 0,
+        }
+    }
+}
+
+/// Where a man is to be, and how.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Goal {
+    pub place: Spot,
+    pub speed: Fx,
+    pub face: u8,
+    /// Looks the way of `face` even as he moves.
+    pub squared: bool,
+    pub charges: bool,
+    pub flees: bool,
+}
+
+impl Default for Goal {
+    fn default() -> Goal {
+        Goal { place: Spot::default(), speed: Fx::ZERO, face: 0, squared: false, charges: false, flees: false }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Dressing {
+    at: Vec<V2>,
+    order: Vec<(Fx, Fx, u16)>,
+    slots: Vec<u8>,
+    wall: Vec<V2>,
+    moves: Vec<(usize, Body, Fx)>,
+}
+
+fn trail(route: &Route) -> Trail<'_> {
+    Trail {
+        points: &route.points,
+        next: usize::from(route.next),
+        anchor: Spot { at: route.anchor, layer: route.layer },
+        heading: route.heading,
+    }
+}
+
+fn files_wanted(order: &Order, men: i32, marching: bool) -> u8 {
+    let own = if order.files == 0 { default_files(men) } else { order.files };
+    let files = match order.shape {
+        Shape::Column => 2,
+        Shape::Square if !marching => default_files(men / 3 + 1),
+        _ => own,
+    };
+    files.min(men.clamp(1, 255) as u8)
+}
+
+/// Men take the places nearest to them for a new direction, and the standard
+/// goes to the front of them, so everybody's first step is forward.
+pub(super) fn fall_in(band: &Band, route: &mut Route, order: &Order, from_amid: bool, s: &mut Scratch) {
+    let men = band.to - band.from;
+    if route.files == 0 {
+        route.files = files_wanted(order, men as i32, true);
+    }
+    if !from_amid {
+        return;
+    }
+    dress(band, heading_dir(route.heading), order.shape, route.files, s);
+    let ranks = battle_line::ranks(men as i32, route.files);
+    let mut left = pitch(band.kind) * Fx::from_num(ranks - 1) / 2;
+    while let Some(&goal) = route.points.get(usize::from(route.next)) {
+        let gap = dist(route.anchor, goal.at);
+        if gap > left || goal.layer != route.layer {
+            route.anchor = step_toward(route.anchor, goal.at, left.min(gap), Fx::ZERO).pos;
+            return;
+        }
+        left -= gap;
+        route.anchor = goal.at;
+        route.next += 1;
+    }
+}
+
+fn dress(band: &Band, facing: V2, shape: Shape, files: u8, s: &mut Scratch) {
+    let men = &mut s.roster.men[band.men()];
+    let d = &mut s.ranks;
+    d.at.clear();
+    d.at.extend(men.iter().map(|m| m.body.pos));
+    battle_line::dress(&d.at, facing, shape, files, &mut d.order, &mut d.slots);
+    for (m, slot) in men.iter_mut().zip(&d.slots) {
+        m.soldier.slot = *slot;
+    }
+}
+
+/// How willing the standard is to go on: it slows for men who lag, but not for
+/// the few when most are up with it. One man shut in somewhere holds up nobody.
+pub(super) fn patience(band: &Band, route: &Route, men: &[Man]) -> Fx {
+    let ranks = battle_line::ranks(men.len() as i32, route.files);
+    let amid = trail(route).along(-pitch(band.kind) * Fx::from_num(ranks - 1) / 2);
+    let willing = |lag: Fx| ((fx!("4") - lag) / 2).clamp(fx!("0.1"), Fx::ONE);
+    let all = willing(dist(amid.at, band.middle));
+    if all == Fx::ONE {
+        return all;
+    }
+    let mut gaps = [Fx::ZERO; COMPANY_MAX];
+    let gaps = &mut gaps[..men.len().min(COMPANY_MAX)];
+    for (gap, m) in gaps.iter_mut().zip(men) {
+        *gap = dist2(m.body.pos, amid.at);
+    }
+    gaps.sort_unstable();
+    all.max(willing(saladin_sim::fx_sqrt(gaps[gaps.len() / 2])))
+}
+
+/// Give every man of a company his goal. `halt` marks the tick it arrives.
+pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (order, gait): (&Order, Gait), halt: bool, s: &mut Scratch) {
+    let men = (band.to - band.from) as i32;
+    let spread = pitch(band.kind);
+    let marching = !route.arrived;
+    // A wedge that has struck home spreads out to bring every man in.
+    let shape = if gait.halted && order.shape == Shape::Wedge { Shape::Line } else { order.shape };
+    let order = &Order { shape, ..*order };
+    let want = files_wanted(order, men, marching);
+    if marching {
+        route.files = files_through(lie, route, want, men, spread, order.shape);
+    } else if halt || route.files != want {
+        route.files = want;
+        dress(band, heading_dir(route.heading), shape, want, s);
+    }
+    if !marching && route.layer == Layer::Walkway {
+        lie.works.posts(band.team, Tile::under(route.anchor), men as usize, lie.engine, &mut s.ranks.wall);
+    } else {
+        s.ranks.wall.clear();
+    }
+    let line = trail(route);
+    let files = i32::from(route.files);
+    let (def, range) = (company_def(band.kind), company_def(band.kind).range);
+    let mut spare = 0;
+    let mut rank_now = (-1, Spot::default(), V2::ZERO, Fx::ZERO, Fx::ZERO);
+    for i in band.men() {
+        let m = &s.roster.men[i];
+        let mut goal = Goal {
+            place: Spot::default(),
+            speed: gait.speed,
+            face: route.heading,
+            squared: route.arrived,
+            charges: gait.charges,
+            flees: gait.flees,
+        };
+        if gait.looses
+            && let Some(foe) = get::<Body>(world, m.soldier.target)
+        {
+            let reach = range + fx!("0.3");
+            let gap = dist(foe.pos, m.body.pos);
+            let near = gap <= reach;
+            if near || def.role != Role::Missile && range < super::super::fight::THROW {
+                // Stop a hand short of him, and stand there while he is in reach.
+                let hold = gap - range * fx!("0.8");
+                let at = if near && hold <= fx!("0.1") { m.body.pos } else { step_toward(m.body.pos, foe.pos, hold, Fx::ZERO).pos };
+                goal.place = Spot { at, layer: m.body.layer };
+                goal.face = heading_of(foe.pos.sub(m.body.pos));
+                goal.squared = true;
+                s.goals[i] = goal;
+                continue;
+            }
+        }
+        let slot = i32::from(m.soldier.slot);
+        goal.place = if let Some(&at) = s.ranks.wall.get(slot as usize) {
+            Spot { at, layer: Layer::Walkway }
+        } else if route.arrived {
+            let at = slot_at(route.anchor, route.heading, order.shape, slot, men, route.files, spread);
+            let anchor = Spot { at: route.anchor, layer: route.layer };
+            if fits(lie, anchor, at) {
+                Spot { at, ..anchor }
+            } else {
+                let mut behind = || {
+                    spare += 1;
+                    spare_at(route.anchor, route.heading, spare - 1, men, route.files, spread)
+                };
+                let at = std::iter::repeat_with(&mut behind).take(SPARE).find(|&at| fits(lie, anchor, at));
+                Spot { at: at.unwrap_or(anchor.at), ..anchor }
+            }
+        } else {
+            let (file, back) = if order.shape == Shape::Wedge {
+                let o = slot_offset(Shape::Wedge, slot, men, route.files, spread);
+                (o.x, -o.y)
+            } else {
+                let rank = slot / files;
+                let abreast = (men - rank * files).min(files);
+                ((Fx::from_num(slot % files) - Fx::from_num(abreast - 1) / 2) * spread, Fx::from_num(rank) * spread)
+            };
+            let rank = (back / spread).to_num::<i32>();
+            if rank_now.0 != rank {
+                let (base, course) = (line.along(-back), line.course(-back));
+                let right = V2::new(course.y, -course.x);
+                let most = Fx::from_num(files) * spread;
+                rank_now = (rank, base, right, lie.room(base, right.scale(-Fx::ONE), most), lie.room(base, right, most));
+            }
+            let (_, base, right, to_left, to_right) = rank_now;
+            // A rank leans away from a bank or a wall before it closes up.
+            let half = Fx::from_num(files - 1) / 2 * spread;
+            let lean = (half - to_left).max(Fx::ZERO) - (half - to_right).max(Fx::ZERO);
+            Spot { at: base.at.add(right.scale((file + lean).clamp(-to_left, to_right))), layer: base.layer }
+        };
+        goal.squared &= gait.halted || dist2(goal.place.at, m.body.pos) < fx!("0.6");
+        if gait.routs && goal.place.layer == Layer::Ground {
+            let astray = goal.place.at.add(heading_dir((m.id % HEADINGS as u64) as u8).scale(fx!("0.8")));
+            if lie.holds(Spot::ground(astray)) {
+                goal.place.at = astray;
+            }
+        }
+        s.goals[i] = goal;
+    }
+}
+
+/// Whether a place in a halted line can be stood on and seen from the standard.
+fn fits(lie: &Lie, anchor: Spot, at: V2) -> bool {
+    lie.holds(Spot { at, ..anchor }) && lie.clear(anchor.at, at, anchor.layer)
+}
+
+/// Men abreast the way allows between the tail and a little ahead.
+fn files_through(lie: &Lie, route: &Route, want: u8, men: i32, spread: Fx, shape: Shape) -> u8 {
+    let now = route.files.max(1);
+    let depth = if shape == Shape::Wedge { (men - 1).isqrt() } else { battle_line::ranks(men, now) - 1 };
+    let (line, tail) = (trail(route), -spread * Fx::from_num(depth));
+    let most = spread * Fx::from_num(i32::from(want) - 1);
+    let mut fit = i32::from(want);
+    let mut at = FORESIGHT;
+    while at >= tail && fit > 1 {
+        let (base, course) = (line.along(at), line.course(at));
+        let right = V2::new(course.y, -course.x);
+        let left_room = lie.room(base, right.scale(-Fx::ONE), most);
+        let right_room = lie.room(base, right, most);
+        // Beyond the first corner nobody has been, so the tail may lie in a wall.
+        if lie.holds(base) {
+            fit = fit.min(((left_room + right_room + fx!("0.1")) / spread).to_num::<i32>() + 1);
+        }
+        at -= fx!("0.8");
+    }
+    let fit = fit.clamp(1, 255) as u8;
+    // Wait for room for two more before widening, or the ranks would flicker.
+    if fit < now || fit == want || fit >= now + 2 { fit } else { now }
+}
+
+/// Where a man goes who cannot get to his place: onto the way his standard
+/// came, at the point nearest to it in sight, and up or down where it climbs.
+fn follow(line: &Trail, lie: &Lie, from: Spot) -> Option<Spot> {
+    if line.anchor.layer != from.layer {
+        // The last place where the standard changed over from his layer.
+        let gone = &line.points[..line.next.min(line.points.len())];
+        let over = gone.windows(2).rev().find(|w| w[0].layer == from.layer && w[1].layer != from.layer);
+        if let Some(&[foot, top]) = over {
+            if Tile::under(foot.at) == Tile::under(from.at) {
+                return Some(top);
+            }
+            if lie.in_sight(from.at, foot.at, from.layer) {
+                return Some(foot);
+            }
+        }
+    }
+    let mut ahead = line.anchor;
+    let mut back = Fx::ZERO;
+    while back < LOST {
+        let at = line.along(-back);
+        if at.layer == from.layer && lie.holds(at) {
+            if dist2(at.at, from.at) < fx!("0.4") {
+                return Some(ahead);
+            }
+            if lie.in_sight(from.at, at.at, from.layer) {
+                return Some(at);
+            }
+        }
+        ahead = at;
+        back += Fx::ONE;
+    }
+    None
+}
+
+/// Where to go first on a way of one's own. It begins with the middle of the tile
+/// he is on, which in a crowd at the foot of a stair nobody ever quite reaches.
+fn first_step(points: &[Spot], here: Spot) -> Option<Spot> {
+    let home = Tile::under(here.at);
+    let on = points.iter().skip(1).position(|p| p.layer != here.layer || Tile::under(p.at) != home)? + 1;
+    let (before, next) = (points[on - 1], points[on]);
+    let climbs = next.layer != here.layer;
+    let there = dist2(before.at, here.at) < fx!("0.04");
+    Some(if on == 1 || climbs || there { next } else { before })
+}
+
+/// Everybody takes one step.
+pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
+    let Scratch { roster, goals, ranks, .. } = s;
+    roster.scatter(map.size());
+    ranks.moves.clear();
+    let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
+    let mut looked = 0;
+    for band in &roster.bands {
+        let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
+        let route = world.get::<Route>(band.entity);
+        for i in band.men() {
+            let (m, goal) = (&roster.men[i], &goals[i]);
+            let here = Spot { at: m.body.pos, layer: m.body.layer };
+            let footing = lie.pace(Tile::under(here.at), here.layer);
+            let (shove, block) = crowd(roster, i, goal);
+            let go = |to: Spot| -> Spot {
+                let way = to.at.sub(here.at);
+                let gap = way.len();
+                let hurry = if goal.squared || gap < fx!("0.3") {
+                    Fx::ONE
+                } else if gap < fx!("1.5") {
+                    HURRY
+                } else {
+                    RUN
+                };
+                let pace = goal.speed * TICK * footing * hurry;
+                let mut stride = if gap <= pace { way } else { way.scale(pace / gap) };
+                if let Some(off) = block {
+                    let into = stride.x * off.x + stride.y * off.y;
+                    if into < Fx::ZERO {
+                        stride = stride.sub(off.scale(into));
+                    }
+                }
+                let to = here.at.add(stride).add(shove);
+                if dist2(to, here.at) < fx!("0.000001") { here } else { lie.stride(here, to, goal.place.layer) }
+            };
+            let far = dist2(goal.place.at, here.at);
+            let mut there = here;
+            if goal.place.layer == here.layer {
+                there = go(goal.place);
+            }
+            let got = dist2(there.at, here.at);
+            let stuck = far > fx!("0.1") && got * 9 < (goal.speed * TICK * footing) * (goal.speed * TICK * footing);
+            let barred = |to: Spot| {
+                block.is_none()
+                    && (!lie.in_sight(here.at, to.at, here.layer) || stuck && !lie.clear(here.at, to.at, here.layer))
+            };
+            // A man shut in by the land itself has nothing to look for.
+            let cut_off = far > ASTRAY * ASTRAY && !map.connected(lie.domain, here.at, goal.place.at);
+            if !cut_off
+                && (goal.place.layer != here.layer || (stuck || far > ASTRAY * ASTRAY) && barred(goal.place))
+                && let Some(route) = route
+            {
+                let known = follow(&trail(route), &lie, here);
+                // The rest wait a tick or two to be shown a way of their own.
+                let round = known.or_else(|| {
+                    if looked >= ALONE_TICK {
+                        return None;
+                    }
+                    let own = paths.search(&lie, here, goal.place, ALONE_BUDGET);
+                    looked += own.looked;
+                    first_step(&own.points, here)
+                });
+                let Some(round) = round else {
+                    ranks.moves.push((i, m.body, Fx::ZERO));
+                    continue;
+                };
+                there = go(round);
+                if there.at == here.at && round.layer != here.layer {
+                    there = lie.stride(here, step_toward(here.at, round.at, goal.speed * TICK, Fx::ZERO).pos, round.layer);
+                }
+            }
+
+            let moved = there.at.sub(here.at);
+            let far_off = far > fx!("0.36");
+            let look = if goal.squared || !far_off && moved.len2() < fx!("0.0004") {
+                goal.face
+            } else if moved.len2() > fx!("0.0004") {
+                heading_of(moved)
+            } else {
+                m.body.heading
+            };
+            let heading = turn(m.body.heading % HEADINGS as u8, look % HEADINGS as u8, 2);
+            let stride = goal.speed * TICK * footing;
+            let run = if !goal.charges {
+                Fx::ZERO
+            } else if moved.len2() * 2 > stride * stride {
+                m.soldier.run + moved.len()
+            } else if goal.squared || block.is_some() {
+                // Brought up by the enemy, with the blow still to come.
+                m.soldier.run
+            } else {
+                Fx::ZERO
+            };
+            ranks.moves.push((i, Body { pos: there.at, heading, layer: there.layer }, run));
+        }
+    }
+    world.insert_resource(paths);
+    for &(i, body, run) in &ranks.moves {
+        let m = &roster.men[i];
+        if body != m.body && let Some(mut b) = world.get_mut::<Body>(m.entity) {
+            *b = body;
+        }
+        let kept = Soldier { run, ..m.soldier };
+        if let Some(mut soldier) = world.get_mut::<Soldier>(m.entity)
+            && *soldier != kept
+        {
+            *soldier = kept;
+        }
+    }
+}
+
+/// How the bodies round a man press on him, and the way out from an enemy who
+/// bars his step.
+fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
+    let m = &roster.men[i];
+    let way = unit(goal.place.at.sub(m.body.pos));
+    let aside = V2::new(way.y, -way.x).scale(SHOVE / 2);
+    let mut shove = V2::ZERO;
+    let mut block: Option<(Fx, V2)> = None;
+    let rides_through = goal.charges && m.soldier.run >= combat::RUN_UP;
+    for j in roster.near.near(m.body.pos, 1) {
+        let o = &roster.men[j];
+        if j == i || o.body.layer != m.body.layer {
+            continue;
+        }
+        let room = m.radius + o.radius;
+        let gap = dist2(m.body.pos, o.body.pos);
+        if o.team == m.team {
+            let to_him = o.body.pos.sub(m.body.pos);
+            let ahead = to_him.x * way.x + to_him.y * way.y > Fx::ZERO;
+            if gap < room * room {
+                let meet = o.company != m.company && ahead;
+                let push = press(m.body.pos, o.body.pos, room, m.id);
+                // Companies that meet pass on the right, brushing shoulders.
+                shove = shove.add(if meet { push.scale(fx!("0.4")).add(aside) } else { push });
+            }
+        } else if !goal.flees && !rides_through {
+            let bar = room + fx!("0.15");
+            if gap < bar * bar && block.is_none_or(|b| gap < b.0) {
+                block = Some((gap, unit(m.body.pos.sub(o.body.pos))));
+            }
+            if gap < room * room {
+                shove = shove.add(press(m.body.pos, o.body.pos, room, m.id));
+            }
+        }
+    }
+    let force = shove.len2();
+    if force > SHOVE * SHOVE {
+        shove = unit(shove).scale(SHOVE);
+    }
+    (shove, block.map(|b| b.1))
+}

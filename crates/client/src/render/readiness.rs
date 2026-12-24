@@ -19,10 +19,10 @@ impl Plugin for RenderReadinessPlugin {
         let readiness = RenderReadiness::default();
         app.insert_resource(readiness.clone())
             .init_resource::<MatchPresentation>()
-            .add_systems(OnEnter(crate::GameState::Playing), begin_presentation)
+            .add_systems(OnEnter(saladin_bridge::Screen::Playing), begin_presentation)
             .add_systems(Update, reveal_world
-                .after(super::sync::sync_render)
-                .run_if(in_state(crate::GameState::Playing)));
+                .after(super::actors::ActorSystems::Draw)
+                .run_if(in_state(saladin_bridge::Screen::Playing)));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.insert_resource(readiness)
                 .add_systems(Render, publish_readiness.in_set(RenderSystems::Cleanup));
@@ -55,24 +55,36 @@ fn begin_presentation(mut presentation: ResMut<MatchPresentation>, readiness: Re
 }
 
 fn reveal_world(
-    mut commands: Commands,
     mut presentation: ResMut<MatchPresentation>,
+    mut loading: ResMut<saladin_bridge::Loading>,
     readiness: Res<RenderReadiness>,
-    local: Res<crate::LocalPlayer>,
-    players: Query<&saladin_protocol::Player>,
-    overlay: Query<Entity, With<crate::ui::pause::LoadingRoot>>,
+    local: Res<saladin_bridge::LocalPlayer>,
+    realms: Query<&saladin_protocol::GameId, With<saladin_protocol::Realm>>,
+    maps: Option<Res<super::core::world_maps::WorldMaps>>,
+    art: Option<Res<super::ground::layers::GroundArt>>,
+    field: Option<Res<crate::terrain::HeightField>>,
+    figures: Option<Res<super::actors::models::Models>>,
+    structures: Option<Res<super::actors::structures::StructureModels>>,
 ) {
-    if presentation.ready { return; }
+    if presentation.ready {
+        return;
+    }
     presentation.frames += 1;
-    if presentation.frames < 6 || !readiness.ready()
-        || !players.iter().any(|p| p.player_id == local.0) {
+    let mapped = maps.is_none_or(|maps| field.is_some_and(|field| maps.ready(field.fields().digest)));
+    let seated = realms.iter().any(|id| local.id == 0 || id.0 == local.id);
+    if presentation.frames < 6
+        || !readiness.ready()
+        || !mapped
+        || !seated
+        || art.is_some_and(|art| !art.settled)
+        || figures.is_some_and(|models| !models.settled())
+        || structures.is_some_and(|models| !models.settled())
+    {
         return;
     }
     presentation.ready = true;
-    for entity in &overlay { commands.entity(entity).despawn(); }
+    loading.share = 1.0;
 }
-
-pub fn presentation_ready(presentation: Res<MatchPresentation>) -> bool { presentation.ready }
 
 #[cfg(test)]
 mod tests {
@@ -84,26 +96,27 @@ mod tests {
         app.add_plugins(saladin_protocol::SimPlugin)
             .init_resource::<RenderReadiness>()
             .init_resource::<MatchPresentation>()
-            .insert_resource(crate::LocalPlayer(1))
+            .init_resource::<saladin_bridge::Loading>()
+            .insert_resource(saladin_bridge::LocalPlayer { id: 1, team: 0 })
             .add_systems(Startup, begin_presentation)
             .add_systems(Update, reveal_world);
-        let overlay = app.world_mut().spawn(crate::ui::pause::LoadingRoot).id();
         app.update();
+        let ready = |app: &App| app.world().resource::<MatchPresentation>().ready;
         app.world().resource::<RenderReadiness>().0.store(3, Ordering::Release);
-        for _ in 0..8 { app.update(); }
-        assert!(!app.world().resource::<MatchPresentation>().ready);
-        assert!(app.world().get_entity(overlay).is_ok());
-        app.world_mut().resource_mut::<saladin_protocol::CommandQueue>().0.push(saladin_protocol::PlayerCommand::Join {
-            player_id: 1, name: "Salama".into(), faction: saladin_sim::Faction::Ayyubid, match_id: 1,
-        });
+        for _ in 0..8 {
+            app.update();
+        }
+        assert!(!ready(&app), "nobody is seated yet");
+        let setup = crate::dev::skirmish(3, saladin_sim::Theatre::default(), saladin_sim::Faction::Ayyubid);
+        let begin = (0, saladin_protocol::PlayerCommand::Begin(setup));
+        app.world_mut().resource_mut::<saladin_protocol::CommandQueue>().0.push(begin);
         saladin_protocol::step(app.world_mut());
         app.world().resource::<RenderReadiness>().reset();
         app.update();
-        assert!(!app.world().resource::<MatchPresentation>().ready);
-        assert!(app.world().get_entity(overlay).is_ok());
+        assert!(!ready(&app));
         app.world().resource::<RenderReadiness>().0.store(3, Ordering::Release);
         app.update();
-        assert!(app.world().resource::<MatchPresentation>().ready);
-        assert!(app.world().get_entity(overlay).is_err());
+        assert!(ready(&app));
+        assert_eq!(app.world().resource::<saladin_bridge::Loading>().share, 1.0);
     }
 }

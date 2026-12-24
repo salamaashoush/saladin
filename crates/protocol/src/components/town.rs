@@ -2,7 +2,7 @@ use crate::rows::Rows;
 use bevy_ecs::prelude::*;
 use saladin_sim::{
     BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Tile, V2,
-    placement, structures,
+    Wait, placement, structures,
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +54,7 @@ impl Building {
 pub struct Raising {
     /// Seconds of one builder's labour put in so far.
     pub done: Fx,
-    /// Nothing until work starts; the refund when it is called off.
+    /// Materials carried to the site so far; the refund when it is called off.
     pub paid: Goods,
     /// Pieces drawn together, undone together.
     pub batch: u64,
@@ -80,7 +80,17 @@ pub struct Workshop {
 pub struct Muster {
     pub kind: CompanyKind,
     pub done: Fx,
+    /// Price of the men still inside; the refund when it is called off.
     pub paid: Goods,
+    /// The company they form up in, or zero while nobody has come out.
+    pub company: u64,
+    pub out: u8,
+}
+
+impl Muster {
+    pub fn new(kind: CompanyKind, paid: Goods) -> Muster {
+        Muster { kind, done: Fx::ZERO, paid, company: 0, out: 0 }
+    }
 }
 
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,10 +129,14 @@ pub enum Errand {
     Idle,
     ToWork,
     Working,
+    /// On the way to this building for a load of this.
+    Fetching { from: u64, good: Good },
     /// Carrying a load to this building.
     Hauling { to: u64 },
     /// Hiding in the Keep.
     Sheltering,
+    /// Going to this hall, or waiting inside it, to take up arms.
+    Enlisting { at: u64 },
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,4 +149,6 @@ pub struct Settler {
     pub timer: u16,
     /// Put there by hand; the labour board leaves him alone.
     pub pinned: bool,
+    /// Why he stands still. Nobody rests without one.
+    pub wait: Option<Wait>,
 }

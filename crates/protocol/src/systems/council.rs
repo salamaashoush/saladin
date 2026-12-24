@@ -27,9 +27,6 @@ const ASKAR_HEAD_START: Fx = fx!("20");
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(sit.in_set(SimSet::Campaign).after(super::caravans::trade));
-    schedule.add_systems(
-        reveal.after(SimSet::Know).before(SimSet::Think).run_if(super::every(10)).run_if(super::running),
-    );
 }
 
 impl Council {
@@ -354,39 +351,4 @@ fn send_home(world: &mut World, tick: u64) {
     for id in ranks {
         close_ranks(world, id);
     }
-}
-
-/// What a lord would rather his enemies did not see.
-type Secrets = Or<(With<Caravan>, With<Commander>)>;
-
-/// Desert guides show their lord what his enemies would rather hide.
-fn reveal(
-    tick: Res<Tick>,
-    mut vision: ResMut<Vision>,
-    realms: Query<(&GameId, &Realm, &Cause)>,
-    caravans: Query<(&Owner, &Body), Secrets>,
-    camps: Query<(&Owner, &Building)>,
-) {
-    let mut guided: Vec<u8> = realms
-        .iter()
-        .filter(|(_, r, c)| r.fallen_at.is_none() && c.under(Call::Guides, tick.0))
-        .map(|(_, r, _)| r.team)
-        .collect();
-    if guided.is_empty() {
-        return;
-    }
-    guided.sort_unstable();
-    guided.dedup();
-    let team = |o: &Owner| realms.iter().find(|(id, ..)| id.0 == o.0).map(|(_, r, _)| r.team);
-    let mut show = |o: &Owner, at: V2| {
-        let Some(theirs) = team(o) else { return };
-        for &ours in guided.iter().filter(|&&t| hostile(t, theirs)) {
-            vision.0[usize::from(ours)].look(at, fx!("4"));
-        }
-    };
-    caravans.iter().for_each(|(o, b)| show(o, b.pos));
-    camps
-        .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Camp && b.standing())
-        .for_each(|(o, b)| show(o, b.centre()));
 }
