@@ -142,6 +142,8 @@ pub enum Event {
     CommanderDown { player: u64, by: u64 },
     Raised { company: u64 },
     Finished { building: u64 },
+    /// A great work has reached this stage. Everybody hears of it.
+    Hallowed { building: u64, owner: u64, stage: u8 },
     Razed { building: u64, owner: u64 },
     SiteTaken { site: u64, by: u64 },
     TermsOffered { place: u64, by: u64 },
@@ -168,6 +170,8 @@ impl Plugin for SimPlugin {
             .init_resource::<Works>()
             .init_resource::<StateHash>()
             .init_resource::<Chronicle>()
+            .init_resource::<systems::Wounds>()
+            .init_resource::<systems::Shocks>()
             .init_resource::<Refusals>()
             .init_resource::<CommandQueue>()
             .insert_resource(rows::Rows::sim())
@@ -182,6 +186,7 @@ pub fn clear(world: &mut World) {
     for e in rows {
         world.despawn(e);
     }
+    systems::forget(world);
     Works::rebuild(world);
     world.remove_resource::<Map>();
     world.insert_resource(Tick::default());

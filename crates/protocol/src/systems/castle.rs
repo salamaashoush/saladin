@@ -1,9 +1,9 @@
 //! Walls as places: who may stand where on them, gates, garrisons, falling and
 //! fire. The besieger's side of it is in `siege`.
 
-use crate::commands::raze;
+use crate::commands::{raze, turn_out};
 use crate::*;
-use saladin_sim::fortress::{self, Climber, STAIR_FOOT, Vantage};
+use saladin_sim::fortress::{self, STAIR_FOOT, Vantage};
 use saladin_sim::structures::{Footing, joins_walls};
 use saladin_sim::{
     BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Goods, Layer, Order, Role, Task, Tile,
@@ -14,6 +14,8 @@ use std::ops::Range;
 /// Friends this near an automatic gate open it, enemies this near shut it.
 const GATE_CALL: Fx = fx!("3.5");
 const GATE_FEAR: Fx = fx!("9");
+/// Near enough to throw a bucket.
+const HAND: Fx = fx!("1.5");
 /// Share of his health a man loses when the wall under him goes.
 const FALL_SHARE: i32 = 5;
 /// A company goes in once its standard is this near the door, and takes along
@@ -24,9 +26,11 @@ const HAIL: Fx = fx!("6");
 pub const REST_BEFORE_MENDING: u64 = 10 * TICKS_PER_SECOND;
 /// Burning pitch, per second.
 const PITCH_BURN: i32 = 15;
-/// Tiles one search over both layers may look at.
-const ROUTE_BUDGET: usize = 40_000;
 const STAKE_WOUND: i32 = 30;
+/// So many of the owner's men on or beside a burning piece fight the fire, and
+/// every second they do shortens it by so much more.
+const BUCKETS: usize = 4;
+const QUENCH: u64 = 3 * TICKS_PER_SECOND;
 /// Chance per second, in thousandths, that fire crosses to a neighbour in dry country.
 const FIRE_LEAPS: u32 = 40;
 
@@ -55,7 +59,7 @@ impl Works {
     /// The tiles touch: along an edge for a change of layer, and for a corner step
     /// the caller asks about the two edge tiles as well. Stairs are entered only
     /// from their foot, towers and gatehouses only by the owner's side, and rubble
-    /// is a ramp for anyone.
+    /// is a ramp up a low wall for anyone.
     pub fn may_step(&self, team: u8, from: (Tile, Layer), to: (Tile, Layer), engine: bool) -> bool {
         if !self.may_stand(team, to.0, to.1, engine) {
             return false;
@@ -90,7 +94,9 @@ impl Works {
         if engine {
             return c.kind == BuildingKind::GreatTower && welcome;
         }
-        if self.cell(down).is_some_and(|d| d.state == BuildState::Rubble) {
+        // A heap of stones is a ramp up a low wall and no use against a high one.
+        let heap = self.cell(down).is_some_and(|d| d.state == BuildState::Rubble);
+        if heap && (!going_up || fortress::ladders_reach(c.kind, c.level)) {
             return true;
         }
         match saladin_sim::structure_def(c.kind).footing {
@@ -161,69 +167,38 @@ impl Works {
         self.cell(t).is_some_and(|c| c.state == BuildState::Standing && fortress::height(c.kind, c.level) > 0)
     }
 
-    /// A way for `kind` over ground and walls alike, start excluded; empty when
-    /// there is none within `ROUTE_BUDGET` tiles looked at.
-    pub fn route(
-        &self,
-        map: &Map,
-        climber: &mut Climber,
-        team: u8,
-        kind: CompanyKind,
-        from: (Tile, Layer),
-        to: (Tile, Layer),
-    ) -> Vec<(Tile, Layer)> {
-        let engine = company_def(kind).role == Role::Engine;
-        climber.search(
-            map.size(),
-            |a, b| {
-                (b.1 == Layer::Walkway || map.point_clear(Domain::Land, b.0.centre()))
-                    && self.may_plan(team, a, b, engine)
-            },
-            |t, l| match l {
-                Layer::Ground => map.move_cost(Domain::Land, t) / self.pace(t, l),
-                Layer::Walkway => Fx::ONE / self.pace(t, l),
-            },
-            from,
-            to,
-            ROUTE_BUDGET,
-        )
-    }
-
     /// Places for `men` along the wall walk nearest `start`, one to a tile until
     /// the walk is full and then between them. Stairs are kept clear.
-    pub fn posts(&self, team: u8, start: Tile, men: usize, engine: bool) -> Vec<V2> {
+    pub fn posts(&self, team: u8, start: Tile, men: usize, engine: bool, out: &mut Vec<V2>) {
         const LONGEST: usize = 24;
+        out.clear();
         let on = |t: Tile| self.may_stand(team, t, Layer::Walkway, engine);
         if men == 0 || !on(start) {
-            return Vec::new();
+            return;
         }
-        let mut tiles = vec![start];
+        out.push(start.centre());
         let mut next = 0;
-        while let Some(&t) = tiles.get(next)
-            && tiles.len() < men.min(LONGEST) + 4
-        {
+        while next < out.len() && out.len() < men.min(LONGEST) + 4 {
+            let t = Tile::under(out[next]);
             next += 1;
             for (dx, dy) in STAIR_FOOT {
                 let s = t.step(dx, dy);
-                if on(s) && !tiles.contains(&s) {
-                    tiles.push(s);
+                if on(s) && !out.contains(&s.centre()) {
+                    out.push(s.centre());
                 }
             }
         }
-        let clear: Vec<Tile> = tiles
-            .iter()
-            .copied()
-            .filter(|&t| self.cell(t).is_some_and(|c| c.kind != BuildingKind::Stair))
-            .collect();
-        let tiles = if clear.is_empty() { tiles } else { clear };
-        (0..men)
-            .map(|n| {
-                let (t, round) = (tiles[n % tiles.len()], n / tiles.len());
-                let (dx, dy) = [(0, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)][round % 5];
-                let third = fx!("0.3");
-                t.centre().add(V2::new(third * dx, third * dy))
-            })
-            .collect()
+        let stair = |p: &V2| self.cell(Tile::under(*p)).is_some_and(|c| c.kind == BuildingKind::Stair);
+        if !out.iter().all(stair) {
+            out.retain(|p| !stair(p));
+        }
+        out.truncate(men);
+        let tiles = out.len();
+        for n in tiles..men {
+            let (dx, dy) = [(0, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)][n / tiles % 5];
+            let third = fx!("0.3");
+            out.push(out[n % tiles].add(V2::new(third * dx, third * dy)));
+        }
     }
 }
 
@@ -262,7 +237,12 @@ pub fn seals_in(world: &World, player: u64, wall: &[Tile], reach: i32) -> bool {
 /// Whether builders may mend a piece now.
 pub fn may_mend(world: &World, building: u64) -> bool {
     let tick = world.resource::<Tick>().0;
-    get::<Struck>(world, building).is_none_or(|s| tick >= s.0 + REST_BEFORE_MENDING)
+    calm(tick, get::<Struck>(world, building), get::<Burning>(world, building).is_some())
+}
+
+/// Nobody mends what is on fire or was struck a moment ago.
+pub(super) fn calm(tick: u64, struck: Option<&Struck>, burning: bool) -> bool {
+    !burning && struck.is_none_or(|s| tick >= s.0 + REST_BEFORE_MENDING)
 }
 
 /// Everybody afoot, read once and shared by the castle's and the besieger's work.
@@ -578,8 +558,8 @@ pub(super) fn admits(b: &Building, kind: CompanyKind) -> bool {
 fn step_out(world: &mut World, band: &Band, men: &[Man], host: u64) {
     let Some(b) = get::<Building>(world, host).copied() else { return };
     let Some(door) = door_of(world, &b, band) else { return };
+    turn_out(world, host);
     for m in men.iter().filter(|m| m.host == host) {
-        world.entity_mut(m.entity).remove::<Housed>();
         if let Some(mut body) = world.get_mut::<Body>(m.entity) {
             (body.pos, body.layer) = (door, Layer::Ground);
         }
@@ -628,13 +608,18 @@ fn fire(world: &mut World) {
         let heat = if rain > fx!("0.7") { PITCH_BURN / 2 } else { PITCH_BURN };
         if trench {
             for m in on_piece(world, &b, false) {
-                hurt(world, m, heat);
+                hurt(world, m, 0, heat);
             }
         } else if let Some(secs) = fortress::burn_secs(b.kind) {
             for m in on_piece(world, &b, true) {
-                hurt(world, m, heat / 3);
+                hurt(world, m, 0, heat / 3);
             }
             super::siege::batter(world, id, (max / secs).max(1));
+            if helpers(world, id, &b) >= BUCKETS
+                && let Some(mut f) = get_mut::<Burning>(world, id)
+            {
+                f.until = f.until.saturating_sub(QUENCH);
+            }
         }
         let reach = if trench { 1 } else { 2 };
         for t in b
@@ -657,6 +642,12 @@ fn fire(world: &mut World) {
     }
 }
 
+fn helpers(world: &World, id: u64, b: &Building) -> usize {
+    let field = world.resource::<Field>();
+    let team = get::<Owner>(world, id).map_or(works::NEUTRAL, |o| field.team(o.0));
+    field.near(b.centre(), fx!("4")).filter(|m| m.host == 0 && m.team == team && within(b, m.pos, HAND)).count()
+}
+
 /// A burnt trench wants filling again: it goes back on the builders' list at the
 /// price of the pitch.
 fn put_out(world: &mut World, id: u64, trench: bool) {
@@ -668,23 +659,22 @@ fn put_out(world: &mut World, id: u64, trench: bool) {
     }
 }
 
-fn on_piece(world: &World, b: &Building, above: bool) -> Vec<Entity> {
+fn on_piece(world: &World, b: &Building, above: bool) -> Vec<u64> {
     let layer = if above { Layer::Walkway } else { Layer::Ground };
-    let mut hit: Vec<(u64, Entity)> = world
+    let mut hit: Vec<u64> = world
         .resource::<Field>()
         .near(b.centre(), fx!("3"))
         .filter(|m| m.host == 0 && m.layer == layer && within(b, m.pos, Fx::ZERO))
-        .map(|m| (m.id, m.entity))
+        .map(|m| m.id)
         .collect();
-    hit.sort_unstable_by_key(|h| h.0);
-    hit.into_iter().map(|h| h.1).collect()
+    hit.sort_unstable();
+    hit
 }
 
-/// Wound a man. Whoever it kills is buried with the fighting's dead.
-pub(super) fn hurt(world: &mut World, man: Entity, hp: i32) {
-    if let Some(mut h) = world.get_mut::<Health>(man) {
-        h.hp -= hp;
-    }
+/// Wound a man. `by` is the company that did it, or zero. The fighting deals it
+/// out this same tick and buries whom it kills.
+pub(super) fn hurt(world: &mut World, man: u64, by: u64, hp: i32) {
+    world.resource_mut::<super::Wounds>().0.push(super::Wound { to: man, by, hurt: hp });
 }
 
 /// Bring a piece down. Masonry leaves a heap that is slow to cross and easy to
@@ -695,18 +685,16 @@ pub(super) fn fall(world: &mut World, id: u64) {
     let mut inside: Vec<(u64, Entity)> =
         housed.iter(world).filter(|(.., h)| h.host == id).map(|(i, e, _)| (i.0, e)).collect();
     inside.sort_unstable_by_key(|i| i.0);
-    for (_, man) in &inside {
-        let share = world.get::<Health>(*man).map_or(0, |h| h.max / FALL_SHARE);
-        hurt(world, *man, share);
+    for (man, e) in &inside {
+        let share = world.get::<Health>(*e).map_or(0, |h| h.max / FALL_SHARE);
+        hurt(world, *man, 0, share);
     }
     if !(joins_walls(b.kind) || b.kind == BuildingKind::Wall) {
         raze(world, id);
         return;
     }
     let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
-    for (_, man) in inside {
-        world.entity_mut(man).remove::<Housed>();
-    }
+    turn_out(world, id);
     world
         .entity_mut(e)
         .remove::<(Gate, Raising, Burning, Mine, Ladder, Struck)>()

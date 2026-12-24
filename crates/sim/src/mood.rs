@@ -1,5 +1,7 @@
 use crate::enums::u8_enum;
+use crate::goods::{Good, Goods};
 use crate::math::Fx;
+use crate::structures::BuildingKind;
 
 u8_enum!(Ration { None = 0, Half = 1, Full = 2, Double = 3 } default Full);
 u8_enum!(Tax { None = 0, Light = 1, Fair = 2, Heavy = 3 } default Light);
@@ -11,21 +13,44 @@ pub const LEAVING: i32 = 25;
 /// Seconds between two departures.
 pub const DEPARTURE_SECS: u64 = 12;
 /// Walking cost, in tiles, within which a house is served.
-pub const SERVICE_REACH: i32 = 12;
+pub const SERVICE_REACH: i32 = 9;
 /// A road tile counts for this much of a tile when service is measured, so a
-/// street carries it 20 tiles.
+/// street carries it 15 tiles.
 pub const SERVICE_ROAD: Fx = crate::fx!("0.6");
 
+/// What a home wants in reach.
+pub const SERVICES: [BuildingKind; 4] =
+    [BuildingKind::Well, BuildingKind::Bakery, BuildingKind::Shrine, BuildingKind::Market];
+/// Mood lost when every home lies in smoke.
+const SMOKE: i32 = 15;
+/// Mood while a feast lasts, how long that is, and its price for each head.
+pub const FEAST: i32 = 10;
+pub const FEAST_SECS: u64 = 120;
+pub const FEAST_FOOD: i32 = 3;
+pub const FEAST_GOLD: i32 = 1;
+pub fn feast_price(heads: i32) -> Goods {
+    Goods::of(&[(Good::Food, heads * FEAST_FOOD), (Good::Gold, heads * FEAST_GOLD)])
+}
+/// Mood for each finished stage of a great work.
+pub const PRIDE: i32 = 4;
+
+/// Hundredths a townsman's work gains by the mood about him: two thirds
+/// of one for each point over fifty.
+pub fn pace_pct(mood: i32) -> i32 {
+    ((mood - MOOD_START) * 2 / 3).clamp(-15, 30)
+}
+
 /// Mood the town settles at under a policy, before events. `served` is the share
-/// of houses reached by bakery, shrine and market.
-pub fn mood_target(ration: Ration, tax: Tax, served: [Fx; 3]) -> i32 {
+/// of homes each of `SERVICES` reaches, `smoke` the share lying in smoke.
+pub fn mood_target(ration: Ration, tax: Tax, served: [Fx; 4], smoke: Fx) -> i32 {
     let bread = [-30, -10, 0, 15][ration as usize];
     let coin = [10, 0, -10, -25][tax as usize];
     let care: i32 = served
         .iter()
         .map(|s| (*s * 10).round().to_num::<i32>().clamp(0, 10))
         .sum();
-    (MOOD_START + bread + coin + care).clamp(0, 100)
+    let foul = (smoke * i64::from(SMOKE)).round().to_num::<i32>();
+    (MOOD_START + bread + coin + care - foul).clamp(0, 100)
 }
 
 /// Food `heads` eat in a minute.
@@ -48,11 +73,7 @@ pub fn due(total: i32, n: u64, steps: u64) -> i32 {
 
 /// Seconds between two arrivals: word of a happy town gets about.
 pub fn arrival_secs(mood: i32) -> u64 {
-    match mood {
-        80.. => 8,
-        65.. => 10,
-        _ => 12,
-    }
+    (12 - (mood - WELCOMING) / 7).clamp(6, 12) as u64
 }
 
 #[cfg(test)]
@@ -61,9 +82,9 @@ mod tests {
 
     #[test]
     fn default_policy_keeps_a_new_town_growing() {
-        assert!(mood_target(Ration::default(), Tax::default(), [Fx::ZERO; 3]) >= WELCOMING);
-        assert!(mood_target(Ration::Half, Tax::Heavy, [Fx::ZERO; 3]) < LEAVING);
-        assert!(mood_target(Ration::Half, Tax::Heavy, [Fx::ONE; 3]) > LEAVING);
+        assert!(mood_target(Ration::default(), Tax::default(), [Fx::ZERO; 4], Fx::ZERO) >= WELCOMING);
+        assert!(mood_target(Ration::Half, Tax::Heavy, [Fx::ZERO; 4], Fx::ZERO) < LEAVING);
+        assert!(mood_target(Ration::Half, Tax::Heavy, [Fx::ONE; 4], Fx::ZERO) > LEAVING);
     }
 
     #[test]

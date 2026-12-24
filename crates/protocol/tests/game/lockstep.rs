@@ -47,6 +47,7 @@ fn peers_with_different_delays_agree_on_every_tick() {
             (a, LockstepDriver::new(p, delay), MemTransport::new(relay.clone(), p), Vec::new())
         })
         .collect();
+    let mut most = 0;
     for round in 0..1600u64 {
         for (i, (app, driver, transport, hashes)) in peers.iter_mut().enumerate() {
             // One is called half as often, another stops for a while.
@@ -59,6 +60,7 @@ fn peers_with_different_delays_agree_on_every_tick() {
             }
             if driver.advance(app.world_mut(), transport) {
                 hashes.push(hash(app));
+                most = most.max(companies(app, 1).len());
             }
             assert_eq!(driver.failure(), None);
         }
@@ -69,7 +71,7 @@ fn peers_with_different_delays_agree_on_every_tick() {
         assert_eq!(p.3[..least], peers[0].3[..least]);
     }
     assert!(peers[0].3.windows(2).filter(|w| w[0] != w[1]).count() > 500);
-    assert!(companies(&mut peers[0].0, 1).len() > 1 || companies(&mut peers[0].0, 2).len() > 1);
+    assert!(most > 1, "no order to split was ever carried out");
 }
 
 #[test]

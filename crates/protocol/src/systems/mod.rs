@@ -13,6 +13,8 @@ mod march;
 mod muster;
 mod nerve;
 mod outcome;
+mod roster;
+mod scene;
 mod siege;
 mod sites;
 mod supply;
@@ -20,14 +22,24 @@ mod vision;
 mod work;
 
 pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
+pub use fight::{Shocks, Wound, Wounds};
 pub use march::path_between;
 pub use siege::shelter;
 pub use vision::{Banner, Known, known};
+pub use scene::{Actor, Bustle, Doing, Great, Scene, great_works, scene};
 pub use work::{Ledger, ledger};
+pub(crate) use work::toll;
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
+
+/// The order within `SimSet::Fight`: courage answers for the blows.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Blows {
+    Men,
+    Nerve,
+}
 
 pub(crate) fn build(schedule: &mut Schedule) {
     schedule.set_build_settings(ScheduleBuildSettings {
@@ -42,13 +54,14 @@ pub(crate) fn build(schedule: &mut Schedule) {
             SimSet::Think,
             SimSet::March,
             SimSet::Fight.run_if(every(4)),
-            SimSet::Work.run_if(every(4)),
+            SimSet::Work,
             SimSet::Campaign.run_if(every(20)),
             SimSet::Economy.run_if(every(40)),
             SimSet::Close,
         )
             .chain(),
     );
+    schedule.configure_sets((Blows::Men, Blows::Nerve).chain().in_set(SimSet::Fight));
     for set in [
         SimSet::Know,
         SimSet::Think,
@@ -87,4 +100,13 @@ pub(crate) fn running(m: Res<Match>) -> bool {
 /// True every `n` ticks.
 pub(crate) fn every(n: u64) -> impl FnMut(Res<Tick>) -> bool + Clone {
     move |tick: Res<Tick>| tick.0.is_multiple_of(n)
+}
+
+/// Drop what the town keeps between ticks. Its ways are filed by row id, and
+/// another match gives the same ids to other things.
+pub(crate) fn forget(world: &mut World) {
+    world.remove_resource::<work::Town>();
+    world.remove_resource::<work::Shelf>();
+    world.insert_resource(Wounds::default());
+    world.insert_resource(Shocks::default());
 }

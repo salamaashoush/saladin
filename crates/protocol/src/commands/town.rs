@@ -1,6 +1,9 @@
 use super::*;
 use saladin_sim::placement::{self, Site as Ground};
-use saladin_sim::structures::{Pen, price_at, structure_def};
+use saladin_sim::labour::room_in;
+use saladin_sim::mood;
+use saladin_sim::prospect::{self, Effect, Neighbour};
+use saladin_sim::structures::{GREAT_CAUSE, Pen, price_at, structure_def};
 use saladin_sim::{BuildState, Fx, Goods};
 
 const TRADE_MAX: i32 = 1000;
@@ -35,7 +38,7 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
             }
             let hp = *world.get::<Health>(e).ok_or(Why::Gone)?;
             refund(world, player, &price_at(b.kind, b.level).share(hp.hp, hp.max.max(1) * 2));
-            raze(world, building);
+            pull_down(world, building);
             Ok(())
         }
         C::SetGate { building, stance } => {
@@ -97,6 +100,7 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
             world.get_mut::<Workshop>(e).ok_or(Why::WrongKind)?.paused = paused;
             Ok(())
         }
+        C::Feast => feast(world, player),
         _ => Err(Why::WrongKind),
     }
 }
@@ -154,6 +158,12 @@ impl Ground for Plot<'_> {
 /// Whether `player` may put this here. The ghost, the command and the bot ask
 /// this and nothing else.
 pub fn check_build(world: &World, player: u64, kind: BuildingKind, at: Tile, facing: u8) -> Result<(), Fault> {
+    if kind == BuildingKind::GreatWork
+        && let Some(mut q) = world.try_query::<(&Owner, &Building)>()
+        && q.iter(world).any(|(o, b)| o.0 == player && b.kind == kind && b.state != BuildState::Rubble)
+    {
+        return Err(Fault::OnlyOne);
+    }
     placement::check(world.resource::<Map>(), &Plot::read(world, player), kind, at, facing)
 }
 
@@ -234,13 +244,71 @@ fn cancel(world: &mut World, player: u64, building: u64, whole: bool) -> Result<
     Ok(())
 }
 
-/// Take a building away, letting out whoever was inside.
-pub(crate) fn raze(world: &mut World, id: u64) {
-    let mut housed = world.query::<(Entity, &Housed)>();
-    let inside: Vec<Entity> = housed.iter(world).filter(|(_, h)| h.host == id).map(|(e, _)| e).collect();
-    for e in inside {
-        world.entity_mut(e).remove::<Housed>();
+/// Everything this place would bring with it, good and bad, before it is
+/// built. The interface shows it with the ghost and the bot weighs it.
+pub fn prospect(world: &World, player: u64, kind: BuildingKind, at: Tile, facing: u8) -> Vec<Effect> {
+    let mut town = Vec::new();
+    if let Some(mut q) = world.try_query::<(&GameId, &Owner, &Building)>() {
+        let mut all: Vec<(u64, Building)> = q
+            .iter(world)
+            .filter(|(_, o, b)| o.0 == player && b.state != BuildState::Rubble && b.def().pen == Pen::Single)
+            .map(|(id, _, b)| (id.0, *b))
+            .collect();
+        all.sort_unstable_by_key(|b| b.0);
+        town.extend(all.into_iter().map(|(_, b)| Neighbour { kind: b.kind, at: b.at, facing: b.facing }));
     }
+    let mut deposits = Vec::new();
+    if let Some(mut q) = world.try_query::<&Node>() {
+        deposits.extend(q.iter(world).filter(|n| n.left > 0).map(|n| (n.kind, Tile::under(n.at))));
+    }
+    let team = team_of(world, player);
+    let toll = |t: Tile, service: bool| crate::systems::toll(world, team, t, service);
+    let this = Neighbour { kind, at, facing: facing % 4 };
+    prospect::effects(world.resource::<Map>(), this, &town, &deposits, |t| toll(t, false), |t| toll(t, true))
+}
+
+fn feast(world: &mut World, player: u64) -> Result<(), Why> {
+    let now = world.resource::<Tick>().0;
+    if get::<Feast>(world, player).ok_or(Why::Gone)?.0 > now {
+        return Err(Why::NotNow);
+    }
+    let mut all = world.query_filtered::<&Owner, With<Settler>>();
+    let heads = all.iter(world).filter(|o| o.0 == player).count() as i32;
+    pay(world, player, &mood::feast_price(heads))?;
+    get_mut::<Feast>(world, player).ok_or(Why::Gone)?.0 = now + mood::FEAST_SECS * TICKS_PER_SECOND;
+    Ok(())
+}
+
+/// A building falls to fire or the enemy: with a store goes its share of
+/// everything in the stores.
+pub fn raze(world: &mut World, id: u64) {
+    if let (Some(&b), Some(&Owner(owner))) = (get::<Building>(world, id), get::<Owner>(world, id))
+        && b.standing()
+        && b.def().store
+    {
+        let mut all = world.query::<(&Owner, &Building)>();
+        let room: i32 = all.iter(world).filter(|(o, b)| o.0 == owner && b.standing()).map(|(_, b)| room_in(b.kind, b.level)).sum();
+        let lost = room_in(b.kind, b.level);
+        if let Some(mut t) = get_mut::<Treasury>(world, owner).filter(|_| room > 0) {
+            for good in Good::ALL.iter().copied().filter(|&g| g != Good::Gold) {
+                let part = i64::from(t.0.get(good)) * i64::from(lost) / i64::from(room);
+                t.0.add(good, -(part as i32));
+            }
+        }
+    }
+    pull_down(world, id);
+}
+
+/// Take a building away, letting out whoever was inside.
+fn pull_down(world: &mut World, id: u64) {
+    if let (Some(&b), Some(&Owner(owner))) = (get::<Building>(world, id), get::<Owner>(world, id))
+        && b.kind == BuildingKind::GreatWork
+        && b.standing()
+        && let Some(mut c) = get_mut::<Cause>(world, owner)
+    {
+        c.left -= GREAT_CAUSE[..usize::from(b.level)].iter().sum::<i32>();
+    }
+    super::turn_out(world, id);
     let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
     despawn(world, id);
     world.resource_mut::<Chronicle>().0.push(Event::Razed { building: id, owner });
