@@ -179,6 +179,7 @@ pub fn lay(crew: Crew, plan: Plan, players: usize, seed: u32, dice: &mut Dice) -
     let mut salt = vec![false; CELLS];
     let mut lake_level = vec![Fx::ZERO; CELLS];
     let shape = Outline(noise(fx!("0.034"), 8, 4));
+    let coves = Outline(noise(fx!("0.083"), 19, 3));
     // Where each course stands still: from, to, and the point whose level holds.
     let mut pools: Vec<Vec<(Fx, Fx, Fx)>> = vec![Vec::new(); courses.len()];
     for basin in &plan.basins {
@@ -197,7 +198,7 @@ pub fn lay(crew: Crew, plan: Plan, players: usize, seed: u32, dice: &mut Dice) -
             if a.abs() > 2 || b.abs() > 2 || sea[i] {
                 return false;
             }
-            let t = Fx::ONE - shape.at(place(i)) * fx!("0.62");
+            let t = Fx::ONE - shape.at(place(i)) * fx!("0.64") - coves.at(place(i)) * fx!("0.42");
             // The valley is drowned above and below the open water, narrower
             // the farther it goes.
             let arm = feeder.is_some_and(|(k, n)| {
