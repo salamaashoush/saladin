@@ -31,6 +31,9 @@ u8_enum!(BuildingKind {
     Ditch = 23,
     PitchTrench = 24,
     Stakes = 25,
+    Well = 26,
+    /// The one great building of a realm: a cathedral or a madrasa.
+    GreatWork = 27,
 } default Keep);
 
 u8_enum!(BuildState {
@@ -164,6 +167,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         price: Goods::of(&[(Good::Wood, 30)]),
         labour: crate::fx!("18"),
         houses: 6,
+        levels: 2,
         ..PLAIN
     },
     StructureDef {
@@ -171,6 +175,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         price: Goods::of(&[(Good::Wood, 60)]),
         labour: crate::fx!("24"),
         store: true,
+        levels: 2,
         ..PLAIN
     },
     StructureDef {
@@ -235,6 +240,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
             gives: (Good::Arms, 2),
             secs: crate::fx!("12"),
         }),
+        levels: 2,
         ..PLAIN
     },
     StructureDef {
@@ -394,6 +400,25 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         footing: Footing::Open,
         ..PIECE
     },
+    StructureDef {
+        label: "Well",
+        size: (1, 1),
+        price: Goods::of(&[(Good::Stone, 20)]),
+        labour: crate::fx!("20"),
+        sight: Fx::ZERO,
+        ..PLAIN
+    },
+    StructureDef {
+        label: "Great work",
+        size: (5, 5),
+        price: Goods::of(&[(Good::Wood, 200), (Good::Stone, 250), (Good::Gold, 100)]),
+        hp: 3000,
+        labour: crate::fx!("600"),
+        requires: Some(BuildingKind::Shrine),
+        sight: crate::fx!("12"),
+        levels: 3,
+        ..PLAIN
+    },
 ];
 
 pub fn structure_def(kind: BuildingKind) -> &'static StructureDef {
@@ -403,6 +428,17 @@ pub fn structure_def(kind: BuildingKind) -> &'static StructureDef {
 /// A higher wall costs and stands three quarters more per level.
 pub fn price_at(kind: BuildingKind, level: u8) -> Goods {
     structure_def(kind).price.share(1 + 3 * i32::from(level.max(1)), 4)
+}
+
+/// Cause, in tenths, that each stage of a great work wins its realm, and that is
+/// lost again with it.
+pub const GREAT_CAUSE: [i32; 3] = [400, 600, 1000];
+
+pub fn great_name(faction: crate::Faction) -> &'static str {
+    match faction {
+        crate::Faction::Crusader => "Cathedral",
+        crate::Faction::Ayyubid => "Madrasa",
+    }
 }
 
 pub fn hp_at(kind: BuildingKind, level: u8) -> i32 {

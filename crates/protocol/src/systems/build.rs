@@ -4,8 +4,8 @@
 use super::work::{Town, WORK_DT};
 use crate::*;
 use saladin_sim::farming::build_rate;
-use saladin_sim::structures::{hp_at, price_at};
-use saladin_sim::{BuildState, Fx, Goods, placement};
+use saladin_sim::structures::{GREAT_CAUSE, hp_at, price_at};
+use saladin_sim::{BuildState, BuildingKind, Fx, Goods, placement};
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(build.after(super::work::work).in_set(SimSet::Work));
@@ -50,6 +50,13 @@ pub(super) fn build(world: &mut World) {
         world.entity_mut(e).remove::<Raising>().insert((p.b, p.hp));
         setup::furnish(world, p.id);
         world.resource_mut::<Chronicle>().0.push(Event::Finished { building: p.id });
+        if p.b.kind == BuildingKind::GreatWork {
+            let (owner, stage) = (town.lords[p.lord].id, p.b.level);
+            if let Some(mut c) = get_mut::<Cause>(world, owner) {
+                c.left += GREAT_CAUSE[usize::from(stage) - 1];
+            }
+            world.resource_mut::<Chronicle>().0.push(Event::Hallowed { building: p.id, owner, stage });
+        }
         if let Some(mut t) = world.get_mut::<Tally>(town.lords[p.lord].entity) {
             t.built += 1;
         }

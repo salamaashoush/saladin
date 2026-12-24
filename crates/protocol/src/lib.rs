@@ -137,6 +137,8 @@ pub enum Event {
     CommanderDown { player: u64, by: u64 },
     Raised { company: u64 },
     Finished { building: u64 },
+    /// A great work has reached this stage. Everybody hears of it.
+    Hallowed { building: u64, owner: u64, stage: u8 },
     Razed { building: u64, owner: u64 },
     SiteTaken { site: u64, by: u64 },
     TermsOffered { place: u64, by: u64 },

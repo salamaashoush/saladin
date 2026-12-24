@@ -24,6 +24,8 @@ pub struct Cell {
 pub struct Works {
     size: i32,
     cells: Vec<Option<Cell>>,
+    /// Which of them hold something.
+    filled: Vec<u32>,
     /// Blueprints block nobody, but a player may not draw over his own.
     plans: HashMap<(u64, Tile), u64>,
     /// Grows with every refresh, so cached routes know when to look again.
@@ -65,7 +67,9 @@ impl Works {
         let cell = Cell { id, owner, team, kind: b.kind, state: b.state, open };
         for t in b.tiles() {
             if t.tx >= 0 && t.ty >= 0 && t.tx < self.size && t.ty < self.size {
-                self.cells[(t.ty * self.size + t.tx) as usize] = Some(cell);
+                let i = (t.ty * self.size + t.tx) as usize;
+                self.cells[i] = Some(cell);
+                self.filled.push(i as u32);
             }
         }
     }
@@ -83,8 +87,14 @@ impl Works {
         let mut works = world.resource_mut::<Works>();
         works.size = size;
         works.version = works.version.wrapping_add(1);
-        works.cells.clear();
-        works.cells.resize((size * size) as usize, None);
+        if works.cells.len() != (size * size) as usize {
+            works.filled.clear();
+            works.cells.clear();
+            works.cells.resize((size * size) as usize, None);
+        }
+        for i in std::mem::take(&mut works.filled) {
+            works.cells[i as usize] = None;
+        }
         works.plans.clear();
         for (id, owner, b, open) in rows {
             works.put(id, owner, teams.get(&owner).copied().unwrap_or(NEUTRAL), &b, open);

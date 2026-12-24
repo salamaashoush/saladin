@@ -7,10 +7,13 @@ use crate::*;
 use saladin_sim::constants::FARM_RIPE_GRACE;
 use saladin_sim::farming::{field_growth, lodge_loss};
 use saladin_sim::flow::{Aim, TILE};
+use saladin_sim::labour::beds;
 use saladin_sim::mood::*;
+use saladin_sim::prospect::{FOUL_REACH, fouls};
 use saladin_sim::{BuildingKind, Domain, Fx, Good, Ration, Tile};
 
 const BEAT: u64 = 40;
+const BEAT_SECS: u64 = BEAT / TICKS_PER_SECOND;
 /// Economy ticks in a minute, over which bread and taxes are spread.
 const MINUTE: u64 = 60 * TICKS_PER_SECOND / BEAT;
 
@@ -18,12 +21,11 @@ pub(super) fn add(schedule: &mut Schedule) {
     // Behind the whole set rather than in it, so it is ordered against the
     // supply of armies without naming it.
     schedule.add_systems(
-        (grow, recover, live)
+        ((grow, recover).chain().run_if(every(BEAT)), live)
             .chain()
             .after(SimSet::Economy)
             .before(SimSet::Close)
-            .run_if(running)
-            .run_if(every(BEAT)),
+            .run_if(running),
     );
 }
 
@@ -67,17 +69,20 @@ fn recover(tick: Res<Tick>, mut nodes: Query<&mut Node>, mut prices: Query<&mut 
 
 fn live(world: &mut World) {
     let tick = world.resource::<Tick>().0;
+    // Whoever has his turn early must not be given a beat the others lack.
+    if tick < BEAT {
+        return;
+    }
     let map = world.resource::<Map>().clone();
     let mood_on = world.resource::<Match>().rules.has(Rules::MOOD);
-    let mut realms: Vec<(u64, u8)> = world
-        .query::<(&GameId, &Realm)>()
-        .iter(world)
-        .filter(|(_, r)| r.fallen_at.is_none())
-        .map(|(id, r)| (id.0, r.team))
-        .collect();
+    let mut realms: Vec<(u64, u8, bool)> =
+        world.query::<(&GameId, &Realm)>().iter(world).map(|(id, r)| (id.0, r.team, r.fallen_at.is_none())).collect();
     realms.sort_unstable();
     let mut town = world.remove_resource::<Town>().unwrap_or_default();
-    for (player, team) in realms {
+    // One realm after another through the beat, never two on one tick, and
+    // never on the ticks when armies fight and everything slow falls due.
+    let turn = |rank: usize| tick % BEAT == (rank as u64 * 4 + 2) % BEAT;
+    for (_, (player, team, _)) in realms.into_iter().enumerate().filter(|(rank, r)| turn(*rank) && r.2) {
         let mut souls: Vec<(bool, u64)> = world
             .query::<(&GameId, &Owner, &Settler)>()
             .iter(world)
@@ -93,7 +98,7 @@ fn live(world: &mut World) {
             .collect();
         homes.sort_unstable_by_key(|h| h.0);
         let heads = souls.len() as i32;
-        let beds: i32 = homes.iter().map(|h| h.1.def().houses).sum();
+        let beds: i32 = homes.iter().map(|h| beds(h.1.kind, h.1.level)).sum();
         let (Some(policy), Some(mut stock)) = (get::<Policy>(world, player).copied(), get::<Treasury>(world, player).copied())
         else {
             continue;
@@ -115,7 +120,10 @@ fn live(world: &mut World) {
 
         let was = get::<Mood>(world, player).map_or(MOOD_START, |m| m.0);
         let mood = if mood_on {
-            let target = mood_target(ration, policy.tax, served(world, &map, &mut town, &homes, team));
+            let (served, smoke) = homes_at(world, &map, &mut town, &homes, team);
+            let pride: i32 = homes.iter().filter(|h| h.1.kind == BuildingKind::GreatWork).map(|h| i32::from(h.1.level) * PRIDE).sum();
+            let feast = if get::<Feast>(world, player).is_some_and(|f| f.0 > tick) { FEAST } else { 0 };
+            let target = (mood_target(ration, policy.tax, served, smoke) + pride + feast).min(100);
             // Up slowly, down twice as fast.
             was + if target > was { i32::from(n.is_multiple_of(2)) } else { (target - was).max(-1) }
         } else {
@@ -127,7 +135,7 @@ fn live(world: &mut World) {
         if policy.alarm {
             continue;
         }
-        let due = |secs: u64| tick.is_multiple_of(secs * TICKS_PER_SECOND);
+        let due = |secs: u64| n * BEAT_SECS % secs < BEAT_SECS;
         let keep = homes.iter().find(|h| h.1.kind == BuildingKind::Keep);
         if mood >= WELCOMING && heads < beds && ration != Ration::None && due(arrival_secs(mood)) {
             let Some(&(id, b)) = keep else { continue };
@@ -147,10 +155,13 @@ fn live(world: &mut World) {
     world.insert_resource(town);
 }
 
-/// Share of houses a bakery, a shrine and a market reach.
-fn served(world: &mut World, map: &Map, town: &mut Town, homes: &[(u64, Building)], team: u8) -> [Fx; 3] {
+/// Share of houses each service reaches, and share lying in smoke.
+fn homes_at(world: &mut World, map: &Map, town: &mut Town, homes: &[(u64, Building)], team: u8) -> ([Fx; 4], Fx) {
     let houses = homes.iter().filter(|h| h.1.kind == BuildingKind::House).count();
-    [BuildingKind::Bakery, BuildingKind::Shrine, BuildingKind::Market].map(|kind| {
+    let part = |n: usize| if houses == 0 { Fx::ZERO } else { Fx::from_num(n as i32) / Fx::from_num(houses as i32) };
+    let foul = |at: V2| homes.iter().any(|h| fouls(h.1.kind) && saladin_sim::dist2(h.1.centre(), at) <= FOUL_REACH * FOUL_REACH);
+    let smoke = homes.iter().filter(|h| h.1.kind == BuildingKind::House && foul(h.1.centre())).count();
+    let served = SERVICES.map(|kind| {
         let mut reached = 0;
         for (_, house) in homes.iter().filter(|h| h.1.kind == BuildingKind::House) {
             let mut sides = Vec::with_capacity(8);
@@ -167,8 +178,9 @@ fn served(world: &mut World, map: &Map, town: &mut Town, homes: &[(u64, Building
                             .is_some_and(|d| d <= SERVICE_REACH as u32 * TILE)
                     })
             });
-            reached += i32::from(near);
+            reached += usize::from(near);
         }
-        if houses == 0 { Fx::ZERO } else { Fx::from_num(reached) / Fx::from_num(houses as i32) }
-    })
+        part(reached)
+    });
+    (served, part(smoke))
 }
