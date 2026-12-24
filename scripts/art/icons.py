@@ -1,6 +1,6 @@
 """Pictures for the interface.
 
-    blender -b --factory-startup -noaudio -t 8 -P scripts/art/icons.py -- [--only prefix,prefix] [--portraits] [--out DIR]
+    blender -b --factory-startup -noaudio -t 8 -P scripts/art/icons.py -- [--only prefix,prefix] [--portraits] [--missing] [--out DIR]
 
 Without `--portraits`: one 256 px icon beside every figure and prop, framed and
 lit like the building icons, cut out on transparency. A walking kind gets one
@@ -52,7 +52,7 @@ def side_of(name):
 def icon(build, spec, name, path):
     studio.reset((256, 256), 96, transparent=True)
     walks = spec["folder"] == "units"
-    figures.show(build(), (0, 0), math.radians(18 if walks else 28), studio.srgb(studio.TEAM_COLORS[side_of(name)]), spec.get("tunic", 0.0), mirror=walks)
+    figures.show(build(), (0, 0), math.radians(64 if name.startswith(("camel", "ox")) else 18 if walks else 28), studio.srgb(studio.TEAM_COLORS[side_of(name)]), spec.get("tunic", 0.0), mirror=walks)
     bpy.context.view_layer.update()
     frame(studio.camera(Vector((0, 0, 0.5)), 10))
     studio.render(path)
@@ -225,6 +225,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only")
     parser.add_argument("--portraits", action="store_true")
+    parser.add_argument("--missing", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT / "assets" / "models_v2")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     prefixes = tuple(args.only.split(",")) if args.only else ("",)
@@ -241,7 +242,10 @@ def main():
             name, number = name.rsplit("_", 1)
             if number != "1":
                 continue
-        icon(build, spec, name, args.out.resolve() / spec["folder"] / f"{name}.png")
+        path = args.out.resolve() / spec["folder"] / f"{name}.png"
+        if args.missing and path.exists():
+            continue
+        icon(build, spec, name, path)
         print(f"MADE icon {name}")
 
 

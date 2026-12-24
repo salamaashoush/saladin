@@ -48,6 +48,7 @@ def run_cycles(operator, produced=lambda: True, patience=8, **options):
         if attempt == patience:
             print("GPU stayed out of memory, continuing on the CPU")
             cycles.device = "CPU"
+            bpy.context.preferences.addons["cycles"].preferences.compute_device_type = "NONE"
         try:
             operator(**options)
         except RuntimeError as error:
