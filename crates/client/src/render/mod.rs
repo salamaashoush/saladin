@@ -3,7 +3,7 @@
 
 pub mod actors;
 pub mod effects;
-pub mod ghost;
+pub mod fog;
 pub mod core;
 pub mod flora;
 pub mod ground;
@@ -33,6 +33,7 @@ impl PluginGroup for SaladinRenderPlugins {
             .add(flora::FloraPlugin)
             .add(actors::ActorsPlugin)
             .add(effects::EffectsPlugin)
+            .add(fog::FogPlugin)
             .add(readiness::RenderReadinessPlugin)
     }
 }

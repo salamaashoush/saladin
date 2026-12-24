@@ -176,6 +176,26 @@ impl Plugin for SimPlugin {
     }
 }
 
+/// Take the match out of the world, so another can begin in it.
+pub fn clear(world: &mut World) {
+    let rows: Vec<Entity> = world.query_filtered::<Entity, With<GameId>>().iter(world).collect();
+    for e in rows {
+        world.despawn(e);
+    }
+    Works::rebuild(world);
+    world.remove_resource::<Map>();
+    world.insert_resource(Tick::default());
+    world.insert_resource(NextEntityId::default());
+    world.insert_resource(SimRng::default());
+    world.insert_resource(Match::default());
+    world.insert_resource(Vision::default());
+    world.insert_resource(BotOrders::default());
+    world.insert_resource(StateHash::default());
+    world.insert_resource(Chronicle::default());
+    world.insert_resource(Refusals::default());
+    world.insert_resource(CommandQueue::default());
+}
+
 /// Advance the match by exactly one tick.
 pub fn step(world: &mut World) {
     world.run_schedule(SimSchedule);

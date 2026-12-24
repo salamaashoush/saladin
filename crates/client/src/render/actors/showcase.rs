@@ -5,6 +5,7 @@
 use bevy::prelude::*;
 
 use super::ActorSystems;
+use super::catalogue::CATALOGUE;
 use super::figures::seed;
 use super::scene::*;
 use crate::terrain::{HeightField, height_at, normal_at};
@@ -82,7 +83,7 @@ impl Plugin for ShowcasePlugin {
                 (settle, describe)
                     .chain()
                     .in_set(ActorSystems::Describe)
-                    .run_if(in_state(crate::GameState::Playing)),
+                    .run_if(in_state(saladin_bridge::Screen::Playing)),
             )
             .add_systems(PostUpdate, hide_interface);
     }
@@ -98,8 +99,8 @@ fn hide_interface(mut roots: Query<&mut Visibility, (With<bevy::ui::Node>, Witho
 fn settle(
     mut showcase: ResMut<Showcase>,
     field: Option<Res<HeightField>>,
-    world: Res<saladin_protocol::WorldConfig>,
-    mut wilds: ResMut<super::props::Wilds>,
+    map: Res<saladin_protocol::Map>,
+    mut built: ResMut<crate::render::flora::plants::BuiltOver>,
     mut camera: ResMut<crate::camera::CameraState>,
     mut lens: Query<(&mut Transform, &mut Projection), With<crate::camera::GameCamera>>,
 ) {
@@ -108,15 +109,13 @@ fn settle(
         return;
     }
     let reach = showcase.show.reach();
-    let wet = |x: i32, z: i32| {
-        let at = |v: i32| saladin_sim::Fx::from_num(v) + saladin_sim::fx!("0.5");
-        saladin_sim::sample_terrain(world.seed, at(x), at(z)).biome == saladin_sim::Biome::Marsh
+    let cover = |x: i32, z: i32| map.tile(saladin_sim::Tile::new(x, z)).cover;
+    let firm = |x: i32, z: i32| {
+        map.passable(saladin_sim::Domain::Land, saladin_sim::Tile::new(x, z)) && cover(x, z) != saladin_sim::Biome::Marsh
     };
     let green = |x: i32, z: i32| {
         use saladin_sim::Biome::{Grassland, OliveGrove, Savanna, Scrub, Steppe};
-        let at = |v: i32| saladin_sim::Fx::from_num(v);
-        let biome = saladin_sim::sample_terrain(world.seed, at(x), at(z)).biome;
-        matches!(biome, Grassland | OliveGrove | Savanna | Scrub | Steppe)
+        matches!(cover(x, z), Grassland | OliveGrove | Savanna | Scrub | Steppe)
     };
     let rough = |x: i32, z: i32| {
         let mut low = f32::MAX;
@@ -124,7 +123,7 @@ fn settle(
         let mut bare = 0;
         for dz in (-reach..=reach).step_by(2) {
             for dx in (-reach..=reach).step_by(2) {
-                if !saladin_sim::is_passable(world.seed, x + dx, z + dz) || wet(x + dx, z + dz) {
+                if !firm(x + dx, z + dz) {
                     return f32::MAX;
                 }
                 bare += i32::from(!green(x + dx, z + dz));
@@ -140,8 +139,7 @@ fn settle(
         let (x, z) = spots.min_by(|a, b| rough(a.0, a.1).total_cmp(&rough(b.0, b.1))).unwrap_or((192, 192));
         info!("showcase at {x},{z}, relief {}", rough(x, z));
         let reach = reach + 4;
-        wilds.cleared.extend((-reach..=reach).flat_map(|dz| (-reach..=reach).map(move |dx| (x + dx, z + dz))));
-        wilds.revision += 1;
+        built.0.extend((-reach..=reach).flat_map(|dz| (-reach..=reach).map(move |dx| (x + dx, z + dz))));
         Vec2::new(x as f32, z as f32)
     });
     let aim = std::env::var("SALADIN_AIM").ok().and_then(|s| {
@@ -344,8 +342,7 @@ fn buildings(set: &mut Set) {
         StructureLook::Smithy,
         StructureLook::Barracks,
         StructureLook::Tower,
-        StructureLook::Watchtower,
-        StructureLook::WideGatehouse,
+        StructureLook::GreatTower,
     ];
     for (row, (side, colour)) in [(Side::Crusader, RED), (Side::Ayyubid, GREEN)].into_iter().enumerate() {
         for (i, look) in looks.into_iter().enumerate() {
@@ -429,31 +426,19 @@ fn town(set: &mut Set) {
     }
 }
 
-/// Head of the low wall's walk above its foot.
-const WALK: f32 = 0.98;
-
 fn curtain(set: &mut Set, own: Livery) {
-    let mut run: Vec<(i32, StructureLook)> = (-7..=7).map(|x| (x, StructureLook::Wall)).collect();
-    for (x, look) in &mut run {
-        *look = match *x {
-            -7 | 7 | 3 | -4 => StructureLook::Tower,
-            0 => StructureLook::Gatehouse,
-            _ => StructureLook::Wall,
-        };
+    for (x, look) in [(-7.5, StructureLook::Tower), (-3.5, StructureLook::Tower), (0.5, StructureLook::Gatehouse), (3.5, StructureLook::Tower), (7.5, StructureLook::Tower)] {
+        let z = if look == StructureLook::Tower { -0.5 } else { 0.0 };
+        set.structure(look, own, Vec2::new(x, z), 0.0);
     }
-    for (x, look) in run {
-        let cell = set.structure(look, own, Vec2::new(x as f32, 0.0), 0.0);
+    for x in [-6i32, -5, -2, -1, 2, 5, 6] {
+        let cell = set.structure(StructureLook::Wall, own, Vec2::new(x as f32, 0.0), 0.0);
         cell.links = 1 << 2 | 1 << 6;
-        if x == -7 {
-            cell.links = 1 << 2 | 1;
-        } else if x == 7 {
-            cell.links = 1 << 6 | 1;
-        }
         if x == 5 {
             cell.health = 0.35;
         }
     }
-    for z in 1..5 {
+    for z in 2..5 {
         for x in [-7.0, 7.0] {
             set.structure(StructureLook::Wall, own, Vec2::new(x, -z as f32), 0.0).links = 1 | 1 << 4;
         }
@@ -464,9 +449,10 @@ fn wall(set: &mut Set) {
     let own = livery(Side::Crusader, RED);
     let foe = livery(Side::Ayyubid, GREEN);
     curtain(set, own);
+    let walk = CATALOGUE.structure(StructureLook::Wall).deck;
     let t = set.t;
     for x in -6i32..=6 {
-        if matches!(x, 0 | 3 | -4) {
+        if !matches!(x, -6 | -5 | -2 | -1 | 2 | 5 | 6) {
             continue;
         }
         for side in [-0.24f32, 0.24] {
@@ -474,7 +460,7 @@ fn wall(set: &mut Set) {
             let offset = seed((x * 2 + 40) as u64, side.to_bits() as u64) * period;
             let at = Vec2::new(x as f32 + side, 0.02);
             let archer = set.figure(FigureLook::Archer, own, at, 0.0);
-            archer.at.y += WALK;
+            archer.at.y += walk;
             archer.activity = if x % 4 == 1 { Activity::Watch } else { Activity::Fight };
             let phase = (set.t + offset) / period;
             let from = set.scene.figures.last().expect("just added").at + Vec3::new(0.0, 0.72, 0.35);
@@ -504,7 +490,7 @@ fn wall(set: &mut Set) {
         man.beat = Some(Beat { phase: phase.fract(), seconds: period });
         let from = man.at + Vec3::new(0.0, 0.72, -0.3);
         if set.strikes(period, offset) {
-            let to = set.ground(Vec2::new(at.x + seed(phase as u64, n) * 2.0 - 1.0, 0.1)) + Vec3::Y * (WALK + 0.3);
+            let to = set.ground(Vec2::new(at.x + seed(phase as u64, n) * 2.0 - 1.0, 0.1)) + Vec3::Y * (walk + 0.3);
             set.scene.shots.push(ShotDraw { look: ShotLook::Arrow, from, to, seconds: 0.6 });
         }
     }

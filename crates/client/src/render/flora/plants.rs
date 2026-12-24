@@ -1,5 +1,7 @@
 //! Trees, bushes and stones, placed from what kind of country a tile is.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -7,7 +9,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
-use saladin_sim::tile_key;
 
 use super::models::baked;
 use super::thin::{thinned, trimmed};
@@ -16,7 +17,7 @@ use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES, WorldFields};
 use crate::render::sky::light_rig::SHADOW_STAND_INS;
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at};
-use crate::{MatchScoped, PropGrid};
+use saladin_bridge::MatchScoped;
 
 pub type PlantMaterial = ExtendedMaterial<StandardMaterial, PlantExtension>;
 
@@ -69,7 +70,7 @@ pub enum Plant {
 
 use Plant::*;
 
-struct Growth {
+struct Habitus {
     model: &'static str,
     scale: f32,
     habit: Habit,
@@ -92,10 +93,10 @@ impl Plant {
         Rock, Boulder, Pebbles,
     ];
 
-    fn growth(self) -> Growth {
-        let tree = |model, scale| Growth { model, scale, habit: Habit::Tree };
-        let brush = |model, scale| Growth { model, scale, habit: Habit::Brush };
-        let stone = |model, scale| Growth { model, scale, habit: Habit::Stone };
+    fn growth(self) -> Habitus {
+        let tree = |model, scale| Habitus { model, scale, habit: Habit::Tree };
+        let brush = |model, scale| Habitus { model, scale, habit: Habit::Brush };
+        let stone = |model, scale| Habitus { model, scale, habit: Habit::Stone };
         match self {
             Oak => tree("tree_broadleaf", 0.92),
             TallOak => tree("tree_broadleaf_tall", 0.88),
@@ -295,9 +296,32 @@ pub fn shadow_of(plant: &PlantLevels, material: &Handle<PlantMaterial>, transfor
     )
 }
 
-#[derive(Resource)]
-pub struct FoliageMaterials {
-    pub tree: Handle<PlantMaterial>,
+/// What grows, by tile, so that it can be cleared from under a building.
+#[derive(Resource, Default)]
+pub struct Growth(HashMap<(i32, i32), Vec<Entity>>);
+
+/// Tiles somebody has built on. What grew there is gone for good.
+#[derive(Resource, Default, PartialEq, Eq)]
+pub struct BuiltOver(pub HashSet<(i32, i32)>);
+
+fn grub_out(mut commands: Commands, built: Res<BuiltOver>, mut growth: ResMut<Growth>) {
+    for tile in &built.0 {
+        for plant in growth.0.remove(tile).into_iter().flatten() {
+            commands.entity(plant).despawn();
+        }
+    }
+}
+
+/// Leaves that sway in the wind and let the sun through.
+pub fn tree_material() -> PlantMaterial {
+    material(1.0, 0.34, 2.1, 0.7)
+}
+
+fn material(sway: f32, spread: f32, light: f32, round: f32) -> PlantMaterial {
+    PlantMaterial {
+        base: StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.3, ..default() },
+        extension: PlantExtension { frame: FRAME_PARAMS, habit: Vec4::new(sway, spread, light, round) },
+    }
 }
 
 /// View sizes at which plants lose leaves.
@@ -309,7 +333,15 @@ pub struct PlantPlugin;
 impl Plugin for PlantPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "plant.wesl");
-        app.add_plugins(MaterialPlugin::<PlantMaterial>::default()).add_systems(Update, (super::timber::dress, choose_level).chain());
+        app.init_resource::<Growth>()
+            .init_resource::<BuiltOver>()
+            .add_plugins(MaterialPlugin::<PlantMaterial>::default())
+            .add_systems(
+                Update,
+                (super::timber::grow, choose_level, grub_out.run_if(resource_changed::<BuiltOver>))
+                    .chain()
+                    .in_set(crate::render::actors::ActorSystems::Draw),
+            );
     }
 }
 
@@ -319,19 +351,15 @@ pub fn spawn(
     materials: &mut Assets<PlantMaterial>,
     field: &HeightField,
     taken: impl Fn(i32, i32) -> bool,
-) -> PropGrid {
+) -> Growth {
     let models = Plant::ALL.map(|plant| {
         let growth = plant.growth();
         baked(growth.model).map(|full| PlantLevels::of(trimmed(full), plant.budget(), meshes))
     });
-    let [tree, brush, stone] = [(1.0, 0.34, 2.1, 0.7), (1.5, 0.30, 1.5, 0.45), (0.0, 0.18, 1.0, 0.0)].map(|(sway, spread, light, round)| {
-        materials.add(PlantMaterial {
-            base: StandardMaterial { perceptual_roughness: 0.9, reflectance: 0.3, ..default() },
-            extension: PlantExtension { frame: FRAME_PARAMS, habit: Vec4::new(sway, spread, light, round) },
-        })
-    });
-    commands.insert_resource(FoliageMaterials { tree: tree.clone() });
-    let mut grid = PropGrid::default();
+    let tree = materials.add(tree_material());
+    let brush = materials.add(material(1.5, 0.30, 1.5, 0.45));
+    let stone = materials.add(material(0.0, 0.18, 1.0, 0.0));
+    let mut grid = Growth::default();
     for p in placed(field, taken) {
         let Some(levels) = &models[p.plant as usize] else { continue };
         let growth = p.plant.growth();
@@ -367,7 +395,7 @@ pub fn spawn(
         }
         let (x, z) = (p.at.x.floor() as i32, p.at.y.floor() as i32);
         if (0..PLAY as i32).contains(&x) && (0..PLAY as i32).contains(&z) {
-            grid.0.entry(tile_key(x, z)).or_default().extend(standing);
+            grid.0.entry((x, z)).or_default().extend(standing);
         }
     }
     grid
@@ -400,7 +428,7 @@ mod tests {
 
     #[test]
     fn plants_keep_out_of_roads_homes_water_and_taken_ground() {
-        let mut fields = crate::render::core::sim_source::read_world(saladin_sim::compose_seed(11, 1));
+        let mut fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
         let seat = fields.seats[0];
         fields.roads.push(crate::render::core::sim_source::Road {
             points: vec![Vec2::new(60.5, 60.5), Vec2::new(120.5, 60.5)],

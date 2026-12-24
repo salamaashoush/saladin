@@ -317,7 +317,7 @@ fn one_shot(commands: &mut Commands, h: Handle<AudioSource>, vol: f32, speed: f3
 pub fn projectile_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     scene: Res<ActorScene>,
     time: Res<Time>,
@@ -353,7 +353,7 @@ pub struct Heard {
 pub fn death_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     scene: Res<ActorScene>,
     mut heard: Local<Heard>,
@@ -384,7 +384,7 @@ pub fn death_sfx(
 pub fn combat_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     scene: Res<ActorScene>,
     mut swings: Local<HashMap<ActorId, f32>>,
@@ -418,7 +418,7 @@ pub fn combat_sfx(
 pub fn crowd_sfx(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     time: Res<Time>,
     scene: Res<ActorScene>,
@@ -480,7 +480,7 @@ pub fn stop_ambience(mut commands: Commands, q: Query<Entity, Or<(With<WindLoop>
 pub fn ambience(
     mut commands: Commands,
     bank: Option<Res<SfxBank>>,
-    cfg: Res<crate::config::UserConfig>,
+    cfg: Res<saladin_bridge::Settings>,
     cam: Res<CameraState>,
     shore: Option<Res<ShoreList>>,
     time: Res<Time>,
@@ -565,7 +565,7 @@ mod tests {
     fn melee_audio_follows_strikes_instead_of_a_combat_metronome() {
         let mut app = App::new();
         app.init_resource::<Assets<AudioSource>>().init_resource::<CameraState>()
-            .init_resource::<crate::config::UserConfig>()
+            .init_resource::<saladin_bridge::Settings>()
             .add_systems(Startup, bake_sfx).add_systems(Update, combat_sfx);
         app.init_resource::<ActorScene>();
         let center = app.world().resource::<CameraState>().center;
@@ -624,7 +624,7 @@ fn chop(rng: &mut Rng32) -> Vec<f32> {
         app.init_resource::<Assets<AudioSource>>()
             .init_resource::<Time>()
             .init_resource::<CameraState>()
-            .insert_resource(crate::config::UserConfig { master_volume: 0.0, ..default() })
+            .insert_resource(saladin_bridge::Settings { master_volume: 0.0, ..default() })
             .add_systems(Startup, bake_sfx)
             .add_systems(Update, ambience);
         for _ in 0..12 { app.update(); }

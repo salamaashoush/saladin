@@ -6,8 +6,7 @@ use bevy::prelude::*;
 use crate::camera::{CameraState, GameCamera};
 use crate::render::actors::ActorSystems;
 use crate::render::actors::scene::*;
-use crate::GameState;
-use super::menu::{MenuScreen, MenuRoot};
+use saladin_bridge::Screen;
 
 const MIDDLE: Vec3 = Vec3::new(192.0,0.0,192.0);
 
@@ -18,9 +17,9 @@ pub struct TitleScenePlugin;
 
 impl Plugin for TitleScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(GameState::Menu), spawn)
-            .add_systems(Update, (describe, compose).chain().in_set(ActorSystems::Describe).run_if(in_state(GameState::Menu)))
-            .add_systems(OnExit(GameState::Menu), cleanup);
+        app.add_systems(OnEnter(Screen::Menu), spawn)
+            .add_systems(Update, (describe, compose).chain().in_set(ActorSystems::Describe).run_if(in_state(Screen::Menu)))
+            .add_systems(OnExit(Screen::Menu), cleanup);
     }
 }
 
@@ -142,18 +141,8 @@ fn describe(time: Res<Time>, mut scene: ResMut<ActorScene>) {
 
 fn compose(
     time: Res<Time>,
-    screen: Res<MenuScreen>,
-    mut scene: Query<&mut Visibility, With<TitleScene>>,
     mut camera: Query<(&mut Transform, &Projection), With<GameCamera>>,
-    roots: Query<(), With<MenuRoot>>,
-    mut actors: ResMut<ActorScene>,
 ) {
-    let visible=*screen==MenuScreen::Main && !roots.is_empty();
-    for mut visibility in &mut scene { *visibility=if visible { Visibility::Inherited } else { Visibility::Hidden }; }
-    if !visible {
-        actors.clear();
-        return;
-    }
     if let Ok((mut transform,projection))=camera.single_mut() {
         let aspect=if let Projection::Perspective(p)=projection { p.aspect_ratio } else { 1.0 };
         let yaw=0.045*(time.elapsed_secs()*0.07).sin();

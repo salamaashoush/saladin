@@ -119,22 +119,18 @@ instead = "barracks"
 size = 2.0
 height = 1.7
 
-[structures.granary]
-file = "granary"
-instead = "bakery"
-size = 2.0
-height = 1.8
-
 [structures.market]
 file = "market"
 instead = "house"
-size = 2.0
-height = 1.6
+size = 3.0
+authored = 2.0
+height = 2.3
 
 [structures.shrine]
 file = "mosque"
-size = 2.0
-height = 3.2
+size = 3.0
+authored = 2.0
+height = 4.4
 
 [structures.farm]
 file = "farm"
@@ -176,34 +172,39 @@ smoke = 1.6
 
 [structures.barracks]
 file = "barracks"
-size = 2.0
-height = 1.9
+size = 3.0
+authored = 2.0
+height = 2.9
 smoke = 0.3
 
 [structures.stable]
 file = "stable"
 instead = "barracks"
-size = 2.0
-height = 1.7
+size = 3.0
+authored = 2.0
+height = 2.2
 
 [structures.workshop]
 file = "siege_workshop"
 instead = "blacksmith"
-size = 2.0
-height = 1.9
+size = 3.0
+authored = 2.0
+height = 2.3
 smoke = 0.5
 
 [structures.harbour]
 file = "harbour"
 instead = "barracks"
-size = 2.0
-height = 1.8
+size = 3.0
+authored = 2.0
+height = 2.4
 
 [structures.camp]
 file = "camp"
 instead = "house"
-size = 2.0
-height = 1.2
+size = 3.0
+authored = 2.0
+height = 1.9
 smoke = 0.6
 
 [structures.palisade]
@@ -219,6 +220,7 @@ arm = "wall_arm"
 tiles = "low"
 size = 1.0
 height = 1.35
+deck = 1.05
 
 [structures.high_wall]
 file = "wall"
@@ -226,44 +228,42 @@ arm = "wall_arm"
 tiles = "high"
 size = 1.0
 height = 2.0
+deck = 1.7
 
 [structures.stair]
 file = "stair_low"
 instead = "wall"
 size = 1.0
 height = 1.1
+deck = 1.05
 
 [structures.high_stair]
 file = "stair_high"
 instead = "wall"
 size = 1.0
 height = 1.8
+deck = 1.7
 
 [structures.tower]
-file = "tower"
-size = 1.0
-height = 2.6
-
-[structures.watchtower]
-file = "watchtower"
-size = 1.0
-height = 2.4
-
-[structures.great_tower]
-file = "great_tower"
+file = "tower_large"
 instead = "tower"
 size = 2.0
 height = 3.4
+deck = 2.55
+
+[structures.great_tower]
+file = "great_tower"
+instead = "tower_large"
+size = 3.0
+height = 4.2
+deck = 3.0
 
 [structures.gatehouse]
-file = "gatehouse"
-size = 1.0
-height = 2.5
-
-[structures.wide_gatehouse]
 file = "gatehouse_wide"
 size = 2.0
+depth = 1.0
 height = 3.4
+deck = 2.4
 
 [structures.stakes]
 file = "stakes"

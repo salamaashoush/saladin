@@ -9,7 +9,7 @@ use super::sim_source::{GroundKind, LATTICE, Road, Site, TILES, WorldFields, nat
 /// apron included.
 #[derive(Clone)]
 pub struct TileWorld {
-    pub seed: u64,
+    pub digest: u64,
     pub ground: Vec<f32>,
     /// Level of the water on wet tiles. Dry tiles are ignored.
     pub water: Vec<f32>,
@@ -200,7 +200,7 @@ impl TileWorld {
             }
         }
         WorldFields {
-            seed: self.seed,
+            digest: self.digest,
             split: natural_split(&ground),
             ground,
             water,
@@ -212,7 +212,7 @@ impl TileWorld {
             seats: self.seats,
             climate: self.climate,
             wind: self.wind.try_normalize().unwrap_or(Vec2::X),
-            identity: self.seed,
+            identity: self.digest,
         }
     }
 }
@@ -228,7 +228,7 @@ mod tests {
         let at = |i: usize| ((i % TILES) as f32 + 0.5, i / TILES);
         let tiles = 0..TILES * TILES;
         TileWorld {
-            seed: 7,
+            digest: 7,
             ground: tiles.clone().map(|i| if at(i).0 < edge { 1.5 } else { -1.0 }).collect(),
             water: tiles.clone().map(|i| if at(i).0 < edge { 1.45 } else { 0.0 }).collect(),
             shore: tiles.clone().map(|i| edge - at(i).0).collect(),

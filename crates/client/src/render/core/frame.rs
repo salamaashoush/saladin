@@ -4,9 +4,9 @@ use bevy::render::storage::ShaderBuffer;
 use bytemuck::{Pod, Zeroable};
 
 use super::palette::Palette;
-use super::quality::{ActiveQuality, GraphicsQuality};
+use super::quality::ActiveQuality;
 use crate::camera::CameraState;
-use crate::input::InputMode;
+use saladin_bridge::{GraphicsQuality, Mode};
 
 /// Bind this at `@binding(100)` with `#[storage(100, read_only)]`. The buffer
 /// behind the handle never changes identity, so a material binds it once.
@@ -130,9 +130,9 @@ fn follow_view(camera: Res<CameraState>, quality: Res<ActiveQuality>, mut frame:
 
 /// While a field is being sited the ground itself answers where crops grow. A
 /// quarter-second wash reads as an answer; an instant switch reads as a fault.
-fn fade_soil_survey(mode: Res<InputMode>, time: Res<Time>, mut frame: ResMut<Frame>) {
+fn fade_soil_survey(mode: Res<Mode>, time: Res<Time>, mut frame: ResMut<Frame>) {
     let wanted = match *mode {
-        InputMode::Build(kind) => f32::from(saladin_sim::building_def(kind).min_fertility > saladin_sim::ZERO),
+        Mode::Build(plan) => f32::from(plan.kind == saladin_sim::BuildingKind::Farm),
         _ => 0.0,
     };
     let step = time.delta_secs() * 4.0;
@@ -187,7 +187,7 @@ mod tests {
             .init_asset::<ShaderBuffer>()
             .init_resource::<CameraState>()
             .init_resource::<ActiveQuality>()
-            .insert_resource(InputMode::Build(saladin_sim::BuildingKind::Farm))
+            .insert_resource(Mode::Build(saladin_bridge::Plan::of(saladin_sim::BuildingKind::Farm)))
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50)))
             .add_plugins(FrameParamsPlugin);
         app.world_mut().resource_mut::<CameraState>().view_size = 45.0;

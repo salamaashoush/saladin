@@ -9,7 +9,7 @@ use crate::render::core::overrides::RenderOverrides;
 use crate::render::core::palette::linear;
 use crate::render::core::quality::ActiveQuality;
 use crate::render::core::world_maps::WorldMaps;
-use crate::{GameState, MatchScoped};
+use saladin_bridge::{MatchScoped, Screen};
 
 #[derive(Component)]
 pub struct SunLight;
@@ -162,14 +162,14 @@ pub struct LightRigPlugin;
 impl Plugin for LightRigPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LightRig>()
-            .add_systems(OnEnter(GameState::Playing), spawn_sun)
-            .add_systems(OnEnter(GameState::Playing), |rig: Res<LightRig>, cameras: WorldExposure| {
+            .add_systems(OnEnter(Screen::Playing), spawn_sun)
+            .add_systems(OnEnter(Screen::Playing), |rig: Res<LightRig>, cameras: WorldExposure| {
                 expose(cameras, rig.setup.exposure());
             })
-            .add_systems(OnEnter(GameState::Menu), |cameras: WorldExposure| expose(cameras, TITLE_EXPOSURE))
+            .add_systems(OnEnter(Screen::Menu), |cameras: WorldExposure| expose(cameras, TITLE_EXPOSURE))
             .add_systems(
                 Update,
-                (choose_light, light_scene, set_shadow_filter).chain().run_if(in_state(GameState::Playing)),
+                (choose_light, light_scene, set_shadow_filter).chain().run_if(in_state(Screen::Playing)),
             )
             .add_systems(PostUpdate, publish.in_set(FrameSystems::Write));
     }

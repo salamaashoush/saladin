@@ -120,7 +120,7 @@ pub struct BakedWorld {
 /// Facts about the current world that the render systems read on the CPU.
 #[derive(Clone, Debug)]
 pub struct WorldFacts {
-    pub seed: u64,
+    pub digest: u64,
     pub relief: Relief,
     pub snow_line: f32,
     pub palette: Palette,
@@ -139,8 +139,8 @@ impl WorldMaps {
         self.current.as_ref()
     }
 
-    pub fn ready(&self, seed: u64) -> bool {
-        self.current.as_ref().is_some_and(|facts| facts.seed == seed)
+    pub fn ready(&self, digest: u64) -> bool {
+        self.current.as_ref().is_some_and(|facts| facts.digest == digest)
     }
 }
 
@@ -164,7 +164,7 @@ impl Plugin for WorldMapsPlugin {
             images.insert(handle, map_image(size, format, texel.repeat(size * size))).expect("a uuid handle always has a slot");
         }
         app.init_resource::<WorldMaps>()
-            .add_systems(Update, bake.run_if(in_state(crate::GameState::Playing)));
+            .add_systems(Update, bake.run_if(resource_exists::<HeightField>));
     }
 }
 
@@ -197,8 +197,8 @@ pub fn write_vision(images: &mut Assets<Image>, texels: Vec<u8>) {
 }
 
 fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images: ResMut<Assets<Image>>) {
-    if let Some((seed, task)) = &mut maps.baking {
-        let seed = *seed;
+    if let Some((digest, task)) = &mut maps.baking {
+        let digest = *digest;
         let Some(baked) = block_on(poll_once(task)) else { return };
         maps.baking = None;
         for (handle, size, format, data) in [
@@ -215,7 +215,7 @@ fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images
             images.insert(handle, map_image(size, format, data)).expect("a uuid handle always has a slot");
         }
         maps.current = Some(WorldFacts {
-            seed,
+            digest,
             relief: baked.relief,
             snow_line: baked.snow_line,
             palette: baked.palette,
@@ -224,10 +224,10 @@ fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images
         });
     }
     let Some(fields) = field.map(|field| Arc::clone(field.fields())) else { return };
-    let seed = fields.seed;
-    if !maps.ready(seed) && maps.baking.is_none() {
+    let digest = fields.digest;
+    if !maps.ready(digest) && maps.baking.is_none() {
         let task = AsyncComputeTaskPool::get().spawn(async move { bake_world(&fields) });
-        maps.baking = Some((seed, task));
+        maps.baking = Some((digest, task));
     }
 }
 
@@ -630,7 +630,7 @@ fn snow_line(fields: &WorldFields) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::sim_source::{Site, natural_split, read_world};
+    use super::super::sim_source::{Site, laid, natural_split, read_world};
 
     /// A straight coast at x = 100: water to the west, land rising eastward.
     fn coast() -> WorldFields {
@@ -638,7 +638,7 @@ mod tests {
         let x = |i: usize| lattice_at(i % LATTICE);
         let ground: Vec<f32> = (0..count).map(|i| (x(i) - 100.0) * 0.1).collect();
         WorldFields {
-            seed: 7,
+            digest: 7,
             split: natural_split(&ground),
             ground,
             water: vec![0.0; count],
@@ -734,14 +734,14 @@ mod tests {
 
     #[test]
     fn a_real_world_bakes_to_the_sizes_the_shaders_expect() {
-        for seed in [saladin_sim::compose_seed(11, 1), 1] {
-            let fields = read_world(seed);
+        for map in [laid(11, 1), laid(1, 0)] {
+            let fields = read_world(&map);
             let baked = bake_world(&fields);
             assert_eq!(baked.height.len(), LATTICE * LATTICE * 8);
             assert_eq!(baked.cover_a.len(), LATTICE * LATTICE * 4);
             assert_eq!(baked.water.len(), WATER_MAP * WATER_MAP * 8);
             let wet = fields.shore.iter().filter(|v| **v < 0.0).count();
-            assert!(wet > LATTICE && wet < LATTICE * LATTICE / 10 * 9, "seed {seed}: {wet} wet samples");
+            assert!(wet > LATTICE && wet < LATTICE * LATTICE / 10 * 9, "{:?}: {wet} wet samples", map.spec());
             let stray = (0..WATER_MAP * WATER_MAP)
                 .filter(|&i| {
                     let (x, z) = (i % WATER_MAP, i / WATER_MAP);

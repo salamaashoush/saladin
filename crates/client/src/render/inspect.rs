@@ -18,10 +18,10 @@ use saladin_protocol::devctl::ClientAsk;
 use serde_json::{Value, json};
 
 use crate::render::actors::figures::{Cast, Figure};
-use crate::render::actors::props::Wild;
 use crate::render::actors::scene::ActorScene;
 use crate::render::actors::structures::Town;
-use crate::render::sync::{float_y, row_of};
+use crate::render::core::sim_source::flat;
+use crate::render::sync::row_of;
 
 pub fn answer(world: &mut World, ask: ClientAsk) {
     match ask.query.clone().as_str() {
@@ -33,8 +33,86 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = clock(world, &ask);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (render-side names: render, clock)")),
+        "hand" => {
+            let steps = ask.req.get("do").cloned().unwrap_or(json!([]));
+            match crate::control::script::take(world, &steps) {
+                Ok(v) => ask.ok(v),
+                Err(why) => ask.err(why),
+            }
+        }
+        "client" => {
+            let v = client(world);
+            ask.ok(v);
+        }
+        "act" => match act(world, &ask) {
+            Ok(v) => ask.ok(v),
+            Err(why) => ask.err(why),
+        },
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, hand, act)")),
     }
+}
+
+/// Starts and leaves matches, and picks up a building to place, the way the
+/// interface would.
+fn act(world: &mut World, ask: &ClientAsk) -> Result<Value, String> {
+    use saladin_bridge::{Act, Mode, Plan, Shell};
+    let word = |key: &str| ask.req.get(key).and_then(Value::as_str);
+    let act = match word("name").unwrap_or_default() {
+        "skirmish" => {
+            let number = |key: &str| ask.req.get(key).and_then(Value::as_u64);
+            let theatre = number("theatre").and_then(|n| saladin_sim::Theatre::from_u8(n as u8)).unwrap_or_default();
+            let faction = number("faction").and_then(|n| saladin_sim::Faction::from_u8(n as u8));
+            let faction = faction.unwrap_or(saladin_sim::Faction::Ayyubid);
+            Act::Shell(Shell::Skirmish(crate::dev::skirmish(number("seed").unwrap_or(1), theatre, faction)))
+        }
+        "leave" => Act::Shell(Shell::Leave),
+        "save" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Save)),
+        "load" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Load)),
+        "pause" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Pause(ask.flag("on").unwrap_or(true)))),
+        "quit" => Act::Shell(Shell::Quit),
+        "build" => {
+            let kind = word("kind").unwrap_or_default();
+            let found = saladin_sim::BuildingKind::ALL.iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(kind));
+            Act::Mode(Mode::Build(Plan::of(*found.ok_or_else(|| format!("no building is called {kind}"))?)))
+        }
+        "select" => Act::Mode(Mode::Select),
+        other => return Err(format!("no act is called {other}")),
+    };
+    world.write_message(act);
+    Ok(json!({}))
+}
+
+/// What this window holds: its screen, the selection and the plan in hand.
+fn client(world: &World) -> Value {
+    let selection = world.resource::<saladin_bridge::Selection>();
+    let hint = world.resource::<saladin_bridge::BuildHint>();
+    let hover = world.resource::<saladin_bridge::Hover>();
+    let loading = world.resource::<saladin_bridge::Loading>();
+    let shown = world.resource::<super::readiness::MatchPresentation>();
+    json!({
+        "screen": format!("{:?}", world.resource::<State<saladin_bridge::Screen>>().get()),
+        "loading": { "share": loading.share, "doing": loading.doing },
+        "ready": shown.ready,
+        "player": world.resource::<saladin_bridge::LocalPlayer>().id,
+        "selection": {
+            "companies": selection.companies,
+            "men": selection.men,
+            "settlers": selection.settlers,
+            "commander": selection.commander,
+            "building": selection.building,
+            "other": selection.other,
+        },
+        "mode": format!("{:?}", world.resource::<saladin_bridge::Mode>()),
+        "hint": {
+            "tiles": hint.tiles,
+            "refused": hint.refused,
+            "cost": hint.cost.0,
+            "affordable": hint.affordable,
+            "fault": hint.fault.map(|fault| fault.to_string()),
+        },
+        "hover": { "id": hover.id, "company": hover.company },
+        "script_left": crate::control::script::left(world),
+    })
 }
 
 /// When the world should stop of its own accord. Asking over the socket and
@@ -120,41 +198,54 @@ struct Placed {
     at: Vec2,
     afloat: bool,
     aboard: bool,
-    building: Option<saladin_sim::BuildingKind>,
+    /// Whether this side should be looking at it.
+    shown: bool,
 }
 
 fn inventory(world: &mut World) -> Value {
-    use saladin_protocol::{Building, GameId, Pos, ResourceNode, Unit};
-    let seed = world.resource::<saladin_protocol::WorldConfig>().seed;
-    let mut placed: std::collections::BTreeMap<u64, Placed> = Default::default();
-    let mut rows = world.query_filtered::<
-        (&GameId, &Pos, Option<&Unit>, Option<&Building>),
-        Or<(With<Unit>, With<Building>, With<ResourceNode>)>,
-    >();
-    for (id, pos, unit, building) in rows.iter(world) {
-        placed.insert(
-            id.0,
-            Placed {
-                at: Vec2::new(pos.pos.x.to_num(), pos.pos.y.to_num()),
-                afloat: unit.is_some_and(|u| saladin_sim::unit_def(u.kind).afloat()),
-                aboard: unit.is_some_and(|u| u.garrisoned_in != 0),
-                building: building.map(|b| b.kind),
-            },
-        );
+    use bevy::ecs::system::SystemState;
+    use saladin_protocol::{Body, Building, GameId, Housed, Node, Owner, Realm, Soldier};
+    if !world.contains_resource::<saladin_protocol::Map>() {
+        return json!({ "clean": true, "problems": [], "audio": crate::audio::music::inspect(world) });
     }
-
+    let map = world.resource::<saladin_protocol::Map>().clone();
+    let mut placed: std::collections::BTreeMap<u64, Placed> = Default::default();
     let mut problems: Vec<Value> = Vec::new();
     let mut note = |id: u64, rule: &str, detail: String| {
         problems.push(json!({ "id": id, "rule": rule, "detail": detail }));
     };
-    // Placement refuses a hall in the sea outright, so one here means something
-    // went round the rules.
-    for (id, row) in &placed {
-        if let Some(kind) = row.building
-            && !saladin_sim::is_buildable_tile(seed, row.at.x as i32, row.at.y as i32)
-        {
-            note(*id, "building on ground it could never be founded on", format!("{kind:?} at {:.0}", row.at));
+    let mut teams = world.query::<(&GameId, &Realm)>();
+    let teams: std::collections::HashMap<u64, u8> = teams.iter(world).map(|(id, realm)| (id.0, realm.team)).collect();
+    let mut rows = world.query::<(&GameId, &Owner, &Body, Has<Housed>, Option<&Soldier>)>();
+    let mut buildings = world.query::<(&GameId, &Owner, &Building)>();
+    let mut nodes = world.query::<(&GameId, &Node)>();
+    let mut eyes: SystemState<crate::game::sight::Eyes> = SystemState::new(world);
+    let eyes = eyes.get(world).expect("the match has eyes while its map is here");
+    let own = |owner: &Owner| eyes.all() || teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
+    for (id, owner, body, aboard, soldier) in rows.iter(world) {
+        placed.insert(id.0, Placed {
+            at: flat(body.pos),
+            afloat: soldier.is_some_and(|s| saladin_sim::company_def(s.kind).domain == saladin_sim::Domain::Sea),
+            aboard,
+            shown: own(owner),
+        });
+    }
+    for (id, owner, building) in buildings.iter(world) {
+        // Placement refuses a hall in the sea outright, so one here means
+        // something went round the rules.
+        if saladin_sim::placement::covered(building.kind, building.at, building.facing).any(|t| !map.contains(t)) {
+            note(id.0, "building off the map", format!("{:?} at {:?}", building.kind, building.at));
         }
+        let drawn = crate::render::sync::structure_look(building.kind, building.level).is_some();
+        placed.insert(id.0, Placed {
+            at: crate::render::sync::drawn_centre(building.kind, building.at, building.facing),
+            afloat: false,
+            aboard: false,
+            shown: drawn && own(owner),
+        });
+    }
+    for (id, node) in nodes.iter(world) {
+        placed.insert(id.0, Placed { at: flat(node.at), afloat: false, aboard: false, shown: false });
     }
 
     let field = world.get_resource::<crate::terrain::HeightField>();
@@ -176,10 +267,10 @@ fn inventory(world: &mut World) -> Value {
                 note(*id, "drawn away from the row it draws", format!("{drift:.1} tiles from {:.1}", row.at));
             }
             if row.aboard {
-                note(*id, "drawn while inside something", "a garrisoned man stands in the open".into());
+                note(*id, "drawn while inside something", "a housed man stands in the open".into());
             }
             if let Some(field) = field {
-                let water = float_y(field, seed, at.x, at.z);
+                let water = crate::terrain::water_height_at(field, at.x, at.z);
                 let ground = crate::terrain::bed_height_at(field, at.x, at.z);
                 if row.afloat && (at.y - water).abs() > 0.35 {
                     note(*id, "hull off the waterline", format!("y {:.3}, water {water:.3}", at.y));
@@ -233,8 +324,7 @@ fn inventory(world: &mut World) -> Value {
     }
     let answered: std::collections::HashSet<u64> = told.iter().map(|id| row_of(*id)).collect();
     for (id, _) in placed.iter().filter(|(id, row)| {
-        let shown = row.building.is_some() || row.afloat;
-        shown && !row.aboard && !answered.contains(*id)
+        row.shown && !row.aboard && !answered.contains(*id)
     }) {
         note(*id, "row with nothing drawing it", "the sim has it, the screen does not".into());
     }
@@ -251,28 +341,16 @@ fn inventory(world: &mut World) -> Value {
         "meshes_loaded": world.resource::<Assets<Mesh>>().len(),
         "materials_loaded": world.resource::<Assets<StandardMaterial>>().len(),
     });
-    let wild = world.query::<&Wild>().iter(world).count();
-    let terrain_chunks = world.query::<&super::terrain_chunks::TerrainChunk>().iter(world).count();
-    let visible_terrain_chunks = world
-        .query_filtered::<&ViewVisibility, With<super::terrain_chunks::TerrainChunk>>()
+    let ground_chunks = world.query::<&super::ground::GroundChunk>().iter(world).count();
+    let visible_ground_chunks = world
+        .query_filtered::<&ViewVisibility, With<super::ground::GroundChunk>>()
         .iter(world)
         .filter(|visible| visible.get())
         .count();
-
-    let main_terrain_chunks = world.query_filtered::<&bevy::camera::visibility::VisibleEntities, With<crate::camera::GameCamera>>()
-        .single(world).map_or(0, |visible| visible.get(std::any::TypeId::of::<Mesh3d>()).iter()
-            .filter(|entity| world.get::<super::ground::GroundChunk>(**entity).is_some()).count());
-    for (entity, node, text, visibility) in world.query_filtered::<(Entity, Ref<ComputedNode>, &Text, &InheritedVisibility), With<crate::ui::command_center::CommandHeading>>().iter(world) {
-        if !node.is_added() && visibility.get() && !text.0.is_empty() && node.size().x <= 0.0 && ui_displayed(world, entity) {
-            problems.push(json!({ "rule": "ui_zero_width_heading", "detail": text.0 }));
-        }
-    }
     json!({
         "tally": tallies,
-        "wild": wild,
-        "terrain_chunks": terrain_chunks,
-        "visible_terrain_chunks": visible_terrain_chunks,
-        "main_terrain_chunks": main_terrain_chunks,
+        "ground_chunks": ground_chunks,
+        "visible_ground_chunks": visible_ground_chunks,
         "clean": problems.is_empty(),
         "problems": problems,
         "audio": crate::audio::music::inspect(world),
@@ -280,13 +358,4 @@ fn inventory(world: &mut World) -> Value {
         "invisible": invisible,
         "roots": roots,
     })
-}
-
-fn ui_displayed(world: &World, entity: Entity) -> bool {
-    let mut current = Some(entity);
-    while let Some(entity) = current {
-        if world.get::<Node>(entity).is_some_and(|node| node.display == Display::None) { return false; }
-        current = world.get::<ChildOf>(entity).map(ChildOf::parent);
-    }
-    true
 }

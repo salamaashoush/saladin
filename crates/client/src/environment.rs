@@ -1,7 +1,6 @@
 //! Ambient life along the coast.
 
 use bevy::prelude::*;
-use saladin_sim::start_point;
 
 use crate::render::actors::scene::{FigureDraw, FigureLook, Livery};
 use crate::render::core::sim_source::{APRON, LATTICE, PLAY, lattice_at};
@@ -44,12 +43,10 @@ pub struct Flock(Vec<Gull>);
 
 impl Flock {
     /// Most of them wheel over the first player's own coast.
-    pub fn over(shore: &[Vec3], world: u64) -> Self {
+    pub fn over(shore: &[Vec3], home: Vec2) -> Self {
         if shore.is_empty() {
             return Self::default();
         }
-        let home = start_point(world, 0);
-        let home = Vec2::new(home.x.to_num(), home.y.to_num());
         let mut near = shore.to_vec();
         near.sort_by(|a, b| a.xz().distance_squared(home).total_cmp(&b.xz().distance_squared(home)));
         Self(

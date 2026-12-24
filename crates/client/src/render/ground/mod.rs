@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use self::material::{GroundMaterial, ground_material};
 use self::mesh::CHUNKS;
 use super::sky::light_rig::SHADOW_STAND_INS;
-use crate::MatchScoped;
+use saladin_bridge::MatchScoped;
 use crate::camera::CameraState;
 use crate::terrain::HeightField;
 

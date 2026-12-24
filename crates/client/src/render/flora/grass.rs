@@ -9,7 +9,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
-use crate::MatchScoped;
+use saladin_bridge::MatchScoped;
 use crate::camera::CameraState;
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::ground_kind::SWARD_TALL;
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn grass_is_only_spent_where_something_grows() {
-        let fields = crate::render::core::sim_source::read_world(saladin_sim::compose_seed(11, 1));
+        let fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
         let side = TILES / PATCH;
         let grown = (0..side * side).filter(|i| growth(&fields, i % side, i / side).is_some()).count();
         assert!(grown > side * side / 8 && grown < side * side * 9 / 10, "{grown} of {}", side * side);

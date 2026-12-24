@@ -8,7 +8,7 @@ use bevy::render::render_resource::{
 use half::f16;
 
 use super::light_rig::{LightRig, LightSetup};
-use crate::GameState;
+use saladin_bridge::Screen;
 use crate::camera::GameCamera;
 use crate::render::core::palette::linear;
 
@@ -26,8 +26,8 @@ pub struct SkyFillPlugin;
 
 impl Plugin for SkyFillPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, light_from_sky.run_if(in_state(GameState::Playing)))
-            .add_systems(OnExit(GameState::Playing), remove_sky);
+        app.add_systems(Update, light_from_sky.run_if(in_state(Screen::Playing)))
+            .add_systems(OnExit(Screen::Playing), remove_sky);
     }
 }
 

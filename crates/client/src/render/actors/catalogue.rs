@@ -46,8 +46,17 @@ pub struct StructureSpec {
     /// Suffix of the walkway tile set, for walls that have one.
     pub tiles: Option<String>,
     pub instead: Option<String>,
+    /// Tiles along the front.
     pub size: f32,
+    /// Tiles from front to back, when that differs.
+    pub depth: Option<f32>,
+    /// Tiles along the front of the model file, when it was made for a smaller
+    /// plot and has to be stretched.
+    pub authored: Option<f32>,
     pub height: f32,
+    /// Height men stand at when they are on top.
+    #[serde(default)]
+    pub deck: f32,
     /// Chimney output while it works.
     #[serde(default)]
     pub smoke: f32,
@@ -99,6 +108,16 @@ impl Catalogue {
 
     pub fn prop(&self, name: &str) -> &PropSpec {
         &self.props[name]
+    }
+}
+
+impl StructureSpec {
+    pub fn stretch(&self) -> f32 {
+        self.authored.map_or(1.0, |authored| self.size / authored)
+    }
+
+    pub fn half(&self) -> Vec2 {
+        Vec2::new(self.size, self.depth.unwrap_or(self.size)) * 0.5
     }
 }
 
@@ -156,7 +175,7 @@ mod tests {
             assert!(root.join(format!("models/props/{name}.glb")).is_file(), "no {name}");
         }
         assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
-        assert_eq!(CATALOGUE.structures.len(), 28);
+        assert_eq!(CATALOGUE.structures.len(), 25);
     }
 
     #[test]

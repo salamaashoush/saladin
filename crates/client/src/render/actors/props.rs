@@ -1,5 +1,5 @@
-//! Scenery: deposits, crops and carcasses that come and go with the game, and
-//! the wild growth that is laid out once per map.
+//! Scenery: deposits, crops and carcasses that come and go with the game. Trees
+//! are listed with them and drawn in `flora::timber`, among the rest of the wood.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +20,10 @@ const BORDERS: [f32; 3] = [210.0, 80.0, 30.0];
 /// Things this low throw no shadow worth drawing again for every cascade.
 const SHADOW_HEIGHT: f32 = 0.22;
 
+pub fn is_tree(look: &str) -> bool {
+    look.starts_with("tree_")
+}
+
 #[derive(Component)]
 pub struct Prop {
     pub draw: PropDraw,
@@ -28,27 +32,11 @@ pub struct Prop {
     height: f32,
 }
 
-/// Marks what belongs to the map rather than to the game's own lists.
-#[derive(Component)]
-pub struct Wild;
-
-/// The map's own growth. Replace `props` and raise `revision` for a new map;
-/// put tiles in `cleared` to hide what grew where something now stands.
-#[derive(Resource, Default)]
-pub struct Wilds {
-    pub revision: u64,
-    pub props: Vec<PropDraw>,
-    pub cleared: HashSet<(i32, i32)>,
-}
-
 #[derive(Resource)]
 struct Scenery {
     props: HashMap<ActorId, Entity>,
-    wild: Vec<Entity>,
-    pending: Vec<PropDraw>,
     rows: Rows<ActorRow>,
     seen: u64,
-    seen_wild: u64,
     eye: Vec3,
 }
 
@@ -56,11 +44,8 @@ impl Default for Scenery {
     fn default() -> Self {
         Self {
             props: HashMap::new(),
-            wild: Vec::new(),
-            pending: Vec::new(),
             rows: Rows::new(MAX_SCENERY),
             seen: 0,
-            seen_wild: 0,
             eye: Vec3::ZERO,
         }
     }
@@ -71,8 +56,7 @@ pub struct PropsPlugin;
 impl Plugin for PropsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Scenery>()
-            .init_resource::<Wilds>()
-            .add_systems(Update, (match_props, plant_wilds, clear_wilds, thin).chain().in_set(super::ActorSystems::Draw))
+            .add_systems(Update, (match_props, thin).chain().in_set(super::ActorSystems::Draw))
             .add_systems(PostUpdate, upload.before(bevy::asset::AssetEventSystems));
     }
 }
@@ -127,7 +111,7 @@ fn match_props(
     let fresh = scenery.seen != scene.revision;
     scenery.seen = scene.revision;
     let scenery = &mut *scenery;
-    for draw in &scene.props {
+    for draw in scene.props.iter().filter(|draw| !is_tree(draw.look)) {
         let current = scenery.props.get(&draw.id).copied();
         if let Some((mut prop, mut transform)) = current.and_then(|e| props.get_mut(e).ok()) {
             if prop.draw == *draw {
@@ -170,53 +154,6 @@ fn match_props(
         commands.entity(*entity).despawn();
         false
     });
-}
-
-fn plant_wilds(
-    mut commands: Commands,
-    wilds: Res<Wilds>,
-    mut scenery: ResMut<Scenery>,
-    mut models: ResMut<Models>,
-    props: Query<&Prop, With<Wild>>,
-) {
-    let scenery = &mut *scenery;
-    if scenery.seen_wild != wilds.revision {
-        scenery.seen_wild = wilds.revision;
-        for entity in scenery.wild.drain(..) {
-            if let Ok(prop) = props.get(entity) {
-                scenery.rows.give_back(prop.row);
-            }
-            commands.entity(entity).despawn();
-        }
-        scenery.pending = wilds.props.clone();
-    }
-    if scenery.pending.is_empty() {
-        return;
-    }
-    let mut waiting = Vec::new();
-    for draw in std::mem::take(&mut scenery.pending) {
-        let Some(model) = models.prop(draw.look) else {
-            waiting.push(draw);
-            continue;
-        };
-        if let Some(entity) = raise(&mut commands, &mut scenery.rows, &draw, model) {
-            commands.entity(entity).insert(Wild);
-            scenery.wild.push(entity);
-            scenery.eye = Vec3::INFINITY;
-        }
-    }
-    scenery.pending = waiting;
-}
-
-fn clear_wilds(wilds: Res<Wilds>, mut props: Query<(&Prop, &mut Visibility), With<Wild>>, added: Query<(), Added<Wild>>) {
-    if !wilds.is_changed() && added.is_empty() {
-        return;
-    }
-    for (prop, mut visibility) in &mut props {
-        let tile = (prop.draw.at.x.floor() as i32, prop.draw.at.z.floor() as i32);
-        let shown = if wilds.cleared.contains(&tile) { Visibility::Hidden } else { Visibility::Inherited };
-        visibility.set_if_neq(shown);
-    }
 }
 
 fn thin(

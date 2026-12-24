@@ -13,7 +13,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::WorldView;
 use super::fullscreen::FullscreenPass;
-use crate::GameState;
+use saladin_bridge::Screen;
 use crate::camera::CameraState;
 use crate::render::core::frame::{FRAME_PARAMS, Frame, FrameParams, FrameSystems};
 use crate::render::core::overrides::RenderOverrides;
@@ -70,12 +70,12 @@ fn preview_fog(camera: Res<CameraState>, mut images: ResMut<Assets<Image>>, mut 
 }
 
 fn publish(
-    state: Option<Res<State<GameState>>>,
+    state: Option<Res<State<Screen>>>,
     fog: Res<FogOfWar>,
     overrides: Res<RenderOverrides>,
     mut frame: ResMut<Frame>,
 ) {
-    let playing = state.is_some_and(|state| matches!(state.get(), GameState::Playing | GameState::GameOver));
+    let playing = state.is_some_and(|state| *state.get() == Screen::Playing);
     let shown = f32::from(playing);
     frame.overlay.y = fog.0.clamp(0.0, 1.0) * shown;
     frame.overlay.z = shown;

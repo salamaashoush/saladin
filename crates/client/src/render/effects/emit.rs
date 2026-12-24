@@ -349,7 +349,7 @@ pub fn keep_burning(
             }
         } else if draw.stage == Stage::Standing && draw.health < 0.4 {
             for _ in 0..arrivals(particles, 1.6 * near, dt) {
-                let at = place.transform_point(Vec3::new(0.0, spec.height * 0.7, 0.0));
+                let at = draw.at + Vec3::Y * spec.height * 0.7;
                 let velocity = particles.scatter() * 0.12 + Vec3::Y * 0.5;
                 let one = Particle {
                     velocity,

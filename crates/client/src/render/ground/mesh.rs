@@ -117,8 +117,7 @@ mod tests {
 
     #[test]
     fn the_drawn_ground_faces_up_and_is_the_ground_things_stand_on() {
-        let seed = saladin_sim::compose_seed(8, 2);
-        let field = crate::terrain::build_height_field(seed);
+        let field = crate::terrain::HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(8, 2))));
         let fields = field.fields();
         let normals = normals(&fields.ground);
         for (cx, cz) in [(0, 0), (3, 5), (6, 6), (13, 13)] {
@@ -139,7 +138,7 @@ mod tests {
 
     #[test]
     fn neighbouring_chunks_share_their_edge() {
-        let fields = read_world(saladin_sim::compose_seed(4, 0));
+        let fields = read_world(&crate::render::core::sim_source::laid(4, 0));
         let normals = normals(&fields.ground);
         let edge = |mesh: &Mesh, x: f32| {
             let mut points: Vec<_> = mesh
@@ -157,7 +156,7 @@ mod tests {
 
     #[test]
     fn a_shadow_proxy_hides_under_the_ground_it_stands_in_for() {
-        let field = crate::terrain::build_height_field(saladin_sim::compose_seed(11, 2));
+        let field = crate::terrain::HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(11, 2))));
         let mut proud = 0;
         let mut total = 0;
         for (cx, cz) in [(4, 4), (7, 6), (9, 9)] {

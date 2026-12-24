@@ -1,42 +1,7 @@
-//! Persistent user settings: `~/.config/saladin/config.toml` (XDG). Loaded at
-//! startup into a `UserConfig` resource; saved whenever a screen edits it.
-//! Missing/partial files fall back to defaults field-by-field, so old configs
-//! survive new fields.
+//! Settings kept in `~/.config/saladin/config.toml` (XDG). A field missing from
+//! an older file takes its default.
 
-use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
-
-use crate::render::core::quality::GraphicsQuality;
-
-#[derive(Resource, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct UserConfig {
-    /// Shown to other players in multiplayer lobbies.
-    pub player_name: String,
-    /// Public relay for internet rooms (host your own: `saladin-server` on any
-    /// VPS — see README). Both sides connect outbound, so no port forwarding.
-    pub relay_addr: String,
-    pub edge_scroll: bool,
-    pub ui_scale: f32,
-    pub master_volume: f32,
-    pub temporal_antialiasing: bool,
-    /// `None` follows the graphics adapter.
-    pub graphics: Option<GraphicsQuality>,
-}
-
-impl Default for UserConfig {
-    fn default() -> Self {
-        UserConfig {
-            player_name: String::new(),
-            relay_addr: "127.0.0.1:5000".into(),
-            edge_scroll: true,
-            ui_scale: 1.0,
-            master_volume: 1.0,
-            temporal_antialiasing: !cfg!(target_arch = "wasm32"),
-            graphics: None,
-        }
-    }
-}
+use saladin_bridge::Settings;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn config_path() -> std::path::PathBuf {
@@ -50,7 +15,7 @@ pub fn config_path() -> std::path::PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load() -> UserConfig {
+pub fn load() -> Settings {
     std::fs::read_to_string(config_path())
         .ok()
         .and_then(|s| toml::from_str(&s).ok())
@@ -58,7 +23,7 @@ pub fn load() -> UserConfig {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save(cfg: &UserConfig) {
+pub fn save(cfg: &Settings) {
     let path = config_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -74,12 +39,12 @@ pub fn save(cfg: &UserConfig) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load() -> UserConfig {
-    UserConfig::default()
+pub fn load() -> Settings {
+    Settings::default()
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn save(_cfg: &UserConfig) {}
+pub fn save(_cfg: &Settings) {}
 
 /// Non-loopback IPv4 addresses of this machine, for the "read this to your
 /// friend" line on the LAN host screen.
@@ -117,11 +82,12 @@ pub fn lan_ips() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use saladin_bridge::GraphicsQuality;
 
     #[test]
     fn roundtrips_through_toml() {
-        let cfg = UserConfig {
-            player_name: "Saladin".into(),
+        let cfg = Settings {
+            player_name: "Salama".into(),
             relay_addr: "vps.example.com:5000".into(),
             edge_scroll: false,
             ui_scale: 1.25,
@@ -130,8 +96,8 @@ mod tests {
             graphics: Some(GraphicsQuality::Ultra),
         };
         let s = toml::to_string_pretty(&cfg).unwrap();
-        let back: UserConfig = toml::from_str(&s).unwrap();
-        assert_eq!(back.player_name, "Saladin");
+        let back: Settings = toml::from_str(&s).unwrap();
+        assert_eq!(back.player_name, "Salama");
         assert_eq!(back.relay_addr, "vps.example.com:5000");
         assert!(!back.edge_scroll);
         assert_eq!(back.ui_scale, 1.25);
@@ -142,9 +108,9 @@ mod tests {
 
     #[test]
     fn partial_files_fall_back_per_field() {
-        let back: UserConfig = toml::from_str("player_name = \"Just A Name\"\n").unwrap();
+        let back: Settings = toml::from_str("player_name = \"Just A Name\"\n").unwrap();
         assert_eq!(back.player_name, "Just A Name");
-        assert_eq!(back.relay_addr, UserConfig::default().relay_addr);
+        assert_eq!(back.relay_addr, Settings::default().relay_addr);
         assert!(back.edge_scroll);
         assert_eq!(back.graphics, None);
     }

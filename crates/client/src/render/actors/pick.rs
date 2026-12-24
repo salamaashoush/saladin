@@ -54,7 +54,7 @@ impl ActorScene {
     pub fn structure_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
         nearest(self.structures.iter().filter(|draw| draw.stage != Stage::Rubble).filter_map(|draw| {
             let spec = CATALOGUE.structure(draw.look);
-            Some((enter(ray, draw.at, draw.facing, Vec2::splat(spec.size * 0.5), spec.height)?, draw.id))
+            Some((enter(ray, draw.at, draw.facing, spec.half(), spec.height)?, draw.id))
         }))
     }
 
@@ -90,8 +90,8 @@ mod tests {
     fn crowns_and_roofs_are_hit_where_they_are_drawn() {
         let mut scene = ActorScene::default();
         let at = Vec3::new(30.0, 2.0, 30.0);
-        let tall = CATALOGUE.structure(StructureLook::Watchtower).height;
-        scene.structures.push(StructureDraw::new(1, StructureLook::Watchtower, Livery::default(), at, 0.0));
+        let tall = CATALOGUE.structure(StructureLook::Tower).height;
+        scene.structures.push(StructureDraw::new(1, StructureLook::Tower, Livery::default(), at, 0.0));
         let turn = Quat::IDENTITY;
         let tree = at + Vec3::X * 9.0;
         scene.props.push(PropDraw { id: 2, look: "tree_conifer", at: tree, turn, scale: Vec3::ONE, tint: Vec3::ONE });

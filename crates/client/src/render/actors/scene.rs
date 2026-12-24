@@ -153,7 +153,6 @@ pub enum StructureLook {
     Keep,
     House,
     Store,
-    Granary,
     Market,
     Shrine,
     Farm,
@@ -173,10 +172,8 @@ pub enum StructureLook {
     Stair,
     HighStair,
     Tower,
-    Watchtower,
     GreatTower,
     Gatehouse,
-    WideGatehouse,
     Stakes,
 }
 
@@ -242,6 +239,20 @@ pub struct PropDraw {
     pub scale: Vec3,
     /// Multiplies the authored colour.
     pub tint: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroundLook {
+    Road,
+    Ditch,
+    Pitch,
+}
+
+/// One tile of earthworks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundDraw {
+    pub look: GroundLook,
+    pub at: Vec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +332,8 @@ pub struct ActorScene {
     /// whatever the revision.
     pub plans: Vec<StructureDraw>,
     pub plan_rings: Vec<RingDraw>,
+    /// Earthworks, which are drawn as worked ground.
+    pub grounds: Vec<GroundDraw>,
     /// Figures missing from `figures` because they died. Any other absence is
     /// someone stepping out of sight.
     pub fallen: Vec<ActorId>,
@@ -339,6 +352,7 @@ impl ActorScene {
         self.figures.clear();
         self.structures.clear();
         self.props.clear();
+        self.grounds.clear();
         self.banners.clear();
         self.rings.clear();
         self.fallen.clear();

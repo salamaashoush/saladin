@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::plants::{draw, road_tiles};
-use crate::MatchScoped;
+use saladin_bridge::MatchScoped;
 use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES};
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at, height_at};
 
@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn ruins_stand_dry_and_away_from_every_home() {
-        let fields = crate::render::core::sim_source::read_world(saladin_sim::compose_seed(11, 1));
+        let fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
         let seats = fields.seats.clone();
         let field = HeightField::new(std::sync::Arc::new(fields));
         let ruins = placed(&field, 6);

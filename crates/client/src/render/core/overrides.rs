@@ -1,7 +1,7 @@
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 
-use super::quality::GraphicsQuality;
+use saladin_bridge::GraphicsQuality;
 use crate::render::sky::light_rig::LightKey;
 
 /// Environment switches for screenshots and shader inspection.

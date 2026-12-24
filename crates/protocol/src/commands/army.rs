@@ -1,5 +1,5 @@
 use super::*;
-use saladin_sim::battle_line::{self, battle_line};
+use saladin_sim::battle_line::{self, Station, battle_line};
 use saladin_sim::companies::*;
 use saladin_sim::{Domain, Fx, Goods, Order, Shape, Task, dist2, strength_of};
 
@@ -122,10 +122,12 @@ fn own_companies(world: &World, player: u64, mut ids: Vec<u64>) -> Result<Vec<u6
     if ids.is_empty() { Err(last) } else { Ok(ids) }
 }
 
-fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: bool) -> Result<(), Why> {
+/// Where an intent would put every one of these companies, in the order they
+/// are told. The ghost under the cursor asks this and the order obeys it, so
+/// what a player is shown is what he gets.
+pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> Result<Vec<(battle_line::Muster, Station)>, Why> {
     let ids = own_companies(world, player, ids)?;
-    let tick = world.resource::<Tick>().0;
-    let map = world.resource::<Map>().clone();
+    let map = world.resource::<Map>();
     let mut at = intent.at;
     if intent.subject != 0 {
         at = place_of_subject(world, intent.subject).ok_or(Why::Gone)?;
@@ -135,7 +137,6 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
     if intent.width < Fx::ZERO || !map.contains(Tile::under(at)) {
         return Err(Why::NoWay);
     }
-
     let muster: Vec<battle_line::Muster> = ids
         .iter()
         .filter_map(|&id| {
@@ -147,42 +148,46 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
             })
         })
         .collect();
-    let pace = muster.iter().map(|m| company_def(m.kind).speed).min().unwrap_or(Fx::ZERO);
-    let line = battle_line(&muster, at, intent.facing, intent.width, intent.shape);
-    let mut given = 0;
-    let mut last = Why::NoWay;
-    for s in line {
+    let mut out = Vec::with_capacity(muster.len());
+    for mut s in battle_line(&muster, at, intent.facing, intent.width, intent.shape) {
         let Some(m) = muster.iter().find(|m| m.id == s.id) else { continue };
         let domain = company_def(m.kind).domain;
         // Each company keeps its own place in the line where the ground allows,
         // and otherwise closes on the point that was clicked.
         let reach = |p: V2, r: i32| map.nearest_open(domain, p, r).filter(|&p| map.connected(domain, m.pos, p));
-        let subject_only = intent.subject != 0;
-        let Some(place) = (if subject_only { None } else { reach(s.at, 3) }).or_else(|| reach(at, 12)) else {
-            continue;
-        };
+        let in_line = if intent.subject != 0 { None } else { reach(s.at, 3) };
+        let Some(place) = in_line.or_else(|| reach(at, 12)) else { continue };
+        s.at = place;
+        s.facing %= saladin_sim::formation::HEADINGS as u8;
+        out.push((*m, s));
+    }
+    if out.is_empty() { Err(Why::NoWay) } else { Ok(out) }
+}
+
+fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: bool) -> Result<(), Why> {
+    let places = stations(world, player, ids, &intent)?;
+    let issued = world.resource::<Tick>().0;
+    let slowest = places.iter().map(|(m, _)| company_def(m.kind).speed).min().unwrap_or(Fx::ZERO);
+    let pace = if intent.task == Task::Withdraw { Fx::ZERO } else { slowest };
+    let mut given = false;
+    for (_, s) in places {
         let order = Order {
             task: intent.task,
-            at: place,
+            at: s.at,
             subject: intent.subject,
-            facing: s.facing % saladin_sim::formation::HEADINGS as u8,
+            facing: s.facing,
             files: s.files,
             shape: intent.shape,
-            pace: if intent.task == Task::Withdraw { Fx::ZERO } else { pace },
-            issued: tick,
+            pace,
+            issued,
         };
-        let mut orders = get_mut::<Orders>(world, s.id).ok_or(Why::Gone)?;
-        if orders.give(order, queued) {
-            given += 1;
-        } else {
-            last = Why::QueueFull;
-        }
+        given |= get_mut::<Orders>(world, s.id).ok_or(Why::Gone)?.give(order, queued);
     }
-    if given == 0 { Err(last) } else { Ok(()) }
+    if given { Ok(()) } else { Err(Why::QueueFull) }
 }
 
 /// Where something one may attack, guard or enter now stands.
-pub(crate) fn place_of_subject(world: &World, id: u64) -> Option<V2> {
+pub fn place_of_subject(world: &World, id: u64) -> Option<V2> {
     let e = entity(world, id)?;
     if let Some(r) = world.get::<Route>(e) {
         return Some(r.anchor);

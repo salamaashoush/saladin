@@ -576,7 +576,9 @@ fn holed(draw: &StructureDraw) -> bool {
 }
 
 fn foot(draw: &StructureDraw) -> Transform {
-    Transform::from_translation(draw.at).with_rotation(Quat::from_rotation_y(draw.facing))
+    Transform::from_translation(draw.at)
+        .with_rotation(Quat::from_rotation_y(draw.facing))
+        .with_scale(Vec3::splat(CATALOGUE.structure(draw.look).stretch()))
 }
 
 fn match_structures(
@@ -724,8 +726,8 @@ fn animate_structures(
             built,
             damage: if matches!(draw.stage, Stage::Rising(_)) { 0.0 } else { (1.0 - draw.health).clamp(0.0, 1.0) },
             fire: draw.fire,
-            head: spec.height,
-            reach: spec.size * 0.5,
+            head: spec.height / spec.stretch(),
+            reach: spec.size * 0.5 / spec.stretch(),
             gate: structure.gate,
             turn: structure.turn,
         };
