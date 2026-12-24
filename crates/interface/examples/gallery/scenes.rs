@@ -281,6 +281,7 @@ fn talk(world: &mut World) {
 fn place_wall(world: &mut World) {
     world.insert_resource(Mode::Build(Plan { thick: 3, ..Plan::of(BuildingKind::Wall) }));
     world.insert_resource(BuildHint {
+        effects: Vec::new(),
         tiles: 42,
         refused: 0,
         cost: Goods::of(&[(Good::Stone, 252)]),
@@ -294,6 +295,7 @@ fn place_wall(world: &mut World) {
 fn place_mill(world: &mut World) {
     world.insert_resource(Mode::Build(Plan::of(BuildingKind::Tower)));
     world.insert_resource(BuildHint {
+        effects: Vec::new(),
         tiles: 1,
         refused: 1,
         cost: saladin_sim::structures::price_at(BuildingKind::Tower, 1),

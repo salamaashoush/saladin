@@ -174,6 +174,8 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::Gatehouse => ("Opens for you and your allies.", "Auto shuts it when an enemy comes near."),
         BuildingKind::Ditch => ("Stops engines and slows men.", "Joined to fresh water it floods, and then nothing crosses."),
         BuildingKind::PitchTrench => ("Hidden until a fire arrow lights it.", "Burns for 20 seconds. Mud and rain spoil it."),
+        BuildingKind::Well => ("Clean water. Lifts the mood of houses it reaches.", "Cheap and small. Set it among the houses."),
+        BuildingKind::GreatWork => ("Raised in three stages. Each one wins Cause for as long as it stands.", "Everybody sees it rise, whatever the fog. A stage that falls takes its Cause with it."),
         BuildingKind::Stakes => ("Breaks a charge.", "Hidden in tall grass. Men on foot walk through slowly."),
     }
 }
@@ -193,6 +195,7 @@ pub fn building_name(k: BuildingKind, f: Faction) -> &'static str {
     match (k, f) {
         (BuildingKind::Shrine, Faction::Ayyubid) => "Mosque",
         (BuildingKind::Shrine, Faction::Crusader) => "Chapel",
+        (BuildingKind::GreatWork, f) => saladin_sim::structures::great_name(f),
         _ => structure_def(k).label,
     }
 }

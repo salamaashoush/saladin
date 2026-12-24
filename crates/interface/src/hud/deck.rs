@@ -32,7 +32,7 @@ const INNER: f32 = WIDE - 28.;
 pub fn build_list(t: Trade) -> &'static [BuildingKind] {
     use BuildingKind::*;
     match t {
-        Trade::Hearth => &[House, Store, Market, Shrine, Road],
+        Trade::Hearth => &[House, Well, Store, Market, Shrine, Road, GreatWork],
         Trade::Food => &[Farm, Mill, Bakery, Fishery, Store],
         Trade::Industry => &[Store, Smithy, PitchWorks, Harbour, Road],
         Trade::War => &[Barracks, Stable, Workshop, Harbour, Camp],

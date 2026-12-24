@@ -321,6 +321,31 @@ instead = "wall"
 size = 1.0
 height = 0.6
 
+[structures.well]
+file = "well"
+instead = "house"
+size = 1.0
+authored = 1.6
+height = 1.2
+
+[structures.great_work_footings]
+file = "{great}_stage1"
+instead = "keep"
+size = 5.0
+height = 1.6
+
+[structures.great_work_walls]
+file = "{great}_stage2"
+instead = "keep"
+size = 5.0
+height = 3.0
+
+[structures.great_work]
+file = "{great}"
+instead = "keep"
+size = 5.0
+height = 4.2
+
 # Scenery. `sway` is how far the tip moves in a full gust; `tall` and `wide`
 # are the drum a pointer has to hit. All in tiles.
 

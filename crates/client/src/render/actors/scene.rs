@@ -191,6 +191,11 @@ pub enum StructureLook {
     GreatTower,
     Gatehouse,
     Stakes,
+    Well,
+    /// A cathedral or a madrasa, by the stages it has reached.
+    GreatWorkFootings,
+    GreatWorkWalls,
+    GreatWork,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
