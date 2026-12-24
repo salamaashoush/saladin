@@ -120,10 +120,13 @@ fn live(world: &mut World) {
 
         let was = get::<Mood>(world, player).map_or(MOOD_START, |m| m.0);
         let mood = if mood_on {
-            let (served, smoke) = homes_at(world, &map, &mut town, &homes, team);
+            let comfort = homes_at(world, &map, &mut town, &homes, team);
+            let mut all = world.get_resource_or_init::<Comforts>();
+            all.0.retain(|c| c.0 != player);
+            all.0.push((player, comfort));
             let pride: i32 = homes.iter().filter(|h| h.1.kind == BuildingKind::GreatWork).map(|h| i32::from(h.1.level) * PRIDE).sum();
             let feast = if get::<Feast>(world, player).is_some_and(|f| f.0 > tick) { FEAST } else { 0 };
-            let target = (mood_target(ration, policy.tax, served, smoke) + pride + feast).min(100);
+            let target = (comfort.mood(ration, policy.tax) + pride + feast).min(100);
             // Up slowly, down twice as fast.
             was + if target > was { i32::from(n.is_multiple_of(2)) } else { (target - was).max(-1) }
         } else {
@@ -155,17 +158,25 @@ fn live(world: &mut World) {
     world.insert_resource(town);
 }
 
-/// Share of houses each service reaches, and share lying in smoke.
-fn homes_at(world: &mut World, map: &Map, town: &mut Town, homes: &[(u64, Building)], team: u8) -> ([Fx; 4], Fx) {
-    let houses = homes.iter().filter(|h| h.1.kind == BuildingKind::House).count();
-    let part = |n: usize| if houses == 0 { Fx::ZERO } else { Fx::from_num(n as i32) / Fx::from_num(houses as i32) };
+/// What reaches the homes of each lord, as his town last felt it. Kept for
+/// whoever wants to foretell the mood: it is found anew at every beat.
+#[derive(Resource, Default)]
+pub(crate) struct Comforts(Vec<(u64, Comfort)>);
+
+/// Exactly what the mood of the town was reckoned from, or nothing before its
+/// first beat.
+pub fn comfort(world: &World, player: u64) -> Option<Comfort> {
+    world.get_resource::<Comforts>()?.0.iter().find(|c| c.0 == player).map(|c| c.1)
+}
+
+fn homes_at(world: &World, map: &Map, town: &mut Town, homes: &[(u64, Building)], team: u8) -> Comfort {
+    let houses = || homes.iter().filter(|h| h.1.kind == BuildingKind::House).map(|h| h.1);
     let foul = |at: V2| homes.iter().any(|h| fouls(h.1.kind) && saladin_sim::dist2(h.1.centre(), at) <= FOUL_REACH * FOUL_REACH);
-    let smoke = homes.iter().filter(|h| h.1.kind == BuildingKind::House && foul(h.1.centre())).count();
     let served = SERVICES.map(|kind| {
         let mut reached = 0;
-        for (_, house) in homes.iter().filter(|h| h.1.kind == BuildingKind::House) {
+        for house in houses() {
             let mut sides = Vec::with_capacity(8);
-            Dest::Piece(0, *house).goals(&mut sides);
+            Dest::Piece(0, house).goals(&mut sides);
             let near = homes.iter().filter(|h| h.1.kind == kind).any(|&(id, b)| {
                 let works = get::<Workshop>(world, id).is_none_or(|w| !w.paused);
                 let crow = saladin_sim::dist(b.centre(), house.centre());
@@ -178,9 +189,9 @@ fn homes_at(world: &mut World, map: &Map, town: &mut Town, homes: &[(u64, Buildi
                             .is_some_and(|d| d <= SERVICE_REACH as u32 * TILE)
                     })
             });
-            reached += usize::from(near);
+            reached += i32::from(near);
         }
-        part(reached)
+        reached
     });
-    (served, part(smoke))
+    Comfort { homes: houses().count() as i32, served, smoked: houses().filter(|h| foul(h.centre())).count() as i32 }
 }

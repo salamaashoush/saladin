@@ -1,4 +1,5 @@
 use super::*;
+use saladin_sim::fortress::burn_secs;
 use saladin_sim::placement::{self, Site as Ground};
 use saladin_sim::labour::room_in;
 use saladin_sim::mood;
@@ -251,7 +252,7 @@ pub fn prospect(world: &World, player: u64, kind: BuildingKind, at: Tile, facing
     if let Some(mut q) = world.try_query::<(&GameId, &Owner, &Building)>() {
         let mut all: Vec<(u64, Building)> = q
             .iter(world)
-            .filter(|(_, o, b)| o.0 == player && b.state != BuildState::Rubble && b.def().pen == Pen::Single)
+            .filter(|(_, o, b)| o.0 == player && b.state != BuildState::Rubble && (b.def().pen == Pen::Single || burn_secs(b.kind).is_some()))
             .map(|(id, _, b)| (id.0, *b))
             .collect();
         all.sort_unstable_by_key(|b| b.0);

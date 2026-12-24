@@ -603,6 +603,25 @@ fn homes_in_reach_of_a_well_are_glad_of_it_and_the_ghost_says_so_first() {
 }
 
 #[test]
+fn a_mood_left_alone_settles_where_it_was_foretold() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &EVERYTHING);
+    raise(&mut app, BuildingKind::House, 5, 0);
+    raise(&mut app, BuildingKind::House, -14, 0);
+    raise(&mut app, BuildingKind::Well, 5, 4);
+    raise(&mut app, BuildingKind::Barracks, 0, 6);
+    grant(&mut app, &EVERYTHING);
+    raise(&mut app, BuildingKind::Smithy, 9, 0);
+    grant(&mut app, &[(Good::Food, 400)]);
+    run(&mut app, 2 * TICKS_PER_SECOND);
+    let comfort = systems::comfort(app.world(), 1).expect("felt at every beat");
+    assert_eq!((comfort.homes, comfort.served, comfort.smoked), (2, [1, 0, 0, 0], 1));
+    let policy = *get::<Policy>(app.world(), 1).unwrap();
+    run(&mut app, 2 * MINUTE);
+    assert_eq!(get::<Mood>(app.world(), 1).unwrap().0, comfort.mood(policy.ration, policy.tax));
+}
+
+#[test]
 fn a_great_work_lifts_the_cause_stage_by_stage_and_its_fall_takes_it_back() {
     let mut app = meadow(&[]);
     grant(&mut app, &EVERYTHING);

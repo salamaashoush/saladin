@@ -621,7 +621,7 @@ fn fire(world: &mut World) {
                 f.until = f.until.saturating_sub(QUENCH);
             }
         }
-        let reach = if trench { 1 } else { 2 };
+        let reach = if trench { 1 } else { fortress::FIRE_REACH };
         for t in b
             .tiles()
             .flat_map(|t| (-reach..=reach).flat_map(move |y| (-reach..=reach).map(move |x| t.step(x, y))))
@@ -633,7 +633,7 @@ fn fire(world: &mut World) {
                     c.kind == b.kind
                 } else {
                     let roll = saladin_sim::hash2_u32(t.tx, t.ty, (tick ^ id) as u32) % 1000;
-                    fortress::burn_secs(c.kind).is_some() && rain < fx!("0.3") && roll < FIRE_LEAPS
+                    fortress::catches(c.kind, rain) && roll < FIRE_LEAPS
                 };
             if catches && let Some(e) = entity(world, c.id) {
                 world.entity_mut(e).insert_if_new(Burning { until: until.max(tick + 10 * TICKS_PER_SECOND) });

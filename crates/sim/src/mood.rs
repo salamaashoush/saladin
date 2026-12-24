@@ -34,6 +34,23 @@ pub fn feast_price(heads: i32) -> Goods {
 /// Mood for each finished stage of a great work.
 pub const PRIDE: i32 = 4;
 
+/// Homes, how many of them each of `SERVICES` reaches, and how many lie in
+/// smoke.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Comfort {
+    pub homes: i32,
+    pub served: [i32; SERVICES.len()],
+    pub smoked: i32,
+}
+
+impl Comfort {
+    /// Mood the town settles at under a policy, before events.
+    pub fn mood(&self, ration: Ration, tax: Tax) -> i32 {
+        let part = |n: i32| Fx::from_num(n) / Fx::from_num(self.homes.max(1));
+        mood_target(ration, tax, self.served.map(part), part(self.smoked))
+    }
+}
+
 /// Hundredths a townsman's work gains by the mood about him: two thirds
 /// of one for each point over fifty.
 pub fn pace_pct(mood: i32) -> i32 {

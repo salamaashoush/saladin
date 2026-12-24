@@ -166,6 +166,17 @@ pub fn burn_secs(kind: BuildingKind) -> Option<i32> {
     }
 }
 
+/// Under this much rain a fire leaps from one roof to the next.
+pub const TINDER: Fx = crate::fx!("0.3");
+/// How many tiles it leaps.
+pub const FIRE_REACH: i32 = 2;
+
+/// Whether a piece of this kind burns, and in such dry country that fire leaps
+/// to it.
+pub fn catches(kind: BuildingKind, rain: Fx) -> bool {
+    burn_secs(kind).is_some() && rain < TINDER
+}
+
 /// Whether two men can lay hands on each other. A man on a wall and one at its
 /// foot stand side by side on the map and a wall apart in the world; only a way
 /// up or down between their tiles brings them together.
@@ -208,6 +219,12 @@ mod tests {
         let (ram, stone, axe) = (worth(Tool::Ram), worth(Tool::Stone), worth(Tool::Axe));
         assert!(ram[0] > stone[0] && stone[2] > ram[2] && axe[1] == Fx::ZERO);
         assert!(burn_secs(B::Tower).is_none() && burn_secs(B::Palisade) < burn_secs(B::Gatehouse));
+    }
+
+    #[test]
+    fn fire_leaps_to_timber_in_dry_country_only() {
+        use BuildingKind as B;
+        assert!(catches(B::House, Fx::ZERO) && !catches(B::Tower, Fx::ZERO) && !catches(B::House, TINDER));
     }
 
     #[test]
