@@ -122,7 +122,7 @@ pub enum Tool {
 pub fn bite(tool: Tool, kind: BuildingKind) -> Fx {
     use BuildingKind as B;
     match (tool, kind) {
-        (Tool::Ram, B::Gatehouse) => crate::fx!("0.065"),
+        (Tool::Ram, B::Gatehouse) => crate::fx!("0.17"),
         (Tool::Ram, B::Wall | B::Stair) => crate::fx!("0.05"),
         (Tool::Ram, B::Tower | B::Keep) => crate::fx!("0.05"),
         (Tool::Ram, B::GreatTower) => crate::fx!("0.03"),

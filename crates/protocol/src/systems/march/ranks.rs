@@ -98,7 +98,7 @@ pub(super) struct Dressing {
     order: Vec<(Fx, Fx, u16)>,
     slots: Vec<u8>,
     wall: Vec<V2>,
-    moves: Vec<(usize, Body, Fx)>,
+    moves: Vec<(usize, Body, Fx, bool)>,
 }
 
 fn trail(route: &Route) -> Trail<'_> {
@@ -207,7 +207,9 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             let reach = range + fx!("0.3");
             let gap = dist(foe.pos, m.body.pos);
             let near = gap <= reach;
-            if near || def.role != Role::Missile && range < super::super::fight::THROW {
+            // Bows that have come up make their line before they stand and shoot.
+            let forms = def.role == Role::Missile && route.arrived && gap > fx!("1.6");
+            if near && !forms || def.role != Role::Missile && range < super::super::fight::THROW {
                 // Stop a hand short of him, and stand there while he is in reach.
                 let hold = gap - range * fx!("0.8");
                 let at = if near && hold <= fx!("0.1") { m.body.pos } else { step_toward(m.body.pos, foe.pos, hold, Fx::ZERO).pos };
@@ -298,7 +300,9 @@ fn files_through(lie: &Lie, route: &Route, want: u8, men: i32, spread: Fx, shape
 
 /// Where a man goes who cannot get to his place: onto the way his standard
 /// came, at the point nearest to it in sight, and up or down where it climbs.
-fn follow(line: &Trail, lie: &Lie, from: Spot) -> Option<Spot> {
+fn follow(line: &Trail, lie: &Lie, from: Spot, exact: bool) -> Option<Spot> {
+    // A glance may miss the corner of a wall that a man then catches on.
+    let sees = |to: V2| lie.in_sight(from.at, to, from.layer) && (!exact || lie.clear(from.at, to, from.layer));
     if line.anchor.layer != from.layer {
         // The last place where the standard changed over from his layer.
         let gone = &line.points[..line.next.min(line.points.len())];
@@ -307,7 +311,7 @@ fn follow(line: &Trail, lie: &Lie, from: Spot) -> Option<Spot> {
             if Tile::under(foot.at) == Tile::under(from.at) {
                 return Some(top);
             }
-            if lie.in_sight(from.at, foot.at, from.layer) {
+            if sees(foot.at) {
                 return Some(foot);
             }
         }
@@ -320,7 +324,7 @@ fn follow(line: &Trail, lie: &Lie, from: Spot) -> Option<Spot> {
             if dist2(at.at, from.at) < fx!("0.4") {
                 return Some(ahead);
             }
-            if lie.in_sight(from.at, at.at, from.layer) {
+            if sees(at.at) {
                 return Some(at);
             }
         }
@@ -351,6 +355,10 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
     for band in &roster.bands {
         let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
         let route = world.get::<Route>(band.entity);
+        let halted = route.is_some_and(|r| r.arrived);
+        // Where the ranks stand, a man a step away may have a wall between.
+        let astray = if halted { Fx::ONE } else { ASTRAY };
+        let lines_up = company_def(band.kind).role == Role::Missile && halted;
         for i in band.men() {
             let (m, goal) = (&roster.men[i], &goals[i]);
             let here = Spot { at: m.body.pos, layer: m.body.layer };
@@ -388,10 +396,10 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                 block.is_none()
                     && (!lie.in_sight(here.at, to.at, here.layer) || stuck && !lie.clear(here.at, to.at, here.layer))
             };
-            if (goal.place.layer != here.layer || (stuck || far > ASTRAY * ASTRAY) && barred(goal.place))
+            if (goal.place.layer != here.layer || (stuck || far > astray * astray) && barred(goal.place))
                 && let Some(route) = route
             {
-                let known = follow(&trail(route), &lie, here);
+                let known = follow(&trail(route), &lie, here, stuck || halted);
                 // The rest wait a tick or two to be shown a way of their own.
                 let round = known.or_else(|| {
                     if looked >= ALONE_TICK {
@@ -402,7 +410,7 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                     first_step(&own.points, here)
                 });
                 let Some(round) = round else {
-                    ranks.moves.push((i, m.body, Fx::ZERO));
+                    ranks.moves.push((i, m.body, Fx::ZERO, false));
                     continue;
                 };
                 there = go(round);
@@ -432,16 +440,21 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
             } else {
                 Fx::ZERO
             };
-            ranks.moves.push((i, Body { pos: there.at, heading, layer: there.layer }, run));
+            let forming = lines_up && far > Fx::ONE && moved.len2() * 4 > stride * stride;
+            ranks.moves.push((i, Body { pos: there.at, heading, layer: there.layer }, run, forming));
         }
     }
     world.resource_mut::<Paths>().0 = astar;
-    for &(i, body, run) in &ranks.moves {
+    for &(i, body, run, forming) in &ranks.moves {
         let m = &roster.men[i];
         if body != m.body && let Some(mut b) = world.get_mut::<Body>(m.entity) {
             *b = body;
         }
-        let kept = Soldier { run, ..m.soldier };
+        let mut kept = Soldier { run, ..m.soldier };
+        if forming {
+            // Nobody draws a bow while he makes his way to his place.
+            kept.cooldown = kept.cooldown.max(2);
+        }
         if let Some(mut soldier) = world.get_mut::<Soldier>(m.entity)
             && *soldier != kept
         {

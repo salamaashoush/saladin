@@ -42,12 +42,20 @@ pub const SPEAR_BLOW: Fx = crate::fx!("14");
 /// closed shields of men with swords.
 pub const SPEARS_KEEP_OFF: Fx = crate::fx!("1.5");
 pub const SHIELDS_KEEP_OFF: Fx = crate::fx!("1.25");
+/// Blows in a hundred that get through to a man who sees them coming and has
+/// something better than a knife to turn them with: two even lines stand for half
+/// a minute. From behind, from the side and at the charge every blow lands.
+pub const GETS_THROUGH: i32 = 19;
+/// The same for a bowman, who has only the knife.
+pub const PAST_A_KNIFE: i32 = 40;
 /// Shields up: missiles and blows from the front.
 pub const SHIELDED: Fx = crate::fx!("0.6");
 pub const WARDED: Fx = crate::fx!("0.7");
 /// A bowman with a knife, and one on horseback with a sabre.
 pub const KNIFE: i32 = 6;
 pub const SABRE: i32 = 8;
+/// The same sabre when horse goes in among bowmen to stay.
+pub const RIDES_DOWN: i32 = 15;
 /// A flat bolt lobbed over the heads of friends.
 pub const LOBBED: Fx = crate::fx!("0.6");
 /// Loosed from the saddle at speed.

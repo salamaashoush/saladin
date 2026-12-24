@@ -4,6 +4,7 @@
 mod army;
 mod campaign;
 mod town;
+mod ward;
 
 use crate::*;
 use saladin_sim::labour::CALLINGS;

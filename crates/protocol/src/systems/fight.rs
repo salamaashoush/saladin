@@ -546,7 +546,7 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         true if s.index.get(&m.soldier.target).is_some_and(|&j| {
             let foe = &s.roster.men[j];
             m.company != 0 && foe.company != 0 && company_def(m.soldier.kind).rides_down(foe.soldier.kind)
-        }) => arms.attack,
+        }) => combat::RIDES_DOWN,
         true if arms.mounted => combat::SABRE,
         true => combat::KNIFE,
         false => arms.attack,
@@ -565,6 +565,8 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
     if !square {
         much *= facing_multiplier(foe.body.heading, foe.body.pos, m.body.pos);
     }
+    let fences = foe.company != 0 && !matches!(company_def(foe.soldier.kind).role, Role::Engine | Role::Hull);
+    let fenced = fences && (square || is_frontal(foe.body.heading, foe.body.pos, m.body.pos));
     if arms_of(&foe).mounted
         && m.company != 0
         && company_def(m.soldier.kind).braces
@@ -599,6 +601,13 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         } else {
             much *= charge;
             ridden = true;
+        }
+    }
+    if fenced && !riding {
+        let through = if arms_of(&foe).missile { combat::PAST_A_KNIFE } else { combat::GETS_THROUGH };
+        if (luck(m.id, world.resource::<Tick>().0, 5) % 100) as i32 >= through {
+            felt(world, s, m.band, &foe, false);
+            return;
         }
     }
     let hurt = blow(attack, kind, arms_of(&foe).armor, much);
@@ -722,8 +731,10 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     }
     much *= cover(world, &foe, m);
     wounds.push(Wound { to: foe.id, by, hurt: blow(arms.attack, arms.damage, arms_of(&foe).armor, much) });
-    if !strays {
-        felt(world, s, m.band, &foe, false);
+    if !strays && foe.company != 0 {
+        // Arrows from the side hurt more, but only men who come from there turn
+        // a flank.
+        world.resource_mut::<Shocks>().on(foe.company).struck = true;
     }
 }
 

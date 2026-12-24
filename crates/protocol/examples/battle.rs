@@ -28,6 +28,8 @@ struct Result {
     lost: [f64; 2],
     at_break: Vec<f64>,
     secs: f64,
+    /// Seconds from the first wound to the first company that ran.
+    held: Vec<f64>,
     /// Say what happens while it does.
     told: bool,
 }
@@ -123,6 +125,14 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
     let swap = run % 2 == 1;
     let mut f = Field::new(art);
     let mut ids: [Vec<u64>; 2] = Default::default();
+    // Luck goes by a man's number, so no two runs call up the same men.
+    for _ in 0..run {
+        let id = f.raise(1, CompanyKind::Levy, 11, (4, 4), 0);
+        for (man, _) in commands::men_of(f.world(), id) {
+            despawn(f.world(), man);
+        }
+        despawn(f.world(), id);
+    }
     for (s, side) in sides.iter().enumerate() {
         let west = (s == 0) != swap;
         for (n, &(kind, men)) in side.army.iter().enumerate() {
@@ -151,6 +161,7 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
     let mut hammer = [false; 2];
     let mut leads = [false; 2];
     let mut broke = [0usize; 2];
+    let mut met = None;
     for t in 0..LIMIT {
         for s in 0..2 {
             for (_, plan) in sides[s].plan.iter().filter(|p| p.0 == t) {
@@ -186,10 +197,20 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
             .map(|(i, s)| (i, s, commands::men_of(f.world(), i).len()))
             .collect();
         f.tick();
+        if met.is_none() {
+            let whole = |f: &mut Field, i: u64| {
+                let men = commands::men_of(f.world(), i);
+                men.iter().all(|m| get::<Health>(f.world(), m.0).is_some_and(|h| h.hp >= h.max))
+            };
+            met = sizes.iter().any(|s| !whole(&mut f, s.0)).then_some(t);
+        }
         for e in &f.world().resource::<Chronicle>().0 {
             if let Event::Broke { company } = e
                 && let Some(&(_, s, men)) = sizes.iter().find(|x| x.0 == *company)
             {
+                if broke == [0, 0] {
+                    out.held.push(f64::from(t - met.unwrap_or(t)) / 20.0);
+                }
                 broke[s] += 1;
                 let whole = sides[s].army[ids[s].iter().position(|i| i == company).unwrap()].1;
                 out.at_break.push(1.0 - men as f64 / whole as f64);
@@ -296,20 +317,43 @@ fn judged(name: &str, art: &str, sides: [Side; 2], runs: u32, meant: (f64, f64))
         return;
     }
     let mut r = Result::default();
-    for run in 0..runs {
-        r.told = only.is_some() && run == 0;
-        trial(art, &sides, run, &mut r);
+    let all: Vec<u32> = (0..runs).collect();
+    for some in all.chunks(7) {
+        let ended: Vec<Result> = std::thread::scope(|s| {
+            let going: Vec<_> = some
+                .iter()
+                .map(|&run| {
+                    let (told, sides) = (only.is_some() && run == 0, &sides);
+                    s.spawn(move || {
+                        let mut one = Result { told, ..Result::default() };
+                        trial(art, sides, run, &mut one);
+                        one
+                    })
+                })
+                .collect();
+            going.into_iter().map(|g| g.join().expect("a trial ends")).collect()
+        });
+        for one in ended {
+            r.secs += one.secs;
+            r.held.extend(one.held);
+            r.at_break.extend(one.at_break);
+            for s in 0..2 {
+                r.wins[s] += one.wins[s];
+                r.lost[s] += one.lost[s];
+            }
+        }
     }
     let n = f64::from(runs);
     let at_break = if r.at_break.is_empty() { f64::NAN } else { 100.0 * r.at_break.iter().sum::<f64>() / r.at_break.len() as f64 };
     println!(
-        "{name:52} {:>4.0}% {:>4.0}% {:>8.0}% {:>6.0}% {:>9.0}% {:>7.0} s{}",
+        "{name:52} {:>4.0}% {:>4.0}% {:>8.0}% {:>6.0}% {:>9.0}% {:>7.0} s {:>5.0} s{}",
         100.0 * f64::from(r.wins[0]) / n,
         100.0 * f64::from(r.wins[1]) / n,
         100.0 * r.lost[0] / n,
         100.0 * r.lost[1] / n,
         at_break,
         r.secs / n,
+        r.held.iter().sum::<f64>() / r.held.len().max(1) as f64,
         match 100.0 * f64::from(r.wins[0]) / n {
             won if won < meant.0 => format!("   meant {:.0} or more", meant.0),
             won if won > meant.1 => format!("   meant {:.0} or less", meant.1),
@@ -323,15 +367,19 @@ fn judged(name: &str, art: &str, sides: [Side; 2], runs: u32, meant: (f64, f64))
 fn meant(a: CompanyKind, b: CompanyKind) -> (f64, f64) {
     use CompanyKind::*;
     match (a, b) {
-        (Levy, Sergeants | Knights | Mamluks | SpearGuard | Archers) => (0.0, 30.0),
-        (Levy, Crossbows) => (25.0, 60.0),
-        (Levy, Turcopoles | Turkmens) => (40.0, 90.0),
-        (Levy, Naffatun) => (60.0, 95.0),
-        (Sergeants, SpearGuard | Archers) => (60.0, 90.0),
+        (Levy, Sergeants | Knights | Mamluks) => (0.0, 25.0),
+        (Levy, SpearGuard) => (10.0, 45.0),
+        // Bowmen alone in a field are anybody's who reaches them.
+        (Levy, Archers) => (20.0, 60.0),
+        (Levy, Crossbows) => (40.0, 85.0),
+        (Levy, Turcopoles | Turkmens) => (50.0, 100.0),
+        (Levy, Naffatun) => (60.0, 100.0),
+        (Sergeants, SpearGuard) => (40.0, 75.0),
+        (Sergeants, Archers) => (70.0, 100.0),
         (Sergeants, Turkmens) => (70.0, 100.0),
         (Sergeants, Mamluks) => (40.0, 75.0),
-        (Sergeants, Naffatun) => (10.0, 40.0),
-        (Crossbows, SpearGuard | Archers) => (10.0, 40.0),
+        (Sergeants, Naffatun) => (40.0, 80.0),
+        (Crossbows, SpearGuard | Archers) => (0.0, 40.0),
         (Crossbows, Mamluks) => (50.0, 85.0),
         (Crossbows, Turkmens | Naffatun) => (65.0, 100.0),
         (Knights, SpearGuard) => (5.0, 30.0),
@@ -347,7 +395,7 @@ fn meant(a: CompanyKind, b: CompanyKind) -> (f64, f64) {
 
 fn header(title: &str) {
     println!("\n{title}");
-    println!("{:52} {:>5} {:>5} {:>9} {:>7} {:>10} {:>9}", "", "win A", "win B", "lost A", "lost B", "at break", "length");
+    println!("{:52} {:>5} {:>5} {:>9} {:>7} {:>10} {:>9} {:>7}", "", "win A", "win B", "lost A", "lost B", "at break", "length", "held");
 }
 
 fn main() {
@@ -386,6 +434,15 @@ fn main() {
     let two = |k| Side::of(vec![(k, usize::from(company_def(k).men)); 2]);
     let hold = [(0, Plan::Drill(Drill::Brace))];
     let charge = |at| [(0, Plan::Advance), (at, Plan::Drill(Drill::Charge))];
+    let one = |k| Side::of(vec![(k, usize::from(company_def(k).men))]);
+    for (a, b) in [(Sergeants, SpearGuard), (Sergeants, Sergeants), (SpearGuard, SpearGuard), (Sergeants, Mamluks), (Levy, Levy)] {
+        report(&format!("one of {} v one of {}", company_def(a).label, company_def(b).label), &field, [one(a), one(b)], runs);
+    }
+    let backed = |foot, bows| Side::of([one(foot), one(bows)].into_iter().flat_map(|s| s.army).collect());
+    report("sergeants and crossbows v two of sergeants", &field, [backed(Sergeants, Crossbows), two(Sergeants)], runs);
+    report("sergeants and crossbows v one of mamluks", &field, [backed(Sergeants, Crossbows), one(Mamluks)], runs);
+    report("spears and archers v two of spears", &field, [backed(SpearGuard, Archers), two(SpearGuard)], runs);
+    report("spears and archers v sergeants and crossbows", &field, [backed(SpearGuard, Archers), backed(Sergeants, Crossbows)], runs);
     report("sergeants v sergeants, head on", &field, [two(Sergeants), two(Sergeants)], runs);
     let mut flank = two(Sergeants);
     flank.place = (-16, -9);

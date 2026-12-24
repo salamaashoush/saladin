@@ -13,7 +13,7 @@ pub fn breaks_at(roll: u32) -> Fx {
 
 /// Nerve a company of `size` loses with each man.
 pub fn loss_per_man(size: i32, resolve: Fx) -> Fx {
-    Fx::from_num(190) / Fx::from_num(size.max(1)) / resolve.max(crate::fx!("0.1"))
+    Fx::from_num(180) / Fx::from_num(size.max(1)) / resolve.max(crate::fx!("0.1"))
 }
 
 /// Shocks, before resolve divides them.

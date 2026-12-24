@@ -221,7 +221,7 @@ fn horse_archers_told_to_keep_away_wear_down_foot_that_cannot_catch_them() {
     let riders = raise(&mut app, 1, CompanyKind::Turkmens, (50, 45), 0);
     let foot = raise(&mut app, 2, CompanyKind::SpearGuard, (60, 45), 8);
     let mut lap = 0;
-    for t in 0..1200 {
+    for t in 0..2400 {
         if t % 10 == 0 && strength(&app, foot) > 0 && strength(&app, riders) > 0 {
             let (us, them) = (part::<Route>(&app, riders).anchor, part::<Route>(&app, foot).anchor);
             let tile = |p: V2| (Tile::under(p).tx, Tile::under(p).ty);
@@ -347,4 +347,49 @@ fn a_wagon_can_be_cut_down() {
     give(&mut app, 1, PlayerCommand::Order { companies: vec![riders], intent, queued: false });
     tick(&mut app, 400);
     assert!(entity(app.world(), wagon).is_none(), "{:?}", part::<Contact>(&app, riders));
+}
+
+/// Seconds from the first blow until the second of two companies runs or the first does.
+fn holds_for(kinds: [CompanyKind; 2], from: (i32, i32), stands: bool) -> i32 {
+    let mut total = 0;
+    for n in 0..5 {
+        let mut app = meadow(70);
+        // Luck goes by a man's number.
+        for _ in 0..n {
+            raise(&mut app, 1, CompanyKind::Levy, (5, 5), 0);
+        }
+        let ours = raise(&mut app, 1, kinds[0], from, 0);
+        let foe = raise(&mut app, 2, kinds[1], (36, 35), 8);
+        if stands {
+            stand(&mut app, 2, foe, (36, 35), 8);
+        } else {
+            send(&mut app, 2, &[foe], Task::Advance, (30, 35));
+        }
+        tick(&mut app, 2);
+        send(&mut app, 1, &[ours], Task::Advance, (36, 35));
+        if company_def(kinds[0]).role == Role::Horse {
+            drill(&mut app, 1, ours, Drill::Charge);
+        }
+        let whole = hp(&app, ours) + hp(&app, foe);
+        let mut met = None;
+        for t in 0..3000 {
+            tick(&mut app, 1);
+            if hp(&app, ours) + hp(&app, foe) < whole {
+                met = met.or(Some(t));
+            }
+            if broken(&app, ours) || broken(&app, foe) {
+                total += t - met.unwrap();
+                break;
+            }
+        }
+    }
+    total / 5 / 20
+}
+
+#[test]
+fn a_front_holds_long_enough_to_answer_it_and_a_charge_from_behind_does_not_wait() {
+    let even = holds_for([CompanyKind::Sergeants, CompanyKind::SpearGuard], (27, 35), false);
+    assert!((25..=45).contains(&even), "an even front stands {even} s");
+    let behind = holds_for([CompanyKind::Knights, CompanyKind::SpearGuard], (50, 35), true);
+    assert!(behind <= 8, "men ridden down from behind stand {behind} s");
 }

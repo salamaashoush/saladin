@@ -1,3 +1,4 @@
+use super::ward::{Ward, stretches};
 use super::*;
 use saladin_sim::battle_line::{self, Station, battle_line};
 use saladin_sim::companies::*;
@@ -182,7 +183,12 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
         .collect();
     let mut out = Vec::with_capacity(muster.len());
     let mut last = Why::NoWay;
-    for mut s in battle_line(&muster, at, intent.facing, intent.width, intent.shape) {
+    let line = battle_line(&muster, at, intent.facing, intent.width, intent.shape);
+    let team = get::<Realm>(world, player).map_or(crate::works::NEUTRAL, |r| r.team);
+    let mut ward = if intent.subject == 0 { Ward::round(world, team, at, &line) } else { None };
+    let climbs = intent.task == Task::Occupy && muster.len() > 1;
+    let mut walls = if climbs { stretches(world, intent.subject, muster.len()) } else { Vec::new() };
+    for mut s in line {
         if get::<Orders>(world, s.id)
             .is_some_and(|o| o.now.task == Task::Withdraw && tick < o.now.issued + RUNNING_BLIND)
         {
@@ -195,7 +201,16 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
         // and otherwise closes on the point that was clicked.
         let reach = |p: V2, r: i32| map.nearest_open(domain, p, r).filter(|&p| map.connected(domain, m.pos, p));
         let refuge = (intent.task == Task::Withdraw).then(|| refuge(world, player, m.pos)).flatten();
-        let own_place = if intent.subject != 0 { None } else { reach(s.at, 3) };
+        if domain == Domain::Land
+            && let Some(ward) = &mut ward
+        {
+            s = ward.place(m, s, intent.shape);
+        }
+        let stretch = (0..walls.len()).min_by_key(|&n| (dist2(walls[n].centre(), s.at), n));
+        if let Some(n) = stretch {
+            s.at = walls.swap_remove(n).centre();
+        }
+        let own_place = if intent.subject != 0 && stretch.is_none() { None } else { reach(s.at, 3) };
         let Some(place) = refuge.and_then(|r| reach(r, 12)).or(own_place).or_else(|| reach(at, 12)) else {
             continue;
         };
@@ -213,10 +228,15 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
     let tick = world.resource::<Tick>().0;
     let mut given = false;
     for (s, pace) in line.into_iter().zip(paces) {
+        // Several companies sent at one wall each have a stretch of their own.
+        let piece = (intent.task == Task::Occupy)
+            .then(|| world.resource::<Works>().cell(Tile::under(s.at)))
+            .flatten()
+            .filter(|c| c.kind == BuildingKind::Wall);
         let order = Order {
             task: intent.task,
             at: s.at,
-            subject: intent.subject,
+            subject: if intent.subject == 0 { 0 } else { piece.map_or(intent.subject, |c| c.id) },
             facing: s.facing,
             files: s.files,
             shape: intent.shape,
