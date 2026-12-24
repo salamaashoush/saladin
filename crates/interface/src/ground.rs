@@ -8,7 +8,7 @@ use crate::facts::{Book, Gather, Me, turn, v2};
 use crate::mount::Locates;
 use crate::places::{self, Place};
 use crate::raster::{self, Sheet};
-use crate::state::{Drafted, Nav, Preferences};
+use crate::state::{Drafted, Preferences};
 use crate::theme::{self, Side};
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::picking::pointer::PointerButton;
@@ -37,11 +37,39 @@ pub struct Survey {
     /// Hundredths of the ground under water, and too steep or broken to cross.
     pub water: i32,
     pub broken: i32,
-    /// Laid out, but not for what is asked now.
+    /// Another land is asked for than the one that is laid out.
     pub busy: bool,
     task: Option<(MapSpec, Task<Surveyed>)>,
     /// Changes are waited out, so that rolling through seeds lays one map.
     asked: Option<(MapSpec, f32)>,
+    /// Lands looked at before, for whoever goes back and forth.
+    kept: Vec<(MapSpec, Laid)>,
+}
+
+const KEPT: usize = 8;
+
+#[derive(Clone)]
+struct Laid {
+    picture: Handle<Image>,
+    size: f32,
+    places: Vec<Place>,
+    seats: Vec<Tile>,
+    water: i32,
+    broken: i32,
+}
+
+impl Survey {
+    fn show(&mut self, spec: MapSpec, laid: Laid) {
+        self.spec = Some(spec);
+        self.picture = laid.picture;
+        (self.size, self.places, self.seats) = (laid.size, laid.places, laid.seats);
+        (self.water, self.broken) = (laid.water, laid.broken);
+    }
+
+    /// Only the number of seats is different, not the land.
+    fn same_land(&self, spec: MapSpec) -> bool {
+        self.spec.is_some_and(|s| (s.seed, s.theatre) == (spec.seed, spec.theatre))
+    }
 }
 
 struct Surveyed {
@@ -85,7 +113,6 @@ pub fn wanted(screen: &Screen, draft: &Drafted, room: &Room) -> Option<MapSpec> 
 
 fn lay(
     screen: Res<State<Screen>>,
-    nav: Res<Nav>,
     draft: Res<Drafted>,
     room: Res<Room>,
     time: Res<Time<Real>>,
@@ -97,15 +124,29 @@ fn lay(
     if let Some((spec, task)) = &mut s.task
         && let Some(done) = block_on(poll_once(task))
     {
-        s.spec = Some(*spec);
-        s.picture = images.add(done.picture);
-        (s.size, s.places, s.seats) = (done.size, done.places, done.seats);
-        (s.water, s.broken) = (done.water, done.broken);
+        let laid = Laid {
+            picture: images.add(done.picture),
+            size: done.size,
+            places: done.places,
+            seats: done.seats,
+            water: done.water,
+            broken: done.broken,
+        };
+        let spec = *spec;
         s.task = None;
+        s.kept.truncate(KEPT - 1);
+        s.kept.insert(0, (spec, laid.clone()));
+        s.show(spec, laid);
         changed = true;
     }
-    let shown = *screen.get() == Screen::Lobby || nav.page == crate::action::Page::Skirmish;
-    let want = wanted(screen.get(), &draft, &room).filter(|_| shown);
+    // Asked for from the title on, so that it lies ready when the page opens.
+    let want = wanted(screen.get(), &draft, &room);
+    if let Some(want) = want.filter(|w| Some(*w) != s.spec)
+        && let Some((_, laid)) = s.kept.iter().find(|(spec, _)| *spec == want).cloned()
+    {
+        s.show(want, laid);
+        changed = true;
+    }
     if let Some(want) = want.filter(|w| Some(*w) != s.spec) {
         let now = time.elapsed_secs();
         let since = match s.asked {
@@ -118,8 +159,9 @@ fn lay(
         if s.task.is_none() && now - since >= 0.15 {
             s.task = Some((want, AsyncComputeTaskPool::get().spawn(async move { survey(want) })));
         }
-        changed |= !s.busy;
-        s.busy = true;
+        let busy = !s.same_land(want);
+        changed |= s.busy != busy;
+        s.busy = busy;
     } else if s.busy {
         s.busy = false;
         changed = true;
@@ -228,7 +270,7 @@ fn know(
     mut charts: ResMut<Assets<ChartMaterial>>,
 ) {
     let Some(image) = images.get(&ground.sight) else { return };
-    let sight = vision.as_ref().and_then(|v| v.0.get(usize::from(me.team))).filter(|_| !me.watching);
+    let sight = vision.as_ref().and_then(|v| v.0.get(usize::from(me.team))).filter(|_| !me.above);
     let of = |i: i32| {
         let at = Tile::new(i % SIGHT_SIDE * SIGHT_CELL, i / SIGHT_SIDE * SIGHT_CELL).centre();
         match sight {
@@ -310,7 +352,7 @@ fn draw_seen(sheet: &mut Sheet, seen: &Seen) {
     let dye = |owner: u64| {
         seen.war.banner(owner).map_or(theme::PEARL_DIM, |b| theme::field_of(seen.prefs.dyes.of(b.seat, b.side)).lighter(0.08))
     };
-    let friendly = |owner: u64| matches!(seen.war.banner(owner).map(|b| b.side), Some(Side::Mine | Side::Ally)) || seen.me.watching;
+    let friendly = |owner: u64| matches!(seen.war.banner(owner).map(|b| b.side), Some(Side::Mine | Side::Ally)) || seen.me.above;
     let block = |s: &mut Sheet, at: Vec2, half: f32, c: Color| {
         s.block(at, half + 0.9, theme::NIGHT.with_alpha(0.75));
         s.block(at, half, c);
@@ -323,7 +365,7 @@ fn draw_seen(sheet: &mut Sheet, seen: &Seen) {
             block(sheet, v2(b.centre()), 1.7, dye(o.0));
         }
     }
-    for b in seen.sighted.0.buildings.iter().filter(|_| !seen.me.watching) {
+    for b in seen.sighted.0.buildings.iter().filter(|_| !seen.me.above) {
         let at = v2(saladin_sim::placement::centre(b.kind, b.at, b.facing));
         if structure_def(b.kind).size == (1, 1) { sheet.block(at, 0.7, dye(b.owner)) } else { block(sheet, at, 1.7, dye(b.owner)) }
     }
@@ -336,7 +378,7 @@ fn draw_seen(sheet: &mut Sheet, seen: &Seen) {
             banners.push((m.0, o.0, v2(b.pos)));
         }
     }
-    if !seen.me.watching {
+    if !seen.me.above {
         banners.extend(seen.sighted.0.companies.iter().map(|c| (c.id, c.owner, v2(c.at))));
     }
     for (id, owner, at) in banners {
