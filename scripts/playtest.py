@@ -245,7 +245,15 @@ def play(game: Client, seed: int, theatre: int) -> None:
 
     game.until("the price of a company", can_pay, 180)
     game.shot("7-yard")
-    game.click(f"Command(Raise {{ at: {hall}, kind: SpearGuard")
+
+    def ordered():
+        # The masons draw on the same wood and may be quicker.
+        if can_pay():
+            game.click(f"Command(Raise {{ at: {hall}, kind: SpearGuard")
+            time.sleep(0.3)
+        return game.rows()["Yard"][str(hall)]["queue"]
+
+    game.until("the order in the yard's book", ordered, 120)
     fresh = game.until("a new company", lambda: set(own(game.rows(), "Company")) - before, 120).pop()
     print(f"  company {fresh} begins to form at tick {game.query('tick')['tick']}")
 
@@ -268,8 +276,11 @@ def play(game: Client, seed: int, theatre: int) -> None:
     if held != [fresh]:
         raise Refused(f"a click on one of its men took {held}, not [{fresh}]")
 
-    behind = game.button("LookAt")["at"]
-    game.hand({"screen": [behind[0], behind[1] + 24]}, {"wait": 2}, {"down": "left"}, {"wait": 1}, {"up": "left"})
+    # The middle of the marks is on the small map wherever the places lie.
+    marks = [b["at"] for b in game.query("panels")["buttons"] if (b["does"] or "").startswith("LookAt")]
+    marks.remove(min(marks, key=lambda m: m[1]))  # the City's badge at the top of the screen
+    on_map = [sum(m[k] for m in marks) / len(marks) for k in (0, 1)]
+    game.hand({"screen": on_map}, {"wait": 2}, {"down": "left"}, {"wait": 1}, {"up": "left"})
     held = game.query("client")["selection"]["companies"]
     if held != [fresh]:
         raise Refused(f"a click on a panel fell through to the field and took {held}")
