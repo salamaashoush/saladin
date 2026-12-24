@@ -285,4 +285,5 @@ fn team_of(world: &World, player: u64) -> u8 {
 
 pub use army::{men_of, strength_led};
 pub(crate) use army::place_of_subject;
+pub(crate) use town::raze;
 pub use town::check_build;

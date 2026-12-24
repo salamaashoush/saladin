@@ -19,7 +19,10 @@ mod supply;
 mod vision;
 mod work;
 
+pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
 pub use march::path_between;
+pub use siege::shelter;
+pub use vision::{Banner, Known, known};
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;

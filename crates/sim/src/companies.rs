@@ -232,6 +232,8 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     CompanyDef {
         label: "Ram",
         hp: 400,
+        // Its roof of wet hides: men with axes stop a ram, arrows do not.
+        armor: ArmorClass::Stone,
         attack: 40,
         strike_ticks: 10,
         speed: crate::fx!("1.2"),
