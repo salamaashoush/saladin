@@ -60,11 +60,14 @@ fn reveal_world(
     readiness: Res<RenderReadiness>,
     local: Res<crate::LocalPlayer>,
     players: Query<&saladin_protocol::Player>,
+    maps: Option<Res<super::core::world_maps::WorldMaps>>,
+    world: Res<saladin_protocol::WorldConfig>,
     overlay: Query<Entity, With<crate::ui::pause::LoadingRoot>>,
 ) {
     if presentation.ready { return; }
     presentation.frames += 1;
     if presentation.frames < 6 || !readiness.ready()
+        || maps.is_some_and(|maps| !maps.ready(world.seed))
         || !players.iter().any(|p| p.player_id == local.0) {
         return;
     }

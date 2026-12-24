@@ -1,5 +1,5 @@
 """Periodic modelling kit: everything is built on an 8x8 torus, then photographed straight down in Cycles."""
-import bpy, bmesh, math, os, struct, zlib
+import bpy, bmesh, math, os, struct, subprocess, zlib
 import numpy as np
 from mathutils import Vector
 
@@ -7,6 +7,14 @@ T = 8.0
 RES = 1024
 PAD = 0.9
 TMP = os.environ.get('GROUND_TMP', '/tmp')
+
+
+def sow(rng, spacing):
+    """Jittered periodic lattice, for leaves too many to throw one dart at a time."""
+    n = round(T / spacing)
+    i, j = np.meshgrid(np.arange(n), np.arange(n))
+    p = np.stack([i.ravel() + .5 * (j.ravel() % 2), j.ravel()], 1) + rng.uniform(-.45, .45, (n * n, 2))
+    return (p * T / n) % T
 
 
 def lin(h):
@@ -61,6 +69,68 @@ def sample(field, x, y):
     a, b = u - i, v - j
     f = lambda p, q: field[q % n, p % n]
     return (f(i, j) * (1 - a) + f(i + 1, j) * a) * (1 - b) + (f(i, j + 1) * (1 - a) + f(i + 1, j + 1) * a) * b
+
+
+def blur(f, sigma):
+    """Gaussian on the torus, sigma in world units."""
+    n = f.shape[0]
+    k = np.fft.fftfreq(n, T / n) * math.tau
+    g = np.exp(-.5 * (sigma * k) ** 2)
+    return np.fft.ifft2(np.fft.fft2(f) * g[:, None] * g[None]).real
+
+
+def carve(h, sigma=.05, worn=.10, dirt=.30, gain=22):
+    """The building kit's painted bevel, for sculpted surfaces: pale where edges stand proud, dark where dirt gathers."""
+    k = np.clip((h - blur(h, sigma)) * gain, -1, 1)
+    return 1 + np.where(k > 0, worn * k, dirt * k)
+
+
+def wrap(d):
+    return d - T * np.round(d / T)
+
+
+def stones(P, x, y, squash=1.0, weight=None, soft=0.0):
+    """Voronoi stones: owner, distance in to the joint, offset from the owner's centre.
+    `soft` rounds corners by blending the nearest joints."""
+    w = np.zeros(len(P)) if weight is None else weight
+    best, own = np.full(x.shape, 1e9), np.zeros(x.shape, int)
+    for i, p in enumerate(P):
+        d = (wrap(x - p[0]) / squash) ** 2 + wrap(y - p[1]) ** 2 - w[i]
+        m = d < best
+        best[m], own[m] = d[m], i
+    ox, oy = wrap(x - P[own, 0]), wrap(y - P[own, 1])
+    edge = np.full(x.shape, 1e9) if not soft else np.zeros(x.shape)
+    for i, p in enumerate(P):
+        ux, uy = wrap(p[0] - P[own, 0]) / squash, wrap(p[1] - P[own, 1])
+        L = np.hypot(ux, uy)
+        me = L < 1e-9
+        L = np.where(me, 1, L)
+        d = (L * L - w[i] + w[own]) / (2 * L) - (ox / squash * ux + oy * uy) / L
+        d[me] = 1e9
+        if soft:
+            edge += np.exp(-np.clip(d, -1, 50 * soft) / soft)
+        else:
+            edge = np.minimum(edge, d)
+    if soft:
+        edge = -soft * np.log(np.maximum(edge, 1e-12))
+    return own, edge, ox, oy
+
+
+def facets(rng, x, y, count, tilt, jump, squash=1.0, step_=.45):
+    """Chiselled surface: tilted planes meeting in crisp arrises, with part of each mismatch left as a small ledge."""
+    P = rng.uniform(0, T, (count, 2))
+    size = T / math.sqrt(count)
+    g = rng.normal(0, tilt, (count, 2))
+    z = rng.uniform(-.5, .5, count) * jump
+    k = (jump + tilt * size) / size ** 2
+    top, own = np.full(x.shape, -1e9), np.zeros(x.shape, int)
+    for i, p in enumerate(P):
+        dx, dy = wrap(x - p[0]), wrap(y - p[1])
+        q = z[i] + g[i, 0] * dx + g[i, 1] * dy - k * ((dx / squash) ** 2 + dy ** 2)
+        m = q > top
+        top[m], own[m] = q[m], i
+    dx, dy = wrap(x - P[own, 0]), wrap(y - P[own, 1])
+    return top + step_ * k * ((dx / squash) ** 2 + dy ** 2), own
 
 
 def scatter(rng, radius, tries, limit=99999, start=None):
@@ -120,37 +190,6 @@ def centroid(q):
     return ((q + r) * w[:, None]).sum(0) / (3 * w.sum())
 
 
-def inset(poly, d):
-    """Offset a convex counter-clockwise polygon inwards by clipping, so short edges vanish cleanly."""
-    out = [np.array(p, float) for p in poly]
-    for a, b in zip(poly, np.roll(poly, -1, 0)):
-        e = b - a
-        L = np.hypot(*e)
-        if L < 1e-6:
-            continue
-        n = np.array([-e[1], e[0]]) / L
-        m = a @ n + d
-        new = []
-        for p, q in zip(out, out[1:] + out[:1]):
-            dp, dq = p @ n - m, q @ n - m
-            if dp >= 0:
-                new.append(p)
-            if dp * dq < 0:
-                new.append(p + (q - p) * (dp / (dp - dq)))
-        out = new
-        if len(out) < 3:
-            return None
-    keep = [p for p, q in zip(out, out[1:] + out[:1]) if np.hypot(*(p - q)) > .012]
-    return np.array(keep) if len(keep) > 2 else None
-
-
-def chaikin(q, n=2, k=.25):
-    for _ in range(n):
-        r = np.roll(q, -1, 0)
-        q = np.stack([q * (1 - k) + r * k, q * k + r * (1 - k)], 1).reshape(-1, 2)
-    return q
-
-
 class Proto:
     """Triangle soup in local space. `shade` is the painted value per vertex, `soft` a rounder normal to lean on."""
     def __init__(s, V, F, shade, smooth=False, soft=None, lean=0.0):
@@ -203,72 +242,6 @@ def rock(rng, cuts=9, flat=.6, width=.07, segments=1):
     return from_bmesh(bm, bevels=bevel(bm, width, segments))
 
 
-def block(rng, poly, z0, z1, width=.03, tilt=.04, cuts=0, segments=1, dome=0., arris=1.10, side=.74, round_=0):
-    """Prism over a convex polygon with a tilted, chipped, bevelled top."""
-    q = chaikin(poly, round_) if round_ else poly
-    c = q.mean(0)
-    bm = bmesh.new()
-    lo = [bm.verts.new((*p, z0)) for p in q]
-    bm.faces.new(lo[::-1])
-    hi = [bm.verts.new((*p, z1 + .6)) for p in q]
-    bm.faces.new(hi)
-    for i in range(len(q)):
-        j = (i + 1) % len(q)
-        bm.faces.new((lo[i], lo[j], hi[j], hi[i]))
-    a = rng.uniform(0, math.tau)
-    n = Vector((math.cos(a) * tilt, math.sin(a) * tilt, 1)).normalized()
-    cut(bm, Vector((*c, z1)), n)
-    size = math.sqrt(abs(area(q)))
-    for i in range(cuts):
-        b = a + math.tau * (i + rng.uniform(.1, .9)) / cuts
-        m = Vector((math.cos(b), math.sin(b), rng.uniform(1.6, 4.0))).normalized()
-        cut(bm, Vector((*(c + np.array([math.cos(b), math.sin(b)]) * size * rng.uniform(.10, .30)), z1)), m)
-    faces = bevel(bm, width, segments)
-    p = from_bmesh(bm, arris=arris, side=side, bevels=faces)
-    if dome:
-        d = np.hypot(*(p.V[:, :2] - c).T) / (size * .56)
-        k = p.V[:, 2] > z1 - width * 2.5
-        p.soft = np.stack([(p.V[:, 0] - c[0]) / size, (p.V[:, 1] - c[1]) / size, np.full(len(p.V), 1 / (2 * dome))], 1)
-        p.soft /= np.linalg.norm(p.soft, axis=1)[:, None]
-        p.lean = np.where(k, .75, .25)
-        p.V[:, 2] -= np.where(k, dome * size * np.clip(d, 0, 1.3) ** 2 * .5, 0)
-    return p
-
-
-def area(q):
-    r = np.roll(q, -1, 0)
-    return (q[:, 0] * r[:, 1] - r[:, 0] * q[:, 1]).sum() / 2
-
-
-def blades(rng, count, length, width, lean=(.25, 1.0), root=.62, tip=1.18, spread=.45, bias=.7):
-    """Rosette of broad folded leaves; normals lean on a dome so a tuft shades as one mass."""
-    V, F, C, S = [], [], [], []
-    for i in range(count):
-        a = i * 2.39996 + rng.uniform(-.4, .4)
-        k = math.sqrt((i + .5) / count)
-        d = np.array([math.cos(a), math.sin(a)])
-        t = np.array([-d[1], d[0]])
-        L = length * rng.uniform(.75, 1.15) * (.7 + .3 * k)
-        out = lean[0] + (lean[1] - lean[0]) * k
-        w = width * rng.uniform(.8, 1.25)
-        b = d * spread * k * length
-        o = len(V)
-        g = rng.uniform(.9, 1.1)
-        for h, ww in ((0, .7), (.38, 1.), (.74, .72), (1, .0)):
-            p = b + d * L * out * h ** 1.4
-            z = L * (1 - .42 * out) * (h - .30 * out * h * h)
-            for sx, dz in ((-1, .18), (0, 0), (1, .18)):
-                V.append((*(p + t * sx * w * ww / 2), z + dz * w * ww))
-                C.append((root + (tip - root) * h) * g * (1.05 if sx == 0 else .98))
-                n = np.array([*(p / length * .85 + d * .25 * h), .9])
-                S.append(n / np.linalg.norm(n))
-        for r in range(3):
-            for c in range(2):
-                q = o + r * 3 + c
-                F += [(q, q + 1, q + 4), (q, q + 4, q + 3)]
-    return Proto(V, F, C, True, S, bias)
-
-
 class Tile:
     def __init__(s):
         s.parts = []
@@ -291,10 +264,7 @@ class Tile:
         r = np.broadcast_to(rough, (n, n))[J % n, I % n].reshape(-1)
         s.put(V, F, c, r, True, np.tile((0, 0, 1.), (len(V), 1)), np.zeros(len(V)))
 
-    def one(s, proto, color, rough):
-        s.many([proto], [0], [[0, 0, 0]], [0], [[1, 1, 1]], [color], [rough], anchored=False)
-
-    def many(s, protos, idx, pos, yaw, scale, color, rough, tilt=None, anchored=True):
+    def many(s, protos, idx, pos, yaw, scale, color, rough, tilt=None):
         """Instances, repeated across every edge they or their occlusion can reach."""
         idx, pos, yaw, scale, color, rough = (np.asarray(a) for a in (idx, pos, yaw, scale, color, rough))
         tilt = np.zeros((len(idx), 2)) if tilt is None else tilt
@@ -315,6 +285,40 @@ class Tile:
                         o = np.array([a * T, b * T])
                         if np.all(hi + o > -PAD) and np.all(lo + o < T + PAD):
                             s.put(V + np.array([*o, 0]), P.F, c, r, P.smooth, N, P.lean)
+
+    def thatch(s, rng, h, form, P, length, width, color, wind=(0, 0), stray=.35, rise=.30, rough=.84):
+        """Broad leaves combed down the slopes of `form`, each borrowing that form's normal, so a mound of
+        grass takes the light as one carved mass instead of as a thousand needles."""
+        n = len(P)
+        x, y = P[:, 0], P[:, 1]
+        e = .06
+        gx = (sample(form, x + e, y) - sample(form, x - e, y)) / (2 * e)
+        gy = (sample(form, x, y + e) - sample(form, x, y - e)) / (2 * e)
+        a = np.arctan2(-gy + wind[1], -gx + wind[0]) + rng.normal(0, stray, n)
+        d = np.stack([np.cos(a), np.sin(a)], 1)
+        q = np.stack([-d[:, 1], d[:, 0]], 1)
+        up = np.stack([-gx * .7, -gy * .7, np.ones(n)], 1)
+        up /= np.linalg.norm(up, axis=1)[:, None]
+        bow = rng.uniform(-.25, .25, n)
+        V, C, N = [], [], []
+        for u, w in ((0, .65), (.35, 1.), (.72, .74), (1., .04)):
+            c = np.stack([x, y], 1) + (d * u + q * (bow * u * u)[:, None]) * length[:, None]
+            z = sample(h, c[:, 0], c[:, 1]) + length * rise * (1.55 * u - 1.25 * u * u) + .004
+            for side in (-1, 0, 1):
+                V.append(np.column_stack([c + q * (side * w * width / 2)[:, None], z + abs(side) * w * width * .22]))
+                C.append(color * ((.80 + .30 * u) * (1.03 if side == 0 else .985)))
+                k = up + np.column_stack([q * side * .28 + d * (.5 - u) * -.16, np.zeros(n)])
+                N.append(k / np.linalg.norm(k, axis=1)[:, None])
+        V, C, N = (np.stack(k, 1) for k in (V, C, N))
+        F = np.array([f for r in range(3) for c in range(2) for o in [r * 3 + c] for f in ((o, o + 1, o + 4), (o, o + 4, o + 3))])
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                W = V + np.array([i * T, j * T, 0])
+                on = np.all((W[:, :, :2] > -PAD) & (W[:, :, :2] < T + PAD), axis=(1, 2))
+                m = int(on.sum())
+                if m:
+                    s.put(W[on].reshape(-1, 3), (F[None] + np.arange(m)[:, None, None] * 12).reshape(-1, 3), C[on].reshape(-1, 3),
+                          np.full(m * 12, rough), True, N[on].reshape(-1, 3), np.full(m * 12, .88))
 
     def mesh(s):
         off = np.cumsum([0] + [len(p[0]) for p in s.parts])
@@ -340,11 +344,20 @@ def gpu(scene):
     scene.render.engine = 'CYCLES'
     scene.render.threads_mode = 'FIXED'
     scene.render.threads = 8
+    scene.cycles.device = 'CPU'
+    try:
+        free = int(subprocess.run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'], capture_output=True, text=True).stdout.split()[0])
+    except (OSError, IndexError):
+        return
+    # A card that fills up mid-render aborts the bake, so leave it alone unless there is clear headroom.
+    if free < 6000:
+        return
     p.compute_device_type = 'OPTIX'
     p.get_devices()
     for d in p.devices:
         d.use = d.type == 'OPTIX'
-    scene.cycles.device = 'GPU' if any(d.use for d in p.devices) else 'CPU'
+    if any(d.use for d in p.devices):
+        scene.cycles.device = 'GPU'
 
 
 def pixels(path):
@@ -401,7 +414,7 @@ def bake(tile, samples=256, reach=.45):
     L.new(attr('sft', 'Vector'), nv[1])
     ao = N.new('ShaderNodeAmbientOcclusion')
     ao.inputs['Distance'].default_value = reach
-    ao.samples = 4
+    ao.samples = 1
     pos = N.new('ShaderNodeSeparateXYZ')
     L.new(geo.outputs['Position'], pos.inputs[0])
     pack = N.new('ShaderNodeCombineXYZ')
@@ -411,6 +424,7 @@ def bake(tile, samples=256, reach=.45):
     got = []
     for i, src in enumerate((attr('alb', 'Vector'), next(o for o in nm.outputs if o.type == 'VECTOR'), pack.outputs[0])):
         L.new(src, em.inputs[0])
+        sc.cycles.samples = samples if i == 2 else max(32, samples // 3)
         sc.render.filepath = f'{TMP}/bake_{os.getpid()}_{i}.exr'
         bpy.ops.render.render(write_still=True)
         got.append(pixels(sc.render.filepath)[..., :3].astype(float))

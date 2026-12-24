@@ -6,6 +6,8 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::render::core::quality::GraphicsQuality;
+
 #[derive(Resource, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserConfig {
@@ -18,6 +20,8 @@ pub struct UserConfig {
     pub ui_scale: f32,
     pub master_volume: f32,
     pub temporal_antialiasing: bool,
+    /// `None` follows the graphics adapter.
+    pub graphics: Option<GraphicsQuality>,
 }
 
 impl Default for UserConfig {
@@ -29,6 +33,7 @@ impl Default for UserConfig {
             ui_scale: 1.0,
             master_volume: 1.0,
             temporal_antialiasing: !cfg!(target_arch = "wasm32"),
+            graphics: None,
         }
     }
 }
@@ -122,6 +127,7 @@ mod tests {
             ui_scale: 1.25,
             master_volume: 0.4,
             temporal_antialiasing: false,
+            graphics: Some(GraphicsQuality::Ultra),
         };
         let s = toml::to_string_pretty(&cfg).unwrap();
         let back: UserConfig = toml::from_str(&s).unwrap();
@@ -131,6 +137,7 @@ mod tests {
         assert_eq!(back.ui_scale, 1.25);
         assert_eq!(back.master_volume, 0.4);
         assert!(!back.temporal_antialiasing);
+        assert_eq!(back.graphics, Some(GraphicsQuality::Ultra));
     }
 
     #[test]
@@ -139,5 +146,6 @@ mod tests {
         assert_eq!(back.player_name, "Just A Name");
         assert_eq!(back.relay_addr, UserConfig::default().relay_addr);
         assert!(back.edge_scroll);
+        assert_eq!(back.graphics, None);
     }
 }

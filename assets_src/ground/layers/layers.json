@@ -1,0 +1,62 @@
+{
+ "lush_turf": {
+  "index": 0,
+  "height_span": 0.3035,
+  "height_gamma": 0.779
+ },
+ "dry_turf": {
+  "index": 1,
+  "height_span": 0.2969,
+  "height_gamma": 0.809
+ },
+ "forest_floor": {
+  "index": 2,
+  "height_span": 0.4627,
+  "height_gamma": 0.762
+ },
+ "packed_soil": {
+  "index": 3,
+  "height_span": 0.2055,
+  "height_gamma": 0.811
+ },
+ "ploughed_soil": {
+  "index": 4,
+  "height_span": 0.2833,
+  "height_gamma": 0.93
+ },
+ "rippled_sand": {
+  "index": 5,
+  "height_span": 0.1474,
+  "height_gamma": 0.979
+ },
+ "gravel_scree": {
+  "index": 6,
+  "height_span": 0.2755,
+  "height_gamma": 0.731
+ },
+ "cobbled_path": {
+  "index": 7,
+  "height_span": 0.1872,
+  "height_gamma": 0.992
+ },
+ "cracked_mud": {
+  "index": 8,
+  "height_span": 0.2962,
+  "height_gamma": 1.584
+ },
+ "bedrock_strata": {
+  "index": 9,
+  "height_span": 0.8713,
+  "height_gamma": 0.883
+ },
+ "broken_rock": {
+  "index": 10,
+  "height_span": 0.5766,
+  "height_gamma": 0.841
+ },
+ "wind_snow": {
+  "index": 11,
+  "height_span": 0.7175,
+  "height_gamma": 1.026
+ }
+}

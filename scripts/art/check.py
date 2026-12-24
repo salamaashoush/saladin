@@ -1,0 +1,234 @@
+"""Automatic checks on the baked set. Exits non-zero when any asset fails.
+
+    blender -b --factory-startup -noaudio -t 8 --python-exit-code 1 -P scripts/art/check.py [-- --dir assets/models_v2]
+"""
+
+import argparse
+import json
+import math
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+
+from assets import ASSETS
+from bake import SMALL
+
+ROOT = Path(__file__).resolve().parents[2]
+OLD = ROOT / "assets" / "models"
+
+# half extent x, half extent y, triangle budget, minimum launch sites
+TOWN = (1.0, 1.0, 5500, 0)
+TOWER = (0.5, 0.5, 2500, 4)
+PIECE = (0.5, 0.5, 900, 0)
+LIMITS = {
+    "keep": (1.5, 1.5, 12000, 8),
+    "great_tower": (1.5, 1.5, 8000, 4),
+    "tower_large": (1.0, 1.0, 4000, 4),
+    "gatehouse_wide": (1.0, 0.5, 5000, 4),
+    "tower": TOWER,
+    "watchtower": TOWER,
+    # A single tile cannot hold a passage wide enough for a ram, so the piers stand on the neighbours.
+    "gatehouse": (0.72, 0.51, 4000, 2),
+    # The jetty reaches one tile out over the water.
+    "fishing_hut": (0.5, 1.5, 3500, 0),
+}
+GATES = ("gatehouse", "gatehouse_wide")
+TEAM_FREE = SMALL
+BELOW_GROUND = {"harbour": 0.31, "fishing_hut": 0.26}
+LEAVES = {"GateLeafL": 1, "GateLeafR": -1}
+
+
+def gltf_json(path):
+    data = path.read_bytes()
+    return json.loads(data[20 : 20 + struct.unpack("<I", data[12:16])[0]])
+
+
+def load(path):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=str(path))
+    bpy.context.view_layer.update()
+    return {obj.name: obj for obj in bpy.data.objects}
+
+
+def world(obj, turn=Matrix()):
+    vertices = [obj.matrix_world @ turn @ v.co for v in obj.data.vertices]
+    return vertices, [tuple(p.vertices) for p in obj.data.polygons]
+
+
+def pieces(vertices, faces):
+    """Groups of faces joined through coincident vertices."""
+    parent = {}
+
+    def find(k):
+        while parent.setdefault(k, k) != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    keys = [tuple(round(c * 2000) for c in v) for v in vertices]
+    for face in faces:
+        for i in face[1:]:
+            parent[find(keys[i])] = find(keys[face[0]])
+    groups = {}
+    for face in faces:
+        groups.setdefault(find(keys[face[0]]), []).append(face)
+    return list(groups.values())
+
+
+def loose(vertices, faces, reach=0.05):
+    """Pieces not chained to the ground through neighbours closer than `reach`."""
+    groups = pieces(vertices, faces)
+    trees = [BVHTree.FromPolygons(vertices, group) for group in groups]
+    samples = []
+    for group in groups:
+        corners = [vertices[i] for face in group for i in face]
+        centres = [sum((vertices[i] for i in face), Vector()) / len(face) for face in group]
+        samples.append(corners + centres)
+    boxes = [(np.min([list(p) for p in s], 0) - reach, np.max([list(p) for p in s], 0) + reach) for s in samples]
+    held = {i for i, s in enumerate(samples) if min(p.z for p in s) < 0.03}
+    frontier = list(held)
+
+    def touches(a, b):
+        if (boxes[a][0] > boxes[b][1]).any() or (boxes[b][0] > boxes[a][1]).any():
+            return False
+        near = any(trees[b].find_nearest(p, reach)[0] for p in samples[a]) or any(trees[a].find_nearest(p, reach)[0] for p in samples[b])
+        return near or bool(trees[a].overlap(trees[b]))
+
+    while frontier:
+        a = frontier.pop()
+        for b in range(len(groups)):
+            if b not in held and touches(a, b):
+                held.add(b)
+                frontier.append(b)
+    return [samples[i][0] for i in range(len(groups)) if i not in held]
+
+
+def team_share(path):
+    image = bpy.data.images.load(str(path))
+    image.alpha_mode = "CHANNEL_PACKED"
+    pixels = np.empty(image.size[0] * image.size[1] * 4, np.float32)
+    image.pixels.foreach_get(pixels)
+    return float((pixels.reshape(-1, 4)[:, 3] > 0.5).mean()), float(pixels.reshape(-1, 4)[:, :3].mean())
+
+
+def gate_blockers(objects, faction):
+    """Sweep the ram and a mounted knight through the open passage."""
+    trees = {}
+    for name, obj in objects.items():
+        if obj.type == "MESH":
+            turn = Matrix.Rotation(math.radians(90 * LEAVES[name]), 4, "Z") if name in LEAVES else Matrix()
+            trees[name] = BVHTree.FromPolygons(*world(obj, turn))
+    blockers = []
+    for unit in ("ram", f"knight_{faction}"):
+        path = OLD / "units" / f"{unit}.glb"
+        if not path.exists():
+            path = next((OLD / "units").glob(f"{unit}*.glb"), None)
+        if path is None:
+            blockers.append(f"no model for {unit}")
+            continue
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=str(path))
+        bpy.context.view_layer.update()
+        points = [p for obj in set(bpy.data.objects) - before if obj.type == "MESH" for p in world(obj)[0]]
+        for name, tree in trees.items():
+            hits = [p for p in points if p.z > 0.03 and tree.ray_cast(Vector((p.x, -3, p.z)), Vector((0, 1, 0)), 6)[0]]
+            if hits:
+                blockers.append(f"{unit} hits {name} at {len(hits)} points, x {min(p.x for p in hits):.2f}..{max(p.x for p in hits):.2f}, z up to {max(p.z for p in hits):.2f}")
+    return blockers
+
+
+def check(name, folder):
+    kind, faction = name.rsplit("_", 1)
+    half_x, half_y, budget, sites = LIMITS.get(kind, PIECE if kind in SMALL else TOWN)
+    problems, counts = [], []
+    for level in (0, 1, 2):
+        path = folder / (f"{name}_lod{level}.glb" if level else f"{name}.glb")
+        document = gltf_json(path)
+        primitives = [p for mesh in document["meshes"] for p in mesh["primitives"]]
+        counts.append(sum(document["accessors"][p["indices"]]["count"] // 3 for p in primitives))
+        for semantic in ("NORMAL", "TANGENT", "TEXCOORD_0"):
+            if any(semantic not in p["attributes"] for p in primitives):
+                problems.append(f"LOD{level} lacks {semantic}")
+        if len(primitives) != (3 if kind in GATES else 2 if kind == "mill" else 1):
+            problems.append(f"LOD{level} has {len(primitives)} primitives")
+    if counts[0] > budget:
+        problems.append(f"{counts[0]} triangles over budget {budget}")
+    if counts[1] > counts[0] * 0.5 or counts[2] > counts[0] * 0.22:
+        problems.append(f"weak LOD reduction {counts}")
+
+    objects = load(folder / f"{name}.glb")
+    vertices, faces = [], []
+    for obj in objects.values():
+        if obj.type == "MESH":
+            v, f = world(obj)
+            faces += [tuple(i + len(vertices) for i in face) for face in f]
+            vertices += v
+    low = [min(v[i] for v in vertices) for i in range(3)]
+    high = [max(v[i] for v in vertices) for i in range(3)]
+    over = max(-low[0] - half_x, high[0] - half_x, -low[1] - half_y, high[1] - half_y)
+    if over > 0.002:
+        problems.append(f"footprint exceeded by {over:.3f}: x {low[0]:.3f}..{high[0]:.3f}, y {low[1]:.3f}..{high[1]:.3f}")
+    if low[2] < -BELOW_GROUND.get(kind, 0.08) or low[2] > 0.02:
+        problems.append(f"base at z {low[2]:.3f}")
+    adrift = loose(vertices, faces)
+    if adrift:
+        problems.append(f"{len(adrift)} loose pieces, e.g. " + ", ".join(f"({p.x:.2f}, {p.y:.2f}, {p.z:.2f})" for p in adrift[:4]))
+    found = [n for n in objects if n.startswith("LaunchSite")]
+    if len(found) < sites:
+        problems.append(f"{len(found)} launch sites, need {sites}")
+
+    share, brightness = team_share(folder / f"{name}_basecolor_team.png")
+    if kind in TEAM_FREE:
+        if share:
+            problems.append(f"team mask {share:.2%} on a piece without cloth")
+    elif share < 0.004:
+        problems.append(f"team mask only {share:.2%}")
+    if brightness < 0.1:
+        problems.append("base colour is black")
+    for suffix in ("_orm.png", "_normal.png", ".png"):
+        if not (folder / f"{name}{suffix}").exists():
+            problems.append(f"missing {name}{suffix}")
+
+    if kind == "mill" and "Rotor" not in objects:
+        problems.append("no node Rotor")
+    if kind in ("wall_arm", "palisade_arm"):
+        if abs(high[0] - 0.5) > 0.004 or abs(low[0]) > 0.02:
+            problems.append(f"arm spans x {low[0]:.3f}..{high[0]:.3f}, not 0..0.5")
+        if abs(low[1] + high[1]) > 0.02:
+            problems.append("arm is not symmetric about X")
+    if kind in GATES:
+        missing = [leaf for leaf in LEAVES if leaf not in objects]
+        problems += [f"no node {leaf}" for leaf in missing]
+        if not missing:
+            for leaf in LEAVES:
+                x = abs(objects[leaf].matrix_world.translation.x)
+                if x < 0.5:
+                    problems.append(f"{leaf} pivot at x {x:.2f} is not on its hinge")
+            problems += gate_blockers(objects, faction)
+    size = " x ".join(f"{b - a:.2f}" for a, b in zip(low, high))
+    print(f"{'FAIL' if problems else 'PASS'} {name}: {size}, triangles {counts}, team {share:.1%}, {len(found)} launch sites")
+    for problem in problems:
+        print(f"    FAIL {problem}")
+    return not problems
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dir", type=Path, default=ROOT / "assets" / "models_v2")
+    parser.add_argument("--only")
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
+    folder = args.dir / "buildings"
+    results = [check(name, folder) for name in (args.only.split(",") if args.only else ASSETS)]
+    if not all(results):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

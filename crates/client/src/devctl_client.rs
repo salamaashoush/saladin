@@ -30,9 +30,6 @@ pub fn register(app: &mut App) {
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f32(secs),
         ));
-        // TAA jitter advances with render frames even while the scripted clock
-        // is frozen, so deterministic captures use spatial antialiasing.
-        app.world_mut().resource_mut::<crate::config::UserConfig>().temporal_antialiasing = false;
     }
     app.add_plugins(saladin_protocol::DevctlPlugin);
     if !app.world().contains_resource::<devctl::DevctlLink>() {

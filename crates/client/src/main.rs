@@ -214,19 +214,14 @@ fn main() {
     .add_plugins(FrameTimeDiagnosticsPlugin::default())
     .insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::deferred())
     .add_plugins(ui::press::PressPlugin)
-    .add_plugins(render::terrain_material::TerrainMaterialPlugin)
-    .add_plugins(render::water_material::WaterMaterialPlugin)
-    .add_plugins(render::surface_material::SurfaceMaterialPlugin)
-    .add_plugins(render::groundcover_material::GroundCoverMaterialPlugin)
-    .add_plugins(render::trails::TrailPlugin)
-    .add_plugins(render::deform::DeformationPlugin)
-    .add_plugins(render::color_grading::ColorGradingPlugin)
-    .add_plugins(render::readiness::RenderReadinessPlugin)
     .add_plugins(SimPlugin)
     .init_state::<GameState>()
+    .insert_resource(user_config)
+    .insert_resource(camera::CameraState::default())
+    .init_resource::<input::InputMode>()
+    .add_plugins(render::SaladinRenderPlugins)
     .add_plugins(ui::title_scene::TitleScenePlugin)
     .insert_resource(net)
-    .insert_resource(user_config)
     .insert_resource(UiScale(ui_scale))
     .insert_resource(LocalPlayer(local))
     .insert_resource(Multiplayer(multiplayer))
@@ -244,7 +239,6 @@ fn main() {
     .init_resource::<selection::ControlGroups>()
     .init_resource::<selection::FormationPick>()
     .init_resource::<input::MarchQueue>()
-    .init_resource::<input::InputMode>()
     .init_resource::<input::DragState>()
     .init_resource::<input::WallDrag>()
     .init_resource::<input::DemolishDrag>()
@@ -386,8 +380,6 @@ fn main() {
     .add_systems(
         Update,
         (
-            environment::follow_camera,
-            environment::shimmer_ocean,
             environment::animate_sparkle,
             environment::animate_gulls,
             environment::spawn_shore_ripples,
@@ -428,8 +420,7 @@ fn main() {
         ui::pause::pause_actions
             .run_if(in_state(GameState::Playing).or_else(in_state(GameState::Menu))),
     )
-    .add_plugins(MatchLifecyclePlugin)
-    .add_systems(Update, camera::apply_antialiasing);
+    .add_plugins(MatchLifecyclePlugin);
 
     // Insert the bundled UI font BEFORE run() — the initial state's OnEnter
     // (menu) runs before any Startup system, so a load-at-Startup is too late.
@@ -739,8 +730,6 @@ fn setup_visuals(
         }
     }
 
-    environment::spawn_environment(&mut commands, &mut meshes, &mut materials);
-
     // ── living world: shore anchors, glinting sea, wheeling gulls ────────────
     {
         use saladin_sim::{Biome, Fx, is_passable, sample_terrain};
@@ -949,9 +938,6 @@ fn teardown_match(world: &mut World) {
                 With<render::ghost::DemolishOverlay>,
                 With<fx::Arrow>,
                 With<MatchScoped>,
-                With<environment::SkyDome>,
-                With<environment::OceanPlane>,
-                With<environment::SunLight>,
             )>,
         >();
         q.iter(world).collect()

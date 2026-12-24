@@ -10,15 +10,18 @@ import bevy_pbr::{
     prepass::utils::prepass_depth,
 };
 
+import super::shaders::lib::{frame::FrameParams, world::cloud_light};
+
 struct WaterUniform {
     absorption: vec4<f32>,
     scattering: vec4<f32>,
     flow: vec4<f32>,
     scene: vec4<f32>,
-    sky: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> water: WaterUniform;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var flow_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(120) var<storage, read> frame: FrameParams;
+@group(constants::MATERIAL_BIND_GROUP) @binding(121) var clouds: texture_2d<f32>;
 
 fn flow_at(world: vec2<f32>) -> vec2<f32> {
     let extent = vec2<i32>(textureDimensions(flow_map)) - vec2<i32>(1);
@@ -58,7 +61,7 @@ fn noise(p:vec2<f32>)->f32 {
 }
 
 fn flowing_normal(world:vec2<f32>,velocity:vec2<f32>,depth:f32,footprint:f32)->vec2<f32> {
-    let phase = fract(water.flow.x/2.0+noise(world*0.025));
+    let phase = fract(frame.time.x/2.0+noise(world*0.025));
     let second = fract(phase+0.5);
     let w0 = 1.0-abs(2.0*phase-1.0);
     let w1 = 1.0-abs(2.0*second-1.0);
@@ -153,13 +156,13 @@ fn fragment(in:VertexOutput,@builtin(front_facing) front:bool)->FragmentOutput {
     let scattering=water.scattering.rgb;
     let extinction=absorption+scattering;
     let transmission=exp(-extinction*length_in_water);
-    var volume=water.sky.rgb*(scattering/extinction)*(1.0-transmission);
+    var volume=frame.sky_zenith.rgb*0.25*(scattering/extinction)*(1.0-transmission);
     if view_bindings::lights.n_directional_lights>0u {
         let light=view_bindings::lights.directional_lights[0];
         let g=water.scattering.w;
         let cosine=dot(-light.direction_to_light,-refracted);
         let phase=(1.0-g*g)/(12.5663706*pow(1.0+g*g-2.0*g*cosine,1.5));
-        let shadow=fetch_directional_shadow(0u,in.world_position,in.world_normal,position_world_to_view(world).z,in.position.xy);
+        let shadow=fetch_directional_shadow(0u,in.world_position,in.world_normal,position_world_to_view(world).z,in.position.xy)*cloud_light(frame,clouds,world);
         let ratio=max(-refracted.y,0.05)/max(light.direction_to_light.y,0.05);
         let path_extinction=extinction*(1.0+ratio);
         volume+=light.color.rgb*shadow*phase*(scattering/path_extinction)*(1.0-exp(-path_extinction*length_in_water));

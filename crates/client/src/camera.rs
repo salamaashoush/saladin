@@ -3,13 +3,7 @@
 use crate::terrain::{HeightField, height_at};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
-use bevy::camera::Hdr;
-use bevy::anti_alias::smaa::{Smaa, SmaaPreset};
-use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::post_process::bloom::Bloom;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
-use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
-use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use crate::LocalPlayer;
 use saladin_protocol::{Building, Owner, Pos};
 use saladin_sim::{BuildingKind, WORLD_SIZE};
@@ -19,6 +13,8 @@ pub struct GameCamera;
 
 const CAMERA_FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
 const CAMERA_FAR: f32 = 6000.0;
+/// The title scene is lit for this; a match sets its own from the light rig.
+pub const TITLE_EXPOSURE: f32 = 9.8;
 
 /// `view_size` is half the vertical span on the plane through the focus,
 /// perpendicular to the viewing direction. Dolly distance preserves that scale.
@@ -155,57 +151,15 @@ pub fn spawn_camera(world: &mut World) {
     let state = CameraState::default();
     let tf = Transform::from_translation(state.center + state.rig_offset()).looking_at(state.center, Vec3::Y);
     world.spawn((
-        Camera3d::default(),
-        // HDR + a restrained bloom: the sun glints off water and armour
-        // instead of the whole frame blooming into soup
-        Hdr,
-        Bloom { intensity: 0.035, ..Bloom::NATURAL },
-        bevy::camera::Exposure { ev100: 10.7 },
-        Tonemapping::AgX,
-        ColorGrading {
-            global: ColorGradingGlobal { post_saturation: 1.02, ..default() },
-            shadows: ColorGradingSection { contrast: 1.02, ..default() },
-            midtones: ColorGradingSection { contrast: 1.09, ..default() },
-            highlights: ColorGradingSection { contrast: 1.06, ..default() },
-        },
+        crate::render::post::camera_stack::world_camera(),
+        bevy::camera::Exposure { ev100: TITLE_EXPOSURE },
         perspective_projection(),
         tf,
         GameCamera,
         bevy::camera::ShadowLodOrigin,
         IsDefaultUiCamera,
-        Msaa::Off,
-        (bevy::pbr::ScreenSpaceReflections::default(),
-        bevy::pbr::ScreenSpaceTransmission::default()),
-        Smaa { preset: SmaaPreset::High },
-        ScreenSpaceAmbientOcclusion {
-            quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Medium,
-            ..default()
-        },
     ));
     world.insert_resource(state);
-}
-
-pub fn apply_antialiasing(
-    mut commands: Commands,
-    config: Res<crate::config::UserConfig>,
-    cameras: Query<(Entity, Has<TemporalAntiAliasing>, Has<Smaa>, &Msaa), With<GameCamera>>,
-) {
-    for (entity, temporal, spatial, msaa) in &cameras {
-        if temporal == config.temporal_antialiasing && spatial != temporal && *msaa == Msaa::Off {
-            continue;
-        }
-        if config.temporal_antialiasing {
-            commands.entity(entity).remove::<Smaa>()
-                .insert((Msaa::Off, TemporalAntiAliasing::default()));
-        } else {
-            commands.entity(entity)
-                .remove::<TemporalAntiAliasing>()
-                .remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>()
-                .remove::<bevy::render::camera::TemporalJitter>()
-                .remove::<bevy::render::camera::MipBias>()
-                .insert((Msaa::Off, Smaa { preset: SmaaPreset::High }));
-        }
-    }
 }
 
 fn aim(state: &CameraState, tf: &mut Transform) {
@@ -493,28 +447,6 @@ mod tests {
                     assert!(projected.distance(cursor) < 0.03);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn switching_antialiasing_keeps_occlusion_prepasses_and_disables_msaa() {
-        use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
-        let mut app = App::new();
-        app.init_resource::<crate::config::UserConfig>()
-            .add_systems(Update, apply_antialiasing);
-        spawn_camera(app.world_mut());
-        for want in [true, false, true] {
-            app.world_mut().resource_mut::<crate::config::UserConfig>().temporal_antialiasing = want;
-            app.update();
-            let world = app.world_mut();
-            let mut query = world.query_filtered::<Entity, With<GameCamera>>();
-            let entity = query.single(world).unwrap();
-            assert_eq!(world.get::<TemporalAntiAliasing>(entity).is_some(), want);
-            assert_eq!(world.get::<Smaa>(entity).is_some(), !want);
-            assert_eq!(world.get::<Msaa>(entity), Some(&Msaa::Off));
-            assert!(world.get::<DepthPrepass>(entity).is_some());
-            assert!(world.get::<NormalPrepass>(entity).is_some());
-            assert!(world.get::<ScreenSpaceAmbientOcclusion>(entity).is_some());
         }
     }
 

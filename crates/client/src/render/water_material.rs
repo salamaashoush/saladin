@@ -1,7 +1,11 @@
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
+
+use super::core::frame::FRAME_PARAMS;
+use super::sky::clouds::CLOUD_PATTERN;
 
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
 
@@ -11,7 +15,6 @@ pub struct WaterUniform {
     pub scattering: Vec4,
     pub flow: Vec4,
     pub scene: Vec4,
-    pub sky: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -21,6 +24,10 @@ pub struct WaterExtension {
     pub settings: WaterUniform,
     #[texture(101, sample_type = "float", filterable = false)]
     pub flow_map: Option<Handle<Image>>,
+    #[texture(121)]
+    pub clouds: Handle<Image>,
+    #[storage(120, read_only)]
+    pub frame: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for WaterExtension {
@@ -60,20 +67,15 @@ pub fn material(seed: u64, flow_map: Option<Handle<Image>>) -> WaterMaterial {
         },
         extension: WaterExtension {
             flow_map,
+            clouds: CLOUD_PATTERN,
+            frame: FRAME_PARAMS,
             settings: WaterUniform {
                 absorption: Vec4::new(1.20, 0.35, 0.18, 0.0),
                 scattering: Vec4::new(0.20, 0.35, 0.28, 0.20),
                 flow: Vec4::new(0.0, direction.x, direction.y, 0.7),
                 scene: Vec4::new(saladin_sim::WORLD_SIZE as f32, 24.0, 0.18, diagnostic),
-                sky: Vec4::new(90.0, 110.0, 135.0, 0.0),
             },
         },
-    }
-}
-
-fn advance_water(time: Res<Time>, mut materials: ResMut<Assets<WaterMaterial>>) {
-    for (_, material) in materials.iter_mut() {
-        material.extension.settings.flow.x = time.elapsed_secs_wrapped();
     }
 }
 
@@ -81,7 +83,6 @@ pub struct WaterMaterialPlugin;
 impl Plugin for WaterMaterialPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "water.wesl");
-        app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
-            .add_systems(Update, advance_water);
+        app.add_plugins(MaterialPlugin::<WaterMaterial>::default());
     }
 }

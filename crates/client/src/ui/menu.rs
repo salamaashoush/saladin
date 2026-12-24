@@ -257,7 +257,7 @@ pub fn update_menu(
     let title_font = UiFont(title_font.map_or_else(|| font.0.clone(), |font| font.0.clone()));
     let size = viewport(&viewport_state.0, viewport_state.1.as_deref(), viewport_state.2.0);
     let key = format!(
-        "{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{:.2}|{:.2}|{}|{:?}",
+        "{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{:.2}|{:.2}|{}|{:?}|{:?}",
         *screen,
         cfg.faction,
         cfg.opponents,
@@ -267,7 +267,7 @@ pub fn update_menu(
         err.0,
         user.edge_scroll,
         user.ui_scale,
-        user.master_volume, user.temporal_antialiasing, size
+        user.master_volume, user.temporal_antialiasing, user.graphics, size
     );
     if digest.0 == key {
         return;
@@ -423,7 +423,9 @@ pub(super) fn settings_controls(p: &mut ChildSpawnerCommands, font: &UiFont, use
             if delta < 0 { user.master_volume <= 0.0 } else { user.master_volume >= 1.0 }); } });
     });
     section(p, "DISPLAY AND CAMERA", font, |p| {
-        control(p, font, PauseAction::ToggleAntialiasing, if user.temporal_antialiasing { "Antialiasing / Temporal" } else { "Antialiasing / SMAA High" }, "", false, false, false);
+        control(p, font, PauseAction::CycleGraphics,
+            &format!("Graphics / {}", user.graphics.map_or("Automatic", |tier| tier.label())), "", false, false, false);
+        control(p, font, PauseAction::ToggleAntialiasing, if user.temporal_antialiasing { "Antialiasing / Temporal" } else { "Antialiasing / Spatial" }, "", false, false, false);
         control(p, font, PauseAction::ToggleEdgeScroll, if user.edge_scroll { "Edge scrolling / On" } else { "Edge scrolling / Off" }, "", user.edge_scroll, false, false);
         text(p, font, format!("Interface scale / {:.0}%", user.ui_scale * 100.0), 16.0, TEXT);
         row(p, |p| { for delta in [-1, 1] { control(p, font, PauseAction::UiScale(delta), if delta < 0 { "Smaller" } else { "Larger" }, "", false, false,

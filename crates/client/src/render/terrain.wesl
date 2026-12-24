@@ -6,6 +6,7 @@ import bevy_pbr::render::{
     pbr_functions::alpha_discard,
 };
 import super::trail_field::trail_weight;
+import super::shaders::lib::frame::FrameParams;
 
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
@@ -32,14 +33,12 @@ struct TerrainExtension {
     params2: vec4<f32>,
     // x: strata depth, y: scree strength, z: aridity drift, w: contour warp
     params3: vec4<f32>,
-    // x: soil-overlay strength; the mesh carries per-vertex fertility in uv.x
-    overlay: vec4<f32>,
-    // x: elapsed seconds, yz: cloud drift direction, w: cloud shadow depth
-    sky: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> terrain: TerrainExtension;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(120) var<storage, read> frame: FrameParams;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(115) var<uniform> layers: vec4<f32>;
 
@@ -341,7 +340,7 @@ fn fragment(
         );
     }
 
-    let wear = trail_weight(wp.xz, terrain.sky.x) * (1.0 - wet) * (1.0 - rocky);
+    let wear = trail_weight(wp.xz, frame.time.x) * (1.0 - wet) * (1.0 - rocky);
     if surface.z > 0.0 {
         let ground = ground_surface(wp, tw, rocky, wear);
         let luminance = dot(base.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -371,12 +370,12 @@ fn fragment(
 
     var water_gradient = vec3<f32>(0.0);
     if wet > 0.0 {
-        let t = terrain.sky.x;
+        let t = frame.time.x;
         var current = vec2<f32>(0.0);
         if channels.y > 0.5 { current = flow_sample(wp.xz); }
         let flowing = smoothstep(0.05, 0.5, length(current)) * channel.w;
-        let drift = mix(normalize(terrain.sky.yz), current, flowing);
-        let d1 = select(normalize(terrain.sky.yz), drift / max(length(drift), 0.001), length(drift) > 0.001);
+        let drift = mix(normalize(frame.wind.xy), current, flowing);
+        let d1 = select(normalize(frame.wind.xy), drift / max(length(drift), 0.001), length(drift) > 0.001);
         let d2 = vec2<f32>(-d1.y, d1.x);
         let d3 = normalize(d1 + d2 * 0.65);
         let speed = mix(1.1, 0.5 + sqrt(max(channel.y, 0.0)), flowing);
@@ -393,16 +392,6 @@ fn fragment(
         base = vec4<f32>(base.rgb * (1.0 + (swell - 0.5) * 0.12 * wet), base.a);
     }
 
-    // Cloud shadows: slow soft-edged patches drifting across the map. Nothing
-    // sells scale on a static heightfield like weather crossing it.
-    if terrain.sky.w > 0.0 {
-        let drift = terrain.sky.yz * terrain.sky.x;
-        let c1 = vnoise(wp.xz * 0.013 + drift * 0.013);
-        let c2 = vnoise(wp.xz * 0.031 + drift * 0.031);
-        let cover = smoothstep(0.46, 0.78, c1 * 0.68 + c2 * 0.32);
-        base = vec4<f32>(base.rgb * (1.0 - cover * terrain.sky.w), base.a);
-    }
-
     // grain + macro tint on everything else
     let detail = 1.0 + (g - 0.5) * terrain.params.z * (1.0 - wet);
     let macro_m = 1.0 + (macro_v - 0.5) * terrain.params.w * (1.0 - rocky) * (1.0 - wet) * (1.0 - surface.z);
@@ -411,7 +400,7 @@ fn fragment(
 
     // soil overlay: while a farm is being sited, wash the ground in how well
     // it would grow — barren red through to deep green on the best alluvium
-    if terrain.overlay.x > 0.0 {
+    if frame.overlay.x > 0.0 {
 @if(VERTEX_UVS_A) {
         let soil = clamp(in.uv.x, 0.0, 1.0);
         let land = 1.0 - wet;
@@ -422,7 +411,7 @@ fn fragment(
         tint = mix(tint, rich, smoothstep(0.30, 0.62, soil));
         // banded contours so the eye reads discrete quality steps, not a wash
         let band = 0.85 + 0.15 * step(0.5, fract(soil * 8.0));
-        base = vec4<f32>(mix(base.rgb, tint * band, terrain.overlay.x * land * 0.7), base.a);
+        base = vec4<f32>(mix(base.rgb, tint * band, frame.overlay.x * land * 0.7), base.a);
 }
     }
 

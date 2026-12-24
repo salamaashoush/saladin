@@ -173,20 +173,9 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
-/// Sun azimuth for the cheap per-vertex slope tint — matches the scene's
-/// directional light so lit faces agree with the real shading.
-const SUN: Vec3 = crate::environment::SUN_POSITION;
-
 /// Raw waterline of the height field (`SEA` in sim terrain) — the foam strip
 /// hugs this, not the TS-era 0.4.
 const SEA_LEVEL: Fx = saladin_sim::fx!("0.38");
-
-/// Unscaled render height at integer vertex coords — slope/elevation tints use
-/// this so contrast matches the source look regardless of TERRAIN_SCALE.
-fn raw_height(seed: u64, vx: i32, vy: i32) -> f32 {
-    let s = sample_terrain(seed, Fx::from_num(vx), Fx::from_num(vy));
-    surface_height(s.height, seed_bias(seed).elev_gain).to_num::<f32>()
-}
 
 fn channel_water(seed: u64,x:f32,y:f32,fallback:[f32;3])->[f32;3] {
     let grid=saladin_sim::worldgrid::world_grid(seed);
@@ -559,11 +548,9 @@ fn land_distance_grid(seed: u64) -> Vec<f32> {
 /// Continuous vertex-colored terrain heightmap: one shared vertex per tile corner
 /// (so there are NO gaps between height steps), colored by biome. Built once from
 /// the seed — the same worldgen the sim uses for passability/resources.
-/// Vertices extend APRON tiles past the playable map: the worldgen samples
-/// fine out there and the continent mask guarantees open ocean, so the whole
-/// visible frame is GENERATED sea — the backdrop disc only survives in the
-/// far haze, never as a flat "second blue" next to real water.
-const APRON: i32 = 224;
+/// Vertices extend APRON tiles past the playable map so the paper border the
+/// composite pass draws has real sea under its torn edge.
+const APRON: i32 = 24;
 
 /// Split a quad, alternating the diagonal by parity. A fixed diagonal turns
 /// every silhouette into a run of identical, identically-handed teeth and
@@ -604,7 +591,6 @@ pub fn build_terrain_mesh(seed: u64) -> Mesh {
     // for: aridity (grassland drying continuously into steppe) and rock hue
     // (cool alpine grey through warm desert ochre).
     let mut uv1: Vec<[f32; 2]> = Vec::with_capacity(stride * stride);
-    let sun = SUN.normalize();
 
     let f = build_fields(seed);
     let shore_dist = land_distance_grid(seed);
@@ -643,19 +629,12 @@ pub fn build_terrain_mesh(seed: u64) -> Mesh {
                 land,
             );
 
-            // Directional slope tint: finite-difference normal from neighbour
-            // render heights — sun-facing slopes lighten, far sides darken.
-            let hx = raw_height(seed, vx + 1, vy);
-            let hz = raw_height(seed, vx, vy + 1);
-            let lit = Vec3::new(h_raw - hx, 1.0, h_raw - hz).normalize().dot(sun);
-            let shade_mul = 0.78 + lit.clamp(-1.0, 1.0) * 0.26;
-
             // Deterministic per-vertex dither so flat facets get a touch of
             // grain; water gets more — wave glints keep the open sea alive.
             let grain_amp = 0.05 + (1.0 - land) * 0.02;
             let dither = (hash2(vx, vy, seed ^ 0x5eed).to_num::<f32>() - 0.5) * grain_amp;
 
-            let m = (shade_mul + dither).max(0.55);
+            let m = 1.0 + dither;
             colors.push([c[0] * m, c[1] * m, c[2] * m, bl(&f.rock, &t)]);
             uv0.push([fertility_at(seed, Fx::from_num(vx), Fx::from_num(vy)).to_num::<f32>(), land]);
             uv1.push([bl(&f.arid, &t), bl(&f.hue, &t)]);
@@ -744,16 +723,10 @@ pub fn build_terrain_mesh(seed: u64) -> Mesh {
                 c=[bl(&f.pal[0],&t),bl(&f.pal[1],&t),bl(&f.pal[2],&t)];
             }
 
-            // slope tint from grid neighbours (0.5-step gradient, scaled to
-            // match the apron's 1-tile contrast)
-            let hx = hgrid[i + if ix + 1 < m { 1 } else { 0 }];
-            let hz = hgrid[i + if iy + 1 < m { m } else { 0 }];
-            let lit = Vec3::new((h_raw - hx) * 2.0, 1.0, (h_raw - hz) * 2.0).normalize().dot(sun);
-            let shade_mul = 0.78 + lit.clamp(-1.0, 1.0) * 0.26;
             let grain_amp = 0.05 + (1.0 - land) * 0.02;
             let dither =
                 (hash2(ix as i32, iy as i32, seed ^ 0x5eed).to_num::<f32>() - 0.5) * grain_amp;
-            let mul = (shade_mul + dither).max(0.55);
+            let mul = 1.0 + dither;
             colors.push([c[0] * mul, c[1] * mul, c[2] * mul, bl(&f.rock, &t)]);
             uv0.push([fertility_at(seed, Fx::from_num(x), Fx::from_num(y)).to_num::<f32>(), land]);
             uv1.push([bl(&f.arid, &t), bl(&f.hue, &t)]);

@@ -9,6 +9,7 @@ use super::theme::*;
 use super::widgets::{Disabled, label, panel_bg_dark};
 use super::menu::{control, text, INK, RULE, SAND};
 use super::navigation::ScrollContext;
+use crate::render::core::quality::GraphicsQuality;
 use crate::{GameState, Multiplayer, PendingSave, UiFont, config};
 use bevy::prelude::*;
 
@@ -36,6 +37,7 @@ pub enum PauseAction {
     UiScale(i8),
     Volume(i8),
     ToggleAntialiasing,
+    CycleGraphics,
 }
 
 /// Esc toggles the pause overlay (only from the normal input mode, so it never
@@ -124,6 +126,16 @@ mod escape_tests {
     }
 
     #[test]
+    fn the_graphics_control_visits_every_tier_and_returns_to_automatic() {
+        let mut seen = vec![None];
+        for _ in 0..GraphicsQuality::ALL.len() {
+            seen.push(next_graphics(*seen.last().unwrap()));
+        }
+        assert!(GraphicsQuality::ALL.iter().all(|tier| seen.contains(&Some(*tier))));
+        assert_eq!(next_graphics(*seen.last().unwrap()), None);
+    }
+
+    #[test]
     fn opening_pause_releases_drag_state_and_submits_a_pause_command() {
         let mut app = app();
         *app.world_mut().resource_mut::<DragState>() = DragState { start: Some(Vec2::ONE), dragging: true };
@@ -149,9 +161,9 @@ pub fn update_pause_overlay(
     mut digest: Local<String>,
 ) {
     let key = format!(
-        "{:?}|{}|{}|{:.2}|{:.2}|{}",
+        "{:?}|{}|{}|{:.2}|{:.2}|{}|{:?}",
         *screen, multiplayer.0, user.edge_scroll, user.ui_scale, user.master_volume,
-        user.temporal_antialiasing,
+        user.temporal_antialiasing, user.graphics,
     );
     if *digest == key && (*screen == PauseScreen::None || !q_root.is_empty()) {
         return;
@@ -199,6 +211,15 @@ pub fn update_pause_overlay(
             }
         });
     });
+}
+
+/// Automatic, then every tier from the lightest up.
+fn next_graphics(current: Option<GraphicsQuality>) -> Option<GraphicsQuality> {
+    let tiers = GraphicsQuality::ALL;
+    match current {
+        None => Some(tiers[0]),
+        Some(tier) => tiers.iter().position(|t| *t == tier).and_then(|i| tiers.get(i + 1)).copied(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,6 +275,10 @@ pub fn pause_actions(
             }
             PauseAction::ToggleAntialiasing => {
                 user.temporal_antialiasing = !user.temporal_antialiasing;
+                config::save(&user);
+            }
+            PauseAction::CycleGraphics => {
+                user.graphics = next_graphics(user.graphics);
                 config::save(&user);
             }
         }
