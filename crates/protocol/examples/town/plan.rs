@@ -5,22 +5,31 @@ use bevy_ecs::prelude::*;
 use saladin_protocol::*;
 use saladin_sim::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Layout {
     /// Everything flung to the edges, each step far from the next.
     Poor,
     /// The first place that fits beside the Keep, as a beginner clicks.
     Plain,
-    /// Stores at the work, the chain door to door, houses round the bakery.
+    /// Goes to the good ground, stores at the work, workshops at the stores,
+    /// homes among the services and out of the smoke, and paves what is walked.
     Fine,
+    /// The same, and orders to match: what lifts the mood comes early, and
+    /// spare bread is given out.
+    Master,
 }
 
-pub const ALL: [Layout; 3] = [Layout::Poor, Layout::Plain, Layout::Fine];
+pub const ALL: [Layout; 4] = [Layout::Poor, Layout::Plain, Layout::Fine, Layout::Master];
 
 use BuildingKind::*;
-const ORDER: [BuildingKind; 25] = [
-    Farm, House, Store, House, Camp, Farm, Barracks, House, Mill, Bakery, House, Farm, Smithy, House, House, Farm, Shrine,
-    House, Market, House, Farm, House, House, Farm, House,
+const ORDER: [BuildingKind; 28] = [
+    Farm, House, Store, House, Camp, Farm, Well, Barracks, House, Mill, Bakery, House, Farm, Smithy, House, House, Farm, Store,
+    Shrine, House, Market, House, Farm, House, House, Farm, House, GreatWork,
+];
+
+const MASTERLY: [BuildingKind; 28] = [
+    House, Farm, Store, Well, House, Camp, House, Shrine, Farm, House, Mill, Bakery, House, Market, Barracks, House, Farm,
+    Store, Smithy, House, House, Farm, House, GreatWork, House, Farm, House, Farm,
 ];
 
 pub struct Steward {
@@ -29,19 +38,25 @@ pub struct Steward {
     /// Orders placed so far.
     pub done: usize,
     pub refused: usize,
-    paved: bool,
+    /// Buildings whose street is laid.
+    paved: Vec<u64>,
+    /// The heart of the good ground, once chosen.
+    heart: Option<V2>,
 }
 
 
 impl Steward {
     pub fn new(player: u64, layout: Layout) -> Steward {
-        Steward { player, layout, done: 0, refused: 0, paved: false }
+        Steward { player, layout, done: 0, refused: 0, paved: Vec::new(), heart: None }
     }
 
     /// Looks up once a second and gives at most a few orders.
     pub fn think(&mut self, w: &mut World) {
         if !w.resource::<Tick>().0.is_multiple_of(20) {
             return;
+        }
+        if self.layout >= Layout::Fine && self.heart.is_none() {
+            self.choose_heart(w);
         }
         let me = self.player;
         let mut open = 0;
@@ -54,7 +69,7 @@ impl Steward {
         }
         mine.sort_unstable_by_key(|b| b.0);
         let stock = get::<Treasury>(w, me).unwrap().0;
-        let hands_full = 2 + stock.get(Good::Wood).max(0) as usize / 250;
+        let hands_full = 3 + stock.get(Good::Wood).max(0) as usize / 150;
         if open < hands_full
             && let Some(kind) = self.next_up()
         {
@@ -67,18 +82,41 @@ impl Steward {
                 self.done += 1;
             }
         }
-        if self.layout == Layout::Fine && !self.paved && let Some(line) = street(&mine) {
-            self.paved = true;
-            for corners in line {
-                give(w, me, PlayerCommand::Draw { kind: Road, corners, thick: 1, level: 1 });
+        if self.layout >= Layout::Fine {
+            self.pave(w, &mine);
+        }
+        // Stone is what every great plan wants, and merchants bring it for gold.
+        let market = mine.iter().any(|b| b.1.kind == Market && b.1.standing());
+        if market && stock.get(Good::Gold) > 200 && stock.get(Good::Stone) < 150 {
+            give(w, me, PlayerCommand::Trade { sell: Good::Gold, amount: 60, buy: Good::Stone });
+        }
+        let now = w.resource::<Tick>().0;
+        if get::<Feast>(w, me).unwrap().0 <= now && stock.get(Good::Food) > 400 && stock.get(Good::Gold) > 200 {
+            give(w, me, PlayerCommand::Feast);
+        }
+        if self.layout == Layout::Master {
+            let ration = match stock.get(Good::Food) {
+                350.. => Ration::Double,
+                120.. => Ration::Full,
+                _ => Ration::Half,
+            };
+            let policy = *get::<Policy>(w, me).unwrap();
+            if policy.ration != ration {
+                give(w, me, PlayerCommand::SetPolicy { ration, tax: policy.tax });
             }
         }
-        // What the stores cannot hold much more of is sold for what is scarce.
-        if mine.iter().any(|b| b.1.kind == Market && b.1.standing()) && stock.get(Good::Gold) < 150 {
-            for good in [Good::Wood, Good::Food] {
-                if stock.get(good) > 450 {
-                    give(w, me, PlayerCommand::Trade { sell: good, amount: 50, buy: Good::Gold });
-                }
+        // Whatever stands can be made better once there is stone to spare.
+        if open < hands_full && self.done >= 12 {
+            let better = |k: BuildingKind| mine.iter().find(|b| {
+                b.1.kind == k && b.1.standing() && b.1.level < structure_def(k).levels && get::<Raising>(w, b.0).is_none()
+            });
+            let next = [GreatWork, Store, House, Smithy, Keep].into_iter().filter_map(better).find(|b| {
+                let mut price = labour::work_to_raise(b.1.kind, b.1.level + 1).0;
+                price.add(Good::Stone, 40);
+                b.1.kind == GreatWork || stock.covers(&price)
+            });
+            if let Some(b) = next {
+                give(w, me, PlayerCommand::Upgrade { building: b.0 });
             }
         }
         let side = get::<Realm>(w, me).unwrap().faction;
@@ -92,8 +130,10 @@ impl Steward {
 
     /// The list, and then more of the same for as long as it is played.
     fn next_up(&self) -> Option<BuildingKind> {
-        const MORE: [BuildingKind; 9] = [Mill, House, Bakery, Farm, House, Smithy, House, Barracks, Farm];
-        ORDER.get(self.done).or(MORE.get((self.done - ORDER.len().min(self.done)) % MORE.len())).copied()
+        const MORE: [BuildingKind; 14] =
+            [Camp, House, Mill, House, Bakery, Farm, House, Store, Smithy, House, Farm, Well, Market, Barracks];
+        let order = if self.layout == Layout::Master { &MASTERLY } else { &ORDER };
+        order.get(self.done).or(MORE.get((self.done - ORDER.len().min(self.done)) % MORE.len())).copied()
     }
 
     fn site(&self, w: &mut World, kind: BuildingKind, mine: &[(u64, Building)]) -> Option<Tile> {
@@ -101,19 +141,23 @@ impl Steward {
         let of = |k: BuildingKind| mine.iter().filter(move |b| b.1.kind == k).map(|b| b.1.centre());
         let home = of(Keep).next()?;
         let near = |to: Option<V2>, p: V2| to.map_or(Fx::ZERO, |t| dist(t, p));
-        let timber: Vec<V2> =
-            map.nodes().iter().filter(|n| n.kind == NodeKind::Timber && dist2(n.pos, home) < fx!("900")).map(|n| n.pos).collect();
-        let rock: Vec<V2> = map
-            .nodes()
-            .iter()
-            .filter(|n| matches!(n.kind, NodeKind::Iron | NodeKind::Stone | NodeKind::Gold) && dist2(n.pos, home) < fx!("1600"))
-            .map(|n| n.pos)
-            .collect();
         let nth = of(kind).count() as i32;
+        let mut left: Vec<(u64, NodeKind, V2)> = w.query::<(&GameId, &Node)>().iter(w).map(|(id, n)| (id.0, n.kind, n.at)).collect();
+        left.sort_unstable_by_key(|n| n.0);
+        let served = |p: V2| nth > 0 && of(kind).any(|s| dist2(s, p) < fx!("144"));
+        let timber: Vec<V2> =
+            left.iter().filter(|n| n.1 == NodeKind::Timber && dist2(n.2, home) < fx!("1600") && !served(n.2)).map(|n| n.2).collect();
+        let rock: Vec<V2> = left
+            .iter()
+            .filter(|n| matches!(n.1, NodeKind::Iron | NodeKind::Stone | NodeKind::Gold) && dist2(n.2, home) < fx!("2000") && !served(n.2))
+            .map(|n| n.2)
+            .collect();
+        // Anybody sees where the nearest rock is once the first is dug out.
+        let next_rock = rock.iter().copied().min_by_key(|r| (dist2(*r, home), r.x, r.y)).filter(|_| nth > 0 && kind == Camp);
         let score = |p: V2, t: Tile| -> Fx {
             let from_home = dist(p, home);
             match self.layout {
-                Layout::Plain => from_home,
+                Layout::Plain => next_rock.map_or(from_home, |r| dist(r, p)),
                 Layout::Poor => {
                     // Away from home, and away from whatever it works with.
                     let mate = match kind {
@@ -130,7 +174,10 @@ impl Steward {
                     let base = (from_home - fx!("24")).abs() + dist(p, corner) / 2;
                     base - near(mate, p)
                 }
-                Layout::Fine => {
+                Layout::Fine | Layout::Master => {
+                    let heart = self.heart.unwrap_or(home);
+                    let depot = |p: V2| of(Keep).chain(of(Store)).chain(of(Camp)).map(|s| dist(s, p)).min().unwrap_or(from_home);
+                    let smoky = |p: V2| Fx::from_num(20 * i32::from(of(Smithy).any(|s| dist(s, p) <= prospect::FOUL_REACH)));
                     // How far the carriers of a trade would walk to a store here.
                     let walk = |all: &[V2]| {
                         let mut d: Vec<Fx> = all.iter().map(|n| dist(*n, p)).collect();
@@ -139,18 +186,33 @@ impl Steward {
                         let n = d.len().max(1) as i64;
                         d.into_iter().sum::<Fx>() / n
                     };
+                    // The square lies between the Keep and the fields.
+                    let away = heart.sub(home);
+                    let far = away.len().max(Fx::ONE);
+                    let square = home.add(away.scale(fx!("5") / far));
+                    let ring = |at: V2, r: i64| (dist(at, p) - Fx::from_num(r)).max(Fx::ZERO);
                     match kind {
                         Farm => {
-                            let depot = of(Keep).chain(of(Store)).chain(of(Camp)).map(|s| dist(s, p)).min().unwrap_or(from_home);
-                            depot - Fx::from_num(farming::sheaf(farming::field_cap(map.tile(t.step(2, 2)).soil)))
+                            let soil: Fx = placement::covered(Farm, t, 0).map(|t| map.tile(t).soil).sum();
+                            -Fx::from_num(farming::field_cap(soil / 16)) * 100 / (Fx::from_num(75) + depot(p) * 4)
                         }
+                        // The first store goes to the woods, the next to the fields.
+                        Store if nth % 2 == 1 && dist(heart, home) > 12 => dist(heart, p),
                         Store => walk(&timber) + from_home / 8,
-                        Camp => walk(&rock) + from_home / 8,
-                        Mill => near(of(Farm).next(), p) + near(of(Farm).nth(1), p) + from_home,
-                        Bakery => near(of(Mill).nth(nth as usize), p) * 2 + from_home,
-                        Smithy => from_home,
-                        House => near(of(Bakery).next().or(Some(home)), p) + from_home / 2,
-                        Shrine | Market => near(of(Bakery).next(), p) + from_home / 2,
+                        Camp => {
+                            let near = |r: &&V2| dist2(**r, p) < fx!("64");
+                            let rich: i32 = rock.iter().filter(near).take(12).map(|r| 100 + prospect::vein_pct(&map, NodeKind::Stone, Tile::under(*r))).sum();
+                            from_home / 3 - Fx::from_num(rich) / 40
+                        }
+                        Mill => depot(p) * 2 + dist(heart, p) - Fx::from_num(prospect::wind_pct(&map, p)) / 3,
+                        Bakery => depot(p) + dist(square, p) + near(of(Mill).nth(nth as usize), p) / 2,
+                        // In a store's yard, and far from anybody's window.
+                        Smithy => {
+                            let homes = of(House).chain(of(Bakery)).map(|h| dist(h, p)).min().unwrap_or(fx!("20"));
+                            depot(p) * 3 + (fx!("9") - homes).max(Fx::ZERO) * 3 + from_home / 4
+                        }
+                        House => ring(square, 2) + smoky(p) + depot(p) / 8,
+                        Well | Shrine | Market => dist(square, p) + smoky(p),
                         _ => from_home + Fx::from_num(6),
                     }
                 }
@@ -158,8 +220,8 @@ impl Steward {
         };
         let mut spots: Vec<(Fx, Tile)> = Vec::new();
         let k = Tile::under(home);
-        for dy in -30..=30 {
-            for dx in -30..=30 {
+        for dy in -40..=40 {
+            for dx in -40..=40 {
                 let t = k.step(dx, dy);
                 spots.push((score(placement::centre(kind, t, 0), t), t));
             }
@@ -180,11 +242,93 @@ impl Steward {
     }
 }
 
-/// Paving from the bakery to the Keep and from the mill to the bakery, once all stand.
-fn street(mine: &[(u64, Building)]) -> Option<Vec<Vec<Tile>>> {
-    let of = |k| mine.iter().find(|b: &&(u64, Building)| b.1.kind == k && b.1.standing()).map(|b| b.1.at.step(-1, -1));
-    let (keep, mill, bakery) = (of(Keep)?, of(Mill)?, of(Bakery)?);
-    Some(vec![vec![bakery, Tile::new(keep.tx, bakery.ty), keep], vec![mill, Tile::new(bakery.tx, mill.ty), bakery]])
+impl Steward {
+    /// A street from every place that is walked to, to the nearest one before it.
+    fn pave(&mut self, w: &mut World, mine: &[(u64, Building)]) {
+        if self.done < 14 || get::<Treasury>(w, self.player).unwrap().0.get(Good::Stone) < 60 {
+            return;
+        }
+        let hub = |b: &Building| b.standing() && matches!(b.kind, Keep | Store | Camp | Mill | Bakery | Smithy);
+        let hubs: Vec<&(u64, Building)> = mine.iter().filter(|b| hub(&b.1)).collect();
+        let Some(new) = hubs.iter().find(|b| b.1.kind != Keep && !self.paved.contains(&b.0)) else { return };
+        self.paved.push(new.0);
+        let goal = hubs.iter().filter(|b| b.0 != new.0 && (b.1.kind == Keep || self.paved.contains(&b.0)));
+        let goals: Vec<Tile> = goal.flat_map(|b| placement::border(b.1.kind, b.1.at, b.1.facing)).collect();
+        if let Some(corners) = street(w, self.player, &placement::border(new.1.kind, new.1.at, new.1.facing), &goals) {
+            give(w, self.player, PlayerCommand::Draw { kind: Road, corners, thick: 1, level: 1 });
+        }
+    }
+
+    /// Where four fields would find the best soil without going too far.
+    fn choose_heart(&mut self, w: &World) {
+        let map = w.resource::<Map>();
+        let keep = map.seats()[0].keep;
+        let near = w.try_query::<(&GameId, &Building, &Owner)>();
+        let keep = near
+            .and_then(|mut q| q.iter(w).find(|(_, b, o)| o.0 == self.player && b.kind == Keep).map(|b| Tile::under(b.1.centre())))
+            .unwrap_or(keep);
+        let worth = |c: Tile| {
+            let mut soil: Vec<Fx> = (-7..=7)
+                .flat_map(|y| (-7..=7).map(move |x| c.step(x, y)))
+                .filter(|&t| map.contains(t) && map.buildable(t))
+                .map(|t| map.tile(t).soil)
+                .collect();
+            soil.sort_unstable_by_key(|s| std::cmp::Reverse(*s));
+            let best = soil.len().min(80);
+            let mean = soil[..best].iter().sum::<Fx>() / 80;
+            Fx::from_num(farming::field_cap(mean)) - dist(c.centre(), keep.centre()) * 3
+        };
+        let reach = map.connected(Domain::Land, keep.centre(), keep.centre());
+        self.heart = (-6..=6)
+            .flat_map(|y| (-6..=6).map(move |x| keep.step(x * 4, y * 4)))
+            .filter(|&c| reach && map.contains(c) && map.region(Domain::Land, c.centre()) == map.region(Domain::Land, keep.step(3, 3).centre()))
+            .max_by_key(|&c| (worth(c), std::cmp::Reverse(c)))
+            .map(Tile::centre);
+    }
+}
+
+/// The cheapest line of paving between two places, as its corners.
+fn street(w: &World, player: u64, from: &[Tile], to: &[Tile]) -> Option<Vec<Tile>> {
+    use std::cmp::Reverse;
+    let (map, works) = (w.resource::<Map>(), w.resource::<Works>());
+    let price = |t: Tile| match works.cell(t) {
+        Some(c) if c.kind == Road => Some(1),
+        Some(_) => None,
+        None => map.buildable(t).then(|| if works.plan(player, t).is_some() { 9 } else { 4 }),
+    };
+    let mut best = std::collections::BTreeMap::new();
+    let mut open = std::collections::BinaryHeap::new();
+    for &t in from.iter().filter(|&&t| price(t).is_some()) {
+        open.push(Reverse((0, t, 4usize, t)));
+    }
+    while let Some(Reverse((d, t, way, back))) = open.pop() {
+        if best.contains_key(&(t, way)) || d > 260 {
+            continue;
+        }
+        best.insert((t, way), (back, d));
+        if to.contains(&t) {
+            let mut line = vec![t];
+            let mut here = (t, way);
+            while here.1 != 4 {
+                let back = best[&here].0;
+                let turned = (0..5).filter(|w| best.contains_key(&(back, *w))).min_by_key(|&w| {
+                    best[&(back, w)].1 + if w == here.1 || w == 4 { 0 } else { 3 }
+                })?;
+                if turned != here.1 {
+                    line.push(back);
+                }
+                here = (back, turned);
+            }
+            return (line.len() <= placement::LINE_CORNERS).then_some(line);
+        }
+        for (n, (dx, dy)) in [(1, 0), (0, 1), (-1, 0), (0, -1)].into_iter().enumerate() {
+            let next = t.step(dx, dy);
+            if let Some(p) = price(next) {
+                open.push(Reverse((d + p + if way == n || way == 4 { 0 } else { 3 }, next, n, t)));
+            }
+        }
+    }
+    None
 }
 
 pub fn give(w: &mut World, player: u64, c: PlayerCommand) {
@@ -279,4 +423,9 @@ impl Watch {
         }
         self.last = seen;
     }
+}
+
+/// Whether goods were sold between two looks at the prices.
+pub fn sells(before: &market::Prices, after: &market::Prices) -> bool {
+    before.0.iter().zip(after.0).any(|(b, a)| a < *b && *b <= market::PAR)
 }

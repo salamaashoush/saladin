@@ -17,6 +17,7 @@ pub mod goods;
 pub mod labour;
 pub mod map;
 pub mod market;
+pub mod prospect;
 pub mod math;
 pub mod mind;
 pub mod mood;

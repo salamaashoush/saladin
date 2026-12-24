@@ -9,7 +9,7 @@ use crate::math::Fx;
 /// Grain one reaper cuts and carries at a time: a thick stand fills his arms
 /// where a thin one does not, so rich soil saves walking as well as waiting.
 pub fn sheaf(cap: i32) -> i32 {
-    2 + cap / 16
+    cap / 12
 }
 pub const REAP_SECS: Fx = crate::fx!("5");
 /// Share of a full harvest that rain alone brings in one economy tick, and what

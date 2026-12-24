@@ -4,12 +4,13 @@
 
 use crate::*;
 use bevy_platform::collections::HashMap;
+use std::collections::VecDeque;
 use saladin_sim::farming::{REAP_SECS, sheaf};
-use saladin_sim::flow::{Aim, Flow, Piece, TILE, Walk};
+use saladin_sim::flow::{Aim, Flow, PAVED, Piece, TILE, Walk};
 use saladin_sim::labour::*;
 use saladin_sim::structures::{Footing, Pen, Recipe};
 use saladin_sim::{
-    BuildState, BuildingKind, Domain, Fx, Good, Goods, NodeKind, Tile, dist2, fx, hash2_u32, placement,
+    BuildState, BuildingKind, Domain, Fx, Good, Goods, NodeKind, Tile, dist2, fx, hash2_u32, placement, prospect,
 };
 
 pub(super) const WORK_DT: Fx = fx!("0.2");
@@ -19,6 +20,12 @@ const LOOK_AGAIN: u16 = PER_SEC;
 /// Work ticks between two looks at the whole board.
 const BOARD: u64 = 5;
 const TEND_SECS: u16 = 8;
+/// Loads of each good that must lie ready before a building is begun.
+const FIRST_LOADS: i32 = 5;
+/// Tiles looked at each tick for ways not asked for yet.
+const LOOK_AHEAD: u32 = 3000;
+/// Realms take turns, a quarter of them each tick.
+const QUARTERS: usize = 4;
 /// Grain a town keeps for each mill; what comes in beyond it is eaten as it is.
 const GRAIN_FOR_MILL: i32 = 100;
 /// A workshop in need is worth this much further walk than a store.
@@ -73,7 +80,11 @@ pub(super) struct Lord {
     pub goods: Goods,
     before: Goods,
     pub policy: Policy,
-    glad: bool,
+    /// Hundredths added to everybody's pace by the mood of the town.
+    pace: i32,
+    prices: Prices,
+    /// A great smithy forges mail for whoever is raised.
+    pub mail: bool,
     pub room: i32,
     /// A mill and a bakery both stand and work, so grain is worth keeping.
     bread: bool,
@@ -118,6 +129,10 @@ pub(super) struct Place {
     /// People whose work is here, and those building here at this moment.
     pub hands: u8,
     pub crew: i32,
+    /// Hundredths added to its pace by where it stands.
+    lie: i32,
+    /// Its seep has run out.
+    dry: bool,
     /// Somebody is at the millstone, the oven or the anvil.
     busy: bool,
     /// Loads on their way here.
@@ -158,7 +173,11 @@ impl Place {
     }
 
     fn elbow_room(&self) -> u8 {
-        if self.b.def().pen == Pen::Line { PIECE_HANDS } else { SITE_HANDS }
+        match self.b.kind {
+            BuildingKind::GreatWork => GREAT_HANDS,
+            _ if self.b.def().pen == Pen::Line => PIECE_HANDS,
+            _ => SITE_HANDS,
+        }
     }
 
     pub fn damaged(&self) -> bool {
@@ -200,6 +219,15 @@ type Deposit = (Fx, u64, Tile, usize);
 pub(super) struct Town {
     pub flow: Flow,
     works: Option<u32>,
+    quarter: usize,
+    /// Ways somebody has just set out on, and the tick he will ask for them.
+    wishes: VecDeque<(u64, Aim, Dest, Tile)>,
+    /// Every store of every realm, by whose turn it is.
+    depots: [Vec<(Aim, Dest)>; QUARTERS],
+    /// The buildings somebody is walking to, likewise.
+    walked: [Vec<(Aim, Dest)>; QUARTERS],
+    /// Whose ways are looked at next.
+    ahead: usize,
     pub lords: Vec<Lord>,
     /// By id.
     pub places: Vec<Place>,
@@ -210,12 +238,35 @@ pub(super) struct Town {
     near: Vec<(usize, NodeKind, Vec<Deposit>)>,
     at_node: HashMap<u64, u8>,
     foes: Vec<(u8, V2)>,
+    /// Every realm, whoever's turn it is.
+    teams: Vec<(u64, u8)>,
+}
+
+/// The other quarters of the realms as they were left. Each realm has its turn
+/// every fourth tick, so that no tick bears them all.
+#[derive(Resource, Default)]
+struct Shelf([Town; QUARTERS]);
+
+/// The town whose turn it is, with the ways everybody shares.
+fn turn(world: &mut World, tick: u64) -> Town {
+    let mut town = world.remove_resource::<Town>().unwrap_or_default();
+    let mut shelf = world.remove_resource::<Shelf>().unwrap_or_default();
+    let (flow, works) = (std::mem::take(&mut town.flow), town.works);
+    let ahead = (std::mem::take(&mut town.wishes), std::mem::take(&mut town.depots), std::mem::take(&mut town.walked));
+    let was = town.quarter;
+    std::mem::swap(&mut town, &mut shelf.0[was]);
+    let quarter = (tick % QUARTERS as u64) as usize;
+    std::mem::swap(&mut town, &mut shelf.0[quarter]);
+    (town.flow, town.works, town.quarter) = (flow, works, quarter);
+    (town.wishes, town.depots, town.walked) = ahead;
+    world.insert_resource(shelf);
+    town
 }
 
 pub(super) fn work(world: &mut World) {
     let map = world.resource::<Map>().clone();
     let tick = world.resource::<Tick>().0;
-    let mut town = world.remove_resource::<Town>().unwrap_or_default();
+    let mut town = turn(world, tick);
     town.read(world, &map, tick);
     town.queue_works(&map);
     for l in 0..town.lords.len() {
@@ -229,6 +280,7 @@ pub(super) fn work(world: &mut World) {
         town.hands[n] = h;
     }
     town.write(world);
+    town.look_ahead(world, &map);
     world.insert_resource(town);
 }
 
@@ -245,6 +297,102 @@ fn piece_of(b: &Building, team: u8, open: bool) -> Piece {
 }
 
 impl Town {
+    /// Search the ways that will be asked for, a little every tick, so that no
+    /// tick has to find a long one all at once.
+    fn look_ahead(&mut self, world: &World, map: &Map) {
+        let mut steps = LOOK_AHEAD.saturating_sub(self.flow.worked);
+        let now = world.resource::<Tick>().0;
+        for n in 0..self.hands.len() {
+            let h = &self.hands[n];
+            if h.s.errand == h.was.1.errand && h.s.work == h.was.1.work {
+                continue;
+            }
+            let to = match h.s.errand {
+                Errand::ToWork => h.s.work,
+                Errand::Fetching { from, .. } => from,
+                Errand::Hauling { to } => to,
+                _ => continue,
+            };
+            let dest = match self.place(to) {
+                Some(p) => self.places[p].dest(),
+                None => match get::<Node>(world, to) {
+                    Some(n) => Dest::Spot(to, Tile::under(n.at)),
+                    None => continue,
+                },
+            };
+            let aim = Aim { team: self.lords[h.lord].team, place: to, service: false };
+            let from = Tile::under(h.body.pos);
+            // He will want a store as soon as he has dug something up.
+            if let Dest::Spot(_, at) = dest
+                && let Some(store) = self.nearest_store(h.lord, at.centre(), at.centre())
+            {
+                let home = Aim { place: self.places[store].id, ..aim };
+                self.wishes.push_back((now + 10 * TICKS_PER_SECOND, home, self.places[store].dest(), at));
+            }
+            self.wishes.push_front((now + QUARTERS as u64, aim, dest, from));
+        }
+        while let Some(&(until, aim, dest, from)) = self.wishes.front() {
+            let due = now < until && self.flow.walkable(aim.team, from);
+            if due && !self.flow.foresee(map, aim, |g| dest.goals(g), Some(from), WORTH_GOING, &mut steps) {
+                return;
+            }
+            self.wishes.pop_front();
+        }
+        let stores = self.stores.iter().map(|&(l, s)| {
+            let p = &self.places[s];
+            (Aim { team: self.lords[l].team, place: p.id, service: false }, p.dest())
+        });
+        self.depots[self.quarter].clear();
+        self.depots[self.quarter].extend(stores);
+        // People on the way will ask again next turn, and what was built since
+        // may have changed every way there is.
+        let mut walked = std::mem::take(&mut self.walked[self.quarter]);
+        walked.clear();
+        for h in &self.hands {
+            let to = match h.s.errand {
+                Errand::ToWork => h.s.work,
+                Errand::Fetching { from, .. } => from,
+                Errand::Hauling { to } => to,
+                _ => continue,
+            };
+            if let Some(p) = self.place(to) {
+                walked.push((Aim { team: self.lords[h.lord].team, place: to, service: false }, self.places[p].dest()));
+            }
+        }
+        walked.sort_unstable_by_key(|w| w.0.place);
+        walked.dedup_by_key(|w| w.0.place);
+        self.walked[self.quarter] = walked;
+        // Whose turn is next comes first.
+        for q in 1..=QUARTERS {
+            for &(aim, dest) in &self.walked[(self.quarter + q) % QUARTERS] {
+                self.flow.foresee(map, aim, |g| dest.goals(g), None, 0, &mut steps);
+            }
+            if steps == 0 {
+                return;
+            }
+        }
+        for q in 1..=QUARTERS {
+            for &(aim, dest) in &self.depots[(self.quarter + q) % QUARTERS] {
+                if !self.flow.foresee(map, aim, |g| dest.goals(g), None, WORTH_GOING, &mut steps) {
+                    return;
+                }
+            }
+        }
+        for n in 0..self.places.len() {
+            let p = &self.places[(n + self.ahead) % self.places.len()];
+            let visited = p.raising.is_some() || p.shop.is_some() || p.field.is_some() || p.yard;
+            if p.b.def().pen == Pen::Line || !visited {
+                continue;
+            }
+            let aim = Aim { team: self.lords[p.lord].team, place: p.id, service: false };
+            let dest = p.dest();
+            if !self.flow.foresee(map, aim, |g| dest.goals(g), None, WORTH_GOING, &mut steps) {
+                self.ahead = (n + self.ahead) % self.places.len();
+                break;
+            }
+        }
+    }
+
     fn read(&mut self, world: &mut World, map: &Map, tick: u64) {
         self.flow.tread(map, tick);
         self.lords.clear();
@@ -255,7 +403,15 @@ impl Town {
         self.foes.clear();
         self.near.clear();
         let mood_on = world.resource::<Match>().rules.has(Rules::MOOD);
-        for (id, entity, r, t, p, m) in world.query::<(&GameId, Entity, &Realm, &Treasury, &Policy, &Mood)>().iter(world) {
+        self.teams.clear();
+        self.teams.extend(world.query::<(&GameId, &Realm)>().iter(world).map(|(id, r)| (id.0, r.team)));
+        self.teams.sort_unstable();
+        type Seat<'a> = (&'a GameId, Entity, &'a Realm, &'a Treasury, &'a Policy, &'a Mood, &'a Prices);
+        for (id, entity, r, t, p, m, prices) in world.query::<Seat>().iter(world) {
+            let rank = self.teams.iter().position(|t| t.0 == id.0);
+            if rank.is_none_or(|r| r % QUARTERS != self.quarter) {
+                continue;
+            }
             self.lords.push(Lord {
                 id: id.0,
                 entity,
@@ -263,7 +419,9 @@ impl Town {
                 goods: t.0,
                 before: t.0,
                 policy: *p,
-                glad: mood_on && m.0 >= GLAD,
+                pace: if mood_on { saladin_sim::mood::pace_pct(m.0) } else { 0 },
+                prices: *prices,
+                mail: false,
                 room: 0,
                 bread: false,
                 mills: 0,
@@ -278,10 +436,10 @@ impl Town {
         let version = world.resource::<Works>().version;
         if self.works != Some(version) {
             self.works = Some(version);
-            let lords = &self.lords;
-            let team = |o: u64| lords.iter().find(|l| l.id == o).map_or(works::NEUTRAL, |l| l.team);
+            let teams = &self.teams;
+            let team = |o: u64| teams.iter().find(|t| t.0 == o).map_or(works::NEUTRAL, |t| t.1);
             let mut all = world.query::<(&Owner, &Building, Option<&Gate>)>();
-            self.flow.rebuild(map, all.iter(world).flat_map(|(o, b, g)| {
+            self.flow.rebuild(all.iter(world).flat_map(|(o, b, g)| {
                 let piece = piece_of(b, team(o.0), g.is_some_and(|g| g.open));
                 b.tiles().map(move |t| (t, piece))
             }));
@@ -293,8 +451,8 @@ impl Town {
         );
         let tick = world.resource::<Tick>().0;
         for ((id, entity, o, b, hp), (raising, shop, field, yard), (struck, burning)) in world.query::<Row>().iter(world) {
-            let quiet = b.def().pen == Pen::Line && raising.is_none() && hp.hp >= hp.max;
             let Some(lord) = self.lords.iter().position(|l| l.id == o.0) else { continue };
+            let quiet = b.def().pen == Pen::Line && raising.is_none() && hp.hp >= hp.max;
             if quiet || b.state == BuildState::Rubble {
                 continue;
             }
@@ -311,6 +469,8 @@ impl Town {
                 yard,
                 hands: 0,
                 crew: 0,
+                lie: 0,
+                dry: false,
                 busy: false,
                 coming: Goods::NONE,
                 open: false,
@@ -326,16 +486,30 @@ impl Town {
                 lord.room += room_in(p.b.kind, p.b.level);
             }
             lord.farms += i32::from(p.field.is_some());
+            lord.mail |= p.b.kind == BuildingKind::Smithy && p.b.level > 1;
             lord.mills += i32::from(p.b.kind == BuildingKind::Mill && p.shop.is_some_and(|s| !s.paused));
             lord.bread |= p.b.kind == BuildingKind::Bakery && p.shop.is_some_and(|s| !s.paused);
         }
         for l in &mut self.lords {
             l.bread &= l.mills > 0;
         }
+        for n in 0..self.places.len() {
+            let Place { lord, b, shop: Some(_), .. } = self.places[n] else { continue };
+            let spot = |b: &Building| (b.kind, b.at, b.facing);
+            let yard = self.stores.iter().any(|s| s.0 == lord && prospect::one_yard(spot(&b), spot(&self.places[s.1].b)));
+            let wind = if b.kind == BuildingKind::Mill { prospect::wind_pct(map, b.centre()) } else { 0 };
+            self.places[n].lie = wind + if yard { prospect::YARD_PCT } else { 0 };
+            self.places[n].dry = b.kind == BuildingKind::PitchWorks && Self::fullest_catch(world, &b).is_none();
+        }
         for (id, entity, o, b, s, h) in
             world.query::<(&GameId, Entity, &Owner, &Body, &Settler, Option<&Housed>)>().iter(world)
         {
-            let Some(lord) = self.lords.iter().position(|l| l.id == o.0) else { continue };
+            let Some(lord) = self.lords.iter().position(|l| l.id == o.0) else {
+                if s.work != 0 {
+                    *self.at_node.entry(s.work).or_default() += 1;
+                }
+                continue;
+            };
             self.hands.push(Hand { id: id.0, entity, lord, body: *b, s: *s, host: h.map_or(0, |h| h.host), was: (*b, *s) });
         }
         self.hands.sort_unstable_by_key(|h| h.id);
@@ -352,7 +526,7 @@ impl Town {
         if self.places.iter().any(Place::damaged) {
             let mut all = world.query::<(&Owner, &Body, &Soldier)>();
             for (o, b, _) in all.iter(world) {
-                let team = self.lords.iter().find(|l| l.id == o.0).map_or(works::NEUTRAL, |l| l.team);
+                let team = self.teams.iter().find(|t| t.0 == o.0).map_or(works::NEUTRAL, |t| t.1);
                 self.foes.push((team, b.pos));
             }
         }
@@ -419,6 +593,9 @@ impl Town {
             if l.goods != l.before && let Some(mut t) = world.get_mut::<Treasury>(l.entity) {
                 t.0 = l.goods;
             }
+            if let Some(mut p) = world.get_mut::<Prices>(l.entity).filter(|p| **p != l.prices) {
+                *p = l.prices;
+            }
             if l.gathered > 0 && let Some(mut t) = world.get_mut::<Tally>(l.entity) {
                 t.gathered += l.gathered;
             }
@@ -431,11 +608,20 @@ impl Town {
     }
 
     /// The cheapest way from a store to any side of `to`.
-    fn cost_of_side(&mut self, map: &Map, team: u8, store: usize, to: Dest) -> Option<u32> {
+    fn cost_of_side(&mut self, map: &Map, team: u8, store: usize, to: Dest, most: u32) -> Option<u32> {
         let from = self.places[store].dest();
+        let door = self.places[store].b.centre();
         let mut sides = Vec::with_capacity(24);
         to.goals(&mut sides);
-        sides.into_iter().filter_map(|t| self.cost(map, team, from, t)).min()
+        // The near side first, so that the far ones need no longer search.
+        sides.sort_unstable_by_key(|t| (dist2(t.centre(), door), t.tx, t.ty));
+        let aim = Aim { team, place: self.places[store].id, service: false };
+        let mut best = None;
+        for t in sides {
+            let d = self.flow.cost_within(map, aim, |g| from.goals(g), t, best.unwrap_or(most));
+            best = d.or(best);
+        }
+        best
     }
 
     fn nearest_store(&self, lord: usize, a: V2, b: V2) -> Option<usize> {
@@ -468,14 +654,17 @@ impl Town {
                     continue;
                 };
                 // Asked of the store's own field, which one look serves for every site.
-                if self.cost_of_side(map, self.lords[l].team, store, dest).is_none() {
+                if self.cost_of_side(map, self.lords[l].team, store, dest, u32::MAX).is_none() {
                     self.places[n].lacks = Some(Wait::NoWay);
                     continue;
                 }
                 let p = &mut self.places[n];
                 let missing = p.missing();
                 let begun = p.raising.as_ref().is_some_and(|r| r.paid != Goods::NONE) || p.coming != Goods::NONE;
-                let short = stock.lacking(&missing);
+                // A great plan is begun with its first loads, or it might ask for
+                // more at once than the stores can ever hold.
+                let most = FIRST_LOADS * CART;
+                let short = stock.lacking(&Goods(missing.0.map(|n| n.min(most))));
                 p.lacks = short.map(|(g, n)| Wait::Needs(g, n));
                 p.open = begun || short.is_none();
                 for (have, want) in stock.0.iter_mut().zip(missing.0) {
@@ -517,9 +706,15 @@ impl Town {
         if shop.paused {
             return Some(Wait::Halted);
         }
+        if p.b.kind == BuildingKind::Market {
+            return self.surplus(p.lord).is_none().then_some(Wait::NoSurplus);
+        }
         let made = p.recipe().map_or(if p.b.kind == BuildingKind::PitchWorks { Good::Pitch } else { Good::Food }, |r| r.gives.0);
         if made == Good::Flour && !lord.bread {
             return Some(Wait::NeedsWorks(BuildingKind::Bakery));
+        }
+        if p.dry && shop.output == 0 {
+            return Some(Wait::NoDeposit(NodeKind::Pitch));
         }
         let ends_as = if made == Good::Flour { Good::Food } else { made };
         if lord.full(ends_as) {
@@ -538,6 +733,18 @@ impl Town {
         })
     }
 
+    /// What lies in greatest plenty beyond what the town will want itself.
+    fn surplus(&self, l: usize) -> Option<(i32, Good)> {
+        let lord = &self.lords[l];
+        let over = |g: Good| lord.goods.get(g) - lord.promised.get(g).max(lord.room * 7 / 10);
+        Good::ALL
+            .iter()
+            .filter(|&&g| !matches!(g, Good::Gold | Good::Grain | Good::Flour))
+            .map(|&g| (over(g), g))
+            .filter(|s| s.0 >= CART)
+            .max_by_key(|s| (s.0, std::cmp::Reverse(s.1)))
+    }
+
     /// Finished goods lying in other workshops.
     fn ready_elsewhere(&self, lord: usize, good: Good) -> i32 {
         self.places
@@ -551,6 +758,10 @@ impl Town {
         let p = &self.places[n];
         if !p.b.standing() || p.shop.is_none() || self.shop_waits(n).is_some() {
             return 0;
+        }
+        if p.b.kind == BuildingKind::Market {
+            let load = self.surplus(p.lord).map_or(0, |s| s.0);
+            return (load / CART + 1).min(i32::from(MARKET_HANDS));
         }
         let Some(r) = p.recipe() else { return i32::from(SHOP_HANDS) };
         let goods = &self.lords[p.lord].goods;
@@ -595,8 +806,10 @@ impl Town {
         for kind in [NodeKind::Timber, NodeKind::Stone, NodeKind::Iron, NodeKind::Gold, NodeKind::Herd] {
             let good = haul(kind).0;
             let useful = kind != NodeKind::Iron || self.wants_iron(l);
-            if useful && !self.lords[l].full(good) && self.pick_node(world, map, l, kind).is_some() {
-                let places = if kind == NodeKind::Herd { 6 } else { 60 };
+            if useful && !self.lords[l].full(good) && self.pick_node(world, map, l, kind, true).is_some() {
+                let near = self.look_round(world, l, kind);
+                let free = self.near[near].2.len() as i32 * i32::from(NODE_HANDS);
+                let places = free.min(if kind == NodeKind::Herd { 6 } else { 60 });
                 room[calling_for(kind) as usize] += self.lords[l].headroom(good, places);
             }
         }
@@ -680,7 +893,8 @@ impl Town {
     }
 
     /// The deposit whose goods come home soonest.
-    fn pick_node(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind) -> Option<(u64, Tile)> {
+    /// The deposit that gives most for the time, or simply `any` worth a walk.
+    fn pick_node(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind, any: bool) -> Option<(u64, Tile)> {
         let near = self.look_round(world, l, kind);
         let mut best = [(0, Tile::new(0, 0), 0); LOOK_AT];
         let mut seen = 0;
@@ -696,12 +910,21 @@ impl Town {
             }
         }
         let team = self.lords[l].team;
-        best[..seen]
-            .iter()
-            .filter_map(|&(id, t, store)| Some((self.cost_of_side(map, team, store, Dest::Spot(id, t))?, id, t)))
-            .filter(|b| b.0 <= WORTH_GOING)
-            .min()
-            .map(|(_, id, t)| (id, t))
+        // Time for one trip there and back, by what comes home with it.
+        let dig = (haul(kind).2 * SETTLER_SPEED * i64::from(TILE)).to_num::<u32>();
+        let mut first: Option<(u32, u64, Tile)> = None;
+        for &(id, t, store) in &best[..seen] {
+            let richer = 100 + prospect::vein_pct(map, kind, t) as u32;
+            // No further than would still beat the best so far.
+            let most = first.map_or(WORTH_GOING, |f| ((f.0 + 1) * richer / 100).saturating_sub(dig) / 2 + 1);
+            let Some(d) = self.cost_of_side(map, team, store, Dest::Spot(id, t), most.min(WORTH_GOING)) else { continue };
+            let trip = ((2 * d + dig) * 100 / richer, id, t);
+            if any {
+                return Some((id, t));
+            }
+            first = Some(first.map_or(trip, |f| f.min(trip)));
+        }
+        first.map(|(_, id, t)| (id, t))
     }
 
     fn act(&mut self, world: &mut World, map: &Map, tick: u64, h: &mut Hand) {
@@ -855,27 +1078,31 @@ impl Town {
     fn sink(&mut self, map: &Map, h: &Hand, good: Good, amount: i32) -> Result<u64, Wait> {
         let l = h.lord;
         let (team, here) = (self.lords[l].team, Tile::under(h.body.pos));
-        let mut best: Option<(u32, u64)> = None;
-        let mut any = false;
-        for n in 0..self.places.len() {
-            let p = &self.places[n];
-            if p.lord != l || !p.b.standing() {
-                continue;
-            }
+        // No way is shorter than a street straight there, so the nearest is asked
+        // first and what cannot beat it is never asked at all.
+        let mut all: Vec<(u32, usize)> = Vec::with_capacity(16);
+        for (n, p) in self.places.iter().enumerate().filter(|(_, p)| p.lord == l && p.b.standing()) {
             let store = p.b.def().store;
             let made_here = p.recipe().is_some_and(|r| r.gives.0 == good);
             let shop = !store && !made_here && p.wants(good) >= amount.min(8) && (good != Good::Grain || self.lords[l].bread);
-            if !store && !shop {
-                continue;
+            if store || shop {
+                let crow = (saladin_sim::dist(p.b.centre(), h.body.pos) - fx!("4")).max(Fx::ZERO) * i64::from(PAVED);
+                all.push((crow.to_num::<u32>().saturating_sub(if shop { STRAIGHT_TO_SHOP } else { 0 }), n));
             }
-            any = true;
-            let crow = (saladin_sim::dist(p.b.centre(), h.body.pos) * i64::from(TILE)).to_num::<u32>() / 2;
-            if best.is_some_and(|b| crow > b.0 + STRAIGHT_TO_SHOP + 2 * TILE) {
-                continue;
+        }
+        all.sort_unstable();
+        let any = !all.is_empty();
+        let mut best: Option<(u32, u64)> = None;
+        for (least, n) in all {
+            if best.is_some_and(|b| least > b.0) {
+                break;
             }
-            let (id, dest) = (p.id, p.dest());
-            let Some(d) = self.cost(map, team, dest, here) else { continue };
-            let rank = if shop { d.saturating_sub(STRAIGHT_TO_SHOP) } else { d };
+            let (id, dest, store) = (self.places[n].id, self.places[n].dest(), self.places[n].b.def().store);
+            let gain = if store { 0 } else { STRAIGHT_TO_SHOP };
+            let aim = Aim { team, place: id, service: false };
+            let most = best.map_or(u32::MAX, |b| b.0 + gain);
+            let Some(d) = self.flow.cost_within(map, aim, |g| dest.goals(g), here, most) else { continue };
+            let rank = if store { d } else { d.saturating_sub(STRAIGHT_TO_SHOP) };
             if best.is_none_or(|b| (rank, id) < b) {
                 best = Some((rank, id));
             }
@@ -945,7 +1172,7 @@ impl Town {
         if self.lords[l].full(good) {
             return Err(Wait::Full(good));
         }
-        self.pick_node(world, map, l, kind).map(|n| n.0).ok_or(Wait::NoDeposit(kind))
+        self.pick_node(world, map, l, kind, false).map(|n| n.0).ok_or(Wait::NoDeposit(kind))
     }
 
     fn find_rock(&mut self, world: &mut World, map: &Map, l: usize) -> Result<u64, Wait> {
@@ -1070,9 +1297,12 @@ impl Town {
         if let Some(p) = self.place(work) {
             let place = &self.places[p];
             let dest = place.dest();
-            let site = place.raising.is_some() || place.damaged();
+            // Its own people work on while the builders are about.
+            let trade = place.b.standing() && (place.shop.is_some() || place.field.is_some());
+            let at_home = trade && h.s.calling == calling_at(place.b.kind);
+            let site = !at_home && (place.raising.is_some() || place.damaged());
             let calling = if site { Calling::Building } else { calling_at(place.b.kind) };
-            if !site && place.shop.is_none() && place.field.is_none() {
+            if !site && !trade {
                 return self.dismiss(h);
             }
             if h.s.calling != calling {
@@ -1112,12 +1342,12 @@ impl Town {
     }
 
     fn takes(&self, l: usize, secs: Fx) -> u16 {
-        let secs = if self.lords[l].glad { secs * 10 / 11 } else { secs };
+        let secs = secs * 100 / i64::from(100 + self.lords[l].pace);
         (secs * i64::from(PER_SEC)).round().to_num::<u16>().max(1)
     }
 
     fn at_work(&mut self, world: &mut World, map: &Map, tick: u64, h: &mut Hand) {
-        let Some(p) = self.place(h.s.work) else { return self.at_node(world, map, h) };
+        let Some(p) = self.place(h.s.work) else { return self.at_node(world, map, tick, h) };
         let place = &self.places[p];
         if place.raising.is_some() && h.s.calling == Calling::Building {
             self.at_site(map, h, p);
@@ -1132,7 +1362,7 @@ impl Town {
         }
     }
 
-    fn at_node(&mut self, world: &mut World, map: &Map, h: &mut Hand) {
+    fn at_node(&mut self, world: &mut World, map: &Map, tick: u64, h: &mut Hand) {
         let id = h.s.work;
         let Some(n) = get::<Node>(world, id).copied().filter(|n| n.left > 0) else {
             return self.dismiss(h);
@@ -1149,6 +1379,9 @@ impl Town {
         } else if let Some(mut n) = get_mut::<Node>(world, id) {
             n.left -= got;
         }
+        // Rich rock gives more for the same digging. Odd parts even out.
+        let rich = got * (100 + prospect::vein_pct(map, n.kind, Tile::under(n.at)));
+        let got = (rich + (hash2_u32(h.id as i32, tick as i32, 3) % 100) as i32) / 100;
         self.lords[h.lord].gathered += got as u64;
         h.s.load = Some((good, got));
         self.carry_off(map, h);
@@ -1259,15 +1492,18 @@ impl Town {
     }
 
     fn at_shop(&mut self, world: &mut World, map: &Map, h: &mut Hand, p: usize) {
-        let glad = self.lords[h.lord].glad;
+        if self.places[p].b.kind == BuildingKind::Market {
+            return self.at_market(map, h, p);
+        }
         let place = &mut self.places[p];
+        let pace = 100 + self.lords[h.lord].pace + place.lie;
         let shop = place.shop.as_mut().expect("a workshop has one");
         h.body.heading = saladin_sim::formation::heading_of(place.b.centre().sub(h.body.pos));
         // A turn begun is a turn finished.
         if shop.progress > Fx::ZERO && h.s.timer == 1 && !shop.paused {
             place.changed = true;
             h.s.wait = None;
-            shop.progress += if glad { WORK_DT * 11 / 10 } else { WORK_DT };
+            shop.progress += WORK_DT * i64::from(pace) / 100;
             let (secs, made) = match &place.b.def().recipe {
                 Some(r) => (r.secs, r.gives.1),
                 None => (haul(quarry(place.b.kind)).2, 0),
@@ -1286,6 +1522,35 @@ impl Town {
         // Two boats fish side by side; two millers cannot share a stone.
         self.places[p].busy = self.places[p].recipe().is_some() && self.hands.iter().any(|o| o.id != h.id && o.s.work == h.s.work && o.s.errand == Errand::Working && o.s.timer == 1);
         self.next_at_shop(map, h, p);
+    }
+
+    /// Porters bring what the stores can spare to the merchants' tables.
+    fn at_market(&mut self, map: &Map, h: &mut Hand, p: usize) {
+        let l = h.lord;
+        let place = &self.places[p];
+        h.body.heading = saladin_sim::formation::heading_of(place.b.centre().sub(h.body.pos));
+        let why = match self.shop_waits(p) {
+            Some(why) => why,
+            None => {
+                let good = self.surplus(l).expect("or it would wait").1;
+                let at = place.b.centre();
+                match self.nearest_store(l, at, at) {
+                    Some(store) if self.cost(map, self.lords[l].team, self.places[store].dest(), Tile::under(h.body.pos)).is_some() => {
+                        self.places[p].coming.add(good, CART);
+                        (h.s.errand, h.s.wait, h.s.timer) = (Errand::Fetching { from: self.places[store].id, good }, None, 0);
+                        return;
+                    }
+                    Some(_) => Wait::NoWay,
+                    None => Wait::NoStore,
+                }
+            }
+        };
+        if h.s.pinned {
+            h.s.wait = Some(why);
+        } else {
+            self.set_work(h, 0);
+            Self::rest(h, why);
+        }
     }
 
     /// What a craftsman turns to between two pieces of work: clear the finished
@@ -1389,6 +1654,7 @@ impl Town {
             // Along a line he takes a full load and feeds piece after piece.
             Some(_) if place.b.def().pen == Pen::Line => CART,
             Some(r) => place.job().0.get(good) - r.paid.get(good) - (place.coming.get(good) - CART),
+            None if place.b.kind == BuildingKind::Market => CART,
             None => place.wants(good) + CART,
         };
         let here = &mut self.places[store];
@@ -1433,6 +1699,12 @@ impl Town {
             place.changed = true;
             place.shop.as_mut().expect("a workshop has one").input.add(good, n);
             left = 0;
+        } else if place.b.standing() && place.b.kind == BuildingKind::Market {
+            let lord = &mut self.lords[h.lord];
+            let (gold, prices) = lord.prices.0.sell(good, n);
+            lord.goods.add(Good::Gold, gold);
+            lord.prices.0 = prices;
+            left = 0;
         }
         if self.for_the_place(h, p) {
             self.places[p].coming.add(good, -n);
@@ -1472,18 +1744,23 @@ impl Town {
         h.s.errand = Errand::ToWork;
     }
 
-    /// What the boats or the seep give in one turn.
-    fn catch(&mut self, world: &mut World, l: usize, p: usize) -> i32 {
-        let place = &self.places[p];
-        let (kind, at) = (quarry(place.b.kind), place.b.centre());
+    /// The fullest school or seep a workshop without a recipe can reach.
+    fn fullest_catch(world: &mut World, b: &Building) -> Option<u64> {
+        let (kind, at) = (quarry(b.kind), b.centre());
         let reach = if kind == NodeKind::Fish { FISHING_REACH } else { placement::DEPOSIT_REACH };
-        let mut all = world.query::<(&GameId, &mut Node)>();
-        let best = all
-            .iter(world)
+        let mut all = world.query::<(&GameId, &Node)>();
+        all.iter(world)
             .filter(|(_, n)| n.kind == kind && n.left > 0 && dist2(n.at, at) <= reach * reach)
             .map(|(id, n)| (std::cmp::Reverse(n.left), id.0))
-            .min();
-        let Some((_, id)) = best else { return if kind == NodeKind::Fish { POOR_CATCH } else { 0 } };
+            .min()
+            .map(|n| n.1)
+    }
+
+    /// What the boats or the seep give in one turn.
+    fn catch(&mut self, world: &mut World, l: usize, p: usize) -> i32 {
+        let b = self.places[p].b;
+        let kind = quarry(b.kind);
+        let Some(id) = Self::fullest_catch(world, &b) else { return if kind == NodeKind::Fish { POOR_CATCH } else { 0 } };
         let mut n = get_mut::<Node>(world, id).expect("just listed");
         let got = haul(kind).1.min(n.left);
         n.left -= got;
@@ -1512,6 +1789,18 @@ fn can_change(s: &Settler) -> bool {
         && (s.wait.is_some() || s.errand != Errand::Working || s.calling != Calling::Craft)
 }
 
+/// What a tile costs to cross for a carrier, or for the reach of a service.
+pub(crate) fn toll(world: &World, team: u8, t: Tile, service: bool) -> Option<u32> {
+    world.get_resource::<Town>()?.flow.toll(team, t, service)
+}
+
+/// The town as its last turn left it, and its lord in it.
+pub(super) fn town_of(world: &World, player: u64) -> Option<(&Town, usize)> {
+    let shelf = world.get_resource::<Shelf>().map(|s| s.0.iter()).into_iter().flatten();
+    let now = world.get_resource::<Town>();
+    now.into_iter().chain(shelf).find_map(|t| Some((t, t.lords.iter().position(|l| l.id == player)?)))
+}
+
 /// How a town stands, for the panel, the bot and a script.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
@@ -1529,8 +1818,7 @@ pub struct Ledger {
 /// Reads only. As of the last work tick, a fifth of a second ago at most.
 pub fn ledger(world: &World, player: u64) -> Ledger {
     let mut out = Ledger::default();
-    let Some(town) = world.get_resource::<Town>() else { return out };
-    let Some(l) = town.lords.iter().position(|l| l.id == player) else { return out };
+    let Some((town, l)) = town_of(world, player) else { return out };
     out.room = town.lords[l].room;
     for h in town.hands.iter().filter(|h| h.lord == l) {
         out.people += 1;
@@ -1539,7 +1827,7 @@ pub fn ledger(world: &World, player: u64) -> Ledger {
     }
     for (n, p) in town.places.iter().enumerate().filter(|(_, p)| p.lord == l) {
         if p.b.standing() {
-            out.beds += p.b.def().houses;
+            out.beds += beds(p.b.kind, p.b.level);
         }
         let nobody = (p.hands == 0).then_some(Wait::NoHands);
         let why = if p.raising.is_some() {

@@ -213,7 +213,7 @@ pub(crate) fn furnish(world: &mut World, id: u64) {
     let mut open = false;
     if b.standing() {
         let mut e = world.entity_mut(e);
-        if def.recipe.is_some() || matches!(b.kind, BuildingKind::Fishery | BuildingKind::PitchWorks) {
+        if def.recipe.is_some() || matches!(b.kind, BuildingKind::Fishery | BuildingKind::PitchWorks | BuildingKind::Market) {
             e.insert_if_new(Workshop::default());
         }
         if !def.raises.is_empty() || b.kind == BuildingKind::Keep {

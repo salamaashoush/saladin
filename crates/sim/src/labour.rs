@@ -24,14 +24,16 @@ pub const NODE_HANDS: u8 = 2;
 pub const SHOP_HANDS: u8 = 2;
 /// Builders who find elbow room at one building, and at one tile of wall.
 pub const SITE_HANDS: u8 = 4;
+/// A great work has room for the whole town.
+pub const GREAT_HANDS: u8 = 12;
+/// Merchants and porters at one market.
+pub const MARKET_HANDS: u8 = 4;
 pub const PIECE_HANDS: u8 = 1;
 /// Turns of work a workshop keeps material for, and finished loads it may stack.
 pub const SHOP_TURNS: i32 = 3;
 pub const SHOP_STACK: i32 = 40;
 /// Deposits this near a store are worth walking to.
 pub const GATHER_REACH: Fx = crate::fx!("45");
-/// A mood this high quickens every hand by a tenth.
-pub const GLAD: i32 = 75;
 /// One townsman enlists for this many men of a company; the rest are retainers.
 pub const MEN_PER_RECRUIT: i32 = 4;
 /// A town never enlists its last hands.
@@ -115,10 +117,16 @@ pub const FISHING_REACH: Fx = crate::fx!("16");
 pub fn room_in(kind: BuildingKind, level: u8) -> i32 {
     match kind {
         BuildingKind::Keep => 300 + 100 * i32::from(level),
-        BuildingKind::Store => 300,
+        BuildingKind::Store => 300 * i32::from(level.max(1)),
         BuildingKind::Harbour | BuildingKind::Camp => 150,
         _ => 0,
     }
+}
+
+/// People a standing house gives room to. The second storey is of stone.
+pub fn beds(kind: BuildingKind, level: u8) -> i32 {
+    let more = if kind == BuildingKind::House { 4 * (i32::from(level) - 1) } else { 0 };
+    structure_def(kind).houses + more
 }
 
 /// Goods and one builder's seconds for raising a piece from nothing to `level`.
@@ -130,6 +138,15 @@ pub fn work_of(kind: BuildingKind, level: u8) -> (Goods, Fx) {
 /// Goods and labour for lifting a standing piece to `level`.
 pub fn work_to_raise(kind: BuildingKind, level: u8) -> (Goods, Fx) {
     match (kind, level) {
+        (BuildingKind::House, _) => (Goods::of(&[(Good::Wood, 20), (Good::Stone, 30)]), crate::fx!("24")),
+        (BuildingKind::Store, _) => (Goods::of(&[(Good::Wood, 40), (Good::Stone, 60)]), crate::fx!("40")),
+        (BuildingKind::Smithy, _) => (Goods::of(&[(Good::Stone, 80), (Good::Iron, 40), (Good::Gold, 60)]), crate::fx!("60")),
+        (BuildingKind::GreatWork, 2) => {
+            (Goods::of(&[(Good::Wood, 200), (Good::Stone, 400), (Good::Gold, 200)]), crate::fx!("900"))
+        }
+        (BuildingKind::GreatWork, _) => {
+            (Goods::of(&[(Good::Stone, 400), (Good::Iron, 100), (Good::Gold, 400)]), crate::fx!("1200"))
+        }
         (BuildingKind::Keep, 2) => (Goods::of(&[(Good::Wood, 200), (Good::Stone, 200)]), crate::fx!("120")),
         (BuildingKind::Keep, _) => (Goods::of(&[(Good::Stone, 300), (Good::Gold, 150)]), crate::fx!("180")),
         _ => {
@@ -160,6 +177,8 @@ pub enum Wait {
     Full(Good),
     /// What this workshop makes is of no use until one of these stands.
     NeedsWorks(BuildingKind),
+    /// Nothing lies in such plenty that a merchant should have it.
+    NoSurplus,
     NoStore,
     NoWay,
     Halted,
@@ -179,6 +198,7 @@ impl std::fmt::Display for Wait {
             Wait::Needs(good, n) => write!(f, "Waiting for {n} {}", low(good)),
             Wait::Full(good) => write!(f, "The stores are full of {}", low(good)),
             Wait::NeedsWorks(kind) => write!(f, "Of no use without a {}", structure_def(*kind).label),
+            Wait::NoSurplus => write!(f, "Nothing to spare for the merchants"),
             Wait::NoStore => write!(f, "No store to carry it to"),
             Wait::NoWay => write!(f, "No way to get there"),
             Wait::Halted => write!(f, "The work is halted"),
@@ -192,6 +212,7 @@ impl std::fmt::Display for Wait {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structures::Pen;
 
     #[test]
     fn quotas_place_everyone_and_respect_a_zero() {
@@ -222,7 +243,9 @@ mod tests {
         let fits = |g: Goods| Good::ALL.iter().all(|&good| good == Good::Gold || g.get(good) <= room);
         for &kind in BuildingKind::ALL {
             for level in 1..=structure_def(kind).levels {
-                assert!(fits(work_of(kind, level).0), "{kind:?} {level}");
+                // Only a line is ever drawn at a higher level from the start.
+                let drawn = level == 1 || structure_def(kind).pen == Pen::Line;
+                assert!(!drawn || fits(work_of(kind, level).0), "{kind:?} {level}");
                 assert!(level == 1 || fits(work_to_raise(kind, level).0), "{kind:?} to {level}");
             }
         }

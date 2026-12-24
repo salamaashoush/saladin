@@ -29,6 +29,7 @@ pub enum Fault {
     OutsideTown,
     NoWayIn,
     NotBuildable,
+    OnlyOne,
     Requires(BuildingKind),
 }
 
@@ -45,6 +46,7 @@ impl std::fmt::Display for Fault {
             Fault::OutsideTown => write!(f, "Too far from your buildings"),
             Fault::NoWayIn => write!(f, "No way in"),
             Fault::NotBuildable => write!(f, "Cannot be built"),
+            Fault::OnlyOne => write!(f, "A realm has only one"),
             Fault::Requires(kind) => write!(f, "Requires a {}", structure_def(*kind).label),
         }
     }

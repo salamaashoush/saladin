@@ -11,6 +11,8 @@ use saladin_sim::{Calling, CompanyKind, Domain, Fx, Goods, Order, Task, Tile, co
 /// A company this far from the hall has marched; those still inside form another.
 const GONE: Fx = fx!("20");
 const REFILL_TICKS: u64 = 4 * TICKS_PER_SECOND;
+/// Life of a man in the mail of a great smithy, in hundredths.
+const MAIL_PCT: i32 = 120;
 const REFILL_PCT: i32 = 60;
 /// How close to a store a company must stand to be filled up.
 const REFILL_REACH: Fx = fx!("10");
@@ -62,7 +64,7 @@ fn muster(world: &mut World) {
             if takes_one && let Some(h) = inside {
                 despawn(world, h.id);
             }
-            step_forward(world, &map, town.lords[l].id, &b, &mut m, door, flag);
+            step_forward(world, &map, town.lords[l].id, &b, &mut m, (door, flag), town.lords[l].mail);
         }
         yard.queue[0] = m;
         if m.out >= def.men {
@@ -112,7 +114,7 @@ fn way_out(map: &Map, town: &Town, n: usize, flag: Option<V2>) -> Option<V2> {
     town.door(p.dest(), town.lords[p.lord].team, flag.unwrap_or(middle), 0)
 }
 
-fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &mut Muster, door: V2, flag: Option<V2>) {
+fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &mut Muster, (door, flag): (V2, Option<V2>), mail: bool) {
     let def = company_def(m.kind);
     let near = get::<Route>(world, m.company).is_some_and(|r| dist2(r.anchor, door) <= GONE * GONE || Some(r.anchor) == flag);
     if get::<Company>(world, m.company).is_none_or(|c| c.kind != m.kind) || !near {
@@ -137,17 +139,18 @@ fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &
             world.entity_mut(e).insert(Orders::stand(order));
         }
     }
-    join(world, player, m.company, m.kind, door);
+    join(world, player, m.company, m.kind, door, mail);
     m.out += 1;
     m.paid = def.price.share(i32::from(def.men - m.out), i32::from(def.men));
 }
 
-fn join(world: &mut World, player: u64, company: u64, kind: CompanyKind, at: V2) {
+fn join(world: &mut World, player: u64, company: u64, kind: CompanyKind, at: V2, mail: bool) {
     let last = commands::men_of(world, company).last().and_then(|m| world.get::<Soldier>(m.1)).map(|s| s.slot);
     let slot = last.map_or(0, |s| s + 1);
     let facing = get::<Route>(world, company).map_or(0, |r| r.heading);
-    let soldier = Soldier::new(kind, slot);
-    spawn(world, (Owner(player), Member(company), soldier, Body::at(at, facing), Health::full(company_def(kind).hp)));
+    let hp = company_def(kind).hp;
+    let hp = if mail { hp * MAIL_PCT / 100 } else { hp };
+    spawn(world, (Owner(player), Member(company), Soldier::new(kind, slot), Body::at(at, facing), Health::full(hp)));
     if let Some(mut t) = get_mut::<Tally>(world, player) {
         t.raised += 1;
     }
@@ -189,7 +192,7 @@ fn refill(world: &mut World) {
         if let Some(mut c) = get_mut::<Company>(world, id) {
             c.kills = (u32::from(c.kills) * men as u32 / (men as u32 + 1)) as u16;
         }
-        join(world, owner, id, kind, door);
+        join(world, owner, id, kind, door, town.lords[store.lord].mail);
     }
     world.insert_resource(town);
 }

@@ -14,6 +14,7 @@ mod muster;
 mod nerve;
 mod outcome;
 mod roster;
+mod scene;
 mod siege;
 mod sites;
 mod supply;
@@ -25,7 +26,9 @@ pub use fight::{Shocks, Wound, Wounds};
 pub use march::path_between;
 pub use siege::shelter;
 pub use vision::{Banner, Known, known};
+pub use scene::{Actor, Bustle, Doing, Great, Scene, great_works, scene};
 pub use work::{Ledger, ledger};
+pub(crate) use work::toll;
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;
@@ -51,7 +54,7 @@ pub(crate) fn build(schedule: &mut Schedule) {
             SimSet::Think,
             SimSet::March,
             SimSet::Fight.run_if(every(4)),
-            SimSet::Work.run_if(every(4)),
+            SimSet::Work,
             SimSet::Campaign.run_if(every(20)),
             SimSet::Economy.run_if(every(40)),
             SimSet::Close,

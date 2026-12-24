@@ -14,16 +14,18 @@ use std::collections::BinaryHeap;
 
 /// Cost of one plain tile.
 pub const TILE: u32 = 200;
-/// Paved ground: three tenths faster than grass, whatever it runs over.
-const PAVED: u32 = 154;
+/// Paved ground: three fifths faster than grass, whatever it runs over.
+pub const PAVED: u32 = 125;
+const GATE: u32 = u32::MAX;
+const ROAD: u32 = u32::MAX - 1;
 const DITCH: u32 = 800;
 const RUBBLE: u32 = 600;
 /// Nobody walks further than this for his work.
 const LIMIT: u32 = 260 * TILE;
 /// Tiles anybody will go round something, beyond four times the straight way.
 const DETOUR: u32 = 60;
-/// At most this many tiles to work from, and it is a spot and not a building.
-const SPOT: usize = 5;
+/// Changed tiles remembered.
+const NEWS: usize = 1 << 14;
 const PAGE: i32 = 16;
 const PAGE_TILES: usize = (PAGE * PAGE) as usize;
 const FAR: u32 = u32::MAX;
@@ -65,6 +67,8 @@ struct Field {
     /// By cost so far and the least that can remain to the focus.
     front: BinaryHeap<Reverse<(u32, u32)>>,
     asked: u64,
+    /// How much of `Flow::news` it has taken in.
+    heard: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +88,16 @@ pub struct Flow {
     /// Bit 8: looked at. Bits 0 to 7: which neighbours can be stepped to.
     links: Vec<u16>,
     pieces: Vec<Piece>,
+    /// What a tile costs with what stands on it: zero where nobody passes, and
+    /// marks where it depends on who asks.
+    fare: Vec<u32>,
     built: Vec<(u32, Piece)>,
     fields: KeyMap<Aim, Field>,
+    /// Tiles that changed, and beside each its neighbours, oldest first.
+    news: Vec<Tile>,
     spare: Vec<Field>,
+    /// Tiles looked at since the last `tread`.
+    pub worked: u32,
     now: u64,
 }
 
@@ -102,6 +113,7 @@ impl Flow {
     /// Start over if this is other ground than last time.
     pub fn tread(&mut self, map: &GameMap, now: u64) {
         self.now = now;
+        self.worked = 0;
         if self.digest == map.digest() && self.size == map.size() {
             return;
         }
@@ -122,6 +134,7 @@ impl Flow {
             .collect();
         self.links = vec![0; n];
         self.pieces = vec![Piece::Open; n];
+        self.fare = self.ground.clone();
     }
 
     fn index(&self, t: Tile) -> Option<usize> {
@@ -129,7 +142,7 @@ impl Flow {
     }
 
     /// Take over what now stands, one entry a tile, and mend the known ways.
-    pub fn rebuild(&mut self, map: &GameMap, all: impl Iterator<Item = (Tile, Piece)>) {
+    pub fn rebuild(&mut self, all: impl Iterator<Item = (Tile, Piece)>) {
         let mut built: Vec<(u32, Piece)> = all
             .filter(|(_, p)| *p != Piece::Open)
             .filter_map(|(t, p)| Some((self.index(t)? as u32, p)))
@@ -155,24 +168,20 @@ impl Flow {
         if changed.is_empty() {
             return;
         }
-        let near: Vec<Tile> = {
-            let size = self.size;
-            let mut all: Vec<Tile> = changed
-                .iter()
-                .map(|&i| Tile::new(i as i32 % size, i as i32 / size))
-                .flat_map(|t| (-1..=1).flat_map(move |dy| (-1..=1).map(move |dx| t.step(dx, dy))))
-                .filter(|&t| self.index(t).is_some())
-                .collect();
-            all.sort_unstable();
-            all.dedup();
-            all
-        };
+        for &i in &changed {
+            self.price(i as usize);
+            let t = Tile::new(i as i32 % self.size, i as i32 / self.size);
+            self.news.push(t);
+            self.news.extend(STEPS.iter().map(|&(dx, dy)| t.step(dx, dy)));
+        }
+        // Whoever has not heard for this long starts afresh when he is asked.
+        let old = self.news.len().saturating_sub(NEWS);
+        self.news.drain(..old);
         let mut fields = std::mem::take(&mut self.fields);
-        fields.retain(|&aim, f| {
-            let moved = f.goals.iter().any(|&g| changed.iter().any(|&i| self.index(g) == Some(i as usize)));
-            let keep = !moved && f.asked + 400 >= self.now;
+        fields.retain(|_, f| {
+            let keep = f.heard >= old && f.asked + 400 >= self.now;
             if keep {
-                self.repair(map, aim, f, &near);
+                f.heard -= old;
             } else {
                 self.spare.push(std::mem::take(f));
             }
@@ -181,10 +190,39 @@ impl Flow {
         self.fields = fields;
     }
 
+    /// Mend a field by everything built or fallen since it was last used, and
+    /// say how much work that was. What nobody asks for costs nothing.
+    fn hear(&mut self, map: &GameMap, aim: Aim, f: &mut Field) -> u32 {
+        if f.heard == self.news.len() {
+            return 0;
+        }
+        let news = &self.news[f.heard..];
+        let mut near: Vec<Tile> = news.iter().copied().filter(|&t| self.index(t).is_some()).collect();
+        near.sort_unstable();
+        near.dedup();
+        f.heard = self.news.len();
+        for n in 0..f.goals.len() {
+            let t = f.goals[n];
+            let Some(i) = self.index(t) else { continue };
+            match self.cost(i, aim.team, aim.service) {
+                Some(_) if f.at(self.size, t) != 0 => {
+                    f.put(self.size, t, 0);
+                    f.open(self.size, 0, i as u32);
+                }
+                None if f.at(self.size, t) == 0 => f.put(self.size, t, FAR),
+                _ => {}
+            }
+        }
+        let looked = near.len() as u32 + self.repair(map, aim, f, &near);
+        self.worked += looked;
+        looked
+    }
+
     /// Mend a field after the tiles amid `near` changed. Whatever no longer has
     /// a neighbour to account for its cost is forgotten, nearest first, and the
     /// search takes up again around the hole; the rest is as good as new.
-    fn repair(&mut self, map: &GameMap, aim: Aim, f: &mut Field, near: &[Tile]) {
+    fn repair(&mut self, map: &GameMap, aim: Aim, f: &mut Field, near: &[Tile]) -> u32 {
+        let mut looked = 0;
         let mut doubt: BinaryHeap<Reverse<(u32, u32)>> = near
             .iter()
             .map(|&t| (f.at(self.size, t), self.index(t).expect("on the map") as u32))
@@ -195,6 +233,7 @@ impl Flow {
             f.open(self.size, d, i);
         }
         while let Some(Reverse((d, i))) = doubt.pop() {
+            looked += 1;
             let t = Tile::new(i as i32 % self.size, i as i32 / self.size);
             if d == 0 || f.at(self.size, t) != d {
                 continue;
@@ -218,25 +257,38 @@ impl Flow {
                 }
             }
         }
+        looked
     }
 
     fn cost(&self, i: usize, team: u8, service: bool) -> Option<u32> {
-        let ground = self.ground[i];
-        let piece = self.pieces[i];
-        if ground == 0 || !passes(piece, team) {
-            return None;
+        match self.fare[i] {
+            0 => None,
+            GATE => passes(self.pieces[i], team).then_some(self.ground[i]),
+            ROAD if service => Some(TILE * 3 / 5),
+            ROAD => Some(PAVED),
+            fare => Some(fare),
         }
-        Some(match piece {
-            Piece::Road if service => TILE * 3 / 5,
-            Piece::Road => PAVED,
+    }
+
+    fn price(&mut self, i: usize) {
+        self.fare[i] = match self.pieces[i] {
+            _ if self.ground[i] == 0 => 0,
+            Piece::Solid => 0,
+            Piece::Gate { .. } => GATE,
+            Piece::Road => ROAD,
             Piece::Ditch => DITCH,
             Piece::Rubble => RUBBLE,
-            _ => ground,
-        })
+            Piece::Open => self.ground[i],
+        };
     }
 
     pub fn walkable(&self, team: u8, t: Tile) -> bool {
         self.index(t).is_some_and(|i| self.cost(i, team, false).is_some())
+    }
+
+    /// What a tile costs to cross, for whoever asks without looking for a way.
+    pub fn toll(&self, team: u8, t: Tile, service: bool) -> Option<u32> {
+        self.cost(self.index(t)?, team, service)
     }
 
     /// Which neighbours the bare ground lets a walker step to: a curved bank may
@@ -276,20 +328,20 @@ impl Flow {
     }
 
     /// Make sure a way to `aim` is known; `goals` names the tiles it ends on.
-    fn field(&mut self, aim: Aim, goals: impl FnOnce(&mut Vec<Tile>), from: Tile) {
+    fn field(&mut self, aim: Aim, goals: impl FnOnce(&mut Vec<Tile>), from: Option<Tile>) {
         if self.fields.contains_key(&aim) {
             return;
         }
         let mut f = self.spare.pop().unwrap_or_default();
-        let side = (self.size + PAGE - 1) / PAGE;
         f.goals.clear();
+        goals(&mut f.goals);
+        f.focus = from.filter(|_| !aim.service);
+        let side = (self.size + PAGE - 1) / PAGE;
         f.front.clear();
         f.used = 0;
         f.table.clear();
         f.table.resize((side * side) as usize, 0);
-        goals(&mut f.goals);
-        // One tree or rock is visited from one side; a building from all.
-        f.focus = (f.goals.len() <= SPOT && !aim.service).then_some(from);
+        f.heard = self.news.len();
         for n in 0..f.goals.len() {
             let t = f.goals[n];
             if let Some(i) = self.index(t)
@@ -310,28 +362,71 @@ impl Flow {
         goals: impl FnOnce(&mut Vec<Tile>),
         from: Tile,
     ) -> Option<u32> {
+        self.cost_within(map, aim, goals, from, LIMIT)
+    }
+
+    /// The same, for somebody who would not go if it cost more than `most`.
+    pub fn cost_within(
+        &mut self,
+        map: &GameMap,
+        aim: Aim,
+        goals: impl FnOnce(&mut Vec<Tile>),
+        from: Tile,
+        most: u32,
+    ) -> Option<u32> {
         // Nobody stands there, and asking would search the whole map to say so.
         self.cost(self.index(from)?, aim.team, aim.service)?;
-        self.field(aim, goals, from);
+        self.field(aim, goals, Some(from));
         let mut f = std::mem::take(self.fields.get_mut(&aim)?);
         f.asked = self.now;
+        self.hear(map, aim, &mut f);
         let crow = f.goals.iter().map(|g| (g.tx - from.tx).abs().max((g.ty - from.ty).abs())).min().unwrap_or(0);
-        let limit = ((crow as u32 * 4 + DETOUR) * TILE).min(LIMIT);
-        let left = f.left(from);
+        let limit = ((crow as u32 * 4 + DETOUR) * TILE).min(LIMIT).min(most);
+        let mut unbounded = u32::MAX;
+        self.grow(map, aim, &mut f, Some(from), limit, &mut unbounded);
+        let d = f.at(self.size, from);
+        *self.fields.get_mut(&aim)? = f;
+        (d <= limit).then_some(d)
+    }
+
+    /// Search on until the way from `from` is known, or everything within
+    /// `limit` is, or `steps` tiles have been looked at. True when done.
+    fn grow(&mut self, map: &GameMap, aim: Aim, f: &mut Field, from: Option<Tile>, limit: u32, steps: &mut u32) -> bool {
+        let left = from.map_or(0, |t| f.left(t));
         while let Some(&Reverse((sum, i))) = f.front.peek() {
             // Past every tie as well, so that all the ways of equal length are
             // known and the choice between them is always the same.
-            if f.at(self.size, from).saturating_add(left) < sum || sum > limit + left {
-                break;
+            if from.is_some_and(|t| f.at(self.size, t).saturating_add(left) < sum) || sum > limit + left {
+                return true;
+            }
+            if *steps == 0 {
+                return false;
             }
             f.front.pop();
+            *steps -= 1;
+            self.worked += 1;
             let t = Tile::new(i as i32 % self.size, i as i32 / self.size);
             let d = sum - f.left(t);
             if d != f.at(self.size, t) {
                 continue;
             }
+            let Some(here) = self.cost(i as usize, aim.team, aim.service) else { continue };
+            let links = self.links(map, i as usize);
             for (n, (dx, dy)) in STEPS.into_iter().enumerate() {
-                let Some((j, c)) = self.step_cost(map, aim, i as usize, n) else { continue };
+                if links & (1 << n) == 0 {
+                    continue;
+                }
+                let j = (i as i32 + dy * self.size + dx) as usize;
+                let Some(there) = self.cost(j, aim.team, aim.service) else { continue };
+                let mut c = (here + there) / 2;
+                if n >= 4 {
+                    let shut = |by: i32| self.cost((i as i32 + by) as usize, aim.team, aim.service).is_none();
+                    // Not between two corners.
+                    if shut(dx) || shut(dy * self.size) {
+                        continue;
+                    }
+                    c = (here + there) * 181 / 256;
+                }
                 let to = t.step(dx, dy);
                 if d + c < f.at(self.size, to) {
                     f.put(self.size, to, d + c);
@@ -339,9 +434,33 @@ impl Flow {
                 }
             }
         }
-        let d = f.at(self.size, from);
-        *self.fields.get_mut(&aim)? = f;
-        (d <= limit).then_some(d)
+        true
+    }
+
+    /// Look ahead for a way somebody will soon ask for, no more than `steps`
+    /// tiles. It saves the asker the time and never changes the answer. Without
+    /// `from`, everything within `reach` is looked at.
+    pub fn foresee(
+        &mut self,
+        map: &GameMap,
+        aim: Aim,
+        goals: impl FnOnce(&mut Vec<Tile>),
+        from: Option<Tile>,
+        reach: u32,
+        steps: &mut u32,
+    ) -> bool {
+        if *steps == 0 {
+            return false;
+        }
+        self.field(aim, goals, from);
+        let Some(mut f) = self.fields.get_mut(&aim).map(std::mem::take) else { return true };
+        f.asked = self.now;
+        // Hearing the news costs time as well.
+        // Mending a tile is about half the work of finding one.
+        *steps = steps.saturating_sub(self.hear(map, aim, &mut f) / 2);
+        let done = self.grow(map, aim, &mut f, from, reach, steps);
+        self.fields.insert(aim, f);
+        done
     }
 
     /// The next tile of a shortest way from `t`, whose cost is known to be `d`.
@@ -557,17 +676,17 @@ mod tests {
         let start = Tile::new(1, 6);
         let straight = f.cost_from(&map, HOME, at(10, 6), start).unwrap();
         assert_eq!(straight, 9 * TILE);
-        f.rebuild(&map, (0..11).map(|y| (Tile::new(5, y), Piece::Solid)));
+        f.rebuild((0..11).map(|y| (Tile::new(5, y), Piece::Solid)));
         let around = f.cost_from(&map, HOME, at(10, 6), start).unwrap();
         assert!(around > straight + 4 * TILE);
-        f.rebuild(&map, (0..12).map(|y| (Tile::new(5, y), Piece::Gate { team: 1, open: false })));
+        f.rebuild((0..12).map(|y| (Tile::new(5, y), Piece::Gate { team: 1, open: false })));
         assert_eq!(f.cost_from(&map, HOME, at(10, 6), start), None, "through an enemy's gate");
         assert_eq!(arrives(&mut f, &map, start, 10, 6), None);
-        f.rebuild(&map, (1..11).map(|x| (Tile::new(x, 6), Piece::Road)));
+        f.rebuild((1..11).map(|x| (Tile::new(x, 6), Piece::Road)));
         let paved = f.cost_from(&map, HOME, at(10, 6), start).unwrap();
         assert_eq!(paved, 9 * PAVED);
         // Built over: he leaves the building before he goes on.
-        f.rebuild(&map, (0..3).map(|x| (Tile::new(x, 6), Piece::Solid)));
+        f.rebuild((0..3).map(|x| (Tile::new(x, 6), Piece::Solid)));
         assert!(arrives(&mut f, &map, start, 10, 6).is_some());
     }
 
@@ -591,10 +710,10 @@ mod tests {
                     town.remove(&by);
                 }
             }
-            old.rebuild(&map, town.iter().map(|(t, p)| (*t, *p)));
+            old.rebuild(town.iter().map(|(t, p)| (*t, *p)));
             let mut new = Flow::default();
             new.tread(&map, 0);
-            new.rebuild(&map, town.iter().map(|(t, p)| (*t, *p)));
+            new.rebuild(town.iter().map(|(t, p)| (*t, *p)));
             for k in 0..12 {
                 let from = Tile::new(roll(n, 10 + k).rem_euclid(30), roll(n, 40 + k).rem_euclid(30));
                 for &(aim, x, y) in &aims {
