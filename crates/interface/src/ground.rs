@@ -20,7 +20,7 @@ use bevy::ui_render::prelude::{UiMaterial, UiMaterialPlugin};
 use saladin_bridge::{Act, CameraView, LandPicture, Mode, Room, Screen, Selection, Sighted};
 use saladin_protocol::{Body, Building, Map, Member, Owner, PlayerCommand, Settler, Soldier, Vision};
 use saladin_sim::sight::{SIGHT_CELL, SIGHT_SIDE};
-use saladin_sim::{Fx, GameMap, MapSpec, Tile, V2, structure_def};
+use saladin_sim::{Domain, Fx, GameMap, MapSpec, Tile, V2, structure_def};
 use std::sync::Arc;
 
 const SHEET: u32 = 768;
@@ -34,6 +34,9 @@ pub struct Survey {
     pub size: f32,
     pub places: Vec<Place>,
     pub seats: Vec<Tile>,
+    /// Hundredths of the ground under water, and too steep or broken to cross.
+    pub water: i32,
+    pub broken: i32,
     /// Laid out, but not for what is asked now.
     pub busy: bool,
     task: Option<(MapSpec, Task<Surveyed>)>,
@@ -46,15 +49,24 @@ struct Surveyed {
     size: f32,
     places: Vec<Place>,
     seats: Vec<Tile>,
+    water: i32,
+    broken: i32,
 }
 
 fn survey(spec: MapSpec) -> Surveyed {
     let map = GameMap::generate(spec);
+    let n = map.size();
+    let tiles = || (0..n * n).map(|i| Tile::new(i % n, i / n));
+    let share = |of: usize| (of * 100 / (n * n).max(1) as usize) as i32;
+    let water = tiles().filter(|&t| map.passable(Domain::Sea, t)).count();
+    let broken = tiles().filter(|&t| !map.passable(Domain::Sea, t) && !map.passable(Domain::Land, t)).count();
     Surveyed {
         picture: raster::paint_vellum(&map, SHEET),
         size: map.size() as f32,
         places: places::name(&map),
         seats: map.seats().iter().map(|s| s.keep).collect(),
+        water: share(water),
+        broken: share(broken),
     }
 }
 
@@ -88,6 +100,7 @@ fn lay(
         s.spec = Some(*spec);
         s.picture = images.add(done.picture);
         (s.size, s.places, s.seats) = (done.size, done.places, done.seats);
+        (s.water, s.broken) = (done.water, done.broken);
         s.task = None;
         changed = true;
     }
@@ -122,6 +135,8 @@ pub struct Ground {
     /// The land in its own colours, and as a scribe would draw it.
     pub field: Handle<ChartMaterial>,
     pub vellum: Handle<ChartMaterial>,
+    /// The whole land by the scribe's hand, for when nothing is hidden any more.
+    pub scribed: Handle<Image>,
     /// What moves, drawn over either.
     pub over: Handle<Image>,
     pub size: f32,
@@ -181,6 +196,7 @@ fn paint_ground(
         let mut chart = |land: Handle<Image>, kept: f32| {
             charts.add(ChartMaterial { look: Vec4::new(kept, g.size, PING_SECS, 0.), frame: default(), pings: default(), land, vellum: vellum.clone(), sight: g.sight.clone() })
         };
+        g.scribed = vellum.clone();
         (g.field, g.vellum) = (chart(field, 0.6), chart(vellum.clone(), 0.86));
         ground.set_changed();
         return;

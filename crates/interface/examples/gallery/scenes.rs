@@ -394,7 +394,7 @@ fn ended(world: &mut World, tab: ResultsTab, outcome: Outcome) {
         .enumerate()
         .filter_map(|(i, id)| {
             let c = world.get::<Company>(mock::entity(world, *id))?;
-            Some((id + 1_000_000, Remembered { owner: ME, kind: c.kind, number: c.number + 9, kills: 3 + i as u16 * 2, honours: 0, gone: Some(21_000 + i as u64 * 900) }))
+            Some((id + 1_000_000, Remembered { owner: ME, kind: c.kind, number: c.number + 9, kills: 3 + i as u16 * 2, honours: 0, gone: Some(21_000 + i as u64 * 900), at: Some(Vec2::new(150. + 19. * i as f32, 210. - 13. * i as f32)) }))
         })
         .collect();
     let mut events = vec![

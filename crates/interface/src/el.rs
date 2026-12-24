@@ -307,6 +307,11 @@ impl El {
         self
     }
 
+    pub fn min_h(mut self, v: f32) -> El {
+        self.node.min_height = px(v);
+        self
+    }
+
     pub fn max_w(mut self, v: f32) -> El {
         self.node.max_width = px(v);
         self

@@ -12,7 +12,7 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::{Control, SeatSetup};
 use saladin_sim::rules::MAX_PLAYERS;
-use saladin_sim::{Difficulty, Faction, MAX_TEAMS, Persona, SiteKind, Theatre};
+use saladin_sim::{BuildingKind, Difficulty, Faction, MAX_TEAMS, Persona, SiteKind, Theatre};
 
 /// The vellum map, with the names of its places and where each side begins.
 pub fn preview(survey: &Survey, dyes: Dyes, seats: &[(Faction, u8, bool)], side: f32) -> El {
@@ -198,14 +198,86 @@ fn seat(o: &Outside, l: &Livery, i: usize, s: &SeatSetup, seats: usize) -> El {
     line
 }
 
+/// What kind of country this is, in signs and a few words.
+fn character(s: &Survey) -> El {
+    let count = |k: SiteKind| s.places.iter().filter(|p| p.kind == PlaceKind::Site(k)).count();
+    let signs = [SiteKind::Village, SiteKind::Well, SiteKind::Khan].map(|k| {
+        let (device, name, line) = words::site(k);
+        row(5.).tip(Tip::new(name, line)).kid(icon(device, 24.).tint(theme::BRASS_LIGHT)).kid(text(count(k).to_string(), Type::Figure))
+    });
+    let share = |n: i32| match n {
+        ..3 => "hardly any",
+        3..15 => "a little",
+        15..29 => "a quarter",
+        29..42 => "a third",
+        42..58 => "half",
+        _ => "most",
+    };
+    row(space::WIDE).kids(signs).kid(
+        text(format!("Water: {}. Crags: {}.", share(s.water), share(s.broken)), Type::Voice).px(17.5).tint(theme::PEARL_DIM),
+    )
+}
+
+/// Who stands against whom, under their banners.
+fn hosts(o: &Outside, l: &Livery, tall: f32) -> El {
+    let setup = &o.draft.0;
+    let mut teams: Vec<u8> = setup.seats.iter().map(|s| s.team).collect();
+    teams.sort_unstable();
+    teams.dedup();
+    // Where there is little room the names stand alone, side by side.
+    let most = teams.iter().map(|&t| setup.seats.iter().filter(|s| s.team == t).count()).max().unwrap_or(0);
+    let low = tall < 210. || most > 2;
+    let camp = |team: u8| {
+        let lords = || setup.seats.iter().enumerate().filter(move |(_, s)| s.team == team);
+        let faction = lords().next().map_or(l.faction, |(_, s)| s.faction);
+        let lines = lords().map(|(i, s)| {
+            let dye = o.prefs.dyes.of(i as u8, if i == 0 { Side::Mine } else { Side::Enemy });
+            let (name, line) = match s.control {
+                Control::Bot { persona, .. } => (s.name.as_str(), words::persona(persona).1),
+                Control::Human => (o.settings.player_name.trim(), words::faction_line(s.faction)),
+            };
+            row(space::SMALL)
+                .key(s.player)
+                .kid(kit::seat_shield(s.faction, dye, i as u8, 38.))
+                .kid(
+                    col(0.)
+                        .when(!low, |e| e.grow())
+                        .kid(kit::ink(if name.is_empty() { "You" } else { name }, Type::Strong).px(18.))
+                        .when(!low && teams.len() < 4, |e| e.kid(kit::ink(line, Type::Voice).px(16.5).tint(theme::SCRIPT_DIM))),
+                )
+        });
+        row(space::BASE)
+            .key(u64::from(team))
+            .grow()
+            .when(teams.len() < 3, |e| e.maybe(o.renders.building(BuildingKind::Keep, faction).map(|i| image(i, if low { 96. } else { 120. }, if low { 96. } else { 120. }))))
+            .kid(
+                col(space::SMALL)
+                    .grow()
+                    .kid(text(format!("{} banner", TEAMS[usize::from(team)]), Type::Heading).tint(theme::RUBRIC))
+                    .kid(if low { crate::el::flow(space::BASE).kids(lines) } else { col(space::SMALL).kids(lines) }),
+            )
+    };
+    let mut across = row(space::WIDE).wide();
+    for (i, &team) in teams.iter().enumerate() {
+        if i > 0 {
+            across = across.kid(el().size(1., tall - if low { 50. } else { 90. }).rigid().fill(theme::RUBRIC.with_alpha(0.4)));
+        }
+        across = across.kid(camp(team));
+    }
+    row(0.).centred().h(tall).rigid().surface(Surface::vellum(l).illuminated()).pad(34., if low { 12. } else { 22. }).kid(across)
+}
+
 pub fn skirmish(o: &Outside) -> El {
     let l = livery();
     let setup = &o.draft.0;
     let side = (o.canvas.size.y - 238.).min(752.).min(o.canvas.size.x * 0.40);
     let split = setup.seats.iter().any(|s| s.team != setup.seats[0].team);
     let (_, line) = words::theatre(setup.map.theatre);
-    let seats = setup.seats.iter().enumerate().map(|(i, s)| seat(o, &l, i, s, setup.seats.len()));
+    let n = setup.seats.len();
+    let seats = setup.seats.iter().enumerate().map(|(i, s)| seat(o, &l, i, s, n));
     let starts: Vec<(Faction, u8, bool)> = setup.seats.iter().enumerate().map(|(i, s)| (s.faction, i as u8, i == 0)).collect();
+    // What the page has left under the list.
+    let spare = o.canvas.size.y.min(1044.) - 520. - 59. * n as f32;
     let left = col(space::BASE)
         .grow()
         .tall()
@@ -215,21 +287,24 @@ pub fn skirmish(o: &Outside) -> El {
         .kid(
             row(space::SMALL)
                 .kid(text("Map number", Type::Body).tint(theme::PEARL_DIM))
-                .kid(kit::field(&l, Field::Seed, &o.forms.seed, 20, "any word or number", 210.))
+                .kid(kit::field(&l, Field::Seed, &o.forms.seed, 20, "any word or number", if o.canvas.size.x < 1600. { 110. } else { 150. }))
                 .kid(
                     row(6.)
                         .centred()
                         .h(42.)
                         .pad(16., 0.)
+                        .rigid()
                         .surface(Surface::button(&l))
                         .act(UiAction::Draft(Draft::Roll))
                         .tip(Tip::new("Another ground", "The same number always lays the same map."))
                         .kid(icon(Icon::Dice, 22.))
                         .kid(text("Roll", Type::Strong)),
-                ),
+                )
+                .kid(spacer())
+                .when(!o.survey.busy && o.survey.spec.is_some(), |e| e.kid(character(&o.survey))),
         )
         .kid(kit::section("Who rides"))
-        .kid(col(5.).scrolls().kids(seats).when(setup.seats.len() < MAX_PLAYERS, |e| {
+        .kid(col(5.).scrolls().kids(seats).when(n < MAX_PLAYERS, |e| {
             e.kid(
                 row(space::SMALL)
                     .key(99)
@@ -243,7 +318,8 @@ pub fn skirmish(o: &Outside) -> El {
                     .kid(icon(Icon::Plus, 18.).tint(theme::BRASS_LIGHT))
                     .kid(text("Another lord", Type::Strong).tint(theme::BRASS_LIGHT)),
             )
-        }));
+        }))
+        .when(spare >= 140., |e| e.kid(spacer()).kid(hosts(o, &l, spare.min(270.))));
     let right = col(space::SMALL).rigid().kid(preview(&o.survey, o.prefs.dyes, &starts, side));
     let foot = row(space::BASE)
         .rigid()
