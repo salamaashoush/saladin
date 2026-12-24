@@ -525,6 +525,34 @@ fn a_realm_outlives_its_keep_while_it_has_somewhere_to_go() {
     assert_eq!((m.phase, m.winner), (Phase::Over, Some(1)));
 }
 
+/// Stone by stone, through the same siege a player lays.
+#[test]
+fn engines_that_raze_the_last_keep_end_that_players_war() {
+    for camp in [false, true] {
+        let mut app = war(levant(), &[0, 1]);
+        if camp {
+            build(&mut app, 1, BuildingKind::Camp, 60, 40);
+        }
+        let old = keep(&mut app, 1);
+        let engines = host(&mut app, 2, CompanyKind::Mangonel, 6, 31, 100);
+        let intent = Intent { subject: old, ..Intent::to(Task::Attack, at(20, 100)) };
+        order(&mut app, 2, PlayerCommand::Order { companies: engines, intent, queued: false });
+        let mut told = Vec::new();
+        for _ in 0..600 {
+            told.extend(secs(&mut app, 1));
+            if get::<Building>(app.world(), old).is_none_or(|b| !b.standing()) {
+                break;
+            }
+        }
+        assert!(told.iter().any(|e| matches!(e, Event::Razed { building, owner: 1 } if *building == old)), "the Keep still stands");
+        told.extend(secs(&mut app, 1));
+        assert_eq!(get::<Cause>(app.world(), 1).unwrap().tolls[Toll::Keep as usize], TOLL_KEEP);
+        let fell = told.iter().any(|e| matches!(e, Event::RealmFell { player: 1 }));
+        let m = app.world().resource::<Match>();
+        assert_eq!((fell, m.phase, m.winner), if camp { (false, Phase::Running, None) } else { (true, Phase::Over, Some(1)) });
+    }
+}
+
 #[test]
 fn the_city_shelters_a_king_without_a_keep() {
     let (mut app, city) = crowned(2);
