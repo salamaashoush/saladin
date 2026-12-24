@@ -498,6 +498,30 @@ fn boats_bring_home_more_from_a_school_than_from_empty_water() {
 }
 
 #[test]
+fn hunters_leave_the_herd_for_a_new_field_or_boat() {
+    let herds = [(25, 24, 'H'), (27, 24, 'H'), (29, 24, 'H'), (31, 24, 'H')];
+    for (kind, dx, places) in [(BuildingKind::Fishery, 9, 2), (BuildingKind::Farm, 5, 3)] {
+        let mut app = coast(&herds);
+        grant(&mut app, &EVERYTHING);
+        let id = raise(&mut app, kind, dx, 0);
+        get_mut::<Building>(app.world_mut(), id).unwrap().state = BuildState::Rubble;
+        get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::of(&[(Good::Food, 60)]);
+        ask(&mut app, C::SetLabour { shares: [1, 0, 0, 0, 0] }).unwrap();
+        let hunting = |w: &mut World| -> Vec<u64> {
+            settlers(w).iter().filter(|s| get::<Node>(w, s.2.work).is_some()).map(|s| s.0).collect()
+        };
+        until(&mut app, 60, "a hunt", |w| hunting(w).len() >= 8);
+        let hunters = hunting(app.world_mut());
+        get_mut::<Building>(app.world_mut(), id).unwrap().state = BuildState::Standing;
+        until(&mut app, 60, "hunters at the new place", |w| {
+            let there: Vec<u64> = settlers(w).iter().filter(|s| s.2.work == id).map(|s| s.0).collect();
+            there.len() == places && there.iter().any(|s| hunters.contains(s))
+        });
+        assert!(app.world_mut().query::<&Node>().iter(app.world()).any(|n| n.kind == NodeKind::Herd && n.left > 0));
+    }
+}
+
+#[test]
 fn pitch_is_drawn_until_the_seep_is_dry_and_then_the_works_say_so() {
     let mut app = meadow(&[(38, 30, 'P')]);
     grant(&mut app, &EVERYTHING);
@@ -839,6 +863,33 @@ fn nobody_goes_for_a_load_where_the_enemy_stands() {
         }
     }
     assert!(stock(&app).get(Good::Stone) > before, "the quarry in the west is safe and lay idle");
+}
+
+#[test]
+fn diggers_kept_from_the_rock_by_the_enemy_are_given_other_work() {
+    let rock = (0..8).map(|n| (52 + n % 4 * 2, 40 + n / 4 * 3, 'S'));
+    let trees = (0..12).map(|n| (30 + n % 4 * 2, 46 + n / 4 * 2, 'T'));
+    let near = [(22, 30, 'S')];
+    let mut app = border(&rock.chain(trees).chain(near).collect::<Vec<_>>());
+    ask(&mut app, C::SetLabour { shares: [0, 1, 8, 0, 0] }).unwrap();
+    let at = |w: &mut World, c: Calling| mine(w).iter().filter(|s| s.2.calling == c).count();
+    until(&mut app, 30, "most are diggers", |w| at(w, Calling::Rock) >= 6);
+    foes_at(&mut app, CompanyKind::Archers, 56, 41);
+    until(&mut app, 60, "all but two fell trees", |w| at(w, Calling::Rock) == 2 && at(w, Calling::Wood) >= 5);
+}
+
+#[test]
+fn the_last_deposit_keeps_its_two_diggers_and_the_rest_fell_trees() {
+    let trees = (0..12).map(|n| (30 + n % 4 * 2, 46 + n / 4 * 2, 'T'));
+    let mut app = meadow(&trees.chain([(22, 30, 'S')]).collect::<Vec<_>>());
+    ask(&mut app, C::SetLabour { shares: [0, 1, 8, 0, 0] }).unwrap();
+    run(&mut app, 30 * TICKS_PER_SECOND);
+    for _ in 0..MINUTE {
+        run(&mut app, 1);
+        let l = ledger(app.world(), 1);
+        assert_eq!(l.callings[Calling::Rock as usize], 2, "{l:?}");
+        assert!(l.resting.is_empty(), "{l:?}");
+    }
 }
 
 #[test]

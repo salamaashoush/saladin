@@ -241,6 +241,9 @@ fn idle(args: &[String]) {
         for t in 1..=minutes * 60 * TICKS_PER_SECOND {
             let w = app.world_mut();
             step(w);
+            if w.resource::<Match>().winner.is_some() {
+                break;
+            }
             if t % 400 != 0 {
                 continue;
             }
