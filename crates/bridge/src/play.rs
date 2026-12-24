@@ -131,6 +131,15 @@ pub struct CameraView {
     pub view_size: f32,
 }
 
+/// An element of the interface that hangs over a place on the ground, by the
+/// middle of its foot. The client puts it there, for it knows camera and hills.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    pub at: Vec2,
+    /// It covers nothing within this many tiles.
+    pub around: f32,
+}
+
 /// The whole land painted from above, north up, one square picture. It hides
 /// nothing: cover what this side has not seen.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]

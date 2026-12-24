@@ -14,8 +14,9 @@ pub const NO_WAY: u16 = u16::MAX;
 const CLAIM: i32 = 30;
 /// A look at a stalemate: how long doing nothing lasts.
 const PAUSE: i32 = 45;
-/// Minutes what is held now is counted on to stay held.
-const AHEAD: i64 = 4;
+/// Seconds from now to which every line is carried on as it stands at its end, so
+/// that a long march is not blamed for time that would have passed anyway.
+pub const HORIZON: i32 = 540;
 /// Share of a seat that is lost with its yards, before the Keep falls.
 const SACK: Fx = crate::fx!("0.6");
 /// Worth of a seat, in companies.
@@ -61,6 +62,8 @@ pub const HOSTS: usize = 4;
 #[derive(Clone, Debug)]
 pub struct War {
     pub clock: i32,
+    /// Second of the clock up to which positions are compared.
+    pub until: i32,
     pub places: Vec<Place>,
     pub ours: Host,
     pub theirs: [Host; HOSTS],
@@ -332,7 +335,7 @@ impl Mind<'_> {
             // Burning a town takes more than a patrol.
             let c = c * (struck / 2).min(Fx::ONE);
             let falls = c * alone / (Fx::from_num(seat.siege.max(60)) + alone);
-            p.hold = (p.hold - falls * 2).max(-Fx::ONE);
+            p.hold = (p.hold - falls * SACK).max(-Fx::ONE);
             p.guard *= c * b + (Fx::ONE - c) * a;
             w.banked -= c * 2 * alone / (alone + Fx::from_num(60));
         }
@@ -371,14 +374,29 @@ fn order(act: Act) -> u8 {
     }
 }
 
-/// How a position looks: men, places and time left on either side.
+/// How a position looks: men, places and time left on either side, if things go
+/// on as they are for the rest of the time that is looked at.
 pub fn score(w: &War) -> Fx {
     let men = w.ours.power * w.dear + w.places[usize::from(w.home)].guard - w.theirs.iter().map(|h| h.power).sum::<Fx>();
+    let rest = (w.until - w.clock).max(0);
     let mut land = Fx::ZERO;
+    let mut cause = w.cause;
     for p in &w.places {
-        land += p.hold * (p.yields * AHEAD + if p.ground == Ground::Seat { Fx::from_num(SEAT) } else { Fx::ZERO });
-        if p.ground == Ground::Seat && p.hold < Fx::ZERO {
-            land -= p.guard;
+        land += p.hold * p.yields * i64::from(rest) / 60;
+        match p.ground {
+            Ground::Seat => {
+                land += p.hold * SEAT;
+                if p.hold < Fx::ZERO {
+                    land -= p.guard;
+                }
+            }
+            Ground::Site(SiteKind::City) => {
+                // Nobody counts on holding it to the last minute.
+                let drained = Fx::from_num((w.until - w.clock.max(CITY_FROM)).max(0)) / 2000;
+                cause[1] -= drained * p.hold.max(Fx::ZERO);
+                cause[0] -= drained * (-p.hold).max(Fx::ZERO);
+            }
+            _ => {}
         }
     }
     // The last of a Cause is dearer than the first.
@@ -386,7 +404,7 @@ pub fn score(w: &War) -> Fx {
         let gone = Fx::ONE - c.clamp(Fx::ZERO, Fx::ONE);
         gone * (Fx::ONE + gone)
     };
-    men + land + w.banked + (dear(w.cause[1]) - dear(w.cause[0])) * CAUSE / 2
+    men + land + w.banked + (dear(cause[1]) - dear(cause[0])) * CAUSE / 2
 }
 
 #[cfg(test)]
@@ -423,6 +441,7 @@ mod tests {
         let f = |s: &str| Fx::from_str(s).unwrap();
         let w = War {
             clock: 200,
+            until: 200 + HORIZON,
             places,
             ours: Host { at: 0, power: f(ours) },
             theirs: [Host { at: his_place, power: f(theirs) }, NOBODY, NOBODY, NOBODY],
@@ -475,7 +494,7 @@ mod tests {
             of(Act::Go(3)) - of(Act::Wait)
         };
         let early = worth(&w);
-        w.clock = 700;
+        (w.clock, w.until) = (700, 700 + HORIZON);
         assert!(worth(&w) > early + crate::fx!("0.5"));
     }
 

@@ -143,28 +143,22 @@ cover as construction begins.
 
 ## The world
 
-Every match is generated from one seed, in three layers. Drifting tectonic
-plates decide where land is and where mountains chain along their seams. A
-climate model — latitude, an elevation lapse rate, and a moisture parcel that
-recharges over water and rains out on uplift — decides how warm and how wet
-each tile is, with real rain shadows behind the ranges. Biomes then fall out of
-a Whittaker lookup on temperature against precipitation, refined for the arid
-cases: sand seas need flat ground and a dry fetch, stone pavement takes the
-slopes, closed basins hold lakes where it rains and evaporate into salt pans
-where it does not.
+Every match is laid from a seed, a theatre and the number of players. The
+theatre gives the country: rift valleys and a crusader coast in Outremer, a
+river behind a mountain wall in Orontes, high passes and lakes in Taurus, an
+island sea in Isles. The seed draws a plan of ranges, rivers, coasts and gates,
+seats the players on it at equal distances, and only then raises the ground by
+erosion, waters it and plants it. A plan that would favour somebody is thrown
+away and the next one is drawn.
 
-Each seed also draws one of eight climate archetypes, modelled on real theatres
-of the Crusades — Levantine Coast, Fertile Crescent, Arabian Frontier,
-Anatolian Upland, River of Egypt, Maghreb Shore, Aegean Reach, Northern
-Marches. The map preset picks the geography; the seed picks the weather, and
-the weather is most of why one map is a cedar upland and the next a sand sea.
-The menu names it before you commit.
+Mountains are walls: an army crosses a range at its gates, and each gate can be
+shut. Every player finds the same timber, stone, iron, game and fish at the
+same walking distance, and the same villages, wells and khans to fight over.
+The Holy City lies in the middle of it all. Its walls and houses are solid, its
+roads end at its gates, and the level field round it is where it is won.
 
-That world is not scenery. Gold sits in mineralized rock and in the channel
-gravel below it; herds follow the grazing; a shore's fishery depends on whether
-it faces open sea, a lake or a river. Farms only take on soil the drainage
-actually enriched, so floodplains and oases are worth holding — and marsh drags
-at an army that tries to cross it.
+`cargo run --release -p saladin-sim --example mapsheet -- taurus 1 6 4 out.ppm`
+draws six such worlds on one sheet.
 
 ## devctl — driving the game from outside
 

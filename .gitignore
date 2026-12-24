@@ -14,3 +14,4 @@ __pycache__/
 # and this project bakes every pixel of its art procedurally on purpose. Bless
 # before a change, compare after: scripts/visual.py --bless
 /tests/visual/
+*.ppm

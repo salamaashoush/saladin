@@ -127,6 +127,9 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
         .sum();
     let bread = h.has(Good::Food) + h.has(Good::Flour) + h.has(Good::Grain);
     let idle = idle_hands(world, h);
+    let mut cities = mind.wits.holdings.iter().filter(|s| s.kind == SiteKind::City);
+    let isle = h.rules.has(saladin_sim::Rules::CAMPAIGN) && cities.any(|s| h.overseas(s.at.centre(), h.seat));
+    let strait = !mind.wits.rivals.is_empty() && mind.wits.rivals.iter().all(|r| h.overseas(r.seat.centre(), h.seat));
     let state = State {
         side: h.side,
         persona: h.persona,
@@ -147,6 +150,8 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
         crammed: h.has(Good::Wood).max(h.has(Good::Stone)) * 10 > room * 8,
         idle: idle.iter().map(|i| i.0).sum(),
         secs: h.secs(),
+        isle,
+        strait,
         arts: h.skill.arts,
     };
     let sites = h.buildings.iter().filter(plain).filter(|p| p.rising).count() as i32;
@@ -246,7 +251,9 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     }
     policy(desk, h, bread, beds);
     alarm(desk, h, mind);
-    muster(world, desk, h, mind, &free);
+    if !ships(world, desk, h, &free, isle || strait) {
+        muster(world, desk, h, mind, &free);
+    }
     honours(desk, h);
     feast(world, desk, h);
     trade(desk, h, mind, &short);
@@ -265,6 +272,22 @@ fn idle_hands(world: &World, h: &Hand) -> [(i32, i32); saladin_sim::labour::CALL
         }
     }
     out
+}
+
+/// Ships enough to bring the host over in a few trips. True while the next one is
+/// being saved for.
+fn ships(world: &World, desk: &mut Desk, h: &Hand, free: &Goods, wanted: bool) -> bool {
+    let kind = CompanyKind::Barge;
+    let yards = h.buildings.iter().filter(|p| p.b.standing() && p.b.def().raises.contains(&kind));
+    let yards: Vec<(usize, u64)> = yards.map(|p| (get::<Yard>(world, p.id).map_or(0, |y| y.queue.len()), p.id)).collect();
+    let rising: usize = yards.iter().map(|y| y.0).sum();
+    let most = if h.skill.arts == 0 { 2 } else { 1 + h.bands.len().div_ceil(2) }.min(4);
+    let Some(&(queue, at)) = yards.iter().min().filter(|_| wanted && h.hulls.len() + rising < most) else { return false };
+    if queue == 0 && free.covers(&company_def(kind).price) {
+        desk.orders.push(PlayerCommand::Raise { at, kind, count: 1 });
+        return false;
+    }
+    queue == 0 && h.hulls.is_empty()
 }
 
 fn deposits(world: &mut World, h: &Hand) -> Vec<(NodeKind, V2)> {
@@ -680,7 +703,7 @@ fn camps(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &Goods
     let ground = desk.study.ground();
     for (_, _, goal) in goals {
         // The furthest point of the road that the chain still reaches.
-        let field = desk.study.field(goal);
+        let field = desk.study.field(goal, false);
         let road = ground.way(&field, h.seat);
         let Some(spot) = road.iter().map(|&c| ground.at(usize::from(c))).find(|&at| chain.iter().any(|&p| near(p, at))) else {
             continue;

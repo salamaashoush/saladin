@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn grass_is_only_spent_where_something_grows() {
-        let fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 1));
+        let fields = crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 3));
         let side = TILES / PATCH;
         let grown = (0..side * side).filter(|i| growth(&fields, i % side, i / side).is_some()).count();
         assert!(grown > side * side / 8 && grown < side * side * 9 / 10, "{grown} of {}", side * side);

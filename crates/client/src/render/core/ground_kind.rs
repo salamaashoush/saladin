@@ -175,10 +175,6 @@ impl GroundKind {
             _ => Sward::default(),
         }
     }
-
-    pub fn from_index(index: u8) -> Option<Self> {
-        Self::ALL.get(index as usize).copied()
-    }
 }
 
 #[cfg(test)]
@@ -191,7 +187,6 @@ mod tests {
             let sum: f32 = kind.look().cover.to_array().iter().sum();
             assert!((sum - 1.0).abs() < 1e-5, "{kind:?} sums to {sum}");
             assert_eq!(kind as usize, i);
-            assert_eq!(GroundKind::from_index(i as u8), Some(kind));
         }
     }
 

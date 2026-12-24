@@ -5,7 +5,7 @@
 use super::eyes::{self, FRESH, HOME, foes_near};
 use super::hand::{Hand, Own};
 use super::strategist::{self, chance_now, force, pct, step, take_up};
-use super::{Desk, note};
+use super::{Desk, ferry, note};
 use crate::*;
 use saladin_sim::companies::{COMPANY_MIN, Role};
 use saladin_sim::mind::{
@@ -55,7 +55,7 @@ pub fn unsettle(mind: &mut Mind, id: u64) {
 pub fn engaged(h: &Hand, mind: &Mind, at: V2, mounted: bool) -> bool {
     mind.sightings.iter().any(|s| {
         let Seen::Company { men, .. } = s.what else { return false };
-        h.tick - s.tick <= FRESH && !s.lost && eyes::faces(s.at, i32::from(men), s.going, at, mounted)
+        h.tick - s.tick <= FRESH && !s.lost && eyes::faces(s.at, i32::from(men), s.going, at, mounted) && !h.overseas(s.at, at)
     })
 }
 
@@ -91,7 +91,8 @@ fn dislodge(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     for d in &mut mind.wits.duties {
         let Some(b) = h.band(d.company) else { continue };
         let fights = h.tick.saturating_sub(b.last_blow) < 10 * SECOND;
-        if dist2(b.at, d.stood.0) > 1 || fights || b.broken || d.since == 0 || dist(b.at, d.at) < THERE + fx!("8") {
+        let waits = ferry::before_water(h, b, d.at);
+        if dist2(b.at, d.stood.0) > 1 || fights || waits || b.broken || d.since == 0 || dist(b.at, d.at) < THERE + fx!("8") {
             d.stood = (b.at, 0);
             continue;
         }
@@ -160,6 +161,11 @@ fn order(desk: &mut Desk, h: &Hand, mind: &mut Mind, stale: Vec<u64>, bid: Bid, 
     for &id in &stale {
         assign(mind, id, bid.post, bid.at, bid.subject, h.tick);
     }
+    // Ships see to those who have water before them.
+    let stale: Vec<u64> = stale.into_iter().filter(|&id| h.band(id).is_some_and(|b| !ferry::before_water(h, b, bid.at))).collect();
+    if stale.is_empty() {
+        return;
+    }
     let mut queued = false;
     for &c in corners {
         let intent = Intent::to(if bid.task == Task::Hold { Task::Advance } else { bid.task }, c);
@@ -189,7 +195,7 @@ fn corners(desk: &mut Desk, h: &Hand, mind: &Mind, from: V2, to: V2) -> Vec<V2> 
     // Whoever is close to them already goes away from them first.
     let clear = |p: V2| (p, fx!("20").min(dist(p, from) * fx!("0.9")));
     shun.extend(city.chain(foes).map(clear).filter(|(p, r)| *r > 3 && dist2(*p, to) > *r * *r).take(8));
-    let field = desk.study.measure(from, Some(to), |c| {
+    let field = desk.study.measure(from, Some(to), false, |c| {
         let p = ground.at(c);
         if shun.iter().any(|(s, r)| dist2(*s, p) <= *r * *r) { 250 } else { 0 }
     });
@@ -239,7 +245,7 @@ fn doubted(desk: &mut Desk, h: &Hand, mind: &mut Mind) -> bool {
                 let drinking = p.step().is_some_and(|s| matches!(s.step, Step::Drink { .. }));
                 if f.thirst > Fx::from_num(thirst) && !drinking && p.steps.len() < PLAN_STEPS {
                     let ground = desk.study.ground();
-                    let field = desk.study.measure(f.at, None, |_| 0);
+                    let field = desk.study.measure(f.at, None, false, |_| 0);
                     if let Some((at, far)) = ground.spring(&field) {
                         let patience = (far / 2).to_num::<u64>() + 40;
                         let drink = step(Step::Drink { at: Tile::under(at) }, Test::Arrived, patience);
@@ -420,6 +426,10 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
 /// The next corner for a host on the road. It goes from one to the next together:
 /// an army that arrives one company at a time is beaten one company at a time.
 fn leg(desk: &mut Desk, h: &Hand, mind: &mut Mind, f: &strategist::Force, to: Tile) -> Tile {
+    if let Some(shore) = ferry::beach(h, mind, &f.ids, to.centre()) {
+        mind.wits.leg = None;
+        return Tile::under(shore);
+    }
     let there = |at: Tile| near_all(h, &f.ids, at.centre(), spread(f.ids.len())) * 3 >= f.ids.len() * 2;
     if let Some(at) = mind.wits.leg.filter(|&at| at == to || !there(at)) {
         return at;
@@ -487,6 +497,10 @@ fn apart(h: &Hand, ids: &[u64]) -> (Vec<u64>, Vec<u64>) {
 /// that is the plan.
 fn strike(desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, at: Tile) {
     let f = force(h, mind);
+    if let Some(shore) = ferry::beach(h, mind, &f.ids, at.centre()) {
+        send(desk, h, mind, &f.ids, Bid { post: Post::Host, task: Task::Advance, at: shore, subject: 0 }, &[]);
+        return;
+    }
     let mark = mind
         .sightings
         .iter()
@@ -693,7 +707,7 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
                 .bands
                 .iter()
                 .filter(|b| !b.broken && b.men >= i32::from(PATROL) + COMPANY_MIN as i32 + 4 && !fights(h, mind, b))
-                .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Hull) && dist(b.at, h.seat) < 40)
+                .filter(|b| !matches!(company_def(b.kind).role, Role::Engine) && dist(b.at, h.seat) < 40)
                 .max_by_key(|b| (company_def(b.kind).speed, std::cmp::Reverse(b.id)));
             if let Some(b) = from {
                 mind.wits.scouted = h.tick;
@@ -715,7 +729,7 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     }
     let ground = desk.study.ground();
     if tired {
-        let field = desk.study.measure(b.at, None, |_| 0);
+        let field = desk.study.measure(b.at, None, false, |_| 0);
         // A spring he stands at and still thirsts by is dry, or out of his reach.
         let dry = d.since > 0 && dist2(b.at, d.at) <= 36;
         let spring = ground.spring(&field).filter(|_| !dry).map(|s| s.0);
@@ -735,7 +749,7 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             marks.push((Fx::from_num(age(s.seen)), s.at.centre(), ground.stand_off(s.at.centre(), b.at, fx!("8"))));
         }
     }
-    let field = desk.study.measure(b.at, None, |_| 0);
+    let field = desk.study.measure(b.at, None, false, |_| 0);
     let best = marks
         .into_iter()
         .filter_map(|(want, at, look)| {
@@ -790,7 +804,7 @@ fn errands(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         .filter(|b| {
             !b.broken && b.points() >= fx!("0.5") && b.thirst < 30 && free_for_plan(mind, b.id) && !fights(h, mind, b)
         })
-        .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Hull))
+        .filter(|b| !matches!(company_def(b.kind).role, Role::Engine))
         .collect();
     // The last company at home stays there unless nobody has been seen yet.
     let least = if h.secs() < 420 && mind.wits.near == Fx::ZERO { 1 } else { 2 };
@@ -798,7 +812,7 @@ fn errands(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         return;
     }
     let ground = desk.study.ground();
-    let home = desk.study.field(h.seat);
+    let home = desk.field(h.seat);
     let taken: Vec<u64> = mind.wits.duties.iter().filter(|d| d.post == Post::Site).map(|d| d.subject).collect();
     let target = mind
         .wits
@@ -855,7 +869,7 @@ fn garrison(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             .bands
             .iter()
             .filter(|b| !b.broken && b.points() >= fx!("0.5") && free_for_plan(mind, b.id) && dist(b.at, at) < 30)
-            .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Hull | Role::Horse))
+            .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Horse))
             .collect();
         near.sort_by_key(|b| (dist2(b.at, at), b.id));
         for b in near {
@@ -887,8 +901,8 @@ fn guard(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         let mut near: Vec<&Own> = h
             .bands
             .iter()
-            .filter(|b| !b.broken && b.host == 0 && dist(b.at, h.seat) < 50 && free_for_plan(mind, b.id))
-            .filter(|b| b.points() >= fx!("0.4") && !matches!(company_def(b.kind).role, Role::Engine | Role::Hull))
+            .filter(|b| !b.broken && b.host == 0 && dist(b.at, h.seat) < 50 && !h.overseas(b.at, h.seat) && free_for_plan(mind, b.id))
+            .filter(|b| b.points() >= fx!("0.4") && !matches!(company_def(b.kind).role, Role::Engine))
             .collect();
         near.sort_by_key(|b| (dist2(b.at, h.seat), b.id));
         for b in near {
@@ -907,7 +921,7 @@ fn guard(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         .sightings
         .iter()
         .filter(|s| matches!(s.what, Seen::Company { .. }) && !s.lost && h.tick - s.tick <= FRESH * 2)
-        .filter(|s| dist2(s.at, h.seat) <= HOME * HOME)
+        .filter(|s| dist2(s.at, h.seat) <= HOME * HOME && !h.overseas(s.at, h.seat))
         .min_by_key(|s| (dist2(s.at, h.seat), s.id))
         .map(|s| s.at);
     if let Some(at) = mark {
@@ -950,7 +964,7 @@ fn raid(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             let guard = foes_near(h, mind, s.at, fx!("14"), FRESH * 2);
             let who = h.bands.iter().filter(fit).filter(|b| {
                 let horse = company_def(b.kind).role == Role::Horse;
-                dist(b.at, s.at) < if horse { 70 } else { 24 } && pct(&[b.band()], &guard) >= h.ch.nerve
+                !h.overseas(b.at, s.at) && dist(b.at, s.at) < if horse { 70 } else { 24 } && pct(&[b.band()], &guard) >= h.ch.nerve
             });
             let b = who.min_by_key(|b| (dist2(b.at, s.at), b.id))?;
             Some((dist2(b.at, s.at), s.id, s.at, s.owner, b.id))
@@ -973,7 +987,7 @@ fn raid(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         .iter()
         .filter(|m| m.kind == BuildingKind::Farm && m.state == BuildState::Standing && h.hostile(m.owner))
         .map(|m| (saladin_sim::placement::centre(m.kind, m.at, m.facing), m.id, m.owner))
-        .filter(|(at, ..)| foes_near(h, mind, *at, fx!("22"), 40 * SECOND).is_empty() && dist(*at, b.at) < 170)
+        .filter(|(at, ..)| foes_near(h, mind, *at, fx!("22"), 40 * SECOND).is_empty() && dist(*at, b.at) < 170 && !h.overseas(*at, b.at))
         .filter(|(at, ..)| !mind.wits.lessons.iter().any(|l| l.goal == Goal::Raid && dist2(l.place.centre(), *at) < 400))
         .min_by_key(|(at, id, _)| (dist2(*at, b.at), *id));
     if let Some((at, id, owner)) = field {

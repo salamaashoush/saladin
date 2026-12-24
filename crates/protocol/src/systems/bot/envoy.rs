@@ -111,8 +111,11 @@ fn commander(desk: &mut Desk, h: &Hand, mind: &Mind) {
         matches!(p.goal, Goal::Meet | Goal::Besiege | Goal::Relieve) || p.goal == Goal::Claim && hope < 99
     });
     let brave = hope >= 100 - h.ch.pride.min(60);
+    // He does not go aboard: whoever is bound over the sea goes without him.
+    let stays = |b: &Own| !h.overseas(b.at, h.seat) && duty(mind, b.id).is_none_or(|d| !h.overseas(d.at, h.seat));
     let fit = |b: &&Own| {
         !b.broken
+            && stays(b)
             && b.nerve > 55
             && b.host == 0
             && b.men >= 6

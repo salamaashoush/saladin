@@ -73,6 +73,9 @@ pub struct State {
     /// Hands with nothing to do.
     pub idle: i32,
     pub secs: u64,
+    /// The City can only be reached by ship, or if not that, no rival can.
+    pub isle: bool,
+    pub strait: bool,
     /// How much of the finer side of a town its lord knows.
     pub arts: u8,
 }
@@ -147,6 +150,9 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
         && let Some(yard) = plain_yard(s.side).filter(|&y| have(y) == 0)
     {
         ask(yard);
+    }
+    if have(Harbour) == 0 && (s.isle && s.secs > 180 || s.strait && s.led > 3) && have(House) > 1 && have(Farm) > 1 && have(Barracks) > 0 {
+        ask(Harbour);
     }
     if s.arts > 0 && have(House) > 2 && have(Well) < have(House) / 4 + 1 {
         ask(Well);
@@ -403,8 +409,8 @@ impl<S: Site> Town<'_, S> {
     }
 }
 
-/// The quarter the high street should run to: toward the enemy where there is
-/// open ground for it, else wherever there is.
+/// The quarter the high street should run to: where the road comes in or toward
+/// the enemy if there is open ground for it, else wherever there is.
 pub fn front(map: &GameMap, keep: Tile, toward: V2) -> u8 {
     let way = toward.sub(keep.centre());
     (0..4u8)
@@ -415,7 +421,13 @@ pub fn front(map: &GameMap, keep: Tile, toward: V2) -> u8 {
                 .count() as i64;
             let facing = way.x * i64::from(d.0) + way.y * i64::from(d.1);
             let len = way.len().max(Fx::ONE);
-            (Fx::from_num(clear.min(22)) + facing / len * 10, std::cmp::Reverse(q))
+            // A gate across the road that is there already costs nobody a detour.
+            let road = (8..STREET).any(|k| {
+                let side = k / 3;
+                (-side..=side).map(|a| keep.step(d.0 * k + n.0 * a, d.1 * k + n.1 * a)).any(|t| map.contains(t) && map.tile(t).road)
+            });
+            let road = Fx::from_num(if road { 12 } else { 0 });
+            (Fx::from_num(clear.min(22)) + facing / len * 10 + road, std::cmp::Reverse(q))
         })
         .unwrap_or(0)
 }
@@ -476,6 +488,8 @@ mod tests {
             crammed: false,
             idle: 0,
             secs: 0,
+            isle: false,
+            strait: false,
             arts: 2,
         }
     }

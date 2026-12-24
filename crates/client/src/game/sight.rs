@@ -25,6 +25,11 @@ impl Eyes<'_> {
         self.above() || !self.game.rules.has(Rules::FOG)
     }
 
+    /// When anybody last looked about him.
+    pub fn looked(&self) -> bevy::ecs::change_detection::Tick {
+        self.vision.last_changed()
+    }
+
     pub fn team(&self) -> u8 {
         self.local.team
     }

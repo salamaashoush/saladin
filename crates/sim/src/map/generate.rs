@@ -1,178 +1,120 @@
-//! Lays a `GameMap` from the present seed-keyed generator. Everything that knows
-//! about composed seeds stops here.
+//! Lays a `GameMap` from finished ground.
 
 use super::*;
-use crate::biomes::Biome;
-use crate::constants::{FOOD_YIELD, STONE_YIELD, TREE_WOOD, WORLD_SIZE};
-use crate::content::{ResourceType, node_kinds};
-use crate::rng::hash2_u32;
-use crate::terrain::*;
-use crate::worldgrid::world_grid;
+use crate::biomes::{Biome, biome_sailable};
+use crate::worldgen::{APRON, Lie, PLAY, SIDE, World, build, pace, tile_index};
 
-/// Iron and pitch a seat is sure to find at a walk from its Keep.
-const KIT_IRON: usize = 2;
-const KIT_PITCH: usize = 1;
-const KIT_NEAR: i32 = 18;
-const KIT_FAR: i32 = 40;
-const ORE_YIELD: i32 = 200;
+pub(super) fn generate(spec: MapSpec, threads: Option<usize>) -> GameMap {
+    let world = build(spec, threads);
+    let size = PLAY as i32;
+    let cells: Vec<usize> = (0..PLAY * PLAY).map(|k| tile_index(k % PLAY, k / PLAY)).collect();
+    let g = &world.landscape;
 
-pub(super) fn generate(spec: MapSpec) -> GameMap {
-    let seed = compose_seed(spec.seed, spec.theatre as u8);
-    let grid = world_grid(seed);
-    let size = WORLD_SIZE;
-    let n = (size * size) as usize;
-    let land = passable_grid(seed).to_vec();
-    let sea = sailable_grid(seed).to_vec();
-
-    let tiles = (0..n)
-        .map(|i| {
-            let (cover, slope) = (grid.biome[i], grid.slope[i]);
-            let facet = if sea[i] {
-                Facet::Bed
-            } else if cover == Biome::Cliff {
-                Facet::Scarp
-            } else if grid.tile_h[i] > crate::fx!("0.72") {
-                Facet::Crest
-            } else if slope > BUILD_SLOPE_MAX {
-                Facet::Slope
-            } else if cover == Biome::Sand {
-                Facet::Shore
-            } else {
-                Facet::Flat
-            };
-            TileInfo {
-                cover,
-                facet,
-                province: 0,
-                slope,
-                soil: grid.fertility[i],
-                ore: grid.ore[i],
-                rain: grid.moisture[i],
-                road: false,
-            }
-        })
-        .collect();
-
-    let seats: Vec<Seat> = (0..usize::from(spec.players.clamp(1, 8)))
-        .map(|slot| {
-            let p = find_keep_site(seed, slot, KEEP_FOOTPRINT);
-            Seat { keep: Tile::under(p), region: region_at(seed, p.x, p.y) }
-        })
-        .collect();
-
-    let mut scattered = scatter_nodes(seed, &node_kinds());
-    let extra = fair_start_nodes(seed, &scattered, seats.len(), TREE_WOOD, STONE_YIELD, FOOD_YIELD);
-    scattered.extend(extra);
-    let near_seat = |p: V2| {
-        seats.iter().any(|s| dist2(s.keep.centre(), p) <= FAIR_RADIUS * FAIR_RADIUS)
-    };
-    let nodes = scattered
+    let covers: Vec<Biome> = cells.iter().map(|&i| g.cover[i].biome()).collect();
+    let tiles: Vec<TileInfo> = cells
         .iter()
-        .map(|s| {
-            let kind = match s.res_type {
-                ResourceType::Wood => NodeKind::Timber,
-                ResourceType::Gold => NodeKind::Gold,
-                ResourceType::Food if sea[tile_index(size, s.pos)] => NodeKind::Fish,
-                ResourceType::Food => NodeKind::Herd,
-                // Whole patches turn to iron, so a deposit is one thing.
-                ResourceType::Stone if !near_seat(s.pos) && patch_hash(seed, s.pos).is_multiple_of(3) => {
-                    NodeKind::Iron
-                }
-                ResourceType::Stone => NodeKind::Stone,
-            };
-            NodeSeed { kind, pos: s.pos, amount: s.yield_, regen: s.regen }
+        .enumerate()
+        .map(|(k, &i)| TileInfo {
+            cover: covers[k],
+            facet: facet(&world, k, i),
+            province: world.province[k],
+            slope: g.slope[i],
+            soil: g.fertility[i],
+            ore: g.ore[i],
+            rain: g.rain[i],
+            road: g.road[i] == Fx::ONE,
         })
         .collect();
 
-    let mut map = GameMap {
+    let marine: Vec<bool> = covers.iter().map(|b| biome_sailable(*b)).collect();
+    // Lakes carry boats of their own, apart from the sea.
+    let sail: Vec<bool> = covers.iter().map(|b| biome_sailable(*b) || *b == Biome::Lake).collect();
+    let land = world.walkable.clone();
+    let mut land_region = label_regions(size, &land);
+    // A site belongs to the ground before its gates, though none can stand in it.
+    for s in &world.sites {
+        let door = s.at.step(0, s.kind.reach() + 1);
+        let around = land_region[(door.ty * size + door.tx) as usize];
+        let r = s.kind.reach();
+        for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|&(dx, dy)| s.kind.covers(dx, dy)) {
+            let t = s.at.step(dx, dy);
+            land_region[(t.ty * size + t.tx) as usize] = around;
+        }
+    }
+    let sea_region = label_regions(size, &sail);
+    let salt: Vec<RegionId> = sea_region.iter().zip(&marine).map(|(r, m)| if *m { *r } else { NO_REGION }).collect();
+    let cost = cells.iter().map(|&i| pace(g.cover[i], g.slope[i], g.road[i] == Fx::ONE)).collect();
+    let seats = world
+        .seats
+        .iter()
+        .map(|s| Seat { keep: s.keep, region: land_region[(s.keep.ty * size + s.keep.tx) as usize] })
+        .collect();
+    let n = cells.len();
+    GameMap {
         spec,
         size,
         tiles,
-        main_sea: Some(main_water_body(seed)).filter(|&r| r != NO_REGION),
-        land: Going { open: land, cost: move_cost_grid(seed).to_vec(), region: region_grid(seed).to_vec() },
-        sea: Going { open: sea, cost: vec![Fx::ONE; n], region: water_region_grid(seed).to_vec() },
-        buildable: buildable_grid(seed).to_vec(),
-        curved_banks: grid.surface().is_some(),
-        surface: grid.surface().cloned().unwrap_or_else(|| sampled_surface(seed)),
+        main_sea: largest_region(&salt),
+        land: Going { open: land, cost, region: land_region },
+        sea: Going { open: sail, cost: vec![Fx::ONE; n], region: sea_region },
+        surface: surface(&world, &marine),
+        buildable: world.buildable,
+        curved_banks: true,
         plan: MapPlan {
-            provinces: vec![Province { anchor: Tile::new(size / 2, size / 2) }],
-            ..MapPlan::default()
+            provinces: world.provinces,
+            crossings: world.crossings,
+            borders: world.borders,
+            sites: world.sites,
+            roads: world.roads,
+            rivers: world.rivers,
         },
         seats,
-        nodes,
+        nodes: world.nodes,
+        landscape: Some(world.landscape),
         digest: 0,
-    };
-    top_up_kits(&mut map, seed);
-    map.plan.sites = sites::place(&map);
-    map
-}
-
-/// Seeds whose banks follow tile edges have no stored surface, so read one off
-/// their height functions on the same half-tile lattice.
-fn sampled_surface(seed: u64) -> SurfaceGrid {
-    let half = crate::fx!("0.5");
-    let cells = WORLD_SIZE * 2;
-    let at = |v: i32| Fx::from_num(v) * half;
-    let inside = |v: i32| at(v.clamp(0, cells - 1)) + half / 2;
-    // Water in the four half-tile cells that meet at a vertex.
-    let level = |x: i32, y: i32| {
-        [(-1, -1), (0, -1), (-1, 0), (0, 0)]
-            .iter()
-            .filter_map(|&(dx, dy)| water_surface_at(seed, inside(x + dx), inside(y + dy)))
-            .max()
-    };
-    let side = (cells + 1) as usize;
-    let mut ground = Vec::with_capacity(side * side);
-    let mut water = Vec::with_capacity(side * side);
-    for y in 0..=cells {
-        for x in 0..=cells {
-            let g = ground_surface_at(seed, at(x), at(y));
-            ground.push(g);
-            water.push(level(x, y).unwrap_or(g));
-        }
     }
-    let wet = |i: i32| water_surface_at(seed, inside(i % cells), inside(i / cells)).is_some();
-    let wettable: Vec<bool> = (0..cells * cells).map(wet).collect();
-    let diagonals = vec![false; wettable.len()];
-    SurfaceGrid::new(side, half, ground, water, wettable, diagonals)
 }
 
-fn tile_index(size: i32, p: V2) -> usize {
-    let t = Tile::under(p);
-    (t.ty * size + t.tx) as usize
-}
-
-fn patch_hash(seed: u64, p: V2) -> u32 {
-    let t = Tile::under(p);
-    hash2_u32(t.tx.div_euclid(12), t.ty.div_euclid(12), seed as u32 ^ 0x1207)
-}
-
-/// Every seat gets the same count of iron and pitch in the same walking band.
-fn top_up_kits(map: &mut GameMap, seed: u64) {
-    let mut taken: std::collections::BTreeSet<Tile> =
-        map.nodes.iter().map(|n| Tile::under(n.pos)).collect();
-    for seat in map.seats.clone() {
-        let home = seat.keep.centre();
-        let mut spots: Vec<(u32, Tile)> = Vec::new();
-        for dy in -KIT_FAR..=KIT_FAR {
-            for dx in -KIT_FAR..=KIT_FAR {
-                let t = seat.keep.step(dx, dy);
-                let d2 = dx * dx + dy * dy;
-                if (KIT_NEAR * KIT_NEAR..=KIT_FAR * KIT_FAR).contains(&d2)
-                    && map.buildable(t)
-                    && !taken.contains(&t)
-                    && map.connected(Domain::Land, home, t.centre())
-                {
-                    spots.push((hash2_u32(t.tx, t.ty, seed as u32 ^ 0x9d17), t));
-                }
-            }
-        }
-        spots.sort_unstable();
-        let kinds = [(NodeKind::Iron, KIT_IRON), (NodeKind::Pitch, KIT_PITCH)];
-        let wanted = kinds.iter().flat_map(|&(k, n)| std::iter::repeat_n(k, n));
-        for (kind, (_, t)) in wanted.zip(spots) {
-            taken.insert(t);
-            map.nodes.push(NodeSeed { kind, pos: t.centre(), amount: ORE_YIELD, regen: 0 });
-        }
+fn facet(w: &World, k: usize, i: usize) -> Facet {
+    let g = &w.landscape;
+    if g.shore[i] < Fx::ZERO {
+        Facet::Bed
+    } else if w.cliffs[k] {
+        Facet::Scarp
+    } else if g.shore[i] < 2 {
+        Facet::Shore
+    } else if g.ground[i] > crate::fx!("4.2") {
+        Facet::Crest
+    } else if matches!(w.lie[k], Lie::Flat | Lie::Wet) {
+        Facet::Flat
+    } else {
+        Facet::Slope
     }
+}
+
+/// Bed and water on the half-tile lattice. Odd vertices are tile centres.
+fn surface(w: &World, marine: &[bool]) -> SurfaceGrid {
+    let g = &w.landscape;
+    let side = PLAY * 2 + 1;
+    let vertex = |field: &dyn Fn(usize) -> Fx| -> Vec<Fx> {
+        (0..side * side)
+            .map(|v| {
+                let (x, y) = (v % side + 2 * APRON - 1, v / side + 2 * APRON - 1);
+                let (ax, ay) = (x / 2, y / 2);
+                let (bx, by) = (x.div_ceil(2), y.div_ceil(2));
+                (field(ay * SIDE + ax) + field(ay * SIDE + bx) + field(by * SIDE + ax) + field(by * SIDE + bx)) / 4
+            })
+            .collect()
+    };
+    let (ground, water) = (vertex(&|i| g.ground[i]), vertex(&|i| g.water[i]));
+    let cells = side - 1;
+    let wettable = (0..cells * cells)
+        .map(|c| {
+            let i = tile_index(c % cells / 2, c / cells / 2);
+            [i, i - 1, i + 1, i - SIDE, i + SIDE, i - SIDE - 1, i - SIDE + 1, i + SIDE - 1, i + SIDE + 1].iter().any(|&j| g.wet[j])
+        })
+        .collect();
+    let diagonals = (0..cells * cells).map(|c| (c % cells + c / cells).is_multiple_of(2)).collect();
+    let sea = (0..cells * cells).map(|c| marine[c / cells / 2 * PLAY + c % cells / 2]).collect();
+    SurfaceGrid::new(side, crate::fx!("0.5"), ground, water, wettable, diagonals).with_sea(sea)
 }

@@ -161,7 +161,11 @@ impl TileWorld {
         let near = streams::chart(&streams, LATTICE, 4.0);
         let wet: Vec<bool> = self.shore.iter().map(|shore| *shore < 0.0).collect();
         let level = levels(&self, &wet);
-        let banks = soften(&soften(&self.shore));
+        // Rounding a corner may not lift a hull out of the water, or drown a man.
+        let mut banks = soften(&soften(&self.shore));
+        for (bank, shore) in banks.iter_mut().zip(&self.shore) {
+            *bank = if *shore < 0.0 { bank.min(-0.2) } else { bank.max(0.2) };
+        }
         let running = crags::share(&self.kind, |kind| matches!(kind, GroundKind::Riverbed | GroundKind::Ford));
         let count = LATTICE * LATTICE;
         let lattice = |i: usize| (i % LATTICE, i / LATTICE);

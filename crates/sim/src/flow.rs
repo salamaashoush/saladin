@@ -7,7 +7,7 @@
 use crate::map::{GameMap, Tile};
 use crate::math::{Fx, V2, dist2, step_toward};
 use crate::pathfinding::clear_straight_line;
-use crate::terrain::Domain;
+use crate::map::Domain;
 use fixed_map::Map as KeyMap;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

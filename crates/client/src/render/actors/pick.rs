@@ -59,7 +59,7 @@ impl ActorScene {
     }
 
     pub fn prop_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
-        nearest(self.props.iter().filter_map(|draw| {
+        nearest(self.props.iter().chain(self.standing.iter()).filter_map(|draw| {
             let spec = CATALOGUE.prop(draw.look);
             let half = Vec2::splat(spec.wide * draw.scale.x * 0.8);
             Some((enter(ray, draw.at, 0.0, half, spec.tall * draw.scale.y)?, draw.id))

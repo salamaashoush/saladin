@@ -14,8 +14,6 @@ const FORD_SIGHT: Fx = fx!("20");
 const SETTLER_SIGHT: Fx = fx!("6");
 /// Desert guides show this much round what an enemy would rather hide.
 const GUIDED: Fx = fx!("4");
-/// A company that fought this lately has given itself away.
-const NOISY: u64 = 5 * TICKS_PER_SECOND;
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(look.in_set(SimSet::Know));
@@ -142,7 +140,8 @@ fn look(scene: Scene, mut vision: ResMut<Vision>, mut scratch: Local<Scratch>) {
     // Only a company that stands still and has kept quiet can lie in wait.
     s.wary.clear();
     s.wary.extend(companies.iter().map(|(id, r, n)| {
-        let quiet = n.last_blow == 0 || tick.0 >= n.last_blow + NOISY;
+        // Whoever fights has given himself away.
+        let quiet = !n.under_blows(tick.0);
         (id.0, r.arrived && quiet)
     }));
     s.seen.clear();
@@ -242,8 +241,8 @@ fn sees_any(sight: &saladin_sim::sight::Sight, m: &Memory) -> bool {
     saladin_sim::placement::covered(m.kind, m.at, m.facing).any(|t| sight.sees(t.centre()))
 }
 
-/// A company as others make it out: what it is and how many, never its orders,
-/// its nerve or its supplies.
+/// A company as others make it out: what it is, how many and how they bear
+/// themselves, never its orders or its supplies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Banner {
     pub id: u64,
@@ -252,6 +251,11 @@ pub struct Banner {
     /// Men in view, and the middle of them.
     pub men: u8,
     pub at: V2,
+    /// Its nerve to the nearest ten, as anybody can tell who looks at the ranks.
+    pub nerve: u8,
+    pub broken: bool,
+    /// Under blows or arrows a moment ago.
+    pub fighting: bool,
 }
 
 /// Everything a team may know about everybody else.
@@ -283,7 +287,17 @@ pub fn known(world: &World, team: u8) -> Known {
                 let n = Fx::from_num(men.len() as i32);
                 let sum = men.iter().fold(V2::ZERO, |a, p| a.add(*p));
                 let at = V2::new(sum.x / n, sum.y / n);
-                out.companies.push(Banner { id, owner, kind: c.kind, men: men.len() as u8, at });
+                let nerve = get::<Nerve>(world, id).copied().unwrap_or_default();
+                out.companies.push(Banner {
+                    id,
+                    owner,
+                    kind: c.kind,
+                    men: men.len() as u8,
+                    at,
+                    nerve: (nerve.now / 10).round().to_num::<u8>() * 10,
+                    broken: nerve.broken,
+                    fighting: nerve.under_blows(world.resource::<Tick>().0),
+                });
             }
         } else if let Some(b) = get::<Body>(world, id).filter(|b| sight.sees(b.pos)) {
             out.people.push((id, owner, b.pos));

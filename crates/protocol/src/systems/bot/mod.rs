@@ -8,6 +8,7 @@ mod architect;
 mod captain;
 mod envoy;
 mod eyes;
+mod ferry;
 mod hand;
 mod marshal;
 mod steward;
@@ -20,7 +21,9 @@ pub use story::{Line, bark, says, story};
 use crate::*;
 use bevy_ecs::prelude::{Entity, IntoScheduleConfigs, Schedule, World};
 use hand::Hand;
+use saladin_sim::V2;
 use saladin_sim::mind::{JOURNAL, Plan, Reason, Thought, Turn};
+use std::sync::Arc;
 use study::Study;
 
 /// Ticks between the turns of two players, so that no tick carries everybody.
@@ -53,7 +56,7 @@ fn think(world: &mut World) {
     for (n, &(player, e)) in minded.iter().enumerate() {
         let Some(mut mind) = world.get_mut::<Mind>(e).map(|mut m| std::mem::take(&mut *m)) else { continue };
         let now = world.resource::<Tick>().0 + n as u64 * STAGGER;
-        let mut desk = Desk { map: &map, study: &mut study, orders: Vec::new() };
+        let mut desk = Desk { map: &map, study: &mut study, orders: Vec::new(), sails: false };
         turn(world, &mut desk, player, &mut mind, now, &heard);
         let orders = desk.orders;
         if let Some(mut m) = world.get_mut::<Mind>(e) {
@@ -70,6 +73,15 @@ struct Desk<'a> {
     map: &'a Map,
     study: &'a mut Study,
     orders: Vec<PlayerCommand>,
+    /// Whether he whose turn it is has ships to cross water with.
+    sails: bool,
+}
+
+impl Desk<'_> {
+    /// How far everything is from a place for his host.
+    fn field(&mut self, at: V2) -> Arc<Vec<u16>> {
+        self.study.field(at, self.sails)
+    }
 }
 
 /// One player's part of a tick. `now` is the tick on his own clock, which only
@@ -90,6 +102,7 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
     if h.keep.is_none() && h.bands.is_empty() {
         return;
     }
+    desk.sails = !h.hulls.is_empty();
     if mind.wits.rivals.is_empty() {
         eyes::wake(world, desk.map, &h, mind);
     }
@@ -105,6 +118,7 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
     }
     if march {
         marshal::march(world, desk, &h, mind);
+        ferry::sail(desk, &h, mind);
         envoy::speak(world, desk, &h, mind);
     }
     if act {

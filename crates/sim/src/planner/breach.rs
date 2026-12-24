@@ -13,7 +13,7 @@ use crate::mind::Method;
 use crate::placement::{centre, covered};
 use crate::sight::Memory;
 use crate::structures::{BuildState, BuildingKind, Footing, structure_def};
-use crate::terrain::Domain;
+use crate::map::Domain;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 

@@ -9,7 +9,7 @@
 //!   war cost  [seed] [minutes]            the price of seven bots, tick by tick
 //!
 //! `WATCH`, `FROM` and `STEP` follow one player's companies in `tell`.
-//! Without a `THEATRE` the seed picks one of those that can be crossed on foot.
+//! Without a `THEATRE` the seed picks one.
 //! `PLAYERS`, `THEATRE`, `LEVELS` (e.g. 210) and `PERSONAS` (e.g. 0123) set the table.
 
 use bevy_app::App;
@@ -43,7 +43,7 @@ struct Table {
 
 impl Table {
     fn set(seed: u64, players: u8, levels: &[u8], personas: &[u8]) -> Table {
-        let theatre = Theatre::ALL[number("THEATRE", seed % 3) as usize % Theatre::ALL.len()];
+        let theatre = Theatre::ALL[number("THEATRE", seed % 4) as usize % Theatre::ALL.len()];
         let map = MapSpec { seed, theatre, players };
         let ground = Arc::new(GameMap::generate(map));
         let pick = |of: &[u8], n: usize, or: u8| of.get(n % of.len().max(1)).copied().unwrap_or(or);
@@ -340,6 +340,19 @@ fn idleness(w: &mut World, p: u64, out: &mut (u64, u64)) {
     }
 }
 
+/// Which players share dry land, and with which places worth having.
+fn lands(seeds: u64) {
+    for n in 0..seeds {
+        let seed = 11 + n * 7;
+        let theatre = Theatre::ALL[number("THEATRE", 3) as usize % Theatre::ALL.len()];
+        let map = GameMap::generate(MapSpec { seed, theatre, players: number("PLAYERS", 2) as u8 });
+        let of = |t: Tile| map.nearest_open(Domain::Land, t.centre(), 12).and_then(|p| map.region(Domain::Land, p));
+        let seats: Vec<_> = map.seats().iter().map(|s| of(s.keep)).collect();
+        let sites: Vec<_> = map.plan().sites.iter().map(|s| (s.kind, of(s.at))).collect();
+        println!("seed {seed} {theatre:?}: seats {seats:?} sites {sites:?}");
+    }
+}
+
 /// Six matches at a time. Each pairing is played from both seats.
 fn duel(seeds: u64, minutes: u64) {
     let pairs: [(u8, u8); 3] = [(2, 0), (2, 1), (1, 0)];
@@ -549,6 +562,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("cost") => cost(arg(1, 4), arg(2, 20), arg(3, 3)),
         Some("ends") => ends(arg(1, 8), arg(2, 45)),
+        Some("lands") => lands(arg(1, 8)),
         Some("duel") => duel(arg(1, 4), arg(2, 40)),
         _ => tell(arg(1, 4), arg(2, 20)),
     }

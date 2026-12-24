@@ -5,7 +5,7 @@ use crate::biomes::Biome;
 use crate::map::{GameMap, RegionId, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::sight::covers;
-use crate::terrain::Domain;
+use crate::map::Domain;
 use std::cmp::Reverse;
 
 pub const CELL: i32 = 4;
@@ -26,7 +26,8 @@ fn dryness(cover: Biome) -> u8 {
 }
 
 /// Everything here follows from the map alone, so it is worked out once and
-/// never saved.
+/// never saved. Behind the cells of the land come as many of the sea, so that one
+/// search can go down to a shore, over the water and on.
 pub struct Ground {
     size: i32,
     side: i32,
@@ -41,6 +42,10 @@ pub struct Ground {
     /// Tiles from the middle of the widest gap in the cell to its sides.
     room: Vec<u8>,
     ford: Vec<bool>,
+    /// Where men go aboard in a cell: a place on the shore and one afloat.
+    quays: Vec<Option<(Tile, Tile)>>,
+    /// Whether some places worth having can only be reached by ship.
+    pub parted: bool,
     /// Tiles that hold a deposit, which nothing may be built on.
     pub deposits: Vec<bool>,
 }
@@ -55,6 +60,10 @@ pub struct Scratch {
 
 /// More than the dearest single step with its toll, and a power of two.
 const LANES: usize = 2048;
+/// Tenths of a tile a host loses waiting for boats, on each side of the water, and
+/// what a cell of open sea costs beside plain ground.
+const BOARDING: u32 = 300;
+const AFLOAT: u8 = 7;
 const TOLL_MAX: u32 = 600;
 const UNASKED: u16 = u16::MAX;
 
@@ -67,14 +76,16 @@ impl Ground {
         let mut g = Ground {
             size,
             side,
-            cost: vec![0; cells],
-            links: vec![0; cells],
-            foot: vec![Tile::new(0, 0); cells],
-            dry: vec![0; cells],
-            wet: vec![false; cells],
-            hides: vec![false; cells],
-            room: vec![0; cells],
-            ford: vec![false; cells],
+            cost: vec![0; cells * 2],
+            links: vec![0; cells * 2],
+            foot: vec![Tile::new(0, 0); cells * 2],
+            dry: vec![0; cells * 2],
+            wet: vec![false; cells * 2],
+            hides: vec![false; cells * 2],
+            room: vec![0; cells * 2],
+            ford: vec![false; cells * 2],
+            quays: vec![None; cells],
+            parted: parted(map),
             deposits: vec![false; (size * size) as usize],
         };
         for n in map.nodes() {
@@ -82,7 +93,7 @@ impl Ground {
                 g.deposits[i] = true;
             }
         }
-        let mut region: Vec<Option<RegionId>> = vec![None; cells];
+        let mut region: Vec<Option<RegionId>> = vec![None; cells * 2];
         let mut springs = Vec::new();
         for c in 0..cells {
             let corner = Tile::new(c as i32 % side * CELL, c as i32 / side * CELL);
@@ -124,21 +135,51 @@ impl Ground {
                 g.wet[n] = true;
             }
         }
+        if g.parted {
+            g.launch(map, &mut region);
+        }
         g.join(map, &region);
         g
     }
 
+    /// The sea as cells of its own, and the shores where the two meet.
+    fn launch(&mut self, map: &GameMap, region: &mut [Option<RegionId>]) {
+        let (cells, sea) = (self.cells(), map.main_sea());
+        let afloat = |t: Tile| map.region(Domain::Sea, t.centre()) == sea && map.point_clear(Domain::Sea, t.centre());
+        for c in 0..cells {
+            let corner = Tile::new(c as i32 % self.side * CELL, c as i32 / self.side * CELL);
+            let middle = corner.step(CELL / 2, CELL / 2).centre();
+            let tiles = || (0..CELL * CELL).map(|n| corner.step(n % CELL, n / CELL)).filter(|&t| map.contains(t));
+            let Some(spot) = tiles().filter(|&t| afloat(t)).min_by_key(|t| (dist2(t.centre(), middle), *t)) else { continue };
+            (self.cost[cells + c], self.foot[cells + c], self.room[cells + c]) = (AFLOAT, spot, u8::MAX);
+            region[cells + c] = sea;
+            let ashore = |t: &Tile| map.region(Domain::Land, t.centre()) == region[c] && map.point_clear(Domain::Land, t.centre());
+            if region[c].is_none() {
+                continue;
+            }
+            self.quays[c] = tiles()
+                .filter(ashore)
+                .flat_map(|t| tiles().filter(|&w| afloat(w)).map(move |w| (dist2(t.centre(), w.centre()), t, w)))
+                .min()
+                .filter(|q| q.0 <= 5)
+                .map(|q| (q.1, q.2));
+        }
+    }
+
     fn join(&mut self, map: &GameMap, region: &[Option<RegionId>]) {
         let cells = region.len();
-        let same = |t: Tile, r: Option<RegionId>| r.is_some() && map.region(Domain::Land, t.centre()) == r;
+        let shore = self.cells();
         for c in 0..cells {
-            let (x, y) = (c as i32 % self.side, c as i32 / self.side);
+            let sea = c / shore * shore;
+            let domain = if sea > 0 { Domain::Sea } else { Domain::Land };
+            let same = |t: Tile, r: Option<RegionId>| r.is_some() && map.region(domain, t.centre()) == r;
+            let (x, y) = ((c - sea) as i32 % self.side, (c - sea) as i32 / self.side);
             for (bit, (dx, dy)) in AROUND.iter().enumerate().take(2) {
                 let (nx, ny) = (x + dx, y + dy);
                 if nx >= self.side || ny >= self.side {
                     continue;
                 }
-                let n = (ny * self.side + nx) as usize;
+                let n = sea + (ny * self.side + nx) as usize;
                 let corner = Tile::new(x * CELL, y * CELL);
                 let meets = (0..CELL).any(|k| {
                     let a = if bit == 0 { corner.step(CELL - 1, k) } else { corner.step(k, CELL - 1) };
@@ -169,8 +210,21 @@ impl Ground {
 
     fn neighbour(&self, c: usize, bit: usize) -> Option<usize> {
         let (dx, dy) = AROUND[bit];
-        let (x, y) = (c as i32 % self.side + dx, c as i32 / self.side + dy);
-        ((0..self.side).contains(&x) && (0..self.side).contains(&y)).then(|| (y * self.side + x) as usize)
+        let sea = c / self.cells() * self.cells();
+        let (x, y) = ((c - sea) as i32 % self.side + dx, (c - sea) as i32 / self.side + dy);
+        ((0..self.side).contains(&x) && (0..self.side).contains(&y)).then(|| sea + (y * self.side + x) as usize)
+    }
+
+    /// The same cell on the other side of the waterline, where there is a quay.
+    fn across(&self, c: usize) -> Option<usize> {
+        let cells = self.cells();
+        self.quays[c % cells].map(|_| if c < cells { c + cells } else { c - cells })
+    }
+
+    /// The cell of open water a ship at `p` is in, or one close by.
+    pub fn afloat(&self, p: V2) -> Option<usize> {
+        let near = self.beside(self.cell(p), 2).map(|(n, off)| (n + self.cells(), off)).filter(|&(n, _)| self.open(n));
+        near.min_by_key(|&(n, (x, y))| (x * x + y * y, n)).map(|n| n.0)
     }
 
     fn beside(&self, c: usize, r: i32) -> impl Iterator<Item = (usize, (i32, i32))> + use<> {
@@ -182,7 +236,7 @@ impl Ground {
     }
 
     pub fn cells(&self) -> usize {
-        self.cost.len()
+        self.cost.len() / 2
     }
 
     pub fn cell(&self, p: V2) -> usize {
@@ -223,14 +277,25 @@ impl Ground {
 
     /// Walking distance from the nearest of `from` to every cell, with `toll`
     /// added for each cell entered. With `goal` given it stops there, and cells
-    /// further off are left with no more than a guess.
-    pub fn measure(&self, from: &[V2], goal: Option<V2>, toll: impl Fn(usize) -> u32, out: &mut Vec<u16>, s: &mut Scratch) {
+    /// further off are left with no more than a guess. Those who have ships may
+    /// also go `by_sea`.
+    pub fn measure(
+        &self,
+        from: &[V2],
+        goal: Option<V2>,
+        by_sea: bool,
+        toll: impl Fn(usize) -> u32,
+        out: &mut Vec<u16>,
+        s: &mut Scratch,
+    ) {
+        let by_sea = by_sea && self.parted;
+        let nodes = if by_sea { self.cost.len() } else { self.cells() };
         out.clear();
-        out.resize(self.cells(), FAR);
+        out.resize(nodes, FAR);
         s.lanes.resize_with(LANES, Vec::new);
         s.lanes.iter_mut().for_each(Vec::clear);
         s.tolls.clear();
-        s.tolls.resize(self.cells(), UNASKED);
+        s.tolls.resize(nodes, UNASKED);
         let mut waiting = 0usize;
         for &p in from {
             let c = self.cell(p);
@@ -259,6 +324,14 @@ impl Ground {
                 let c = usize::from(c);
                 if u32::from(out[c]) != d {
                     continue;
+                }
+                if by_sea && let Some(n) = self.across(c) {
+                    let there = (d + BOARDING).min(u32::from(FAR) - 1);
+                    if there < u32::from(out[n]) {
+                        out[n] = there as u16;
+                        s.lanes[there as usize % LANES].push(n as u16);
+                        waiting += 1;
+                    }
                 }
                 for (bit, hop) in hops.iter().enumerate() {
                     if self.links[c] & (1 << bit) == 0 {
@@ -312,11 +385,23 @@ impl Ground {
                 None => return Vec::new(),
             }
         }
+        let mut way = self.way_from(field, c);
+        way.reverse();
+        way
+    }
+
+    /// The cells walked by somebody in a known cell, who may be at sea, to where the
+    /// field was measured.
+    pub fn way_from(&self, field: &[u16], mut c: usize) -> Vec<u16> {
+        if field.get(c).is_none_or(|&d| d == FAR) {
+            return Vec::new();
+        }
         let mut out = vec![c as u16];
         while field[c] != 0 && out.len() < 512 {
             let next = (0..8)
                 .filter(|bit| self.links[c] & (1 << bit) != 0)
                 .filter_map(|bit| self.neighbour(c, bit))
+                .chain(self.across(c).filter(|&n| n < field.len()))
                 .min_by_key(|&n| (field[n], n));
             match next {
                 Some(n) if field[n] < field[c] => c = n,
@@ -324,8 +409,19 @@ impl Ground {
             }
             out.push(c as u16);
         }
-        out.reverse();
         out
+    }
+
+    /// Where a march along `way` first goes aboard and first lands again: the shore
+    /// and the ship's place for each. A way that begins at sea has only a landing.
+    pub fn passage(&self, way: &[u16]) -> Option<[(Tile, Tile); 2]> {
+        let cells = self.cells();
+        let sea = |c: u16| usize::from(c) >= cells;
+        let on = way.iter().position(|&c| sea(c))?;
+        let off = on + way[on..].iter().position(|&c| !sea(c))?;
+        let landing = self.quays[usize::from(way[off])]?;
+        let quay = on.checked_sub(1).and_then(|i| self.quays[usize::from(way[i])]);
+        Some([quay.unwrap_or(landing), landing])
     }
 
     /// A few points that keep a march on `way`: the corners that matter, never
@@ -425,6 +521,14 @@ impl Ground {
     }
 }
 
+/// Whether water lies between some of the places a war is fought over.
+fn parted(map: &GameMap) -> bool {
+    let of = |t: Tile| map.nearest_open(Domain::Land, t.centre(), 9).and_then(|p| map.region(Domain::Land, p));
+    let mut all = map.seats().iter().map(|s| s.keep).chain(map.plan().sites.iter().map(|s| s.at)).filter_map(of);
+    let first = all.next();
+    map.main_sea().is_some() && all.any(|r| Some(r) != first)
+}
+
 /// How far a point lies from the straight way between two others.
 pub fn off_line(p: V2, a: V2, b: V2) -> Fx {
     let (along, rel) = (b.sub(a), p.sub(a));
@@ -485,7 +589,7 @@ mod tests {
 
     fn measured(g: &Ground, from: V2) -> Vec<u16> {
         let mut out = Vec::new();
-        g.measure(&[from], None, |_| 0, &mut out, &mut Scratch::default());
+        g.measure(&[from], None, false, |_| 0, &mut out, &mut Scratch::default());
         out
     }
 
@@ -519,6 +623,7 @@ mod tests {
         g.measure(
             &[v(4, 40)],
             None,
+            false,
             |c| if dist2(g.at(c), g.at(feared)) < 200 { 200 } else { 0 },
             &mut out,
             &mut Scratch::default(),

@@ -8,7 +8,7 @@ use crate::*;
 use saladin_sim::mind::{Ask, Holding, Rival, SIGHTINGS, Seen, Sighting, Want};
 use saladin_sim::planner::character::misjudge;
 use saladin_sim::planner::odds::{Band, points};
-use saladin_sim::{Fx, SiteKind, V2, dist, dist2, fx};
+use saladin_sim::{Fx, Role, SiteKind, V2, company_def, dist, dist2, fx};
 
 /// Ticks for which something seen counts as being there now.
 pub const FRESH: u64 = 100;
@@ -261,6 +261,9 @@ pub fn faces(foe: V2, men: i32, going: V2, at: V2, mounted: bool) -> bool {
 /// How a sighting is weighed by this bot: miscounted by its skill, steadily.
 pub fn weigh(h: &Hand, s: &Sighting) -> Option<Band> {
     let Seen::Company { kind, men } = s.what else { return None };
+    if company_def(kind).role == Role::Hull {
+        return None;
+    }
     let men = misjudge(Fx::from_num(men), h.skill.blur, s.id as u32);
     Some(Band { kind, men, heart: Fx::ONE })
 }
@@ -270,7 +273,7 @@ pub fn weigh(h: &Hand, s: &Sighting) -> Option<Band> {
 pub fn foes_near(h: &Hand, mind: &Mind, at: V2, reach: Fx, age: u64) -> Vec<Band> {
     mind.sightings
         .iter()
-        .filter(|s| h.tick - s.tick <= age && !s.lost && dist2(s.at, at) <= reach * reach)
+        .filter(|s| h.tick - s.tick <= age && !s.lost && dist2(s.at, at) <= reach * reach && !h.overseas(s.at, at))
         .filter_map(|s| weigh(h, s))
         .collect()
 }

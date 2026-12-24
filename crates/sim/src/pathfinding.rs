@@ -115,6 +115,14 @@ where
             t_max_x = t_max_x.saturating_add(t_delta_x);
             t_max_y = t_max_y.saturating_add(t_delta_y);
         }
+        // A line that ends on a boundary touches the tile beyond it, and must
+        // not go in.
+        if cx == ex {
+            t_max_x = inf;
+        }
+        if cy == ey {
+            t_max_y = inf;
+        }
         if !passable(cx, cy) {
             return false;
         }

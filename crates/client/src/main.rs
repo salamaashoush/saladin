@@ -15,6 +15,7 @@ mod dev;
 mod devctl_client;
 mod environment;
 mod game;
+mod over_field;
 mod perf;
 mod render;
 mod terrain;
@@ -105,7 +106,7 @@ fn main() {
             (camera::pan_camera, camera::zoom_camera, camera::rotate_camera, camera::drag_pan)
                 .chain()
                 .in_set(FrameSet::Control),
-            (camera::frame_keep, camera::smooth_camera, camera::publish_view).chain().in_set(FrameSet::Publish),
+            (camera::frame_keep, camera::smooth_camera, camera::publish_view, over_field::hang).chain().in_set(FrameSet::Publish),
             render::sync::describe
                 .in_set(render::actors::ActorSystems::Describe)
                 .run_if(render::actors::showcase::off)

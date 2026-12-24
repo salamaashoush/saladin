@@ -1,6 +1,7 @@
 //! What lies around the field while a match is played.
 
 pub mod aside;
+mod balance;
 pub mod cards;
 mod chat;
 pub mod deck;
@@ -57,6 +58,7 @@ pub fn common_changed(
 }
 
 pub(crate) fn plugin(app: &mut App) {
+    balance::plugin(app);
     top::plugin(app);
     cards::plugin(app);
     deck::plugin(app);

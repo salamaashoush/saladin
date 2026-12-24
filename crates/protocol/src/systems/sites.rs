@@ -1,6 +1,5 @@
 use crate::*;
 use saladin_sim::cause::*;
-use saladin_sim::water::CISTERN_REACH;
 use saladin_sim::{
     Boon, BuildingKind, CompanyKind, Domain, Faction, Fx, Good, Role, SiteKind, dist2, strength_of,
 };
@@ -231,7 +230,7 @@ fn garrison_city(world: &mut World) {
     let at = city.at.centre();
     for n in 0..CITY_MILITIA {
         let heading = (n * 5) as u8;
-        let post = at.add(saladin_sim::formation::heading_dir(heading).scale(saladin_sim::fx!("4")));
+        let post = at.add(saladin_sim::formation::heading_dir(heading).scale(saladin_sim::fx!("10")));
         setup::raise_company(world, 0, CompanyKind::Levy, 16, post, heading);
     }
 }
@@ -266,7 +265,8 @@ fn claim(world: &mut World, lay: &Lay, i: usize) -> bool {
             s.claim += claim_step(holder != 0);
             if holder == 0 && s.kind == SiteKind::City {
                 // Townsmen who open the gate to a host go home.
-                for b in lay.bands.iter().filter(|b| b.owner == 0 && dist2(b.at, s.at.centre()) <= CISTERN_REACH * CISTERN_REACH) {
+                let near = site_reach(SiteKind::City);
+                for b in lay.bands.iter().filter(|b| b.owner == 0 && dist2(b.at, s.at.centre()) <= near * near) {
                     disband(world, b.id);
                 }
             }

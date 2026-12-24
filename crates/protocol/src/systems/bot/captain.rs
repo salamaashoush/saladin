@@ -30,7 +30,7 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if foes.is_empty() {
         return;
     }
-    let near = |b: &Own| foes.iter().any(|(f, _)| meets(b, f));
+    let near = |b: &Own| foes.iter().any(|(f, _)| meets(h, b, f));
     let mut left: Vec<u64> = h.bands.iter().filter(|b| b.host == 0 && near(b)).map(|b| b.id).collect();
     if left.is_empty() {
         return;
@@ -54,8 +54,8 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     }
 }
 
-fn meets(b: &Own, f: &Foe) -> bool {
-    faces(f.at, f.men, f.going, b.at, company_def(b.kind).role == Role::Horse)
+fn meets(h: &Hand, b: &Own, f: &Foe) -> bool {
+    faces(f.at, f.men, f.going, b.at, company_def(b.kind).role == Role::Horse) && !h.overseas(f.at, b.at)
 }
 
 fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64], all: &[(Foe, Band)]) {
@@ -135,7 +135,7 @@ fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64
         })
         .collect();
     // Whoever is on his way off is let go.
-    let foes: Vec<Foe> = here.iter().map(|f| f.0).filter(|f| bands.iter().any(|b| meets(b, f))).collect();
+    let foes: Vec<Foe> = here.iter().map(|f| f.0).filter(|f| bands.iter().any(|b| meets(h, b, f))).collect();
     let refuge = refuge(desk, h, mind, middle);
     let field = Field { stance, post: middle, refuge, ours: &friends, foes: &foes, craft: h.skill.craft };
     let mut moves = Vec::new();
