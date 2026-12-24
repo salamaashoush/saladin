@@ -65,7 +65,7 @@ fn provinces(crew: Crew, l: &Layout, t: &Terrain, dice: &mut Dice) -> (Vec<usize
     let homes: Vec<u32> = anchors.iter().map(|&a| face(a)).collect();
     let id = crew.grid(SIDE, |x, y| {
         let p = spot(x, y);
-        let q = V2::new(p.x + bend.0.at(p) * 13, p.y + bend.1.at(p) * 13);
+        let q = V2::new(p.x + bend.0.at(p) * 30, p.y + bend.1.at(p) * 30);
         let own = face(y * SIDE + x);
         let mut best = (Fx::MAX, 0u16);
         for (k, a) in places.iter().enumerate() {
@@ -216,7 +216,7 @@ pub fn cover(crew: Crew, l: &Layout, t: &Terrain, c: &Climate, dice: &mut Dice) 
         let how = lie(c, i);
         let mix = KINDS[kind].mix[how as usize];
         let mut v = draw(mix, large[i]);
-        if matches!(v.family(), Family::Field | Family::Clay | Family::Gravel) {
+        if matches!(v.family(), Family::Field) {
             v = draw(mix, small[i]);
         }
         let tn = thicket.at(p);
@@ -288,7 +288,7 @@ fn merge_scraps(crew: Crew, cover: &mut [Cover]) {
             }
             k += 1;
         }
-        if patch.len() < 26 {
+        if patch.len() < if kind.family() == Family::Clay { 160 } else { 26 } {
             patch.iter().for_each(|&i| keep[i] = false);
         }
     }

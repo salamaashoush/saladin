@@ -19,6 +19,9 @@ const HARDINESS: Fx = fx!("2.6");
 /// Cells over which a head fades in or a dying wadi fades out.
 const FADE: usize = 8;
 const SHORTEST: u32 = 7;
+/// Land that must drain through a dry bed before a flood carves it.
+const WADI_LAND: u32 = 700;
+const SHORTEST_WADI: u32 = 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -86,7 +89,7 @@ pub fn run(l: &Layout, flow: Drainage, rain: &[Fx], walkable: &[bool], z: &mut [
         let missing = ARID - rain[i];
         let own = if missing <= Fx::ZERO && runoff[i] > 125 {
             ChannelKind::Stream
-        } else if missing > Fx::ZERO && area[i] > 260 {
+        } else if missing > Fx::ZERO && area[i] > WADI_LAND {
             ChannelKind::Wadi
         } else {
             ChannelKind::None
@@ -130,7 +133,7 @@ pub fn run(l: &Layout, flow: Drainage, rain: &[Fx], walkable: &[bool], z: &mut [
         }
     }
     for i in mouths {
-        if steps[i] < SHORTEST {
+        if steps[i] < if kind[i] == ChannelKind::Wadi { SHORTEST_WADI } else { SHORTEST } {
             forget(i, &mut kind, &down);
         }
     }

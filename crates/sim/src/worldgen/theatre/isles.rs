@@ -193,7 +193,9 @@ pub(super) fn draw(players: usize, dice: &mut Dice) -> Plan {
         let length = isle.line.length();
         if to_the_edge && isle.seats > 0 {
             let inland = if isle.line.first().x < MIDDLE.x { fx!("0.30") } else { fx!("-0.30") };
-            let line = Line::new(isle.line.shifted(v(isle.radius * inland, Fx::ZERO)));
+            let spine = Line::new(isle.line.shifted(v(isle.radius * inland, Fx::ZERO)));
+            let bends: Vec<V2> = (0..=8).map(|k| spine.at(spine.length() * k / 8).add(v(dice.about(fx!("26")), Fx::ZERO))).collect();
+            let line = Line::smooth(&bends);
             let k = p.range(line.clone(), isle.radius * fx!("0.22"), fx!("0.9"));
             p.open_up(dice, On::Barrier(k), &line, 3 + players / 4, &[Opening::Gap, Opening::Pass, Opening::High], fx!("48"));
         } else if length > fx!("150") {

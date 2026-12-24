@@ -363,7 +363,7 @@ fn landforms(crew: Crew, l: &Layout, quiet: &[Fx], relief: &mut Relief, dice: &m
                 *z += table
                     * smoothstep(fx!("12"), fx!("24"), l.shore[i])
                     // Sheer on one side only: the other dips back into the plain.
-                    * smoothstep(fx!("0.40"), fx!("0.47"), mesa.at(p))
+                    * smoothstep(fx!("0.34"), fx!("0.54"), mesa.at(p))
                     * smoothstep(fx!("0.10"), fx!("0.60"), mesa.at(p.add(dip)))
                     * smoothstep(fx!("16"), fx!("26"), far_wall(i))
                     * smoothstep(fx!("9"), fx!("15"), far_river(i))
