@@ -93,11 +93,16 @@ fn provision(world: &mut World) {
             continue;
         }
         let Some(mut t) = get_mut::<Treasury>(world, side.id) else { continue };
-        let (bread, grain) = (t.0.get(Good::Food), t.0.get(Good::Grain));
-        let share = ration(Fx::from_num(bread + grain), bill);
-        let owed = due(bill, turn).min(bread + grain);
-        t.0.add(Good::Food, -owed.min(bread));
-        t.0.add(Good::Grain, -(owed - owed.min(bread)));
+        // What the mills have not got to goes to the camps as it is.
+        let larder = [Good::Food, Good::Flour, Good::Grain];
+        let all: i32 = larder.iter().map(|&g| t.0.get(g)).sum();
+        let share = ration(Fx::from_num(all), bill);
+        let mut owed = due(bill, turn).min(all);
+        for good in larder {
+            let from = owed.min(t.0.get(good));
+            t.0.add(good, -from);
+            owed -= from;
+        }
         needs.iter_mut().filter(|n| n.owner == side.id && n.bill > Fx::ZERO).for_each(|n| n.supply.fed = share);
     }
     for n in &needs {

@@ -5,10 +5,12 @@ use crate::*;
 use bevy_ecs::system::SystemParam;
 use bevy_platform::collections::HashMap;
 use saladin_sim::fortress::height;
+use saladin_sim::water::aridity;
 use saladin_sim::sight::{COVER_SPOT, Lie, Memory, SIGHT_CELL, SIGHT_SIDE, covers};
-use saladin_sim::{BuildState, BuildingKind, Call, CompanyKind, Fx, Layer, Tile, company_def, dist2, fx, hostile};
+use saladin_sim::{BuildState, BuildingKind, Call, CompanyKind, Fx, Layer, SiteKind, Tile, company_def, dist2, fx, hostile};
 
 const LEADER_SIGHT: Fx = fx!("14");
+const FORD_SIGHT: Fx = fx!("20");
 const SETTLER_SIGHT: Fx = fx!("6");
 /// Desert guides show this much round what an enemy would rather hide.
 const GUIDED: Fx = fx!("4");
@@ -105,7 +107,9 @@ fn look(scene: Scene, mut vision: ResMut<Vision>, mut scratch: Local<Scratch>) {
         );
     }
     for (o, site) in &sites {
-        open_eye(o, site.at.centre(), LEADER_SIGHT, 1);
+        // Where water is no prize, a well is a post that watches the crossing.
+        let ford = site.kind == SiteKind::Well && aridity(map.tile(site.at).cover) == 0;
+        open_eye(o, site.at.centre(), if ford { FORD_SIGHT } else { LEADER_SIGHT }, 1);
     }
     for (_, guided, _) in realms.iter().filter(|(_, r, c)| r.fallen_at.is_none() && c.under(Call::Guides, tick.0)) {
         let lords = others.iter().filter(|o| o.3.is_some()).map(|(_, o, b, _)| (o, b.pos));

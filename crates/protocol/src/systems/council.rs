@@ -17,7 +17,6 @@ const WATER_TRAIN: u64 = 240 * TICKS_PER_SECOND;
 const GUIDES: u64 = 180 * TICKS_PER_SECOND;
 const FIDAIS_AFTER: u64 = 60 * TICKS_PER_SECOND;
 const ALMS: u64 = 4;
-const CAPTIVITY: u64 = 180 * TICKS_PER_SECOND;
 const GUARD_REACH: Fx = fx!("8");
 const GUARDS: Fx = fx!("2");
 /// Sites held at once that open the second council without the City.
@@ -46,10 +45,20 @@ impl Cause {
     }
 }
 
-fn holds(world: &World, player: u64, boon: Boon) -> bool {
+pub(super) fn holds(world: &World, player: u64, boon: Boon) -> bool {
     get::<Council>(world, player)
         .zip(get::<Realm>(world, player))
         .is_some_and(|(c, r)| c.has(r.faction, boon))
+}
+
+/// How much further than others this realm's engines and fire throwers throw.
+pub(super) fn longer_throw(world: &World, player: u64, kind: CompanyKind) -> Fx {
+    let boon = match kind {
+        CompanyKind::Mangonel => Boon::GreatEngines,
+        CompanyKind::Naffatun => Boon::FireMasters,
+        _ => return Fx::ZERO,
+    };
+    if holds(world, player, boon) { fx!("2") } else { Fx::ZERO }
 }
 
 /// Halls a council's choice has opened beside the ones every realm knows.
@@ -99,7 +108,6 @@ pub(super) fn sit(world: &mut World) {
         shore_up(world, side, lay.tick);
     }
     strike(world, &lay);
-    release(world, &lay);
     send_home(world, lay.tick);
 }
 
@@ -200,7 +208,7 @@ fn heed(world: &mut World, lay: &Lay, side: &Side, call: Call) {
 }
 
 /// Open ground at the seat's door.
-fn door(world: &World, side: &Side) -> Option<V2> {
+pub(super) fn door(world: &World, side: &Side) -> Option<V2> {
     let map = world.resource::<Map>();
     let works = world.resource::<Works>();
     let seat = saladin_sim::Tile::under(side.seat?.at);
@@ -308,30 +316,8 @@ fn strike(world: &mut World, lay: &Lay) {
         if him.fate != Fate::Free || guarded || lay.side(owner).is_none_or(|s| s.fallen) {
             continue;
         }
-        let mut c = world.get_mut::<Commander>(e).expect("listed above");
-        (c.fate, c.with, c.goal) = (Fate::Captive { until: lay.tick + CAPTIVITY }, 0, None);
-        world.resource_mut::<Chronicle>().0.push(Event::CommanderDown { player: owner, by: mark.by });
-    }
-}
-
-/// Captives whose time is up come home to the seat.
-fn release(world: &mut World, lay: &Lay) {
-    let mut freed: Vec<(u64, Entity, u64)> = world
-        .query::<(&GameId, Entity, &Owner, &Commander)>()
-        .iter(world)
-        .filter(|(.., c)| matches!(c.fate, Fate::Captive { until } if lay.tick >= until))
-        .map(|(id, e, o, _)| (id.0, e, o.0))
-        .collect();
-    freed.sort_unstable_by_key(|f| f.0);
-    for (_, e, owner) in freed {
-        let Some(at) = lay.side(owner).and_then(|s| door(world, s)) else { continue };
-        *world.get_mut::<Commander>(e).expect("listed above") = Commander::default();
-        if let Some(mut b) = world.get_mut::<Body>(e) {
-            *b = Body::at(at, b.heading);
-        }
-        if let Some(mut h) = world.get_mut::<Health>(e) {
-            h.hp = h.max;
-        }
+        let team = super::fight::take_captive(world, e, mark.by);
+        super::nerve::mourn(world, team, at);
     }
 }
 

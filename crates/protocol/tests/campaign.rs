@@ -812,3 +812,201 @@ fn two_machines_agree_through_a_whole_campaign() {
     }
     assert!(cause(&apps[0], 2) < 4_900);
 }
+
+/// Two islands: a seat and a well on one, a village on the other.
+fn strait() -> Arc<GameMap> {
+    Country::of('.', 200)
+        .fill('~', 90..108, 0..200)
+        .put(&[('1', 40, 100), ('2', 180, 20), ('W', 70, 60), ('V', 125, 100)])
+        .map()
+}
+
+#[test]
+fn a_harbour_joins_a_village_across_the_water_to_the_seat() {
+    let mut app = war(strait(), &[0, 1]);
+    let village = site(&mut app, SiteKind::Village, 0);
+    cede(&mut app, village, 1);
+    secs(&mut app, 2);
+    assert!(!linked(&app, village), "nothing crosses the strait");
+    let harbour = build(&mut app, 1, BuildingKind::Harbour, 87, 100);
+    secs(&mut app, 2);
+    assert!(linked(&app, village));
+    let before = stock(&app, 1, Good::Food);
+    secs(&mut app, 10);
+    assert!(stock(&app, 1, Good::Food) > before, "it pays nothing");
+    blow(&mut app, |b| b.raze.push(harbour));
+    secs(&mut app, 2);
+    assert!(!linked(&app, village));
+}
+
+#[test]
+fn a_captive_comes_home_to_his_seat_for_a_ransom_or_later_for_nothing() {
+    for gold in [150, 149] {
+        let mut app = war(levant(), &[0, 1]);
+        let him = commander(&mut app, 1);
+        // A camp of his own beside the place he is taken at, which is not his seat.
+        build(&mut app, 1, BuildingKind::Camp, 90, 40);
+        app.world_mut().get_mut::<Body>(him).unwrap().pos = at(88, 44);
+        get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::of(&[(Good::Gold, gold)]);
+        let id = app.world().get::<GameId>(him).unwrap().0;
+        app.world_mut().resource_mut::<systems::Wounds>().0.push(systems::Wound { to: id, by: 0, hurt: 100_000 });
+        secs(&mut app, 88);
+        assert_ne!(app.world().get::<Commander>(him).unwrap().fate, Fate::Free);
+        let told = secs(&mut app, 5);
+        let bought = told.iter().any(|e| matches!(e, Event::CommanderHome { player: 1, ransom: 150 }));
+        assert_eq!((bought, stock(&app, 1, Good::Gold)), if gold == 150 { (true, 0) } else { (false, 149) });
+        if !bought {
+            let told = secs(&mut app, 92);
+            assert!(told.iter().any(|e| matches!(e, Event::CommanderHome { player: 1, ransom: 0 })));
+        }
+        assert!(dist(app.world().get::<Body>(him).unwrap().pos, at(20, 100)) < fx!("10"), "he is not at his seat");
+        assert_eq!(cause(&app, 1), CAUSE_START - TOLL_COMMANDER);
+    }
+}
+
+fn nerve(app: &App, company: u64) -> Fx {
+    get::<Nerve>(app.world(), company).unwrap().now
+}
+
+#[test]
+fn the_true_cross_carries_further_than_any_banner() {
+    let mut mended = Vec::new();
+    for relic in [false, true] {
+        let mut app = war(levant(), &[0, 1]);
+        if relic {
+            boon(&mut app, 1, Moment::HolyCity, Choice::Second);
+        }
+        let id = host(&mut app, 1, CompanyKind::Sergeants, 1, 60, 40)[0];
+        let him = commander(&mut app, 1);
+        app.world_mut().get_mut::<Body>(him).unwrap().pos = at(78, 40);
+        get_mut::<Nerve>(app.world_mut(), id).unwrap().now = fx!("40");
+        secs(&mut app, 5);
+        mended.push(nerve(&app, id) - fx!("40"));
+    }
+    assert!(mended[1] > mended[0] * 3 / 2, "{mended:?}");
+}
+
+#[test]
+fn a_sworn_order_stands_longer_and_the_vow_stops_a_panic() {
+    let mut left = Vec::new();
+    for sworn in [false, true] {
+        let mut app = war(levant(), &[0, 1]);
+        if sworn {
+            boon(&mut app, 1, Moment::KeepTwo, Choice::First);
+        }
+        let id = host(&mut app, 1, CompanyKind::Sergeants, 1, 60, 40)[0];
+        for (man, _) in commands::men_of(app.world(), id).into_iter().take(3) {
+            app.world_mut().resource_mut::<systems::Wounds>().0.push(systems::Wound { to: man, by: 0, hurt: 100_000 });
+        }
+        tick(&mut app, 4);
+        left.push(nerve(&app, id));
+    }
+    assert!(left[1] > left[0] + fx!("5"), "{left:?}");
+
+    for vow in [false, true] {
+        let mut app = war(levant(), &[0, 1]);
+        if vow {
+            answer(&mut app, 1, Call::Vow);
+            secs(&mut app, 2);
+        }
+        let near = host(&mut app, 1, CompanyKind::Sergeants, 1, 60, 40)[0];
+        let runs = host(&mut app, 1, CompanyKind::Levy, 1, 60, 48)[0];
+        get_mut::<Nerve>(app.world_mut(), runs).unwrap().now = Fx::ONE;
+        tick(&mut app, 4);
+        assert_eq!(nerve(&app, near) == fx!("100"), vow);
+    }
+}
+
+#[test]
+fn preached_levies_go_home_whole_when_they_shatter() {
+    for (preached, home) in [(false, 8), (true, 16)] {
+        let mut app = war(levant(), &[0, 1]);
+        if preached {
+            boon(&mut app, 2, Moment::HolyCity, Choice::Second);
+        }
+        let id = host(&mut app, 2, CompanyKind::Levy, 1, 140, 60)[0];
+        let now = now(&app);
+        let mut n = get_mut::<Nerve>(app.world_mut(), id).unwrap();
+        (n.now, n.breaks, n.broke_at) = (Fx::ONE, 1, now);
+        let told = tick(&mut app, 4);
+        assert!(told.iter().any(|e| matches!(e, Event::Shattered { company } if *company == id)));
+        let w = app.world_mut();
+        assert_eq!(w.query::<&Settler>().iter(w).count(), home);
+    }
+}
+
+#[test]
+fn great_engines_and_fire_masters_reach_men_who_think_themselves_safe() {
+    let cases = [(1, CompanyKind::Mangonel, Moment::KeepThree, 16), (2, CompanyKind::Naffatun, Moment::KeepThree, 7)];
+    for (player, kind, moment, gap) in cases {
+        for master in [false, true] {
+            let mut app = war(levant(), &[0, 1]);
+            if master {
+                boon(&mut app, player, moment, Choice::Second);
+            }
+            let by = host(&mut app, player, kind, 1, 60, 40)[0];
+            let foe = host(&mut app, 3 - player, CompanyKind::Levy, 1, 60 + gap, 40)[0];
+            // Both keep their ground, so only the length of the throw tells.
+            for (id, p) in [(by, player), (foe, 3 - player)] {
+                let stay = Intent::to(Task::Hold, get::<Route>(app.world(), id).unwrap().anchor);
+                order(&mut app, p, PlayerCommand::Order { companies: vec![id], intent: stay, queued: false });
+            }
+            let shot = secs(&mut app, 3).iter().any(|e| matches!(e, Event::Shot { by: b, .. } if *b == by));
+            assert_eq!(shot, master, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_city_given_up_on_terms_has_to_be_kept_like_any_other() {
+    let mut app = war(levant(), &[0, 1]);
+    let city = site(&mut app, SiteKind::City, 0);
+    cede(&mut app, city, 1);
+    get_mut::<Site>(app.world_mut(), city).unwrap().grant = Grant::Fief;
+    host(&mut app, 1, CompanyKind::Sergeants, 2, 100, 100);
+    for (dx, dy) in [(13, 0), (-13, 0), (0, 13), (0, -13), (9, 9)] {
+        host(&mut app, 2, CompanyKind::SpearGuard, 1, 100 + dx, 100 + dy);
+    }
+    secs(&mut app, 3);
+    let e = entity(app.world(), city).unwrap();
+    app.world_mut().get_mut::<Siege>(e).expect("a ring shuts it in").terms = Terms::Accepted;
+    let told = secs(&mut app, 2);
+    assert_eq!(took(&told, city), Some(2));
+    let s = *get::<Site>(app.world(), city).unwrap();
+    assert!(s.grant == Grant::Demesne && s.settled_at > now(&app) + 2 * MINUTE);
+}
+
+#[test]
+fn a_well_in_green_country_watches_the_crossing() {
+    let mut app = war(levant(), &[0, 1]);
+    let well = site(&mut app, SiteKind::Well, 0);
+    secs(&mut app, 1);
+    let far = at(62, 118);
+    assert!(!app.world().resource::<Vision>().sees(0, far));
+    cede(&mut app, well, 1);
+    secs(&mut app, 1);
+    assert!(app.world().resource::<Vision>().sees(0, far));
+}
+
+#[test]
+fn men_called_off_give_back_no_more_than_was_paid() {
+    let mut app = war(levant(), &[0, 1]);
+    get_mut::<Treasury>(app.world_mut(), 2).unwrap().0 = Goods([1000; 9]);
+    answer(&mut app, 2, Call::Alms);
+    secs(&mut app, 2);
+    for _ in 0..20 {
+        setup::spawn_settler(app.world_mut(), 2, at(180, 106));
+    }
+    let hall = build(&mut app, 2, BuildingKind::Barracks, 170, 108);
+    order(&mut app, 2, PlayerCommand::Raise { at: hall, kind: CompanyKind::SpearGuard, count: 1 });
+    let mut out = 0;
+    for _ in 0..90 {
+        secs(&mut app, 1);
+        out = get::<Yard>(app.world(), hall).unwrap().queue.first().map_or(out, |m| m.out);
+        if out >= 2 {
+            break;
+        }
+    }
+    assert!(out >= 2, "nobody came to the hall");
+    assert_eq!(get::<Yard>(app.world(), hall).unwrap().queue[0].paid.get(Good::Gold), 0);
+}

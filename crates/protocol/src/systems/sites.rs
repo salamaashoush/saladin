@@ -274,28 +274,34 @@ fn claim(world: &mut World, lay: &Lay, i: usize) -> bool {
     }
     let by = s.claimant;
     let taken = s.claim >= Fx::ONE;
-    if taken {
-        let settling = if s.kind == SiteKind::City { CITY_HAIL } else { SETTLING };
-        s = Site {
-            claimant: 0,
-            claim: Fx::ZERO,
-            grant: Grant::default(),
-            settled_at: lay.tick + settling,
-            linked: false,
-            ..s
-        };
-    }
     let Some(e) = entity(world, id) else { return false };
     if s != site {
         *world.get_mut::<Site>(e).expect("listed as a site") = s;
     }
     if taken {
-        world.entity_mut(e).insert(Owner(by));
-        world.resource_mut::<Chronicle>().0.push(Event::SiteTaken { site: id, by });
+        pass_to(world, e, by);
     } else if let Some(by) = threat.filter(|_| holder != 0 || s.kind == SiteKind::City) {
         world.resource_mut::<Chronicle>().0.push(Event::SiteThreatened { site: id, by });
     }
     taken
+}
+
+/// Give a site a new holder, who has yet to settle it.
+pub(super) fn pass_to(world: &mut World, e: Entity, by: u64) {
+    let tick = world.resource::<Tick>().0;
+    let Some(&GameId(site)) = world.get::<GameId>(e) else { return };
+    let Some(mut s) = world.get_mut::<Site>(e) else { return };
+    let settling = if s.kind == SiteKind::City { CITY_HAIL } else { SETTLING };
+    *s = Site {
+        claimant: 0,
+        claim: Fx::ZERO,
+        grant: Grant::default(),
+        settled_at: tick + settling,
+        linked: false,
+        ..*s
+    };
+    world.entity_mut(e).insert(Owner(by));
+    world.resource_mut::<Chronicle>().0.push(Event::SiteTaken { site, by });
 }
 
 /// Take a company and everyone aboard it off the field.

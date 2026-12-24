@@ -166,6 +166,8 @@ pub enum Event {
     CityHailed { player: u64 },
     /// The Keep is lost and the realm is ruled from here now.
     SeatMoved { player: u64, at: V2 },
+    /// A captive commander is back at his seat, for this much gold.
+    CommanderHome { player: u64, ransom: i32 },
     /// Something built bars the way to where this company was sent.
     NoWay { company: u64 },
 }

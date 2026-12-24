@@ -141,7 +141,9 @@ fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &
     }
     join(world, player, m.company, m.kind, door, mail);
     m.out += 1;
-    m.paid = def.price.share(i32::from(def.men - m.out), i32::from(def.men));
+    // Of what was really paid: help from outside may have made it cheaper.
+    let left = i32::from(def.men - m.out);
+    m.paid = m.paid.share(left, left + 1);
 }
 
 fn join(world: &mut World, player: u64, company: u64, kind: CompanyKind, at: V2, mail: bool) {

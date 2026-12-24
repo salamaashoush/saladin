@@ -77,6 +77,8 @@ struct Temper {
     pursue: Fx,
     /// Men leave their places for an enemy this near.
     lunge: Fx,
+    /// Reach beyond what the arm is known for.
+    longer: Fx,
     strikes: bool,
     /// Stands firm enough to shoot on foot.
     steady: bool,
@@ -94,7 +96,8 @@ impl Temper {
         let order = world.get::<Orders>(e)?.now;
         let (route, drill, contact) = (world.get::<Route>(e)?, world.get::<DrillState>(e)?, world.get::<Contact>(e)?);
         let def = company_def(band.kind);
-        let far = if def.range >= THROW { def.range } else { Fx::ZERO };
+        let longer = super::council::longer_throw(world, band.owner, band.kind);
+        let far = if def.range >= THROW { def.range + longer } else { Fx::ZERO };
         let flees = world.get::<Nerve>(e)?.broken || order.task == Task::Withdraw || drill.drill == Drill::Feign;
         // A hull carries no arms, a ram is no use against a man, and an engine that
         // has a wall to break throws at nothing else.
@@ -117,6 +120,7 @@ impl Temper {
             seek,
             pursue,
             lunge,
+            longer,
             strikes: !flees && !idle_hands,
             steady: route.arrived || contact.locked || drill.drill == Drill::Brace,
             braced: drill.drill == Drill::Brace && !flees,
@@ -367,7 +371,7 @@ fn pick_targets(world: &mut World, map: &Map, s: &mut Scratch) {
             s.contacts[n].locked = false;
             continue;
         };
-        let reach = company_def(band.kind).range + fx!("0.9");
+        let reach = company_def(band.kind).range + t.longer + fx!("0.9");
         let look = t.lunge.max(reach) + if reach > fx!("4") { fx!("5") } else { Fx::ZERO };
         s.foes.clear();
         s.foes.extend((0..s.roster.bands.len()).filter(|&f| {
@@ -398,6 +402,7 @@ fn pick_targets(world: &mut World, map: &Map, s: &mut Scratch) {
             seek: Fx::ZERO,
             pursue: Fx::ZERO,
             lunge: fx!("1.5"),
+            longer: Fx::ZERO,
             strikes: true,
             steady: true,
             braced: false,
@@ -421,7 +426,8 @@ fn pick_targets(world: &mut World, map: &Map, s: &mut Scratch) {
 /// The best opponent for one man, and whether he can be struck from here.
 fn pick(world: &World, map: &Map, s: &Scratch, i: usize, t: &Temper, foe: u64) -> (u64, bool) {
     let m = &s.roster.men[i];
-    let arms = arms_of(m);
+    let mut arms = arms_of(m);
+    arms.range += t.longer;
     let most = if arms.missile { arms.range + fx!("4") } else { t.lunge.max(arms.range + fx!("0.4")) };
     let mut best: Option<(Fx, u64, bool)> = None;
     let mut consider = |id: u64, at: V2, layer: Layer, radius: Fx, handicap: Fx| {
@@ -751,7 +757,9 @@ fn deal_out(world: &mut World, s: &Scratch, wounds: &mut Vec<Wound>) {
         }
         let at = world.get::<Body>(e).map_or(V2::ZERO, |b| b.pos);
         if world.get::<Commander>(e).is_some() {
-            take_captive(world, e, w.by, at);
+            let by = get::<Owner>(world, w.by).map_or(0, |o| o.0);
+            let team = take_captive(world, e, by);
+            world.resource_mut::<Shocks>().leaders.push((team, at));
             continue;
         }
         let owner = world.get::<Owner>(e).map_or(0, |o| o.0);
@@ -815,7 +823,8 @@ pub(super) fn close_ranks(world: &mut World, company: u64, files: u8) {
 /// How long a captive waits when nobody pays.
 pub(super) const CAPTIVITY: u64 = 180 * TICKS_PER_SECOND;
 
-fn take_captive(world: &mut World, e: Entity, by: u64, at: V2) {
+/// Take a commander prisoner for a player. Returns the team that lost him.
+pub(super) fn take_captive(world: &mut World, e: Entity, by: u64) -> u8 {
     let tick = world.resource::<Tick>().0;
     let player = world.get::<Owner>(e).map_or(0, |o| o.0);
     if let Some(mut c) = world.get_mut::<Commander>(e) {
@@ -824,8 +833,6 @@ fn take_captive(world: &mut World, e: Entity, by: u64, at: V2) {
     if let Some(mut t) = get_mut::<Tally>(world, player) {
         t.captured += 1;
     }
-    let team = get::<Realm>(world, player).map_or(works::NEUTRAL, |r| r.team);
-    world.resource_mut::<Shocks>().leaders.push((team, at));
-    let by = get::<Owner>(world, by).map_or(0, |o| o.0);
     world.resource_mut::<Chronicle>().0.push(Event::CommanderDown { player, by });
+    get::<Realm>(world, player).map_or(works::NEUTRAL, |r| r.team)
 }
