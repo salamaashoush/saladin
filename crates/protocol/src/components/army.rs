@@ -137,6 +137,15 @@ impl Default for Nerve {
     }
 }
 
+/// A company is taken to be fighting this long after the last blow.
+const HOT: u64 = 5 * crate::TICKS_PER_SECOND;
+
+impl Nerve {
+    pub fn under_blows(&self, tick: u64) -> bool {
+        self.last_blow > 0 && tick < self.last_blow + HOT
+    }
+}
+
 /// The enemy company this one has turned to, if any.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contact {

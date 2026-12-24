@@ -3,6 +3,7 @@
 //! run only when one of them has really changed.
 
 pub mod army;
+pub mod fights;
 pub mod focus;
 pub mod past;
 pub mod tell;
@@ -121,7 +122,16 @@ pub struct Turns {
     now: u16,
 }
 
-fn deal(tick: Option<Res<Tick>>, time: Res<Time<Real>>, mut turns: ResMut<Turns>, mut opened: Local<bool>) {
+/// Books read less often than after every tick, and after how many.
+const SLOW: [(Book, u64); 4] = [(Book::Ledger, 5), (Book::Counsel, 20), (Book::Sight, 5), (Book::Marks, 5)];
+
+fn deal(
+    tick: Option<Res<Tick>>,
+    time: Res<Time<Real>>,
+    mut turns: ResMut<Turns>,
+    mut opened: Local<bool>,
+    mut read: Local<[u64; SLOW.len()]>,
+) {
     let Some(tick) = tick else { return };
     let t = turns.bypass_change_detection();
     t.now = 0;
@@ -129,9 +139,10 @@ fn deal(tick: Option<Res<Tick>>, time: Res<Time<Real>>, mut turns: ResMut<Turns>
         // Whatever the last tick left is out of date and goes first.
         t.now = t.due;
         t.due = (1 << BOOKS) - 1;
-        for (book, every) in [(Book::Ledger, 5), (Book::Counsel, 20), (Book::Sight, 5), (Book::Marks, 5)] {
-            // Not all on the same tick either.
-            if *opened && !(tick.0 + book as u64).is_multiple_of(every) {
+        for ((book, every), read) in SLOW.into_iter().zip(read.iter_mut()) {
+            // Not all on the same tick either, and a frame may bring several.
+            let beat = (tick.0 + book as u64) / every;
+            if std::mem::replace(read, beat) == beat && *opened {
                 t.due &= !(1 << book as u8);
             }
         }
@@ -167,6 +178,7 @@ pub(crate) fn plugin(app: &mut App) {
         .add_systems(Update, (deal, who).chain().in_set(Gather).before(town::TownSet));
     town::plugin(app);
     army::plugin(app);
+    fights::plugin(app);
     war::plugin(app);
     focus::plugin(app);
     tell::plugin(app);

@@ -11,7 +11,7 @@ use saladin_interface::mount::Acts;
 use saladin_interface::state::{Nav, Playback, Preferences};
 use saladin_interface::tips::Tips;
 use saladin_protocol::{PlayerCommand, Policy, Tick, Treasury};
-use saladin_sim::{BuildingKind, Good, Ration};
+use saladin_sim::{BuildingKind, CompanyKind, Good, Ration};
 
 const DESK: UVec2 = UVec2::new(1920, 1080);
 
@@ -584,9 +584,10 @@ fn the_right_button_does_only_what_is_meant_for_it() {
     }
     t.world().resource_mut::<Tick>().0 += 1;
     t.frames(4);
-    let raise = t.find(|a| matches!(a, UiAction::Command(PlayerCommand::Raise { .. })));
+    let raise = t.find(|a| matches!(a, UiAction::Command(PlayerCommand::Raise { kind: CompanyKind::SpearGuard, .. })));
     t.press(raise, PointerButton::Secondary);
-    assert!(matches!(t.asked()[..], [Act::Command(PlayerCommand::Raise { count: 5, .. })]));
+    let asked = t.asked();
+    assert!(matches!(asked[..], [Act::Command(PlayerCommand::Raise { count: 5, .. })]), "{asked:?}");
 }
 
 #[test]

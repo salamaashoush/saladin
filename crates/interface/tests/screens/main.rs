@@ -8,6 +8,7 @@ mod scenes;
 
 mod fit;
 mod hands;
+mod memory;
 
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::asset::{AssetPlugin, RenderAssetUsages};
