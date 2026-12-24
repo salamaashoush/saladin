@@ -393,3 +393,43 @@ fn a_front_holds_long_enough_to_answer_it_and_a_charge_from_behind_does_not_wait
     let behind = holds_for([CompanyKind::Knights, CompanyKind::SpearGuard], (50, 35), true);
     assert!(behind <= 8, "men ridden down from behind stand {behind} s");
 }
+
+#[test]
+fn a_charge_throws_men_down_and_horses_keep_their_own_room() {
+    let mut app = meadow(70);
+    let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (40, 35), 8);
+    let riders = raise(&mut app, 1, CompanyKind::Knights, (22, 35), 0);
+    let intent = Intent { subject: foe, ..Intent::to(Task::Attack, Tile::new(40, 35).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![riders], intent, queued: false });
+    drill(&mut app, 1, riders, Drill::Charge);
+    let (mut thrown, mut most_down, mut tight, mut looked) = (0, 0, 0, 0);
+    let mut before: Vec<(u64, V2)> = Vec::new();
+    for _ in 0..200 {
+        tick(&mut app, 1);
+        let w = app.world();
+        thrown += w.resource::<Chronicle>().0.iter().filter(|e| matches!(e, Event::Thrown { .. })).count();
+        let lying: Vec<(u64, V2)> = commands::men_of(w, foe)
+            .iter()
+            .filter(|m| w.get::<Soldier>(m.1).unwrap().down > 0)
+            .map(|m| (m.0, w.get::<Body>(m.1).unwrap().pos))
+            .collect();
+        for (id, at) in &lying {
+            if let Some(was) = before.iter().find(|b| b.0 == *id) {
+                assert_eq!(was.1, *at, "a man walks lying down");
+            }
+        }
+        most_down = most_down.max(lying.len());
+        before = lying;
+        let horse: Vec<V2> = commands::men_of(w, riders).iter().map(|m| w.get::<Body>(m.1).unwrap().pos).collect();
+        for (n, a) in horse.iter().enumerate() {
+            for b in &horse[n + 1..] {
+                looked += 1;
+                tight += usize::from(dist(*a, *b) < fx!("0.6"));
+            }
+        }
+    }
+    assert!(thrown >= 4 && most_down >= 3, "{thrown} thrown, {most_down} at once");
+    assert!(tight * 100 <= looked, "{tight} of {looked} pairs of horses stood in each other");
+    let up = commands::men_of(app.world(), foe).iter().filter(|m| app.world().get::<Soldier>(m.1).unwrap().down == 0).count();
+    assert!(up > 0 || strength(&app, foe) == 0);
+}

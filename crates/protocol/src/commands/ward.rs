@@ -5,7 +5,7 @@
 use super::*;
 use saladin_sim::battle_line::{Muster, Station, pitch, slot_at};
 use saladin_sim::structures::joins_walls;
-use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Layer, Shape, Tile, dist2, fx};
+use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Layer, Shape, Task, Tile, dist2, fx};
 
 /// Tiles looked round about beyond the outermost place asked for.
 const MARGIN: i32 = 4;
@@ -129,15 +129,29 @@ impl Ward {
 }
 
 /// Pieces of one wall for so many companies, nearest to `first` before others and
-/// far enough apart that nobody climbs on his neighbour's shoulders.
-pub(super) fn stretches(world: &World, first: u64, many: usize) -> Vec<Tile> {
+/// far enough apart that nobody climbs on his neighbour's shoulders. Stretches
+/// that others of the player's companies were sent to before are left to them.
+pub(super) fn stretches(world: &World, player: u64, first: u64, muster: &[Muster]) -> Vec<Tile> {
+    let many = muster.len();
     let works = world.resource::<Works>();
     let Some(b) = get::<Building>(world, first).filter(|b| b.kind == BuildingKind::Wall && b.standing()) else {
         return Vec::new();
     };
     let Some(own) = works.cell(b.at).copied() else { return Vec::new() };
+    let others = |id: u64, o: u64| o == player && muster.iter().all(|m| m.id != id);
+    let taken: Vec<Tile> = world
+        .try_query::<(&GameId, &Owner, &Orders)>()
+        .map(|mut all| {
+            all.iter(world)
+                .filter(|(id, o, _)| others(id.0, o.0))
+                .filter(|(.., o)| o.now.task == Task::Occupy && o.now.subject != 0)
+                .map(|(.., o)| Tile::under(o.now.at))
+                .collect()
+        })
+        .unwrap_or_default();
+    let apart = |t: Tile, from: &[Tile]| from.iter().all(|o| (o.tx - t.tx).abs() + (o.ty - t.ty).abs() >= ABREAST);
     let mut seen = vec![b.at];
-    let mut out = vec![b.at];
+    let mut out = if apart(b.at, &taken) { vec![b.at] } else { Vec::new() };
     let mut next = 0;
     while let Some(&t) = seen.get(next).filter(|_| out.len() < many && next < 200) {
         next += 1;
@@ -146,11 +160,13 @@ pub(super) fn stretches(world: &World, first: u64, many: usize) -> Vec<Tile> {
             let joined = works.cell(to).filter(|c| c.team == own.team && c.state == BuildState::Standing && bars(c.kind));
             let Some(c) = joined.filter(|_| !seen.contains(&to)) else { continue };
             seen.push(to);
-            let apart = |o: &Tile| (o.tx - to.tx).abs() + (o.ty - to.ty).abs() >= ABREAST;
-            if c.kind == BuildingKind::Wall && c.level == own.level && out.len() < many && out.iter().all(apart) {
+            if c.kind == BuildingKind::Wall && c.level == own.level && out.len() < many && apart(to, &out) && apart(to, &taken) {
                 out.push(to);
             }
         }
+    }
+    if out.is_empty() {
+        out.push(b.at);
     }
     out
 }

@@ -203,11 +203,13 @@ pub struct Soldier {
     pub target: u64,
     /// Tiles covered at a charge without a check.
     pub run: Fx,
+    /// Ticks he still lies where a horse threw him.
+    pub down: u8,
 }
 
 impl Soldier {
     pub fn new(kind: CompanyKind, slot: u8) -> Soldier {
-        Soldier { kind, slot, cooldown: 0, target: 0, run: Fx::ZERO }
+        Soldier { kind, slot, cooldown: 0, target: 0, run: Fx::ZERO, down: 0 }
     }
 }
 

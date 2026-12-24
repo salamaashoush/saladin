@@ -21,8 +21,13 @@ const ASTRAY: Fx = fx!("3");
 /// Tiles looked at for one straggler, and for all of them in a tick.
 const ALONE_BUDGET: usize = 3_000;
 const ALONE_TICK: usize = 5_000;
-/// Friends press each other aside by no more than this a tick.
+/// Friends press each other aside by no more than this a tick, horses harder.
 const SHOVE: Fx = fx!("0.07");
+const HORSE_SHOVE: Fx = fx!("0.14");
+/// Two companies this near each other may be told to stand in the same place.
+const NEIGHBOURS: Fx = fx!("8");
+/// Men closer than this stand in one another.
+const ELBOWS: Fx = fx!("0.48");
 
 /// How a company moves at present.
 #[derive(Clone, Copy, Debug)]
@@ -83,11 +88,13 @@ pub(super) struct Goal {
     pub squared: bool,
     pub charges: bool,
     pub flees: bool,
+    /// Waits his turn at the foot of a way up or down.
+    pub queues: bool,
 }
 
 impl Default for Goal {
     fn default() -> Goal {
-        Goal { place: Spot::default(), speed: Fx::ZERO, face: 0, squared: false, charges: false, flees: false }
+        Goal { place: Spot::default(), speed: Fx::ZERO, face: 0, squared: false, charges: false, flees: false, queues: false }
     }
 }
 
@@ -97,6 +104,8 @@ pub(super) struct Dressing {
     order: Vec<(Fx, Fx, u16)>,
     slots: Vec<u8>,
     wall: Vec<V2>,
+    /// Places near by that companies before this one have taken.
+    held: Vec<V2>,
     moves: Vec<(usize, Body, Fx, bool)>,
 }
 
@@ -194,10 +203,26 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
     } else {
         s.ranks.wall.clear();
     }
+    s.ranks.held.clear();
+    if route.arrived && !gait.flees && !gait.halted {
+        let near = |b: &&Band| b.team == band.team && dist2(b.middle, band.middle) < NEIGHBOURS * NEIGHBOURS;
+        for b in s.roster.bands.iter().take_while(|b| b.id != band.id).filter(near) {
+            if world.get::<Route>(b.entity).is_some_and(|r| r.arrived) {
+                s.ranks.held.extend(s.goals[b.men()].iter().filter(|g| g.place.layer == route.layer).map(|g| g.place.at));
+            }
+        }
+    }
+    let climbs = marching && {
+        let ahead = route.points.get(usize::from(route.next)..).unwrap_or_default();
+        ahead.iter().find(|p| p.layer != route.layer).is_some_and(|p| dist2(p.at, route.anchor) < fx!("9"))
+    };
     let line = trail(route);
     let files = i32::from(route.files);
     let (def, range) = (company_def(band.kind), company_def(band.kind).range);
     let mut spare = 0;
+    // Whoever shoots at a wall makes way for others only as far as he still reaches it.
+    let wall = get::<Building>(world, order.subject).filter(|_| order.task == Task::Attack && range >= super::super::fight::THROW);
+    let reaches = |at: V2| wall.is_none_or(|b| b.tiles().any(|t| dist2(t.centre(), at) <= (range - fx!("0.5")) * (range - fx!("0.5"))));
     let mut rank_now = (-1, Spot::default(), V2::ZERO, Fx::ZERO, Fx::ZERO);
     for i in band.men() {
         let m = &s.roster.men[i];
@@ -208,6 +233,7 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             squared: route.arrived,
             charges: gait.charges,
             flees: gait.flees,
+            queues: climbs || m.body.layer != route.layer,
         };
         if gait.looses
             && let Some(foe) = get::<Body>(world, m.soldier.target)
@@ -222,7 +248,11 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             if near && !forms || def.role != Role::Missile && range < super::super::fight::THROW {
                 // Stop a hand short of him, and stand there while he is in reach.
                 let hold = gap - range * fx!("0.8");
-                let at = if near && hold <= fx!("0.1") { m.body.pos } else { step_toward(m.body.pos, foe.pos, hold, Fx::ZERO).pos };
+                // A horse at speed goes on through him.
+                let through = gait.charges && def.role == Role::Horse && m.soldier.run > Fx::ZERO;
+                let at = if through {
+                    foe.pos.add(unit(foe.pos.sub(m.body.pos)).scale(fx!("2")))
+                } else if near && hold <= fx!("0.1") { m.body.pos } else { step_toward(m.body.pos, foe.pos, hold, Fx::ZERO).pos };
                 goal.place = Spot { at, layer: m.body.layer };
                 goal.face = heading_of(foe.pos.sub(m.body.pos));
                 goal.squared = true;
@@ -236,14 +266,24 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
         } else if route.arrived {
             let at = slot_at(route.anchor, route.heading, order.shape, slot, men, route.files, spread);
             let anchor = Spot { at: route.anchor, layer: route.layer };
+            let held = &s.ranks.held;
+            let room = ELBOWS.max(m.radius * fx!("1.8"));
+            let fits = |lie: &Lie, anchor: Spot, at: V2| {
+                fits(lie, anchor, at) && (held.is_empty() || held.iter().all(|&h| dist2(h, at) >= room * room) && reaches(at))
+            };
+            let beside = if held.is_empty() { 0 } else { 6 * ((men + files - 1) / files) };
+            let tries = if held.is_empty() { SPARE } else { 4 * SPARE };
             if fits(lie, anchor, at) {
                 Spot { at, ..anchor }
             } else {
                 let mut behind = || {
                     spare += 1;
-                    spare_at(route.anchor, route.heading, spare - 1, men, route.files, spread)
+                    if spare <= beside {
+                        return beside_at(route.anchor, route.heading, spare - 1, men, files, spread);
+                    }
+                    spare_at(route.anchor, route.heading, spare - 1 - beside, men, route.files, spread)
                 };
-                let at = std::iter::repeat_with(&mut behind).take(SPARE).find(|&at| fits(lie, anchor, at));
+                let at = std::iter::repeat_with(&mut behind).take(tries).find(|&at| fits(lie, anchor, at));
                 Spot { at: at.unwrap_or(anchor.at), ..anchor }
             }
         } else {
@@ -372,6 +412,10 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
         for i in band.men() {
             let (m, goal) = (&roster.men[i], &goals[i]);
             let here = Spot { at: m.body.pos, layer: m.body.layer };
+            if m.soldier.down > 0 {
+                ranks.moves.push((i, m.body, Fx::ZERO, false));
+                continue;
+            }
             let footing = lie.pace(Tile::under(here.at), here.layer);
             let (shove, block) = crowd(roster, i, goal);
             let go = |to: Spot| -> Spot {
@@ -386,6 +430,9 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                 };
                 let pace = goal.speed * TICK * footing * hurry;
                 let mut stride = if gap <= pace { way } else { way.scale(pace / gap) };
+                if goal.queues && in_queue(roster, goals, i, to.at) {
+                    stride = V2::ZERO;
+                }
                 if let Some(off) = block {
                     let into = stride.x * off.x + stride.y * off.y;
                     if into < Fx::ZERO {
@@ -463,7 +510,7 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
         if body != m.body && let Some(mut b) = world.get_mut::<Body>(m.entity) {
             *b = body;
         }
-        let mut kept = Soldier { run, ..m.soldier };
+        let mut kept = Soldier { run, down: m.soldier.down.saturating_sub(1), ..m.soldier };
         if forming {
             // Nobody draws a bow while he makes his way to his place.
             kept.cooldown = kept.cooldown.max(2);
@@ -476,6 +523,36 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
     }
 }
 
+/// The nth place beside a company in line: a file on the right, one on the left,
+/// and so outwards.
+fn beside_at(anchor: V2, heading: u8, n: i32, men: i32, files: i32, spread: Fx) -> V2 {
+    let ranks = (men + files - 1) / files;
+    let (file, rank) = (n / ranks, n % ranks);
+    let out = Fx::from_num(files + 1 + file / 2 * 2) / 2 * spread;
+    let (ahead, back) = (heading_dir(heading), Fx::from_num(rank) * spread);
+    let side = if file % 2 == 0 { out } else { -out };
+    anchor.add(V2::new(ahead.y, -ahead.x).scale(side)).sub(ahead.scale(back))
+}
+
+/// Whether somebody who is bound the same way up or down stands before a man on
+/// the way to `to`. The nearest always goes on, so a queue never locks.
+fn in_queue(roster: &Roster, goals: &[Goal], i: usize, to: V2) -> bool {
+    let m = &roster.men[i];
+    let (way, left) = (unit(to.sub(m.body.pos)), dist2(to, m.body.pos));
+    roster.near.near(m.body.pos, 1).any(|j| {
+        let o = &roster.men[j];
+        let room = m.radius + o.radius;
+        let off = o.body.pos.sub(m.body.pos);
+        j != i
+            && o.team == m.team
+            && o.body.layer == m.body.layer
+            && goals[j].queues
+            && off.len2() < room * room
+            && (dist2(to, o.body.pos), o.id) < (left, m.id)
+            && off.x * way.x + off.y * way.y >= Fx::ZERO
+    })
+}
+
 /// How the bodies round a man press on him, and the way out from an enemy who
 /// bars his step.
 fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
@@ -484,10 +561,11 @@ fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
     let aside = V2::new(way.y, -way.x).scale(SHOVE / 2);
     let mut shove = V2::ZERO;
     let mut block: Option<(Fx, V2)> = None;
+    let mounted = m.company != 0 && company_def(m.soldier.kind).role == Role::Horse;
     let rides_through = goal.charges && m.soldier.run >= combat::RUN_UP;
     for j in roster.near.near(m.body.pos, 1) {
         let o = &roster.men[j];
-        if j == i || o.body.layer != m.body.layer {
+        if j == i || o.body.layer != m.body.layer || o.soldier.down > 0 {
             continue;
         }
         let room = m.radius + o.radius;
@@ -500,6 +578,11 @@ fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
                 let push = press(m.body.pos, o.body.pos, room, m.id);
                 // Companies that meet pass on the right, brushing shoulders.
                 shove = shove.add(if meet { push.scale(fx!("0.4")).add(aside) } else { push });
+                // A horse does not climb onto the one in front.
+                let tight = room * fx!("0.9");
+                if mounted && ahead && !meet && gap < tight * tight && block.is_none_or(|b| gap < b.0) {
+                    block = Some((gap, unit(m.body.pos.sub(o.body.pos))));
+                }
             }
         } else if !goal.flees && !rides_through {
             let bar = room + fx!("0.15");
@@ -511,9 +594,9 @@ fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
             }
         }
     }
-    let force = shove.len2();
-    if force > SHOVE * SHOVE {
-        shove = unit(shove).scale(SHOVE);
+    let most = if mounted { HORSE_SHOVE } else { SHOVE };
+    if shove.len2() > most * most {
+        shove = unit(shove).scale(most);
     }
     (shove, block.map(|b| b.1))
 }

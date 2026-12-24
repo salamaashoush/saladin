@@ -136,6 +136,8 @@ pub struct Chronicle(pub Vec<Event>);
 pub enum Event {
     Shot { by: u64, from: V2, to: V2, engine: bool },
     Fell { soldier: u64, company: u64, at: V2 },
+    /// A charge threw this man off his feet. `Soldier::down` tells how long he lies.
+    Thrown { soldier: u64, by: u64, at: V2 },
     Broke { company: u64 },
     Rallied { company: u64 },
     Shattered { company: u64 },

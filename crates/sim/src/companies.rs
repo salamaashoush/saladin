@@ -109,7 +109,7 @@ const FOOT: CompanyDef = CompanyDef {
 const HORSE: CompanyDef = CompanyDef {
     role: Role::Horse,
     men: 8,
-    radius: crate::fx!("0.38"),
+    radius: crate::fx!("0.42"),
     sight: crate::fx!("16"),
     ..FOOT
 };
@@ -172,7 +172,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,
         speed: crate::fx!("3.4"),
-        charge: crate::fx!("5"),
+        charge: crate::fx!("3.5"),
         resolve: crate::fx!("1.3"),
         price: Goods::of(&[(Good::Food, 170), (Good::Wood, 20), (Good::Gold, 140), (Good::Arms, 16)]),
         raise_secs: crate::fx!("45"),
@@ -235,7 +235,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,
         speed: crate::fx!("3.6"),
-        charge: crate::fx!("3"),
+        charge: crate::fx!("2.5"),
         resolve: crate::fx!("1.4"),
         price: Goods::of(&[(Good::Food, 180), (Good::Wood, 20), (Good::Gold, 150), (Good::Arms, 16)]),
         raise_secs: crate::fx!("45"),

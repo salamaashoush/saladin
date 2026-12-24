@@ -10,7 +10,7 @@ use saladin_sim::formation::{facing_multiplier, is_frontal, is_rear};
 use saladin_sim::pathfinding::clear_straight_line;
 use saladin_sim::structures::Footing;
 use saladin_sim::{
-    ArmorClass, CompanyKind, DamageType, Drill, Fx, Layer, Order, Role, Shape, Task,
+    ArmorClass, CompanyKind, DamageType, Domain, Drill, Fx, Layer, Order, Role, Shape, Task,
     Tile, battle_line, company_def, dist, dist2, fx, hash2_u32,
 };
 
@@ -514,6 +514,10 @@ fn strike(world: &mut World, map: &Map, s: &mut Scratch, wounds: &mut Vec<Wound>
         let new = target != m.soldier.target;
         m.soldier.target = target;
         m.soldier.cooldown = m.soldier.cooldown.saturating_sub(1);
+        if m.soldier.down > 0 {
+            s.roster.men[i].soldier = m.soldier;
+            continue;
+        }
         let arms = arms_of(&m);
         let t = s.tempers.get(m.band).copied().flatten();
         let steady = t.is_none_or(|t| t.steady);
@@ -528,7 +532,11 @@ fn strike(world: &mut World, map: &Map, s: &mut Scratch, wounds: &mut Vec<Wound>
             if looses {
                 loose(world, map, s, &m, &arms, steady, wounds);
             } else {
-                hit(world, map, s, &mut m, &arms, close, wounds);
+                let ridden = hit(world, map, s, &mut m, &arms, close, wounds);
+                if let Some(j) = ridden.filter(|_| arms.mounted) {
+                    m.soldier.run = combat::RIDES_ON;
+                    throw_down(world, map, s, &m, j);
+                }
             }
         }
         s.roster.men[i].soldier = m.soldier;
@@ -553,8 +561,8 @@ fn faces(t: &Temper, own: V2, from: V2) -> bool {
     t.order.shape == Shape::Square || is_frontal(t.heading, own, from)
 }
 
-/// A blow hand to hand.
-fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knife: bool, wounds: &mut Vec<Wound>) {
+/// A blow hand to hand. Returns the man struck when a charge struck him.
+fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knife: bool, wounds: &mut Vec<Wound>) -> Option<usize> {
     let by = if m.company != 0 { m.company } else { m.id };
     let attack = match knife {
         true if s.index.get(&m.soldier.target).is_some_and(|&j| {
@@ -568,7 +576,7 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
     let kind = if knife { DamageType::Slash } else { arms.damage };
     let Some(&j) = s.index.get(&m.soldier.target) else {
         wounds.push(Wound { to: m.soldier.target, by, hurt: blow(attack, kind, ArmorClass::Unarmored, Fx::ONE) });
-        return;
+        return None;
     };
     let foe = s.roster.men[j];
     let theirs = s.tempers.get(foe.band).copied().flatten();
@@ -580,7 +588,7 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         much *= facing_multiplier(foe.body.heading, foe.body.pos, m.body.pos);
     }
     let fences = foe.company != 0 && !matches!(company_def(foe.soldier.kind).role, Role::Engine | Role::Hull);
-    let fenced = fences && (square || is_frontal(foe.body.heading, foe.body.pos, m.body.pos));
+    let fenced = fences && foe.soldier.down == 0 && (square || is_frontal(foe.body.heading, foe.body.pos, m.body.pos));
     if arms_of(&foe).mounted
         && m.company != 0
         && company_def(m.soldier.kind).braces
@@ -621,7 +629,7 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         let through = if arms_of(&foe).missile { combat::PAST_A_KNIFE } else { combat::GETS_THROUGH };
         if (luck(m.id, world.resource::<Tick>().0, 5) % 100) as i32 >= through {
             felt(world, s, m.band, &foe, false);
-            return;
+            return None;
         }
     }
     let hurt = blow(attack, kind, arms_of(&foe).armor, much);
@@ -637,6 +645,33 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         }
     }
     felt(world, s, m.band, &foe, ridden);
+    ridden.then_some(j)
+}
+
+/// The horse goes over a man on foot and carries him some way with it.
+fn throw_down(world: &mut World, map: &Map, s: &mut Scratch, m: &Man, j: usize) {
+    let foe = s.roster.men[j];
+    if foe.company == 0 || foe.soldier.down > 0 || company_def(foe.soldier.kind).domain == Domain::Sea {
+        return;
+    }
+    if !matches!(company_def(foe.soldier.kind).role, Role::Foot | Role::Missile) {
+        return;
+    }
+    let way = saladin_sim::steer::unit(foe.body.pos.sub(m.body.pos));
+    let to = foe.body.pos.add(way.scale(combat::THROWN_BACK));
+    let level = foe.body.layer == Layer::Ground;
+    if level && map.segment_clear(Domain::Land, foe.body.pos, to) && face_to_face(world, map, &foe, to, Layer::Ground)
+        && world.resource::<Works>().may_stand(foe.team, Tile::under(to), Layer::Ground, false)
+        && let Some(mut b) = world.get_mut::<Body>(foe.entity)
+    {
+        b.pos = to;
+        s.roster.men[j].body.pos = to;
+    }
+    if let Some(mut soldier) = world.get_mut::<Soldier>(foe.entity) {
+        soldier.down = combat::THROWN;
+        s.roster.men[j].soldier.down = combat::THROWN;
+    }
+    world.resource_mut::<Chronicle>().0.push(Event::Thrown { soldier: foe.id, by: m.company, at: foe.body.pos });
 }
 
 /// Note on the struck man's company from which side it came.

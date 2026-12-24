@@ -74,7 +74,7 @@ fn record(tick: Res<Tick>, rows: Rows, army: Res<ArmyFacts>, mut news: MessageRe
         *last = None;
     }
     for h in news.read() {
-        if matches!(h.event, Event::Shot { .. } | Event::Fell { .. }) {
+        if matches!(h.event, Event::Shot { .. } | Event::Fell { .. } | Event::Thrown { .. }) {
             continue;
         }
         if let Event::Shattered { company } = h.event

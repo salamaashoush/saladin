@@ -260,24 +260,56 @@ fn everybody_ordered_through_a_breach_stands_inside() {
     }
 }
 
+/// Men on the ground who stand in one another.
+fn crowded(app: &App, host: &[u64]) -> usize {
+    let all: Vec<V2> =
+        host.iter().flat_map(|&id| bodies(app, id)).filter(|b| b.layer == Layer::Ground).map(|b| b.pos).collect();
+    let near = |a: usize| (0..all.len()).any(|b| b != a && dist(all[a], all[b]) < fx!("0.4"));
+    (0..all.len()).filter(|&a| near(a)).count()
+}
+
 #[test]
 fn companies_sent_at_one_wall_each_take_a_stretch_of_it() {
+    for together in [true, false] {
+        let mut app = meadow(70);
+        castle(&mut app);
+        let host: Vec<u64> =
+            [22, 30, 38].iter().map(|&y| raise(&mut app, 2, CompanyKind::SpearGuard, (46, y), 8)).collect();
+        if together {
+            let intent = Intent { subject: piece(&app, (36, 30)), ..Intent::to(Task::Occupy, Tile::new(36, 30).centre()) };
+            give(&mut app, 2, PlayerCommand::Order { companies: host.clone(), intent, queued: false });
+        } else {
+            for &id in &host {
+                against(&mut app, 2, id, Task::Occupy, (36, 30));
+                tick(&mut app, 3);
+            }
+        }
+        for t in 0..1500 {
+            tick(&mut app, 1);
+            // From when they have come up until the last is over the wall.
+            if t > 200 && t % 50 == 0 {
+                let n = crowded(&app, &host);
+                assert!(n <= 5, "{n} of 36 stand in each other at {t}, together {together}");
+            }
+        }
+        for &id in &host {
+            assert!(aloft(&app, id) + inside(&app, id) >= 10, "{:?}", part::<Orders>(&app, id).now);
+        }
+    }
+}
+
+#[test]
+fn companies_that_dig_at_one_wall_stand_beside_each_other() {
     let mut app = meadow(70);
     castle(&mut app);
     let host: Vec<u64> =
-        [22, 30, 38].iter().map(|&y| raise(&mut app, 2, CompanyKind::SpearGuard, (46, y), 8)).collect();
-    let wall = piece(&app, (36, 30));
-    let intent = Intent { subject: wall, ..Intent::to(Task::Occupy, Tile::new(36, 30).centre()) };
-    give(&mut app, 2, PlayerCommand::Order { companies: host.clone(), intent, queued: false });
-    tick(&mut app, 260);
-    let all: Vec<V2> = host.iter().flat_map(|&id| bodies(&app, id)).map(|b| b.pos).collect();
-    let near = |a: usize| (0..all.len()).filter(|&b| b != a).map(|b| dist(all[a], all[b])).min().unwrap();
-    let crowded = (0..all.len()).filter(|&a| near(a) < fx!("0.4")).count();
-    assert!(crowded <= 3, "{crowded} of {} stand in each other", all.len());
-    tick(&mut app, 1200);
+        [26, 32, 38].iter().map(|&y| raise(&mut app, 2, CompanyKind::SpearGuard, (46, y), 8)).collect();
     for &id in &host {
-        assert!(aloft(&app, id) + inside(&app, id) >= 10, "{:?}", part::<Orders>(&app, id).now);
+        against(&mut app, 2, id, Task::Attack, (36, 32));
     }
+    tick(&mut app, 400);
+    let n = crowded(&app, &host);
+    assert!(n <= 3, "{n} of 36 stand in each other");
 }
 
 #[test]

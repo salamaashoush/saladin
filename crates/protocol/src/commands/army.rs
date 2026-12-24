@@ -186,8 +186,8 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
     let line = battle_line(&muster, at, intent.facing, intent.width, intent.shape);
     let team = get::<Realm>(world, player).map_or(crate::works::NEUTRAL, |r| r.team);
     let mut ward = if intent.subject == 0 { Ward::round(world, team, at, &line) } else { None };
-    let climbs = intent.task == Task::Occupy && muster.len() > 1;
-    let mut walls = if climbs { stretches(world, intent.subject, muster.len()) } else { Vec::new() };
+    let climbs = intent.task == Task::Occupy;
+    let mut walls = if climbs { stretches(world, player, intent.subject, &muster) } else { Vec::new() };
     for mut s in line {
         if get::<Orders>(world, s.id)
             .is_some_and(|o| o.now.task == Task::Withdraw && tick < o.now.issued + RUNNING_BLIND)

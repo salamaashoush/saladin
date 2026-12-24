@@ -222,7 +222,7 @@ impl Siegeworks {
         };
         let mut tools = tool.map_or(Vec::new(), |k| raise(2, k, 2, t(48, 74), 5, 12));
         if approach == A::Combined {
-            tools.extend(raise(2, K::Mangonel, 1, t(44, 74), 5, 12));
+            tools.extend(raise(2, K::Mangonel, 2, t(44, 74), 5, 12));
             tools.extend(raise(2, K::Ram, 1, t(50, 74), 5, 12));
         }
         let foot = raise(2, K::SpearGuard, 7 - tools.len() as i32, t(48, 76), 7, 12);
@@ -306,6 +306,8 @@ impl Siegeworks {
             q.iter(w).any(|b| b.kind == BuildingKind::Gatehouse && b.standing() && b.at.ty > KEEP.ty)
         };
         let gates = matches!(self.approach, Approach::Ram | Approach::Fire) || self.approach == Approach::Combined && outer;
+        // With the outer gate down there is no need to take the outer wall as well.
+        let inner = self.approach == Approach::Combined && self.heap().is_some();
         let w = self.app.world_mut();
         let mut q = w.query::<(&GameId, &Owner, &Building)>();
         // Which stretch differs from siege to siege.
@@ -318,6 +320,7 @@ impl Siegeworks {
                 },
             )
             .filter(|(_, _, b)| b.centre().y > Fx::from_num(KEEP.ty + 5) || gates)
+            .filter(|(_, _, b)| !inner || b.at.ty < KEEP.ty + 10)
             // One stretch, all the way through, before the next.
             .min_by_key(|(id, _, b)| (if gates { 0 } else { (b.at.tx - x).abs() }, -b.at.ty, id.0))
             .map_or(0, |(id, ..)| id.0)
@@ -431,7 +434,8 @@ impl Siegeworks {
         for (n, id) in bows.into_iter().enumerate() {
             // Close enough to keep heads down, unless the engines need no help.
             let idle = matches!(self.approach, Approach::Bombard | Approach::Combined) && !self.near_gate() || get::<Burning>(self.app.world(), self.target).is_some();
-            let back = if idle { fx!("11") } else { fx!("4.5") };
+            let towers = self.approach == Approach::Combined && idle;
+            let back = if towers { fx!("16") } else if idle { fx!("11") } else { fx!("4.5") };
             self.give(2, &[id], Task::March, 0, line(n, 7, back));
         }
     }
@@ -456,26 +460,28 @@ impl Siegeworks {
             }
         }
         towers.sort_unstable_by_key(|p| (p.0, p.1));
-        let (engine, ram) = (self.tools[0], self.tools[1]);
+        let (engines, ram) = ([self.tools[0], self.tools[1]], self.tools[2]);
         let mark = towers.first().map_or((self.target, gate), |p| (p.1, p.2));
-        self.give(2, &[engine], Task::Attack, mark.0, mark.1);
+        self.give(2, &engines, Task::Attack, mark.0, mark.1);
         let back = |by: Fx| gate.add(V2::new(Fx::ZERO, by));
         let heap = self.heap();
         if let (Some(heap), Some(&first)) = (heap, waiting.last()) {
             self.give(2, &[first], Task::Fill, 0, heap);
         }
         let gate_stands = self.building(self.target).is_some_and(|b| b.kind == BuildingKind::Gatehouse);
-        let ready = towers.len() < 2 && !pitch && !fire && gate_stands;
+        let ready = towers.is_empty() && !pitch && !fire && gate_stands;
         if ready {
             self.give(2, &[ram], Task::Attack, self.target, gate);
         } else {
             self.give(2, &[ram], Task::March, 0, back(fx!("14")));
         }
-        let busy = self.spot(ram).is_some_and(|p| dist2(p, gate) < 16);
+        // Ladders go up when the gate is about to go, so nobody waits long below.
+        let half = get::<Health>(self.app.world(), self.target).is_some_and(|h| h.hp * 2 < h.max);
+        let busy = half && self.spot(ram).is_some_and(|p| dist2(p, gate) < 16);
         for (n, &id) in waiting.iter().enumerate() {
             match n {
-                0 if pitch && towers.len() < 2 && !fire => self.give(2, &[id], Task::March, 0, back(fx!("3"))),
-                0 if ready => self.give(2, &[id], Task::March, 0, back(fx!("4"))),
+                0 if pitch && towers.is_empty() && !fire => self.give(2, &[id], Task::March, 0, back(fx!("3"))),
+                0 if ready && busy => self.give(2, &[id], Task::March, 0, back(fx!("4"))),
                 1 | 2 if busy || !gate_stands => {
                     let x = Tile::under(gate).tx + if n == 1 { -5 } else { 6 };
                     if let Some(wall) = self.outermost(x) {
@@ -491,7 +497,7 @@ impl Siegeworks {
     /// Whether an engine is at the wall and wants covering.
     fn near_gate(&self) -> bool {
         let Some(at) = self.building(self.target).map(|b| b.centre()) else { return false };
-        self.tools.iter().filter_map(|&id| self.spot(id)).any(|p| dist2(p, at) < 16)
+        self.tools.iter().chain(&self.foot).filter_map(|&id| self.spot(id)).any(|p| dist2(p, at) < 25)
     }
 
     /// Where a gatehouse came down.
@@ -505,8 +511,9 @@ impl Siegeworks {
 
     /// The outermost standing wall on a line running north from the camp.
     fn outermost(&mut self, x: i32) -> Option<u64> {
+        let past = if self.approach == Approach::Combined && self.heap().is_some() { 5 } else { 0 };
         let works = self.app.world().resource::<Works>();
-        (0..14)
+        (past..14)
             .filter_map(|d| works.cell(t(x, KEEP.ty + 14 - d)))
             .find(|c| c.kind == BuildingKind::Wall && c.state == BuildState::Standing)
             .map(|c| c.id)
