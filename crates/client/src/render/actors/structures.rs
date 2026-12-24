@@ -715,7 +715,8 @@ fn animate_structures(
         }
         let (built, flags) = match draw.stage {
             Stage::Plan => (1.0, FLAG_PLAN),
-            Stage::Rising(done) => (done.clamp(0.0, 0.999), 0),
+            // The first courses are there as soon as work begins.
+            Stage::Rising(done) => (0.2 + 0.799 * done.clamp(0.0, 1.0), 0),
             Stage::Standing => (1.0, 0),
             Stage::Rubble => (1.0, FLAG_RUBBLE),
         };

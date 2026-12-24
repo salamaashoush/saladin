@@ -92,6 +92,7 @@ fn main() {
                 .run_if(render::actors::showcase::off)
                 .run_if(resource_exists::<saladin_protocol::Map>)
                 .run_if(resource_exists::<terrain::HeightField>),
+            render::sync::foresee.run_if(render::actors::showcase::off),
             perf::update_perf,
         )
             .run_if(in_state(Screen::Playing)),

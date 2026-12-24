@@ -201,8 +201,7 @@ fn offers(world: &World) -> Vec<(String, Act)> {
                     .filter(|kind| raises(kind))
                     .map(|kind| {
                         let def = company_def(*kind);
-                        let count = def.men;
-                        (format!("{} x{count}", def.label), Act::Command(PlayerCommand::Raise { at, kind: *kind, count }))
+                        (def.label.to_string(), Act::Command(PlayerCommand::Raise { at, kind: *kind, count: 1 }))
                     })
                     .collect();
             }

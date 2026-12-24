@@ -200,4 +200,5 @@ pub fn let_go(world: &mut World) {
     let mut scene = world.resource_mut::<ActorScene>();
     scene.plans.clear();
     scene.plan_rings.clear();
+    scene.plan_lines.clear();
 }

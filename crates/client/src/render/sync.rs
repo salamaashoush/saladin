@@ -32,7 +32,7 @@ use crate::environment::{self, Flock};
 use crate::game::sight::Eyes;
 use crate::game::{Happenings, Pace};
 use crate::render::core::sim_source::flat;
-use crate::terrain::{HeightField, bed_height_at, height_at, normal_at, water_height_at};
+use crate::terrain::{HeightField, bed_height_at, normal_at, water_height_at};
 
 const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
 /// Combat thinks once every this many ticks, and townsfolk walk as often.
@@ -232,6 +232,35 @@ pub fn structure_look(kind: BuildingKind, level: u8) -> Option<StructureLook> {
         BuildingKind::Stakes => StructureLook::Stakes,
         BuildingKind::Road | BuildingKind::Ditch | BuildingKind::PitchTrench => return None,
     })
+}
+
+/// Fetches the player's own buildings one after another while nothing else is
+/// loading, so a plan shows its building the moment he picks it.
+pub fn foresee(
+    mut done: Local<(Option<Side>, usize)>,
+    local: Res<saladin_bridge::LocalPlayer>,
+    presented: Res<super::readiness::MatchPresentation>,
+    realms: Query<(&GameId, &Realm)>,
+    mut models: ResMut<super::actors::structures::StructureModels>,
+) {
+    if !presented.ready || !models.settled() {
+        return;
+    }
+    let Some((_, realm)) = realms.iter().find(|(id, _)| id.0 == local.id) else { return };
+    let side = side(realm.faction);
+    if done.0 != Some(side) {
+        *done = (Some(side), 0);
+    }
+    let count = BuildingKind::ALL.len();
+    if done.1 >= count * 2 {
+        return;
+    }
+    if let Some(look) = structure_look(BuildingKind::ALL[done.1 % count], 1 + (done.1 / count) as u8) {
+        for piece in models.pieces(look, side, 0) {
+            models.get(&piece.file, side);
+        }
+    }
+    done.1 += 1;
 }
 
 fn ground_look(kind: BuildingKind) -> GroundLook {
@@ -1053,6 +1082,7 @@ pub fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain::height_at;
 
     #[test]
     fn facing_agrees_with_the_simulations_compass() {

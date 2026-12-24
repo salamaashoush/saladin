@@ -303,6 +303,15 @@ pub struct RingDraw {
     pub dashed: bool,
 }
 
+/// A stroke that lies on the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineDraw {
+    pub from: Vec2,
+    pub to: Vec2,
+    pub wide: f32,
+    pub colour: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BannerDraw {
     pub id: ActorId,
@@ -332,6 +341,7 @@ pub struct ActorScene {
     /// whatever the revision.
     pub plans: Vec<StructureDraw>,
     pub plan_rings: Vec<RingDraw>,
+    pub plan_lines: Vec<LineDraw>,
     /// Earthworks, which are drawn as worked ground.
     pub grounds: Vec<GroundDraw>,
     /// Figures missing from `figures` because they died. Any other absence is
@@ -362,6 +372,7 @@ impl ActorScene {
         self.begin(0.0);
         self.plans.clear();
         self.plan_rings.clear();
+        self.plan_lines.clear();
         self.shots.clear();
         self.bursts.clear();
     }

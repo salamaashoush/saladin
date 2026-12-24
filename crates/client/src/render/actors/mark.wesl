@@ -1,18 +1,20 @@
-// Rings on the ground and bars in the air, both from one strip of quads.
+// Rings and strokes on the ground and bars in the air, all from one strip of
+// quads.
 
 import bevy_pbr::render::{
     mesh_bindings::mesh,
     mesh_functions,
     mesh_view_bindings::view,
-    view_transformations::position_world_to_clip,
+    view_transformations::{depth_ndc_to_view_z, position_world_to_clip},
 };
+import bevy_pbr::prepass::utils::prepass_depth;
 import package::render::shaders::lib::{frame::FrameParams, world::world_heights};
 
 struct Mark {
     colour: u32,
     flags: u32,
     value: f32,
-    pad: f32,
+    wide: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> frame: FrameParams;
@@ -21,6 +23,7 @@ struct Mark {
 
 const DASHED: u32 = 1u;
 const BAR: u32 = 2u;
+const LINE: u32 = 4u;
 
 struct Out {
     @builtin(position) position: vec4<f32>,
@@ -49,6 +52,12 @@ fn vertex(
         let tall = clamp(away * 0.0042, 0.035, 0.16);
         world = centre + right * (at.x - 0.5) * size + up * (at.y - 0.5) * tall;
         out.shape = vec2<f32>(size / tall, 0.0);
+    } else if (mark.flags & LINE) != 0u {
+        let along = normalize(model[0].xyz);
+        let band = max(mark.wide, away * 0.0016);
+        world = centre + along * (at.x - 0.5) * size + vec3<f32>(-along.z, 0.0, along.x) * (at.y - 0.5) * band;
+        world.y = world_heights(height_map, world.xz, frame.focus.w).x + 0.04 + away * 0.0006;
+        out.shape = vec2<f32>(size / band, 0.0);
     } else {
         let band = clamp(away * 0.0024, 0.022, 0.14);
         let angle = at.x * 6.2831853;
@@ -72,6 +81,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let tint = unpack4x8unorm(mark.colour).rgb;
     // Not exposed: a mark reads the same at noon and at midnight.
     let level = 0.9;
+    // How far beyond the nearest thing drawn here this lies.
+    let behind = depth_ndc_to_view_z(prepass_depth(in.position, 0u)) - depth_ndc_to_view_z(in.position.z);
     if (mark.flags & BAR) != 0u {
         let edge = vec2<f32>(min(in.along.x, 1.0 - in.along.x) * in.shape.x, min(in.along.y, 1.0 - in.along.y));
         let frame_ = 1.0 - smoothstep(0.10, 0.20, min(edge.x, edge.y));
@@ -80,11 +91,12 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let gloss = 0.82 + 0.36 * smoothstep(0.35, 0.75, in.along.y);
         var color = mix(vec3<f32>(0.035, 0.028, 0.022), tint * gloss, full);
         color = mix(color, vec3<f32>(0.02, 0.016, 0.012), frame_);
-        let alpha = 0.92;
+        let alpha = 0.92 * (1.0 - smoothstep(2.0, 3.0, behind));
         return vec4<f32>(color * level * alpha, alpha);
     }
     let across = abs(in.along.y - 0.5) * 2.0;
     var alpha = 1.0 - smoothstep(0.55, 0.95, across);
+    alpha *= (1.0 - 0.35 * smoothstep(0.03, 0.12, behind)) * (1.0 - smoothstep(0.7, 1.1, behind));
     let rim = smoothstep(0.35, 0.6, across);
     if (mark.flags & DASHED) != 0u {
         let count = max(round(in.shape.y * 5.0), 6.0);

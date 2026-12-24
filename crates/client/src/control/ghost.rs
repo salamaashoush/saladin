@@ -1,11 +1,8 @@
 //! What the hand is about to do, drawn before it is done: the building or line
 //! about to be laid out, and every man's place in the line about to be ordered.
 
-use bevy::asset::RenderAssetUsages;
-use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use saladin_bridge::{MatchScoped, Mode};
+use saladin_bridge::Mode;
 use saladin_protocol::commands::stations;
 use saladin_protocol::{Building, Owner, Realm};
 use saladin_sim::battle_line::{Muster, Station, pitch, slot_at};
@@ -19,7 +16,7 @@ use super::build::Pen;
 use super::feedback::{ATTACK, Echo, MARCH, MARK_SECONDS, STAND_SECONDS};
 use super::pointer::Hand;
 use super::{me, orders, row, team_of};
-use crate::render::actors::scene::{ActorScene, Livery, RingDraw, Stage, StructureDraw};
+use crate::render::actors::scene::{ActorScene, LineDraw, Livery, RingDraw, Stage, StructureDraw};
 use crate::render::core::sim_source::flat;
 use crate::render::sync::{drawn_centre, links, livery_of, structure_look, structure_yaw};
 use crate::terrain::{HeightField, height_at};
@@ -30,34 +27,6 @@ const DRAFTED: u32 = 0xE9DFC2;
 const FRONT: u32 = 0xF2E6B8;
 /// Above every id the simulation or the map hands out for a building.
 const FIRST_PLAN: u64 = 1 << 60;
-
-/// Flat paint on the ground: tiles that may be built on, tiles that may not,
-/// earthworks laid out but not begun, and the front of a line.
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum Paint {
-    Allowed,
-    Refused,
-    Drafted,
-    Front,
-}
-
-impl Paint {
-    const ALL: [Self; 4] = [Self::Allowed, Self::Refused, Self::Drafted, Self::Front];
-
-    fn colour(self) -> u32 {
-        match self {
-            Self::Allowed => ALLOWED,
-            Self::Refused => REFUSED,
-            Self::Drafted => DRAFTED,
-            Self::Front => FRONT,
-        }
-    }
-}
-
-/// The strokes each paint lays down, compared so that meshes are made anew only
-/// when something moved.
-#[derive(Clone, Default, PartialEq)]
-pub struct Strokes([Vec<[Vec2; 2]>; 4]);
 
 fn outline(tile: Tile) -> [[Vec2; 2]; 4] {
     let low = Vec2::new(tile.tx as f32, tile.ty as f32) + 0.06;
@@ -88,40 +57,17 @@ fn arrow(front: &[(Muster, Station)]) -> Vec<[Vec2; 2]> {
     ]
 }
 
-/// Thin ribbons that follow the ground.
-fn ribbons(field: &HeightField, strokes: &[[Vec2; 2]], wide: f32) -> Mesh {
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    for [from, to] in strokes {
-        let steps = (from.distance(*to) * 2.0).ceil().max(1.0) as u32;
-        let across = (*to - *from).normalize_or_zero().perp() * wide * 0.5;
-        for step in 0..=steps {
-            let at = from.lerp(*to, step as f32 / steps as f32);
-            for side in [at - across, at + across] {
-                positions.push([side.x, height_at(field, side.x, side.y) + 0.07, side.y]);
-            }
-            if step < steps {
-                let base = positions.len() as u32 - 2;
-                indices.extend([0, 1, 2, 2, 1, 3].map(|k| base + k));
-            }
-        }
-    }
-    let count = positions.len();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count])
-        .with_inserted_indices(Indices::U32(indices))
-}
-
+#[derive(Default)]
 struct Sketch {
     plans: Vec<StructureDraw>,
     rings: Vec<RingDraw>,
-    strokes: Strokes,
+    lines: Vec<LineDraw>,
 }
 
 impl Sketch {
-    fn stroke(&mut self, paint: Paint, strokes: impl IntoIterator<Item = [Vec2; 2]>) {
-        self.strokes.0[paint as usize].extend(strokes);
+    fn stroke(&mut self, colour: u32, strokes: impl IntoIterator<Item = [Vec2; 2]>) {
+        let wide = if colour == FRONT { 0.14 } else { 0.07 };
+        self.lines.extend(strokes.into_iter().map(|[from, to]| LineDraw { from, to, wide, colour }));
     }
 
     /// One piece as a plan, coloured by whether it may stand.
@@ -147,13 +93,13 @@ impl Sketch {
     }
 }
 
-pub fn draw(world: &mut World, mut painted: Local<Strokes>, mut paper: Local<Vec<Entity>>) {
+pub fn draw(world: &mut World) {
     if world.get_resource::<HeightField>().is_none() {
         return;
     }
     let drafts = drafts(world);
-    let mut sketch = Sketch { plans: Vec::new(), rings: Vec::new(), strokes: Strokes::default() };
-    sketch.stroke(Paint::Drafted, drafts.into_iter().flat_map(outline));
+    let mut sketch = Sketch::default();
+    sketch.stroke(DRAFTED, drafts.into_iter().flat_map(outline));
     let field = world.resource::<HeightField>();
     let mine = me(world);
     let side = row::<Realm>(world, mine).map(livery_of).unwrap_or_default();
@@ -162,7 +108,7 @@ pub fn draw(world: &mut World, mut painted: Local<Strokes>, mut paper: Local<Vec
     if let Mode::Build(plan) = *world.resource::<Mode>() {
         let tiles = &world.resource::<Pen>().tiles;
         for (tile, fault) in tiles {
-            sketch.stroke(if fault.is_none() { Paint::Allowed } else { Paint::Refused }, outline(*tile));
+            sketch.stroke(if fault.is_none() { ALLOWED } else { REFUSED }, outline(*tile));
         }
         if structure_def(plan.kind).pen == PenKind::Line {
             let line: std::collections::HashSet<Tile> = tiles.iter().filter(|t| t.1.is_none()).map(|t| t.0).collect();
@@ -185,7 +131,7 @@ pub fn draw(world: &mut World, mut painted: Local<Strokes>, mut paper: Local<Vec
     for laid in &echo.laid {
         sketch.piece(field, laid.plan, laid.at, side, 0);
         if structure_look(laid.plan.kind, 1).is_none() {
-            sketch.stroke(Paint::Drafted, outline(laid.at));
+            sketch.stroke(DRAFTED, outline(laid.at));
         }
     }
     for (at, colour, age) in &echo.marks {
@@ -203,69 +149,19 @@ pub fn draw(world: &mut World, mut painted: Local<Strokes>, mut paper: Local<Vec
         if let Ok(line) = stations(world, mine, companies, &intent) {
             let colour = if front.verb == Some(saladin_bridge::Verb::Advance) { ATTACK } else { MARCH };
             sketch.line(field, &line, intent.shape, colour, 1.0);
-            sketch.stroke(Paint::Front, arrow(&line));
+            sketch.stroke(FRONT, arrow(&line));
         }
     } else if let Some((line, shape, age)) = &echo.line {
         let fade = (1.0 - age / STAND_SECONDS).max(0.05).sqrt();
         sketch.line(field, line, *shape, FRONT, fade);
     }
 
-    if *painted != sketch.strokes || paper.first().is_some_and(|e| world.get_entity(*e).is_err()) {
-        let meshes = Paint::ALL.map(|paint| {
-            let strokes = &sketch.strokes.0[paint as usize];
-            let wide = if paint == Paint::Front { 0.14 } else { 0.07 };
-            (!strokes.is_empty()).then(|| ribbons(field, strokes, wide))
-        });
-        for sheet in paper.drain(..) {
-            world.despawn(sheet);
-        }
-        for (paint, mesh) in Paint::ALL.into_iter().zip(meshes) {
-            let Some(mesh) = mesh else { continue };
-            let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
-            let ink = ink(world, paint);
-            paper.push(
-                world
-                    .spawn((
-                        MatchScoped,
-                        paint,
-                        Mesh3d(mesh),
-                        MeshMaterial3d(ink),
-                        Transform::default(),
-                        NotShadowCaster,
-                        NotShadowReceiver,
-                    ))
-                    .id(),
-            );
-        }
-        *painted = sketch.strokes;
-    }
     let mut scene = world.resource_mut::<ActorScene>();
     if scene.plans != sketch.plans {
         scene.plans = sketch.plans;
     }
     scene.plan_rings = sketch.rings;
-}
-
-#[derive(Resource, Clone)]
-struct Inks([Handle<StandardMaterial>; 4]);
-
-fn ink(world: &mut World, paint: Paint) -> Handle<StandardMaterial> {
-    if !world.contains_resource::<Inks>() {
-        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        let inks = Paint::ALL.map(|paint| {
-            let [_, r, g, b] = paint.colour().to_be_bytes();
-            materials.add(StandardMaterial {
-                base_color: Color::srgba_u8(r, g, b, 190),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                cull_mode: None,
-                depth_bias: 2000.0,
-                ..default()
-            })
-        });
-        world.insert_resource(Inks(inks));
-    }
-    world.resource::<Inks>().0[paint as usize].clone()
+    scene.plan_lines = sketch.lines;
 }
 
 /// How far the building would reach once it stands.
@@ -296,19 +192,27 @@ fn drafts(world: &mut World) -> Vec<Tile> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::core::sim_source::{laid, read_world};
+    use saladin_sim::{CompanyKind, Fx, V2};
 
     #[test]
-    fn outlines_keep_to_their_tile_and_follow_the_ground() {
-        let field = HeightField::new(std::sync::Arc::new(read_world(&laid(11, 1))));
-        let mesh = ribbons(&field, &outline(Tile::new(42, 57)), 0.07);
-        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
-        for [x, y, z] in positions {
-            assert!((42.0..=43.0).contains(x) && (57.0..=58.0).contains(z), "{x} {z}");
-            assert!((y - height_at(&field, *x, *z) - 0.07).abs() < 1e-4);
+    fn an_outline_closes_inside_its_own_tile() {
+        let strokes = outline(Tile::new(42, 57));
+        for (n, [from, to]) in strokes.iter().enumerate() {
+            assert_eq!(strokes[(n + 1) % 4][0], *to);
+            assert!((42.0..=43.0).contains(&from.x) && (57.0..=58.0).contains(&from.y));
         }
-        for (axis, edge) in [(0, 42.0), (0, 43.0), (2, 57.0), (2, 58.0)] {
-            assert!(positions.iter().any(|p| (p[axis] - edge).abs() < 0.12));
+    }
+
+    #[test]
+    fn the_arrow_points_the_way_the_line_faces() {
+        let at = V2::new(Fx::from_num(50), Fx::from_num(60));
+        let muster = Muster { id: 1, kind: CompanyKind::Levy, men: 12, pos: at };
+        for facing in 0..16 {
+            let strokes = arrow(&[(muster, Station { id: 1, at, facing, files: 6 })]);
+            let [foot, tip] = strokes[1];
+            assert!((tip - foot).normalize().dot(flat(heading_dir(facing))) > 0.999);
+            let [left, right] = strokes[0];
+            assert!(((left + right) * 0.5).distance(foot) < 1e-3);
         }
     }
 }

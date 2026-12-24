@@ -1,12 +1,16 @@
 //! Flat marks laid over the world: selection rings that hug the ground, area
-//! rings, and health and building bars that face the camera.
+//! rings, strokes, and health and building bars that face the camera.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bytemuck::{Pod, Zeroable};
@@ -14,7 +18,7 @@ use bytemuck::{Pod, Zeroable};
 use super::catalogue::CATALOGUE;
 use super::figures::Figure;
 use super::material::{Rows, pack_colour};
-use super::scene::{ActorScene, Stage, colour};
+use super::scene::{ActorScene, LineDraw, Stage, colour};
 use super::structures::Structure;
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::world_maps::HEIGHT_MAP;
@@ -26,6 +30,7 @@ const SEGMENTS: u32 = 56;
 
 const DASHED: u32 = 1;
 const BAR: u32 = 2;
+const LINE: u32 = 4;
 
 const HEALTHY: Vec3 = Vec3::new(0.18, 0.62, 0.20);
 const HURT: Vec3 = Vec3::new(0.78, 0.45, 0.06);
@@ -40,7 +45,8 @@ struct MarkRow {
     flags: u32,
     /// How full a bar is.
     value: f32,
-    pad: f32,
+    /// How wide a stroke is.
+    wide: f32,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -63,8 +69,19 @@ impl Material for MarkMaterial {
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Premultiplied
     }
-    fn depth_bias(&self) -> f32 {
-        5000.0
+    /// Marks are never lost in the grass: the shader itself measures how deep a
+    /// thing they lie behind and gives way only to trees and houses.
+    fn specialize(
+        _: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(depth) = &mut descriptor.depth_stencil {
+            depth.depth_compare = Some(CompareFunction::Always);
+        }
+        descriptor.primitive.cull_mode = None;
+        Ok(())
     }
     fn enable_prepass() -> bool {
         false
@@ -124,12 +141,21 @@ fn upload(mut marks: ResMut<Marks>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
 
 fn ring(at: Vec3, radius: f32, tint: Vec3, dashed: bool) -> (Transform, MarkRow) {
     let flags = if dashed { DASHED } else { 0 };
-    let row = MarkRow { colour: pack_colour(tint), flags, value: 0.0, pad: 0.0 };
+    let row = MarkRow { colour: pack_colour(tint), flags, value: 0.0, wide: 0.0 };
     (Transform::from_translation(at).with_scale(Vec3::splat(radius)), row)
 }
 
+fn line(draw: &LineDraw) -> (Transform, MarkRow) {
+    let along = draw.to - draw.from;
+    let middle = (draw.from + draw.to) * 0.5;
+    let row = MarkRow { colour: pack_colour(colour(draw.colour)), flags: LINE, value: 0.0, wide: draw.wide };
+    let turn = Quat::from_rotation_y(-along.y.atan2(along.x));
+    let at = Transform::from_xyz(middle.x, 0.0, middle.y).with_rotation(turn).with_scale(Vec3::splat(along.length()));
+    (at, row)
+}
+
 fn bar(at: Vec3, width: f32, tint: Vec3, value: f32) -> (Transform, MarkRow) {
-    let row = MarkRow { colour: pack_colour(tint), flags: BAR, value, pad: 0.0 };
+    let row = MarkRow { colour: pack_colour(tint), flags: BAR, value, wide: 0.0 };
     (Transform::from_translation(at).with_scale(Vec3::splat(width)), row)
 }
 
@@ -149,6 +175,7 @@ fn lay_marks(
     for draw in scene.rings.iter().chain(&scene.plan_rings) {
         wanted.push(ring(draw.at, draw.radius, colour(draw.colour), draw.dashed));
     }
+    wanted.extend(scene.plan_lines.iter().filter(|draw| draw.from != draw.to).map(line));
     for (figure, transform) in &figures {
         if !figure.draw.selected || figure.dead() {
             continue;
@@ -211,6 +238,15 @@ fn lay_marks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stroke_runs_from_end_to_end() {
+        let draw = LineDraw { from: Vec2::new(3.0, 8.0), to: Vec2::new(5.0, 2.0), wide: 0.1, colour: 0 };
+        let (at, _) = line(&draw);
+        for (x, end) in [(-0.5, draw.from), (0.5, draw.to)] {
+            assert!(at.transform_point(Vec3::X * x).xz().distance(end) < 1e-4);
+        }
+    }
 
     #[test]
     fn a_bar_reddens_as_health_falls() {

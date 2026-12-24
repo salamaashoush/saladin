@@ -65,6 +65,20 @@ fn act(world: &mut World, ask: &ClientAsk) -> Result<Value, String> {
             let faction = faction.unwrap_or(saladin_sim::Faction::Ayyubid);
             Act::Shell(Shell::Skirmish(crate::dev::skirmish(number("seed").unwrap_or(1), theatre, faction)))
         }
+        "host" => Act::Shell(Shell::Host),
+        "join" => Act::Shell(Shell::Join {
+            address: word("address").ok_or("join needs an address")?.into(),
+            intent: match word("code") {
+                Some(code) => saladin_protocol::JoinIntent::JoinRoom { code: code.into() },
+                None if ask.flag("room").unwrap_or(false) => saladin_protocol::JoinIntent::CreateRoom,
+                None => saladin_protocol::JoinIntent::Direct,
+            },
+        }),
+        // A lobby word as it goes on the wire.
+        "tell" => {
+            let word = ask.req.get("word").cloned().ok_or("tell needs a word")?;
+            Act::Shell(Shell::Tell(serde_json::from_value(word).map_err(|why| why.to_string())?))
+        }
         "leave" => Act::Shell(Shell::Leave),
         "save" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Save)),
         "load" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Load)),
@@ -165,6 +179,10 @@ fn clock(world: &mut World, ask: &ClientAsk) -> Value {
             // cancels the very thing it is waiting for, and waits forever.
             disarm = true;
         }
+    }
+    let speed = ask.number("speed", 0.0);
+    if speed > 0.0 {
+        time.set_relative_speed(speed.min(16.0));
     }
     let advance = ask.number("advance", 0.0);
     if advance > 0.0 {

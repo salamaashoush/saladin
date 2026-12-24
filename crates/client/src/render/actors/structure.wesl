@@ -150,7 +150,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
 // True where this instance has no wall: not built yet, or knocked out.
 fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
     if (row.flags & FLAG_PLAN) != 0u {
-        return interleaved_gradient_noise(pixel + frame.time.xx * 517.0) > 0.42;
+        return interleaved_gradient_noise(pixel + frame.time.xx * 517.0) > 0.62;
     }
     if (row.flags & FLAG_RUBBLE) != 0u {
         // Most of it is broken small and buried; a few slabs stay whole.
@@ -236,8 +236,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         glow = mix(vec3<f32>(1.0, 0.12, 0.01), vec3<f32>(1.0, 0.30, 0.04), vein) * vein * smoothstep(0.35, 0.9, char_) * breath * 3200.0;
     }
     if (row.flags & FLAG_PLAN) != 0u {
-        color = mix(vec3<f32>(dot(color, vec3<f32>(0.33))) * 1.2, team, 0.55);
-        glow = color * 900.0;
+        color = mix(vec3<f32>(dot(color, vec3<f32>(0.33))) * 1.2, team, 0.62);
+        glow = color * 1500.0;
         roughness = 1.0;
     }
 
