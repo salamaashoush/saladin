@@ -2,7 +2,7 @@ use crate::formation::{HEADINGS, heading_dir};
 use crate::map::GameMap;
 use crate::math::{Fx, V2, dist, fx_sqrt, step_toward};
 use crate::pathfinding::Spot;
-use crate::terrain::Domain;
+use crate::map::Domain;
 
 /// One step toward `goal` that can never leave the mover's own domain. A blocked
 /// step slides along whichever axis is still open, and otherwise stands. Fixed

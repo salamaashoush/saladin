@@ -31,6 +31,13 @@ impl Tile {
     }
 }
 
+/// What a mover travels on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Domain {
+    Land,
+    Sea,
+}
+
 u8_enum!(Theatre { Outremer = 0, Orontes = 1, Taurus = 2, Isles = 3 } default Outremer);
 
 /// Everything needed to lay the same ground on every machine.

@@ -3,7 +3,6 @@
 
 mod ascii;
 mod generate;
-mod sites;
 mod types;
 
 pub use types::*;
@@ -13,7 +12,7 @@ use crate::math::{Fnv1a, Fx, V2, dist2};
 use crate::fortress::Layer;
 use crate::pathfinding::{AStar, Ground, Spot, clear_straight_line};
 use crate::surface::SurfaceGrid;
-use crate::terrain::Domain;
+use crate::worldgen::Landscape;
 
 /// Per-tile answers for one movement domain.
 struct Going {
@@ -36,13 +35,20 @@ pub struct GameMap {
     plan: MapPlan,
     seats: Vec<Seat>,
     nodes: Vec<NodeSeed>,
+    /// Drawn maps have none.
+    landscape: Option<Landscape>,
     digest: u64,
 }
 
 impl GameMap {
     /// Pure and deterministic. Slow enough to belong off the render thread.
     pub fn generate(spec: MapSpec) -> GameMap {
-        generate::generate(spec).sealed()
+        generate::generate(spec, None).sealed()
+    }
+
+    /// `generate` on a set number of threads. The map is the same for any.
+    pub fn generate_on(spec: MapSpec, threads: usize) -> GameMap {
+        generate::generate(spec, Some(threads)).sealed()
     }
 
     /// A hand-drawn map, one character per tile. See `ascii` for the legend.
@@ -199,13 +205,19 @@ impl GameMap {
         &self.plan
     }
 
-    /// Every prefix is well spread, so N players take the first N.
+    /// Laid out for exactly `spec().players`, in order round the City: any run
+    /// of neighbours can be one team.
     pub fn seats(&self) -> &[Seat] {
         &self.seats
     }
 
     pub fn nodes(&self) -> &[NodeSeed] {
         &self.nodes
+    }
+
+    /// The ground as continuous fields, past the border as well.
+    pub fn landscape(&self) -> Option<&Landscape> {
+        self.landscape.as_ref()
     }
 
     /// The nearest open point of `domain` to `p`, searched outward in rings.

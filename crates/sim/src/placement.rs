@@ -5,7 +5,7 @@ use crate::constants::FARM_MIN_FERTILITY;
 use crate::map::{GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::structures::{BuildingKind, Need, joins_walls, structure_def};
-use crate::terrain::Domain;
+use crate::map::Domain;
 use serde::{Deserialize, Serialize};
 
 /// A town grows outward from what already stands.

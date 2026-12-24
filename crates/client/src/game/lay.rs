@@ -16,7 +16,7 @@ use saladin_sim::{GameMap, MapSpec};
 
 use super::session::{Line, Session};
 use crate::environment;
-use crate::render::core::{chart::chart, sim_source, world_file};
+use crate::render::core::{chart::chart, sim_source};
 use crate::render::{flora, ground, water};
 use crate::terrain::HeightField;
 
@@ -64,7 +64,7 @@ pub fn begin(world: &mut World, opening: Opening) {
     let task = AsyncComputeTaskPool::get().spawn(async move {
         let map = Arc::new(GameMap::generate(spec));
         count.store(1, Ordering::Release);
-        let fields = world_file::from_env(map.digest()).unwrap_or_else(|| sim_source::read_world(&map));
+        let fields = sim_source::read_world(&map);
         let field = HeightField::new(Arc::new(fields));
         let picture = picture(&field);
         count.store(2, Ordering::Release);

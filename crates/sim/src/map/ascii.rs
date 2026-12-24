@@ -131,6 +131,7 @@ pub(super) fn parse(art: &str) -> GameMap {
         plan,
         seats,
         nodes,
+        landscape: None,
         digest: 0,
     }
 }
