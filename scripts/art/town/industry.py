@@ -27,6 +27,7 @@ def blacksmith(faction, low):
     crusader = faction == "crusader"
     finish = "stone" if crusader else "plaster"
     walls = p.shell(kit, -0.84, -0.02, -0.02, 0.80, 0, 0.88, finish)
+    p.back_windows(kit, walls, 0.42, shutters=False)
     if crusader:
         p.gable(kit, -0.84, -0.02, -0.02, 0.80, 0.88, 0.46, axis="x", color=DARK_TILE)
         p.window(kit, walls[0], 0.62, 0.40)
@@ -103,7 +104,7 @@ def pitch_works(faction, low):
     for x, y, z in ((-0.86, -0.02, 0), (-0.80, -0.62, 0), (-0.62, -0.68, 0), (-0.71, -0.52, 0), (-0.71, -0.62, 0.21)):
         p.barrel(kit, x, y, z)
     p.logs(kit, 0.70, -0.20, 0.46, 3, 0.042)
-    handcart(kit, 0.60, -0.62, "sacks")
+    handcart(kit, 0.60, -0.55, "sacks")
     for x, y in ((-0.10, 0.12), (0.0, 0.18)):
         p.jar(kit, x, y, r=0.05, h=0.17, color=linear(0x6B4634))
     kit.flag(0.90, 0.90, 0, height=1.0, width=-0.36, drop=0.20)

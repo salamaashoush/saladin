@@ -1,7 +1,7 @@
 //! Saladin client — renders the deterministic sim and feeds player input back
 //! as lockstep commands. main.rs stays thin: app/plugin wiring + match
 //! lifecycle; everything else lives in focused modules (camera, input,
-//! selection, render, environment, vegetation, fx, minimap, perf, ui).
+//! selection, render, environment, fx, minimap, perf, ui).
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
@@ -20,7 +20,6 @@ mod render;
 mod selection;
 mod terrain;
 mod ui;
-mod vegetation;
 
 use saladin_protocol::{
     GameId, LockstepDriver, MatchInfo, MemTransport, Player, PlayerCommand, SimPlugin, Transport,
@@ -138,19 +137,13 @@ pub fn save_exists() -> bool {
 #[derive(Resource, Clone, Copy)]
 pub struct Multiplayer(pub bool);
 
-/// Everything spawned for one match (terrain, vegetation) — torn down on exit.
+/// Everything spawned for one match (terrain, plants) — torn down on exit.
 #[derive(Component)]
 pub struct MatchScoped;
 
 /// Scatter props by tile so a building can clear the ground it is founded on.
 #[derive(Resource, Default)]
 pub struct PropGrid(pub std::collections::HashMap<i32, Vec<Entity>>);
-
-/// HSV ladder applied to each prop mesh: lush at 0, parched at the end. The
-/// placement's aridity picks its rung, so the dry flank of a ridge comes out
-/// browner than the gully.
-const PROP_TINTS: [(f32, f32, f32); vegetation::TINTS] =
-    [(8.0, 1.12, 0.90), (0.0, 1.0, 1.0), (-10.0, 0.88, 1.07), (-21.0, 0.74, 1.14)];
 
 fn build_net(_connect: Option<String>) -> (Net, u64, bool) {
     let relay = shared_relay(vec![1]);
@@ -176,7 +169,12 @@ pub fn asset_root() -> &'static std::path::Path {
         }
         if let Ok(cwd) = std::env::current_dir() { candidates.push(cwd.join("assets")); }
         candidates.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
-        candidates.into_iter().find(|p| p.join("models").is_dir() || p.join("fonts/FiraSans-Bold.ttf").is_file())
+        let holds_art = |p: &&std::path::PathBuf| p.join("models").is_dir() || p.join("ground").is_dir();
+        candidates
+            .iter()
+            .find(holds_art)
+            .or_else(|| candidates.iter().find(|p| p.join("fonts/FiraSans-Bold.ttf").is_file()))
+            .cloned()
             .unwrap_or_else(|| "assets".into())
     }).as_path()
 }
@@ -350,8 +348,7 @@ fn main() {
     .add_systems(
         Update,
         (
-            (render::sync::rebuild_occupancy,
-            render::groundcover::update_groundcover.after(render::sync::rebuild_occupancy)),
+            render::sync::rebuild_occupancy,
             render::sync::sync_render,
             render::sync::update_wall_arms,
             render::sync::update_building_lifecycle,
@@ -380,9 +377,7 @@ fn main() {
     .add_systems(
         Update,
         (
-            environment::animate_sparkle,
             environment::animate_gulls,
-            environment::spawn_shore_ripples,
             (ui::command_center::handle_client_actions.before(ui::actions::handle_actions).run_if(ui::pause::accepts_world_input),
              ui::command_center::update.after(selection::publish_selection).after(ui::actions::handle_actions),
              ui::command_center::placement_feedback.after(ui::command_center::update),
@@ -613,229 +608,41 @@ fn setup_world(world: &mut World) {
 }
 
 /// Terrain, height field, model/material caches, sky/ocean/light rig,
-/// vegetation — everything visual for the seeded map.
+/// plants: everything visual for the seeded map.
 fn setup_visuals(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut terrain_materials: ResMut<Assets<render::terrain_material::TerrainMaterial>>,
-    mut water_materials: ResMut<Assets<render::water_material::WaterMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    mut grounds: ResMut<Assets<render::ground::material::GroundMaterial>>,
+    mut waters: ResMut<Assets<render::water::WaterMaterial>>,
+    mut grasses: ResMut<Assets<render::flora::grass::GrassMaterial>>,
+    mut plants: ResMut<Assets<render::flora::plants::PlantMaterial>>,
+    nodes: Query<&saladin_protocol::Pos, With<saladin_protocol::ResourceNode>>,
     cfg: Res<WorldConfig>,
     ui_assets: Res<ui::assets::UiAssets>,
 ) {
-    let mut terrain_mesh = terrain::build_terrain_mesh(cfg.seed);
-    let water = render::channel_surface::separate_bed(cfg.seed, &mut terrain_mesh);
-    let terrain_chunks = render::terrain_chunks::partition(terrain_mesh);
-    let mut extension = render::substrate::material(cfg.seed, &mut images);
-    render::channel_surface::apply(cfg.seed, &mut images, &mut extension);
-    if let Some(water) = water {
-        let water_mat=water_materials.add(render::water_material::material(cfg.seed,extension.flow_map.clone()));
-        for mesh in render::terrain_chunks::partition(water) {
-            commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(water_mat.clone()),
-                Transform::IDENTITY, MatchScoped, bevy::light::NotShadowCaster));
-        }
-        extension.layers.x = 1.0;
-    }
-    let terrain_mat = terrain_materials.add(render::terrain_material::TerrainMaterial {
-        base: StandardMaterial {
-            base_color: Color::WHITE, // vertex colors carry the biome palette
-            perceptual_roughness: 0.95,
-            ..default()
-        },
-        // slope-aware rock + grain fragment (render/terrain.wesl)
-        extension,
-    });
-    for mesh in terrain_chunks {
-        let casts_shadows = render::terrain_chunks::casts_shadows(&mesh);
-        let mut entity = commands.spawn((render::terrain_chunks::TerrainChunk, Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(terrain_mat.clone()), Transform::IDENTITY, MatchScoped));
-        if !casts_shadows { entity.insert(bevy::light::NotShadowCaster); }
-    }
-    let field = terrain::build_height_field(cfg.seed);
+    let field = match render::core::world_file::from_env(cfg.seed) {
+        Some(fields) => terrain::HeightField::new(std::sync::Arc::new(fields)),
+        None => terrain::build_height_field(cfg.seed),
+    };
+    render::ground::spawn(&mut commands, &mut meshes, &mut grounds, &mut materials, &field);
+    render::water::spawn(&mut commands, &mut meshes, &mut waters, &field);
 
-    // vegetation: TINTS pre-tinted copies of each shared prop mesh, one entity
-    // per placement. Colour variety has to ride the MESH — a per-entity
-    // material would end batching at thousands of props.
-    let mut props: Vec<Handle<Mesh>> = Vec::new();
-    for m in render::models::baked::prop_meshes() {
-        for &(hue, sat, val) in &PROP_TINTS {
-            props.push(meshes.add(render::models::bake_tint(&m, hue, sat, val)));
-        }
-    }
-    let prop_mat = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-    let placements = vegetation::vegetation_placements(cfg.seed);
-    info!("vegetation: {} props on seed {}", placements.len(), cfg.seed);
-    let mut prop_grid = PropGrid::default();
-    for p in placements {
-        use render::models::props::*;
-        let y = terrain::bed_height_at(&field, p.x, p.z);
-        // stone settles into the slope; plants only half-follow it
-        let rocky = matches!(p.mesh, PROP_ROCK | PROP_BOULDER | PROP_PEBBLES | PROP_DEADFALL);
-        let n = terrain::bed_normal_at(&field, p.x, p.z);
-        let follow = if rocky { 0.8 } else { 0.35 };
-        let tilt = Quat::from_axis_angle(
-            Vec3::new(p.lean_dir.cos(), 0.0, p.lean_dir.sin()),
-            if rocky { 0.0 } else { p.lean },
-        );
-        let rot = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(n, follow).normalize())
-            * tilt
-            * Quat::from_rotation_y(p.rot);
-        let sink = if rocky { 0.04 } else { 0.01 };
-        // props that LIE on the ground read as sawn planks under a girth/height
-        // split — the split only makes sense on something standing up
-        let scale = if matches!(p.mesh, PROP_DEADFALL | PROP_PEBBLES) {
-            Vec3::splat(p.scale)
-        } else {
-            Vec3::new(p.scale * p.width, p.scale, p.scale * p.width)
-        };
-        let mut e = commands.spawn((
-            Mesh3d(props[p.mesh * vegetation::TINTS + p.tint].clone()),
-            MeshMaterial3d(prop_mat.clone()),
-            Transform::from_xyz(p.x, y - sink, p.z).with_rotation(rot).with_scale(scale),
-            MatchScoped,
-        ));
-        // ground cover adds nothing to a silhouette and is redrawn per cascade
-        if matches!(p.mesh, PROP_FLOWERS | PROP_DUNE_GRASS | PROP_TUSSOCK | PROP_PEBBLES) {
-            e.insert(bevy::light::NotShadowCaster);
-        }
-        let key = saladin_sim::tile_key(p.x as i32, p.z as i32);
-        prop_grid.0.entry(key).or_default().push(e.id());
-    }
-    commands.insert_resource(prop_grid);
-
-    // ruin landmarks: rare deterministic monuments rewarding exploration
-    let landmarks: Vec<Handle<Mesh>> = render::models::baked::landmark_meshes()
-        .into_iter()
-        .map(|m| meshes.add(m))
+    render::flora::grass::spawn(&mut commands, &mut meshes, &mut grasses, field.fields());
+    let taken: std::collections::HashSet<i32> = nodes
+        .iter()
+        .map(|pos| saladin_sim::tile_key(pos.pos.x.to_num(), pos.pos.y.to_num()))
         .collect();
-    if !landmarks.is_empty() {
-        for p in vegetation::landmark_placements(cfg.seed, landmarks.len()) {
-            let y = terrain::height_at(&field, p.x, p.z);
-            let n = terrain::normal_at(&field, p.x, p.z);
-            let rot = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(n, 0.6).normalize())
-                * Quat::from_rotation_y(p.rot);
-            commands.spawn((
-                Mesh3d(landmarks[p.mesh].clone()),
-                MeshMaterial3d(prop_mat.clone()),
-                Transform::from_xyz(p.x, y - 0.05, p.z)
-                    .with_rotation(rot)
-                    .with_scale(Vec3::splat(p.scale)),
-                MatchScoped,
-            ));
-        }
-    }
+    let grid = render::flora::plants::spawn(&mut commands, &mut meshes, &mut plants, &field, |x, z| {
+        taken.contains(&saladin_sim::tile_key(x, z))
+    });
+    commands.insert_resource(grid);
+    let stone = materials.add(StandardMaterial { perceptual_roughness: 0.95, ..default() });
+    render::flora::ruins::spawn(&mut commands, &mut meshes, stone, &field);
 
-    // ── living world: shore anchors, glinting sea, wheeling gulls ────────────
-    {
-        use saladin_sim::{Biome, Fx, is_passable, sample_terrain};
-        let half = saladin_sim::fx!("0.5");
-        let mut shore: Vec<Vec3> = Vec::new();
-        for ty in 1..WORLD_SIZE - 1 {
-            for tx in 1..WORLD_SIZE - 1 {
-                if is_passable(cfg.seed, tx, ty) {
-                    continue;
-                }
-                let s = sample_terrain(cfg.seed, Fx::from_num(tx) + half, Fx::from_num(ty) + half);
-                if !matches!(s.biome, Biome::ShallowWater | Biome::DeepWater | Biome::River) {
-                    continue;
-                }
-                if [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .any(|(dx, dy)| is_passable(cfg.seed, tx + dx, ty + dy))
-                {
-                    let (x, z) = (tx as f32 + 0.5, ty as f32 + 0.5);
-                    shore.push(Vec3::new(x, terrain::height_at(&field, x, z), z));
-                }
-            }
-        }
-
-        // two counter-drifting glint layers over the sea
-        if saladin_sim::seed_generation(cfg.seed) == 0 {
-            let sparkle_tex = images.add(environment::sparkle_image());
-            let center = WORLD_SIZE as f32 / 2.0;
-            for (y, speed, alpha, tile) in [
-                (-0.035f32, Vec2::new(0.010, 0.006), 0.34f32, 36.0f32),
-                (-0.05, Vec2::new(-0.007, 0.011), 0.26, 22.0),
-            ] {
-                let mut mat = StandardMaterial {
-                    base_color: Color::WHITE.with_alpha(alpha),
-                    base_color_texture: Some(sparkle_tex.clone()),
-                    unlit: true,
-                    alpha_mode: AlphaMode::Blend,
-                    ..default()
-                };
-                mat.uv_transform = bevy::math::Affine2 {
-                    matrix2: Mat2::from_diagonal(Vec2::splat(tile)),
-                    translation: Vec2::ZERO,
-                };
-                commands.spawn((
-                    environment::SparkleLayer { speed },
-                    Mesh3d(meshes.add(bevy::mesh::PlaneMeshBuilder::new(Dir3::Y, Vec2::ONE).build())),
-                    MeshMaterial3d(materials.add(mat)),
-                    Transform::from_xyz(center, y, center).with_scale(Vec3::splat(WORLD_SIZE as f32 + 380.0)),
-                    bevy::light::NotShadowCaster,
-                    bevy::light::NotShadowReceiver,
-                    MatchScoped,
-                ));
-            }
-        }
-
-        // gulls wheeling over the coastline
-        if !shore.is_empty() && let Some([body_mesh, left_mesh, right_mesh]) = render::models::baked::gull_meshes() {
-            let white = materials.add(StandardMaterial {
-                base_color: Color::srgb(0.96, 0.96, 0.94),
-                perceptual_roughness: 0.8,
-                ..default()
-            });
-            let body = meshes.add(body_mesh);
-            let wing_l = meshes.add(left_mesh);
-            let wing_r = meshes.add(right_mesh);
-            // wheel most of the flock over the player's home coast
-            let home = saladin_sim::start_point(cfg.seed, 0);
-            let hx = home.x.to_num::<f32>();
-            let hz = home.y.to_num::<f32>();
-            let mut near: Vec<Vec3> = shore.clone();
-            near.sort_by(|a, b| {
-                let da = (a.x - hx).powi(2) + (a.z - hz).powi(2);
-                let db = (b.x - hx).powi(2) + (b.z - hz).powi(2);
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            for i in 0..9usize {
-                let at = if i < 5 {
-                    near[(i * 13).min(near.len() - 1)]
-                } else {
-                    shore[(i * 7919) % shore.len()]
-                };
-                let g = environment::Gull {
-                    center: at + Vec3::Y * 3.2,
-                    r: 2.5 + (i % 4) as f32 * 1.1,
-                    w: (0.22 + (i % 3) as f32 * 0.08) * if i % 2 == 0 { 1.0 } else { -1.0 },
-                    phase: i as f32 * 0.81,
-                };
-                commands
-                    .spawn((g, Transform::from_translation(at), Visibility::Inherited, MatchScoped))
-                    .with_children(|p| {
-                        p.spawn((Mesh3d(body.clone()), MeshMaterial3d(white.clone())));
-                        p.spawn((
-                            environment::GullWing { left: true, phase: i as f32 * 0.81 },
-                            Mesh3d(wing_l.clone()),
-                            MeshMaterial3d(white.clone()),
-                        ));
-                        p.spawn((
-                            environment::GullWing { left: false, phase: i as f32 * 0.81 },
-                            Mesh3d(wing_r.clone()),
-                            MeshMaterial3d(white.clone()),
-                        ));
-                    });
-            }
-        }
-        commands.insert_resource(environment::ShoreList(shore));
-    }
+    let shore = environment::shoreline(&field);
+    environment::spawn_gulls(&mut commands, &mut meshes, &mut materials, &shore, cfg.seed);
+    commands.insert_resource(environment::ShoreList(shore));
 
     commands.insert_resource(field);
     commands.insert_resource(render::sync::build_assets(&mut meshes));

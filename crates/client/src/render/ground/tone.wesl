@@ -1,0 +1,63 @@
+// The colour of the country before any texture. Ground and grass both start
+// here, so a meadow and the blades standing in it cannot disagree.
+
+import package::render::shaders::lib::{
+    material::{cover_a_at, frame, map_sampler, site_at, stamps_at},
+    noise::value_noise,
+    palette::{dry, lush, luminance},
+    world::world_map,
+};
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(110) var tone_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(111) var land_map: texture_2d<f32>;
+
+// Turf of the reference climate, which the tones were picked for.
+const HOME_LUSH: vec3<f32> = vec3<f32>(0.2016, 0.2747, 0.0685);
+const HOME_DRY: vec3<f32> = vec3<f32>(0.4851, 0.3712, 0.1221);
+
+struct Tone {
+    color: vec3<f32>,
+    // share of the soil drawn in furrows
+    furrows: f32,
+}
+
+// Slow drifts of light and dark, and of green and straw, that no tile repeats.
+fn drift(world: vec2<f32>) -> vec2<f32> {
+    let broad = value_noise(world / 90.0 + 3.1);
+    let middle = value_noise(world / 28.0 + 17.7);
+    let close = value_noise(world / 9.0 + 41.3);
+    return vec2<f32>(broad * 0.34 + middle * 0.36 + close * 0.30, broad * 0.45 + middle * 0.35 + (1.0 - close) * 0.20) - 0.5;
+}
+
+fn country(world: vec2<f32>) -> Tone {
+    let raw = world_map(tone_map, map_sampler, world, frame.focus.w);
+    let wander = drift(world);
+    let turf = cover_a_at(world);
+    let climate = mix(
+        vec3<f32>(1.0),
+        clamp(lush(frame) / HOME_LUSH, vec3<f32>(0.78), vec3<f32>(1.22)),
+        turf.x,
+    ) * mix(
+        vec3<f32>(1.0),
+        clamp(dry(frame) / HOME_DRY, vec3<f32>(0.78), vec3<f32>(1.22)),
+        turf.y,
+    );
+    var color = raw.rgb * climate * (1.0 + wander.x * 0.34);
+    let straw = vec3<f32>(1.22, 1.02, 0.72);
+    let sap = vec3<f32>(0.84, 1.03, 0.82);
+    color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 1.5, 0.6) * (turf.x + turf.y));
+    return Tone(color, raw.a);
+}
+
+struct Land {
+    litter: f32,
+    // tiles inside the edge of a road, negative beside it
+    road: f32,
+    fresh: f32,
+    rock: f32,
+}
+
+fn land_at(world: vec2<f32>) -> Land {
+    let l = world_map(land_map, map_sampler, world, frame.focus.w);
+    return Land(l.x, (l.y - 0.5) * 8.0, l.z, l.w);
+}

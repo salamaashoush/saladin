@@ -501,6 +501,8 @@ class Kit:
             sway, sag = math.sin(t * 6.5) * 0.05 * t, z + height - 0.03 - 0.05 * t
             points += [(x + t * width, y + sway, sag), (x + t * width, y + sway, sag - drop * (1 - 0.3 * t))]
         faces = [(2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2) for i in range(steps)]
+        if width < 0:
+            faces = [face[::-1] for face in faces]
         self.add(points, faces, TEAM, CLOTH, True)
         back = [(px, py + 0.004, pz) for px, py, pz in points]
         self.add(back, [tuple(reversed(face)) for face in faces], TEAM, CLOTH, True)

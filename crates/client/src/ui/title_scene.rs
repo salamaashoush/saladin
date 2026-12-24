@@ -7,7 +7,6 @@ use saladin_sim::{BuildingKind, Faction, ResourceType};
 use crate::camera::{CameraState, GameCamera};
 use crate::render::models::{baked, bake_team};
 use crate::render::surface_material::SurfaceMaterial;
-use crate::render::terrain_material::TerrainMaterial;
 use crate::GameState;
 use super::menu::{MenuScreen, MenuRoot};
 
@@ -33,8 +32,6 @@ fn ground_height(x: f32, z: f32) -> f32 {
 fn ground_mesh() -> Mesh {
     let mut positions = Vec::new();
     let mut colors = Vec::new();
-    let mut uv0 = Vec::new();
-    let mut uv1 = Vec::new();
     let mut indices = Vec::new();
     for z in 0..=64 {
         for x in 0..=64 {
@@ -42,9 +39,7 @@ fn ground_mesh() -> Mesh {
             positions.push([px,ground_height(px,pz)-0.03,pz]);
             let variation=1.0+0.04*(px*0.7+pz*0.33).sin();
             let color=Color::srgb(0.55*variation,0.47*variation,0.32*variation).to_linear();
-            colors.push([color.red,color.green,color.blue,0.0]);
-            uv0.push([0.25,1.0]);
-            uv1.push([0.85,0.6]);
+            colors.push([color.red,color.green,color.blue,1.0]);
             if x<64 && z<64 {
                 let a=z*65+x;
                 indices.extend([a,a+65,a+1,a+1,a+65,a+66]);
@@ -54,8 +49,6 @@ fn ground_mesh() -> Mesh {
     let mut mesh=Mesh::new(PrimitiveTopology::TriangleList,RenderAssetUsages::RENDER_WORLD);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION,positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR,colors);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0,uv0);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1,uv1);
     mesh.insert_indices(Indices::U32(indices));
     mesh.compute_smooth_normals();
     mesh
@@ -66,16 +59,14 @@ fn spawn(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
-    mut terrains: ResMut<Assets<TerrainMaterial>>,
     mut images: ResMut<Assets<Image>>,
     camera: Query<Entity, With<GameCamera>>,
 ) {
     let surface=surfaces.add(SurfaceMaterial { base: StandardMaterial {
         base_color: Color::WHITE, perceptual_roughness: 0.82, ..default()
     }, extension: default() });
-    let ground=terrains.add(TerrainMaterial { base: StandardMaterial {
-        base_color: Color::WHITE, perceptual_roughness: 0.96, ..default()
-    }, extension: default() });
+    let ground=materials.add(StandardMaterial { base_color: Color::WHITE,
+        perceptual_roughness: 0.96, ..default() });
     let foliage=materials.add(StandardMaterial { base_color: Color::WHITE,
         perceptual_roughness: 0.92, ..default() });
     let trees: Vec<_>=baked::resource_node_meshes(ResourceType::Wood).into_iter().map(|m| meshes.add(m)).collect();

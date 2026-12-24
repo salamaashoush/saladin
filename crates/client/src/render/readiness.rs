@@ -61,6 +61,7 @@ fn reveal_world(
     local: Res<crate::LocalPlayer>,
     players: Query<&saladin_protocol::Player>,
     maps: Option<Res<super::core::world_maps::WorldMaps>>,
+    art: Option<Res<super::ground::layers::GroundArt>>,
     world: Res<saladin_protocol::WorldConfig>,
     overlay: Query<Entity, With<crate::ui::pause::LoadingRoot>>,
 ) {
@@ -68,6 +69,7 @@ fn reveal_world(
     presentation.frames += 1;
     if presentation.frames < 6 || !readiness.ready()
         || maps.is_some_and(|maps| !maps.ready(world.seed))
+        || art.is_some_and(|art| !art.settled)
         || !players.iter().any(|p| p.player_id == local.0) {
         return;
     }

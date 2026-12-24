@@ -171,18 +171,25 @@ def window(kit, wall, u, z, width=0.15, height=0.22, shutters=True, color=None):
             patch(kit, wall, u + width * k - 0.007, u + width * k + 0.007, z, z + height, 0.022, scaled(TIMBER, 1.2))
 
 
+def back_windows(kit, walls, z, width=0.13, height=0.20, shutters=True):
+    """Openings on the two sides turned away from the default camera."""
+    for wall, spots in ((walls[2], (0.25, 0.72)), (walls[3], (0.5,))):
+        for t in spots:
+            window(kit, wall, t * wall.length, z, width, height, shutters)
+
+
 def lattice_bay(kit, wall, u, z, width=0.34, height=0.36, reach=0.13):
     """Mashrabiya: a boxed lattice window on brackets."""
-    middle = wall.at(u, z + height / 2, reach / 2)
+    middle = wall.straight(u, z + height / 2, reach / 2)
     yaw = math.atan2(wall.along.y, wall.along.x)
     kit.block(middle, (width, reach, height), yaw=yaw, color=scaled(linear(0x7A5533), 1.0), surface=WOOD, chamfer=0.006)
     kit.block(middle + UP * (height / 2 + 0.02), (width + 0.06, reach + 0.05, 0.04), yaw=yaw, color=scaled(TIMBER, 0.9), surface=WOOD)
     for side in (-1, 1):
-        foot = wall.at(u + side * width * 0.36, z - 0.12, 0.0)
-        kit.beam(foot, wall.at(u + side * width * 0.36, z, reach * 0.8), 0.03)
+        foot = wall.straight(u + side * width * 0.36, z - 0.12, 0.0)
+        kit.beam(foot, wall.straight(u + side * width * 0.36, z, reach * 0.8), 0.03)
     if kit.low:
         return
-    face = Plane(wall.at(u - width / 2, 0, reach).xy, wall.at(u + width / 2, 0, reach).xy, z, z + height, mitre=0)
+    face = Plane(wall.straight(u - width / 2, 0, reach).xy, wall.straight(u + width / 2, 0, reach).xy, z, z + height, mitre=0)
     columns, rows = 9, 9
     for i in range(columns):
         for j in range(rows):
@@ -199,10 +206,10 @@ def awning(kit, wall, u0, u1, z, reach=0.36, drop=0.14, posts=True, stripes=7, t
     for i in range(count):
         a, b = u0 + (u1 - u0) * i / count, u0 + (u1 - u0) * (i + 1) / count
         color = outer if i % 2 == 0 else CLOTH_PALE
-        top = [wall.at(a, z, 0.01), wall.at(b, z, 0.01)]
-        sag = [wall.at(a, z - drop * 0.62, reach * 0.52), wall.at(b, z - drop * 0.62, reach * 0.52)]
-        edge = [wall.at(a, z - drop, reach), wall.at(b, z - drop, reach)]
-        hem = [wall.at(a, z - drop - 0.07, reach + 0.004), wall.at(b, z - drop - 0.07, reach + 0.004)]
+        top = [wall.straight(a, z, 0.01), wall.straight(b, z, 0.01)]
+        sag = [wall.straight(a, z - drop * 0.62, reach * 0.52), wall.straight(b, z - drop * 0.62, reach * 0.52)]
+        edge = [wall.straight(a, z - drop, reach), wall.straight(b, z - drop, reach)]
+        hem = [wall.straight(a, z - drop - 0.07, reach + 0.004), wall.straight(b, z - drop - 0.07, reach + 0.004)]
         points = top + sag + edge + hem
         kit.add(points, [(2, 3, 1, 0), (4, 5, 3, 2), (6, 7, 5, 4)], color, CLOTH)
         if kit.low:
@@ -210,7 +217,7 @@ def awning(kit, wall, u0, u1, z, reach=0.36, drop=0.14, posts=True, stripes=7, t
             kit.add(under, [(0, 1, 3, 2), (2, 3, 5, 4), (4, 5, 7, 6)], color, CLOTH)
     if posts:
         for u in (u0 + 0.02, u1 - 0.02):
-            foot = wall.at(u, ground, reach - 0.02)
+            foot = wall.straight(u, ground, reach - 0.02)
             kit.beam(foot, Vector((foot.x, foot.y, z - drop)), 0.034)
 
 

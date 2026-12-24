@@ -1,4 +1,5 @@
 use bevy::camera::Exposure;
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::ShadowFilteringMethod;
 use bevy::prelude::*;
 
@@ -174,11 +175,15 @@ impl Plugin for LightRigPlugin {
     }
 }
 
+/// Meshes on this render layer throw shadows and are never seen.
+pub const SHADOW_STAND_INS: usize = 5;
+
 fn spawn_sun(mut commands: Commands, rig: Res<LightRig>) {
     commands.spawn((
         SunLight,
         MatchScoped,
         sun_light(&rig.setup),
+        RenderLayers::from_layers(&[0, SHADOW_STAND_INS]),
         Transform::from_rotation(rig.rotation()),
     ));
 }
@@ -189,7 +194,6 @@ fn sun_light(setup: &LightSetup) -> DirectionalLight {
         color: Color::linear_rgb(c.x, c.y, c.z),
         illuminance: setup.illuminance,
         shadow_maps_enabled: true,
-        contact_shadows_enabled: true,
         ..default()
     }
 }

@@ -9,9 +9,8 @@ use saladin_sim::{ResourceType, resource_def};
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Index into `prop_meshes()`. Order is load-bearing three ways: the
-/// procedural vec below, the `NAMES` array in baked.rs, and the species
-/// tables in vegetation.rs all index by these.
+/// Index into `prop_meshes()`. Order is load-bearing twice: the
+/// procedural vec below and the stand-ins in `render::flora` index by these.
 pub const PROP_SHRUB: usize = 0;
 pub const PROP_DUNE_GRASS: usize = 1;
 pub const PROP_ROCK: usize = 2;
@@ -28,7 +27,7 @@ pub const PROP_DEADFALL: usize = 12;
 pub const PROP_SAPLING: usize = 13;
 pub const PROP_PEBBLES: usize = 14;
 
-/// Mesh templates for the vegetation/prop instancer, indexed by placement.
+/// Mesh templates for the plants, indexed by placement.
 pub fn prop_meshes() -> Vec<Mesh> {
     vec![
         shrub(),

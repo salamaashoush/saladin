@@ -1,0 +1,17 @@
+//! Everything that grows, and the loose stone it grows between.
+
+pub mod grass;
+pub mod plants;
+pub mod ruins;
+mod thin;
+mod timber;
+
+use bevy::prelude::*;
+
+pub struct FloraPlugin;
+
+impl Plugin for FloraPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins((grass::GrassPlugin, plants::PlantPlugin));
+    }
+}

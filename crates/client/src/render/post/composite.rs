@@ -18,7 +18,7 @@ use crate::camera::CameraState;
 use crate::render::core::frame::{FRAME_PARAMS, Frame, FrameParams, FrameSystems};
 use crate::render::core::overrides::RenderOverrides;
 use crate::render::core::world_maps::{COVER_A, COVER_B, HEIGHT_MAP, SITE_MAP, VISION_MAP, WATER_FIELD, write_vision};
-use crate::render::core::sim_source::TILES;
+use crate::render::core::sim_source::PLAY;
 use crate::render::sky::light_rig;
 
 /// Share of the picture the horizon colour takes at the far edge of the view.
@@ -55,9 +55,9 @@ fn preview_fog(camera: Res<CameraState>, mut images: ResMut<Assets<Image>>, mut 
     if drawn.replace(camera.center) == Some(camera.center) {
         return;
     }
-    let mut texels = Vec::with_capacity(TILES * TILES * 2);
-    for y in 0..TILES {
-        for x in 0..TILES {
+    let mut texels = Vec::with_capacity(PLAY * PLAY * 2);
+    for y in 0..PLAY {
+        for x in 0..PLAY {
             let distance = Vec2::new(x as f32, y as f32).distance(camera.center.xz());
             for reach in [16.0, 30.0] {
                 let seen = ((reach - distance) * 0.5 + 0.5).clamp(0.0, 1.0);

@@ -58,25 +58,25 @@ def turf(seed, base, deep, soil, mound, relief, leaf, spacing, wind, bare, stray
 
 
 def lush_turf():
-    return turf(11, lin(0x82934F), lin(0x6D7F42), lin(0x6A6A40), (.24, .46), .62, ((.20, .32), (.050, .080)), .085, (.30, -.42), -1, .45)
+    return turf(11, lin(0x71814E), lin(0x606F41), lin(0x66643F), (.20, .38), .62, ((.17, .27), (.044, .068)), .072, (.30, -.42), -1, .45)
 
 
 def dry_turf():
-    return turf(23, lin(0xBDA868), lin(0x94804F), lin(0xA38B60), (.22, .44), .58, ((.24, .40), (.034, .056)), .080, (.55, -.36), .42, .34)
+    return turf(23, lin(0xB09E67), lin(0x8B7A50), lin(0x978362), (.19, .37), .58, ((.20, .33), (.032, .050)), .070, (.55, -.36), .33, .34)
 
 
 def forest_floor():
     rng = np.random.default_rng(31)
     t = Tile()
     drift = .5 + .5 * fbm(X, Y, 5, 32, 2)
-    mass = perlin(X, Y, 5, 36) + .35 * perlin(X, Y, 11, 40)
+    mass = perlin(X, Y, 11, 236) + .35 * perlin(X, Y, 5, 240)
     lump = .5 + .5 * perlin(X, Y, 15, 41)
-    dome = blur(step(.10, .55, mass), .03) * (.16 + .16 * lump)
+    dome = blur(step(.16, .60, mass), .03) * (.16 + .16 * lump)
     chip, _ = facets(rng, X, Y, 500, .16, .06)
     earth = .10 * drift + .02 * fbm(X, Y, 12, 33, 3) + .7 * chip
     h = np.where(dome > .02, np.maximum(earth, .05 + .10 * drift + dome), earth)
     green = mix(lin(0x545A3A), lin(0x72784A), step(.06, .22, dome)) 
-    c = np.where((dome > .02)[..., None], green, mix(lin(0x614B35), lin(0x4F3F2D), step(.3, .7, drift)) * carve(earth, .05, .08, .3, 30)[..., None])
+    c = np.where((dome > .02)[..., None], green, mix(lin(0x5D4B39), lin(0x4D4030), step(.3, .7, drift)) * carve(earth, .05, .08, .3, 30)[..., None])
     t.ground(h, c, .93)
     G = K.sow(rng, .048)
     G = G[sample(dome, G[:, 0], G[:, 1]) > .05]
@@ -98,11 +98,11 @@ def forest_floor():
 
     def litter(x, y, r):
         k = sample(drift, x, y) - 1.6 * sample(dome, x, y)
-        return np.where(k > r.uniform(.22, .58, len(x)), r.uniform(.045, .10, len(x)), 0)
+        return np.where(k > r.uniform(.22, .58, len(x)), r.uniform(.040, .085, len(x)), 0)
     L = scatter(rng, litter, 9000)
     n = len(L)
     tones = np.array([lin(c) for c in (0x8A6A42, 0x7B5D3A, 0x957A4C, 0x745B39, 0x80673F)])
-    s = L[:, 2] * 3.9
+    s = L[:, 2] * 3.3
     z = sample(h, L[:, 0], L[:, 1]) + rng.uniform(.01, .05, n)
     t.many(leaves, rng.integers(0, 10, n), np.stack([L[:, 0], L[:, 1], z], 1), rng.uniform(0, tau, n), np.stack([s, s, s], 1),
            tones[rng.integers(0, 5, n)] * rng.uniform(.9, 1.1, (n, 1)), np.full(n, .78), rng.normal(0, .16, (n, 2)))
@@ -127,15 +127,15 @@ def packed_soil():
     rng = np.random.default_rng(41)
     t = Tile()
     wx, wy = HX + .12 * perlin(HX, HY, 6, 42), HY + .12 * perlin(HX, HY, 6, 43)
-    big, own = facets(rng, wx, wy, 95, .055, .06, step_=.55)
+    big, own = facets(rng, wx, wy, 95, .055, .06, step_=.28)
     fine, _ = facets(rng, wx, wy, 900, .10, .03)
     rough = step(-.25, .45, fbm(HX, HY, 4, 44, 2))
-    h = big + .55 * fine * rough + .03 * fbm(HX, HY, 3, 45, 2)
+    h = big + .75 * fine * rough + .03 * fbm(HX, HY, 3, 45, 2)
     h = blur(h, .012)
     drift = rng.normal(0, .035, 95)[own]
-    c = mix(lin(0x8F6B4B), lin(0xA37D59), step(-.09, .07, h)) * (carve(h, .06, .10, .34, 38) * (1 + drift + .03 * fbm(HX, HY, 24, 46, 2)))[..., None]
+    c = mix(lin(0x7F6A50), lin(0x958060), step(-.09, .07, h)) * (carve(h, .06, .10, .34, 38) * (1 + drift + .03 * fbm(HX, HY, 24, 46, 2)))[..., None]
     t.ground(h, c, .91 - .06 * (1 - rough))
-    n = clods(t, rng, h, 46, lin(0x9A7552), (.05, .17), 1300, lambda x, y, r: sample(rough, x, y) > r.uniform(.45, 1.1, len(x)), sink=.42, flat=(.55, .8), value=.04)
+    n = clods(t, rng, h, 46, lin(0x8D775B), (.05, .17), 1300, lambda x, y, r: sample(rough, x, y) > r.uniform(.45, 1.1, len(x)), sink=.42, flat=(.55, .8), value=.04)
     protos = [rock(rng, 9, .55, .10) for _ in range(12)]
     P = scatter(rng, lambda x, y, r: np.where(sample(rough, x, y) > r.uniform(.5, 1.2, len(x)), r.uniform(.04, .10, len(x)), 0), 500, 110)
     strew(t, rng, protos, P, sample(h, P[:, 0], P[:, 1]), P[:, 2], tint(rng, len(P), lin(0xAD9676), .05, .02), .82, sink=.35)
@@ -152,47 +152,34 @@ def ploughed_soil():
     f = ph - np.floor(ph)
     ridge = np.where(f < .60, step(0, .60, f), 1 - step(.60, 1, f))
     slab, own = facets(rng, HX + .06 * fbm(HX, HY, 12, 56, 2), HY, 700, .34, .14, squash=1.5, step_=.6)
-    h = blur(.20 * ridge * (1 + .30 * perlin(HX, HY, 9, 57)) + slab * (.30 + .75 * ridge), .010)
-    c = mix(lin(0x5B422E), lin(0x856145), step(.05, .85, ridge)) * (carve(h, .06, .13, .32, 18) * (1 + rng.normal(0, .045, 700)[own]))[..., None]
+    h = blur(.15 * ridge * (1 + .30 * perlin(HX, HY, 9, 57)) + slab * (.30 + .75 * ridge), .010)
+    c = mix(lin(0x5C4836), lin(0x80654D), step(.05, .85, ridge)) * (carve(h, .06, .13, .32, 18) * (1 + rng.normal(0, .045, 700)[own]))[..., None]
     t.ground(h, c, .93)
 
     def on_ridge(x, y, r):
         return sample(ridge, x, y) > r.uniform(.2, 1.3, len(x))
-    n = clods(t, rng, h, 58, lin(0x84603F), (.05, .20), 2600, on_ridge, sink=.35, flat=(.75, 1.1), value=.05)
+    n = clods(t, rng, h, 58, lin(0x7A5F47), (.05, .20), 2600, on_ridge, sink=.35, flat=(.75, 1.1), value=.05)
     print('  clods', n)
     return t
 
 
-def ripples(seed, waves, angle, steps=420, spread=.62):
-    """Swift-Hohenberg relaxation on the torus: gives sand its forks and dying crests, which warped sines cannot."""
-    n = 512
-    rng = np.random.default_rng(seed)
-    k = np.fft.fftfreq(n, 1 / n)
-    kx, ky = np.meshgrid(k, k)
-    ca, sa = math.cos(angle), math.sin(angle)
-    along, across = kx * -sa + ky * ca, kx * ca + ky * sa
-    k2 = (across ** 2 + along ** 2) / waves ** 2
-    lin_ = .35 - (1 - k2) ** 2 - spread * (along / waves) ** 2
-    u = rng.normal(0, .1, (n, n))
-    dt = .35
-    for _ in range(steps):
-        u = np.fft.ifft2((np.fft.fft2(u) - dt * np.fft.fft2(u ** 3)) / (1 - dt * lin_)).real
-    return u / np.abs(u).max()
+def crests(kx, ky, bend, steep, seed):
+    """Wind crests with whole numbers of waves across the tile, so they close without a fork: a fork is the one
+    mark in plain sand the eye finds again in every repeat. 0 in the trough, 1 on the crest, steep on the lee side."""
+    ph = (kx * X + ky * Y) / T + bend * (perlin(X, Y, 3, seed) + .24 * perlin(X, Y, 7, seed + 1) + .03 * perlin(X, Y, 15, seed + 2))
+    f = ph - np.floor(ph)
+    return np.where(f < steep, step(0, steep, f), 1 - step(steep, 1, f))
 
 
 def rippled_sand():
     t = Tile()
-    a = .32
-    u = ripples(61, 13, a)
-    calm = step(-.42, .38, fbm(X, Y, 3, 62, 2))
-    lean = .13 * sample(u, X, Y)
-    w = sample(u, (X - lean * math.cos(a)) % T, (Y - lean * math.sin(a)) % T)
-    crest = np.sign(w) * np.abs(w) ** .85
-    amp = .30 + .70 * calm
+    w = crests(13, 5, .85, .68, 61)
+    calm = step(-.55, .45, perlin(X, Y, 5, 64) + .6 * perlin(X, Y, 9, 65))
+    amp = .22 + .78 * calm
     swell = fbm(X, Y, 3, 63, 2)
-    h = .062 * crest * amp + .05 * swell
-    c = mix(lin(0xCDB07C), lin(0xE4CD9E), step(-.8, .9, crest * amp)) * (1 + .05 * swell + .02 * fbm(X, Y, 32, 64, 2))[..., None]
-    t.ground(h, c, .86 - .05 * step(0, 1, crest))
+    h = blur(.085 * (w - .5) * amp, .016) + .05 * swell
+    c = mix(lin(0xC4AC80), lin(0xDAC59C), step(-.45, .5, (w - .5) * amp)) * (1 + .04 * swell + .02 * fbm(X, Y, 32, 64, 2))[..., None]
+    t.ground(h, c, .86 - .05 * w * amp)
     return t
 
 
@@ -220,21 +207,21 @@ def gravel_scree():
 def cobbled_path():
     rng = np.random.default_rng(83)
     t = Tile()
-    S = scatter(rng, lambda x, y, r: r.uniform(.185, .25, len(x)), 9000)
+    S = scatter(rng, lambda x, y, r: r.uniform(.135, .19, len(x)), 9000)
     P = np.array([c.mean(0) for c in K.cells(S[:, :2], 3, 1.18)]) % T
     n = len(P)
     wx, wy = HX + .018 * fbm(HX, HY, 26, 84, 2), HY + .018 * fbm(HX, HY, 26, 85, 2)
     own, e, ox, oy = stones(P, wx, wy, 1.18, soft=.028)
-    e = e - rng.uniform(.012, .032, n)[own]
+    e = e - rng.uniform(.006, .022, n)[own]
     chip, _ = facets(rng, HX, HY, 1500, .10, .02)
     g = rng.normal(0, .075, (n, 2))[own]
     top = rng.uniform(.10, .165, n)[own] + g[..., 0] * ox + g[..., 1] * oy - .16 * (ox ** 2 + oy ** 2) + .30 * chip
-    flank = 1 - np.clip(1 - e / .085, 0, 1) ** 2.2
+    flank = 1 - np.clip(1 - e / .070, 0, 1) ** 2.2
     stone = np.where(e > 0, top * flank, -1)
     bed = .055 + .022 * fbm(HX, HY, 7, 86, 2) + .008 * fbm(HX, HY, 40, 87, 2)
     h = np.maximum(stone, bed) + .05 * fbm(HX, HY, 4, 88, 2)
-    pal = np.array([lin(c) for c in (0xC4B79C, 0xB9AB91, 0xCABFA7, 0xB1A58F)])[rng.integers(0, 4, n)] * (1 + rng.normal(0, .035, n))[:, None]
-    c = np.where((stone > bed)[..., None], pal[own] * carve(h, .06, .10, .38, 26)[..., None], lin(0x8D7657) * (.92 + .10 * fbm(HX, HY, 24, 89, 2))[..., None])
+    pal = np.array([lin(c) for c in (0xABA08A, 0xA0957F, 0xB3A995, 0x999080)])[rng.integers(0, 4, n)] * (1 + rng.normal(0, .035, n))[:, None]
+    c = np.where((stone > bed)[..., None], pal[own] * carve(h, .06, .10, .38, 26)[..., None], lin(0x7A6A54) * (.92 + .10 * fbm(HX, HY, 24, 89, 2))[..., None])
     t.ground(h, c, np.where(stone > bed, .74, .92))
     print('  setts', n)
     return t
@@ -248,9 +235,9 @@ def cracked_mud():
     wx = HX + .10 * perlin(HX, HY, 7, 98) + .035 * fbm(HX, HY, 20, 99, 2)
     wy = HY + .10 * perlin(HX, HY, 7, 100) + .035 * fbm(HX, HY, 20, 101, 2)
     own, e, ox, oy = stones(S[:, :2], wx, wy, soft=.02)
-    F = scatter(rng, lambda x, y, r: r.uniform(.15, .24, len(x)), 5000)
+    F = scatter(rng, lambda x, y, r: r.uniform(.30, .42, len(x)), 5000)
     _, fine, _, _ = stones(F[:, :2], wx, wy)
-    broken = rng.random(n)[own] < .24
+    broken = rng.random(n)[own] < .30
     gap = rng.uniform(.018, .05, n)[own]
     e = np.where(broken, np.minimum(e - gap, fine - .008), e - gap)
     size = S[own, 2]
@@ -261,7 +248,7 @@ def cracked_mud():
     h = np.where(e > 0, z * lip, 0) + .012 * fbm(HX, HY, 20, 103, 2) * (e <= 0)
     salt = step(-.45, .55, fbm(HX, HY, 3, 104, 2) + .5 * perlin(HX, HY, 11, 105))
     crust = step(.01, .10, curl) * .35 + .65 * salt
-    c = mix(lin(0xC4B08E), lin(0xDBD1BA), crust) * (1 + rng.normal(0, .028, n)[own])[..., None]
+    c = mix(lin(0xB6A587), lin(0xCFC5AF), crust) * (1 + rng.normal(0, .028, n)[own])[..., None]
     c = np.where((e > 0)[..., None], c, lin(0x8C775C)) * carve(h, .05, .06, .24, 18)[..., None]
     t.ground(h, c, .90 - .14 * crust * (e > 0))
     print('  plates', n)
@@ -274,18 +261,18 @@ def bedrock_strata():
     t = Tile()
     beds = np.array([1.25, .80, 1.35, .85, 1.10, 1.45, 1.20])
     tones = np.array([lin(c) for c in (0xBCAB8B, 0xA59679, 0xC3B493, 0xAB9A80, 0xB7A687, 0xBFB091, 0xA8987C)])
-    proud = np.array([.30, .08, .25, .12, .19, .33, .10])
+    proud = np.array([.24, .08, .20, .11, .16, .26, .09])
     dip = .22 * perlin(HX, HY, 2, 104) + .09 * perlin(HX, HY, 6, 105) + .03 * perlin(HX, HY, 18, 106)
     y = (HY + dip) % T
     top = np.cumsum(beds)
     k = np.clip(np.searchsorted(top, y, side='right'), 0, 6)
     v = (y - (top[k] - beds[k])) / beds[k]
-    slab, own = facets(rng, HX, HY + dip, 88, .10, .13, squash=1.9, step_=.6)
+    slab, own = facets(rng, HX, HY + dip, 88, .09, .10, squash=1.9, step_=.38)
     small, _ = facets(rng, HX, HY + dip, 620, .18, .05, squash=1.6, step_=.35)
     foot, brow = v * beds[k], (1 - v) * beds[k]
-    face = proud[k] * (1 - .32 * v) + slab + .40 * small
+    face = proud[k] * (1 - .32 * v) + slab + .20 * small
     shut = .55 * step(.0, .5, perlin(HX, HY, 6, 109))
-    seam = 1 - (1 - step(0, .08, foot) * (.35 + .65 * step(0, .18, brow))) * (1 - shut)
+    seam = 1 - (1 - step(-.02, .15, foot) * (.35 + .65 * step(0, .24, brow))) * (1 - shut)
     h = blur(-.12 + (face + .12) * seam, .010)
     c = tones[k] * (carve(h, .07, .12, .34, 11) * (1 + rng.normal(0, .03, 88)[own] - .16 * (1 - seam)))[..., None]
     t.ground(h, c, .84 - .06 * seam)
@@ -301,38 +288,43 @@ def broken_rock():
     own, e, ox, oy = stones(S[:, :2], wx, wy, 1.25, weight=S[:, 2] ** 2 * .5)
     e = e - (rng.uniform(-.01, .02, n)[own] + .07 * step(.05, .5, perlin(HX, HY, 5, 117)))
     size = S[:, 2]
-    g = rng.normal(0, .20, (n, 2))[own]
-    chip, co = facets(rng, HX, HY, 330, .26, .05, step_=.22)
-    z = (.13 + .34 * size * rng.uniform(.5, 1.3, n))[own] + g[..., 0] * ox + g[..., 1] * oy + chip
-    slope = rng.uniform(1.0, 2.6, n)[own]
+    g = rng.normal(0, .13, (n, 2))[own]
+    chip, co = facets(rng, HX, HY, 330, .17, .03, step_=.12)
+    z = (.09 + .22 * size * rng.uniform(.5, 1.3, n))[own] + g[..., 0] * ox + g[..., 1] * oy + chip
+    slope = rng.uniform(.60, 1.3, n)[own]
     h = np.maximum(np.minimum(z, e * slope), -.02 + .03 * fbm(HX, HY, 14, 116, 3))
     h = blur(h, .008)
     pal = np.array([lin(c) for c in (0xA89E8E, 0x9E9486, 0xAFA490, 0x9A9185)])[rng.integers(0, 4, n)]
     c = np.where((e > .01)[..., None], pal[own] * (1 + rng.normal(0, .035, 330)[co])[..., None], lin(0x877A68)) * carve(h, .06, .13, .34, 12)[..., None]
     t.ground(h, c, .82)
     protos = [rock(rng, 7, .7, .10) for _ in range(12)]
-    P = scatter(rng, lambda x, y, r: np.where((sample(h, x, y) < .09) & (perlin(x, y, 5, 117) > .12), r.uniform(.04, .15, len(x)), 0), 9000, 300)
+    P = scatter(rng, lambda x, y, r: np.where((sample(h, x, y) < .09) & (perlin(x, y, 5, 117) > .12), r.uniform(.04, .15, len(x)), 0), 1500, 110)
     strew(t, rng, protos, P, sample(h, P[:, 0], P[:, 1]), P[:, 2] * 1.2, tint(rng, len(P), lin(0xA0968A), .05, .02), .84, .2)
     print('  slabs', n, 'rubble', len(P))
     return t
 
 
 def wind_snow():
-    """Sastrugi: drifts undercut on the lee side, so each ends in a carved lip."""
+    """Packed drifts a unit or two long, rounded to windward and cut to a lip on the lee."""
     t = Tile()
-    a = HX + .45 * perlin(HX, HY, 3, 121) + .10 * perlin(HX, HY, 9, 122)
-    b = HY + .25 * perlin(HX, HY, 4, 123)
-    f = 2.3 * (perlin(a, b, 3, 124, 5) + .45 * perlin(a, b, 6, 125, 10)) + .5
-    k = f - np.floor(f)
-    lip = np.floor(f) + step(.45, .70, k)
-    rip = sample(ripples(127, 20, 1.45), HX, HY) * step(-.1, .6, perlin(HX, HY, 4, 128))
-    h = blur(.095 * lip + .09 * f + .12 * fbm(HX, HY, 3, 126, 2) + .016 * rip, .030)
-    c = mix(lin(0xCAD5E2), lin(0xE5EAEF), step(-.5, .5, h)) * carve(h, .12, .03, .12, 9)[..., None]
-    t.ground(h, c, .62 + .10 * step(.4, .8, k))
+    a = crests(6, 3, .62, .76, 141)
+    k = step(-.55, .40, perlin(X, Y, 5, 126) + .5 * perlin(X, Y, 9, 127))
+    h = blur(.115 * (a - .5) * (.18 + .82 * k), .034) + .05 * fbm(X, Y, 4, 128, 2)
+    c = mix(lin(0xCAD5E2), lin(0xE5EAEF), step(-.07, .07, h)) * carve(h, .12, .03, .10, 9)[..., None]
+    t.ground(h, c, .72 - .10 * a)
     return t
 
 
 LAYERS = [lush_turf, dry_turf, forest_floor, packed_soil, ploughed_soil, rippled_sand, gravel_scree, cobbled_path, cracked_mud, bedrock_strata, broken_rock, wind_snow]
+
+
+def ease(n, steepest=.80):
+    """Rolls slopes off below `steepest`. A 36 degree sun turns anything steeper than 0.73 black, and flat ground
+    has no cast shadow to justify it."""
+    s = n[..., :2] / np.maximum(n[..., 2:], 1e-3)
+    s = s / np.sqrt(1 + (s ** 2).sum(-1, keepdims=True) / steepest ** 2)
+    n = np.dstack([s, np.ones(s.shape[:2])])
+    return n / np.linalg.norm(n, axis=2, keepdims=True)
 
 
 def level(h):
@@ -363,6 +355,7 @@ if __name__ == '__main__':
         print(f"  built in {time.time() - t0:.1f}s")
         alb, nrm, h, rough, ao = K.bake(t, spp)
         hh, span, gamma = level(h)
+        nrm = ease(nrm)
         A = np.dstack([K.srgb(alb), hh])
         B = np.dstack([nrm[..., 0] * .5 + .5, nrm[..., 1] * .5 + .5, rough, ao])
         q = lambda a: np.clip(np.round(a * 255), 0, 255).astype('u1')

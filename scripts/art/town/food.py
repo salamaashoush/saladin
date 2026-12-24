@@ -11,7 +11,7 @@ from mathutils import Vector
 
 from kit import CLOTH, CREAM, IRON, METAL, TEAM, TIMBER, WOOD, Drum, Kit, Plane, linear, scaled
 
-from fort.style import STYLES, cross, edges, roundel
+from fort.style import STYLES, cross, edges
 
 from . import parts as p
 
@@ -180,11 +180,11 @@ def mill_ayyubid(low=False):
     for x, y in ((-0.44, -0.48), (-0.28, -0.46), (-0.38, -0.60)):
         p.sack(kit, x, y, color=scaled(CREAM, 0.68))
     _millstone(kit, 0.52, -0.62)
-    handcart(kit, -0.82, -0.30, "sacks")
+    handcart(kit, -0.80, -0.30, "sacks")
     return kit
 
 
-LOAF = 0x9A6432
+LOAF = 0x7D5A36
 
 
 def bakery(faction, low):
@@ -218,6 +218,7 @@ def bakery(faction, low):
     p.chimney(kit, 0.54, 0.74, 0.30, 1.12, 0.17)
     kit.marks["Fire"] = [(0.54, 0.05, 0.38)]
     p.awning(kit, walls[0], 0.02, 0.58, 0.68, reach=0.44, drop=0.14)
+    p.back_windows(kit, walls, 0.38, shutters=False)
     kit.block((-0.54, -0.40, 0.14), (0.50, 0.20, 0.28), color=scaled(TIMBER, 1.4), surface=WOOD)
     for i in range(4):
         for j in range(2):
@@ -310,10 +311,10 @@ def fishing_hut(faction, low):
     p.awning(kit, walls[0], 0.38, 0.70, 0.56, reach=0.28, drop=0.09, stripes=5)
     _pier(kit, -0.32, -0.02, -0.20, -1.34)
     _boat(kit, 0.20, -0.98, 0.70, 0.12, -0.03)
-    _net(kit, (0.40, -0.34, 0.46), (0.40, 0.30, 0.46))
+    _net(kit, (0.38, -0.34, 0.46), (0.38, 0.30, 0.46))
     p.barrel(kit, 0.10, -0.32, r=0.065, h=0.16)
-    p.basket(kit, 0.24, -0.36, 0, linear(0x9DB0B8), 0.07)
-    p.basket(kit, -0.17, -0.62, 0.155, linear(0x9DB0B8), 0.06)
+    p.basket(kit, 0.24, -0.36, 0, linear(0x6F858C), 0.07)
+    p.basket(kit, -0.17, -0.62, 0.155, linear(0x6F858C), 0.06)
     kit.flag(-0.30, -1.32, 0.12, height=0.62, width=0.24, drop=0.15)
     return kit
 

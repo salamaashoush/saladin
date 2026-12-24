@@ -312,8 +312,8 @@ fn inventory(world: &mut World) -> Value {
             "rally_flags" => world.query::<&RallyFlag>().iter(world).count(),
             "fish" => world.query::<&FishNode>().iter(world).count(),
             "animals" => world.query::<&AnimalNode>().iter(world).count(),
-            "terrain_chunks" => world.query::<&super::terrain_chunks::TerrainChunk>().iter(world).count(),
-            "visible_terrain_chunks" => world.query_filtered::<&ViewVisibility, With<super::terrain_chunks::TerrainChunk>>()
+            "terrain_chunks" => world.query::<&super::ground::GroundChunk>().iter(world).count(),
+            "visible_terrain_chunks" => world.query_filtered::<&ViewVisibility, With<super::ground::GroundChunk>>()
                 .iter(world).filter(|visible| visible.get()).count(),
             _ => 0,
         }
@@ -337,7 +337,7 @@ fn inventory(world: &mut World) -> Value {
 
     let main_terrain_chunks = world.query_filtered::<&bevy::camera::visibility::VisibleEntities, With<crate::camera::GameCamera>>()
         .single(world).map_or(0, |visible| visible.get(std::any::TypeId::of::<Mesh3d>()).iter()
-            .filter(|entity| world.get::<super::terrain_chunks::TerrainChunk>(**entity).is_some()).count());
+            .filter(|entity| world.get::<super::ground::GroundChunk>(**entity).is_some()).count());
     for (entity, node, text, visibility) in world.query_filtered::<(Entity, Ref<ComputedNode>, &Text, &InheritedVisibility), With<crate::ui::command_center::CommandHeading>>().iter(world) {
         if !node.is_added() && visibility.get() && !text.0.is_empty() && node.size().x <= 0.0 && ui_displayed(world, entity) {
             problems.push(json!({ "rule": "ui_zero_width_heading", "detail": text.0 }));
@@ -346,7 +346,6 @@ fn inventory(world: &mut World) -> Value {
     json!({
         "tally": tallies,
         "main_terrain_chunks": main_terrain_chunks,
-        "trails": super::trails::inspection(world),
         "clean": problems.is_empty(),
         "problems": problems,
         "audio": crate::audio::music::inspect(world),

@@ -66,7 +66,7 @@ fn mesh_from_primitive(prim: &gltf::Primitive<'_>, blob: &[u8]) -> Option<Mesh> 
     Some(mesh)
 }
 
-fn baked(category: &str, name: &str) -> Option<Mesh> {
+pub fn baked(category: &str, name: &str) -> Option<Mesh> {
     let path = models_root().join(category).join(format!("{name}.glb"));
     let mesh = load_glb_mesh(&path);
     if mesh.is_none() && path.exists() {
@@ -209,38 +209,6 @@ pub fn crop_stage_meshes() -> Vec<Mesh> {
         .collect()
 }
 
-/// Baked cosmetic decoration meshes, per-index fallback to the procedural
-/// set (index order = props.rs PROP_* constants).
-pub fn prop_meshes() -> Vec<Mesh> {
-    const NAMES: [&str; 15] = [
-        "prop_shrub",
-        "prop_dune_grass",
-        "prop_rock",
-        "prop_boulder",
-        "prop_reeds",
-        "prop_palm",
-        "prop_pine",
-        "prop_flowers",
-        "prop_acacia",
-        "prop_olive",
-        "prop_tussock",
-        "prop_fern",
-        "prop_deadfall",
-        "prop_sapling",
-        "prop_pebbles",
-    ];
-    let mut procedural = super::props::prop_meshes();
-    NAMES
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            baked("props", name).unwrap_or_else(|| {
-                std::mem::replace(&mut procedural[i], Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()))
-            })
-        })
-        .collect()
-}
-
 /// Peasant hand tools [axe, pick, sickle] — parented onto the right hand and
 /// swapped per activity. Missing bakes → no tools shown (graceful).
 pub fn tool_meshes() -> Vec<Mesh> {
@@ -250,7 +218,7 @@ pub fn tool_meshes() -> Vec<Mesh> {
         .collect()
 }
 
-/// Ruin landmark meshes (render-only secrets scattered by vegetation.rs).
+/// Ruin landmark meshes (render-only secrets hidden in the wild).
 /// No procedural fallback — missing bakes simply mean no landmarks.
 pub fn landmark_meshes() -> Vec<Mesh> {
     ["ruin_columns", "ruin_arch", "ruin_circle"]

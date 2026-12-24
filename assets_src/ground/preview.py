@@ -101,7 +101,7 @@ def setup(res):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     s = bpy.context.scene
     K.gpu(s)
-    s.cycles.samples = 96
+    s.cycles.samples = 64
     s.cycles.use_denoising = False
     s.cycles.max_bounces = 3
     s.render.resolution_x, s.render.resolution_y = res
@@ -243,7 +243,7 @@ def shoot(name, at, view, size, ppu, res=(2560, 1440), props=True, centre=None):
     im.colorspace_settings.name = 'Linear Rec.709'
     s.view_settings.view_transform = 'AgX'
     s.view_settings.look = 'AgX - Medium High Contrast'
-    s.view_settings.exposure = .25
+    s.view_settings.exposure = -.10
     s.render.image_settings.file_format = 'PNG'
     s.render.image_settings.color_depth = '8'
     im.save_render(f'{OUT}/{name}.png', scene=s)

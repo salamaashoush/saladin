@@ -17,6 +17,7 @@ def house_crusader(low=False):
     """Stone burgess house: tiled upper floor, lean-to and an outside stair."""
     kit = _kit("house", "crusader", low, 61)
     walls = p.shell(kit, -0.72, -0.20, 0.50, 0.72, 0, 1.12)
+    p.back_windows(kit, walls, 0.74)
     kit.string_course(walls[0], 0.60, reach=0.03, height=0.04)
     kit.string_course(walls[1], 0.60, reach=0.03, height=0.04)
     p.gable(kit, -0.72, -0.20, 0.50, 0.72, 1.12, 0.50)
@@ -57,6 +58,7 @@ def house_ayyubid(low=False):
     ground = p.shell(kit, -0.80, -0.22, 0.78, 0.78, 0, 0.74, "plaster")
     p.flat_roof(kit, -0.80, -0.22, 0.78, 0.78, 0.74)
     upper = p.shell(kit, -0.80, 0.02, 0.08, 0.78, 0.74, 1.42, "plaster", footing=0)
+    p.back_windows(kit, upper, 1.02, shutters=False)
     p.flat_roof(kit, -0.80, 0.02, 0.08, 0.78, 1.42, color=0xD9C8A2)
     p.door(kit, ground[0], 0.98, 0.26, 0.52, pointed=True, dark=kit.style["dark"], color=p.TURQUOISE)
     for u in (0.22, 0.55):
@@ -73,7 +75,7 @@ def house_ayyubid(low=False):
         p.jar(kit, x, y, z, r=0.055, h=0.19)
     p.crate(kit, 0.86, 0.10, size=0.15)
     p.sack(kit, 0.88, 0.32)
-    _palm(kit, -0.62, -0.72)
+    _palm(kit, -0.66, -0.62)
     return kit
 
 
@@ -87,7 +89,7 @@ def _palm(kit, x, y, height=1.25):
     for i in range(9):
         angle = i / 9 * math.tau + 0.2
         c, s = math.cos(angle), math.sin(angle)
-        spine = [(0.0, 0.0), (0.16, 0.10), (0.32, 0.06), (0.44, -0.08)]
+        spine = [(0.0, 0.0), (0.13, 0.09), (0.26, 0.05), (0.36, -0.09)]
         widths = (0.02, 0.07, 0.06, 0.01)
         points = []
         for (r, h), w in zip(spine, widths):
@@ -180,6 +182,7 @@ def storehouse_crusader(low=False):
     """Long stone warehouse with a wagon door and a loading crane."""
     kit = _kit("storehouse", "crusader", low, 65)
     walls = p.shell(kit, -0.86, -0.18, 0.62, 0.80, 0, 0.92)
+    p.back_windows(kit, walls, 0.60, 0.11, 0.14, shutters=False)
     p.gable(kit, -0.86, -0.18, 0.62, 0.80, 0.92, 0.52, color=0x7D4A36)
     for u in (0.02, 0.98, 1.46):
         kit.block((-0.86 + u, -0.21, 0.36), (0.12, 0.12, 0.72), taper=0.012)
@@ -210,6 +213,7 @@ def storehouse_ayyubid(low=False):
     kit = _kit("storehouse", "ayyubid", low, 66)
     dark = kit.style["dark"]
     walls = p.shell(kit, -0.86, -0.08, 0.86, 0.82, 0, 0.80, course=0.14)
+    p.back_windows(kit, walls, 0.50, 0.11, 0.14, shutters=False)
     front = walls[0]
     for i in range(3):
         u = front.length * (i + 0.5) / 3
@@ -256,7 +260,7 @@ def _vault(kit, x, y0, y1, r, z, color=PLASTER):
     kit.add([(cx, y1 + 0.002, cz) for cx, cz in curve], [tuple(reversed(range(m)))], scaled(kit.warm, 0.95))
 
 
-def _stall(kit, x, y, width, depth, goods, turn=0, team=True, height=0.62):
+def _stall(kit, x, y, width, depth, goods, team=True, height=0.62):
     """Counter under a striped cloth, serving toward -Y."""
     top = 0.26
     kit.block((x, y, top / 2), (width, depth, top), color=scaled(TIMBER, 1.35), surface=WOOD)
@@ -394,6 +398,7 @@ def mosque_ayyubid(low=False):
     kit = _kit("mosque", "ayyubid", low, 70)
     dark = kit.style["dark"]
     hall = p.shell(kit, -0.80, -0.30, 0.52, 0.82, 0, 0.86, course=0.14)
+    p.back_windows(kit, hall, 0.38, 0.12, 0.24, shutters=False)
     for a, b in edges(p.rect(-0.80, -0.30, 0.52, 0.82)):
         kit.crenellate(a, b, 0.86, depth=0.07, base=0.05, height=0.12, pitch=0.19)
     kit.floor(-0.80, -0.30, 0.52, 0.82, 0.872, color=scaled(linear(PLASTER), 0.95))

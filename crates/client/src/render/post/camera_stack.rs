@@ -5,7 +5,7 @@ use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::pbr::{ContactShadows, ScreenSpaceAmbientOcclusion, ScreenSpaceReflections, ScreenSpaceTransmission};
+use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceReflections, ScreenSpaceTransmission};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
@@ -83,10 +83,6 @@ fn apply_quality(
         match settings.occlusion {
             Some(quality_level) => camera.insert(ScreenSpaceAmbientOcclusion { quality_level, ..default() }),
             None => camera.remove::<ScreenSpaceAmbientOcclusion>(),
-        };
-        match settings.contact_shadow_steps {
-            0 => camera.remove::<ContactShadows>(),
-            linear_steps => camera.insert(ContactShadows { linear_steps, thickness: 0.15, length: 0.4 }),
         };
         if settings.screen_space_reflections {
             camera.insert(ScreenSpaceReflections::default());
@@ -175,7 +171,6 @@ mod tests {
                 High | Ultra => [false, false, true],
             };
             assert_eq!(filters, expected, "{tier:?}");
-            assert_eq!(world.get::<ContactShadows>(camera).is_some(), tier != Low);
             assert_eq!(world.get::<ScreenSpaceAmbientOcclusion>(camera).is_some(), tier != Low);
             assert_eq!(world.get::<ScreenSpaceReflections>(camera).is_some(), tier == Ultra);
             assert!(world.get::<DeferredPrepass>(camera).is_some(), "deferred materials vanish without it");

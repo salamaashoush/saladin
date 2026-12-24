@@ -45,20 +45,15 @@ fn parchment(world: vec2<f32>, footprint: f32) -> vec3<f32> {
     return PARCHMENT * tone * paper_light();
 }
 
-// Low mist lies on water and in the hollows beside it, and thins with height.
+// At first light thin wisps lie in the wet hollows. They stay low enough and
+// faint enough that a man standing in one is still plain to see.
 fn mist(world: vec3<f32>, ray: vec3<f32>, water: Water, level: f32) -> f32 {
     if frame.weather.w <= 0.0 { return 0.0; }
-    let drift = frame.wind.xy * frame.time.x * 0.5;
-    let bank = fbm((world.xz - drift) * vec2<f32>(0.050, 0.065), 4, 0.0);
-    let top = level + 0.3 + bank * 1.8;
-    let thickness = max(top - world.y, 0.0) / max(-ray.y, 0.3);
-    let near_water = 1.0 - smoothstep(0.5, 7.0, water.shore);
-    // Open sea keeps a trace only, and a wide view thins the rest, or the mist
-    // reads as a layer of cloud below the camera.
-    let sheltered = mix(0.25, 1.0, smoothstep(-16.0, -4.0, water.shore));
-    let near_view = mix(1.0, 0.4, smoothstep(18.0, 60.0, frame.time.w));
-    let density = frame.weather.w * near_water * sheltered * near_view * smoothstep(0.42, 0.86, bank);
-    return min(1.0 - exp(-density * thickness * 0.32), 0.25);
+    let drift = frame.wind.xy * frame.time.x * 0.35;
+    let wisp = fbm((world.xz - drift) * vec2<f32>(0.075, 0.11), 4, 0.0);
+    let low = 1.0 - smoothstep(0.1, 1.3, world.y - level);
+    let hollow = smoothstep(-5.0, -1.0, water.shore) * (1.0 - smoothstep(1.0, 6.0, water.shore));
+    return frame.weather.w * low * hollow * smoothstep(0.52, 0.80, wisp) * 0.16;
 }
 
 fn inspect(kind: i32, world: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
@@ -107,7 +102,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let focus_distance = distance(view.world_position, frame.focus.xyz);
     let beyond = distance(view.world_position, world) / focus_distance - 1.0;
-    let haze = frame.haze.w * smoothstep(-0.05, 0.42, beyond);
+    let haze = frame.haze.w * smoothstep(0.05, 0.75, beyond);
     color = mix(color, frame.haze.rgb * view.exposure, haze);
 
     let veil = mist(world, ray, water, heights.y);
@@ -132,22 +127,16 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         color = mix(color, mix(unexplored, INK * paper_light(), rim * 0.45), frame.overlay.y);
     }
 
-    // The playable land ends like a drawn map: painted world, torn wash, paper.
-    let inset = min(min(world.x, world.z), min(size - world.x, size - world.z));
-    let tear = fbm(world.xz * 0.11, 4, footprint * 0.11) - 0.5;
-    let nick = value_noise(world.xz * 1.7) - 0.5;
-    let margin = inset + tear * 7.0 + nick * 0.7;
-    let paper = 1.0 - smoothstep(-1.3, 0.5, margin);
-    if paper > 0.0 {
-        var sheet = parchment(world.xz, footprint);
-        let line_width = max(0.10, footprint * 0.7);
-        let frame_line = 1.0 - smoothstep(line_width, line_width * 2.0, abs(inset + 9.0));
-        let second_line = 1.0 - smoothstep(line_width, line_width * 2.0, abs(inset + 10.2));
-        let inside = step(-10.6, inset);
-        sheet = mix(sheet, INK * paper_light(), max(frame_line, second_line * 0.6) * inside * 0.7);
-        let burn = smoothstep(-9.0, -2.0, margin) * (1.0 - smoothstep(-2.0, 0.6, margin));
-        sheet *= 1.0 - burn * vec3<f32>(0.14, 0.22, 0.30);
-        color = mix(color, sheet, smoothstep(0.0, 1.0, paper));
+    // Country goes on past the border and fades into the air. Nothing out
+    // there can be reached, so it gives up its colour first.
+    let outside = -min(min(world.x, world.z), min(size - world.x, size - world.z));
+    if outside > -1.0 {
+        let billow = (fbm(world.xz * 0.045 + frame.wind.xy * frame.time.x * 0.01, 3, footprint * 0.045) - 0.5) * 12.0;
+        let quiet = smoothstep(-0.5, 4.0, outside);
+        color = mix(color, vec3<f32>(luminance(color)), quiet * 0.2);
+        let far = smoothstep(1.0, 26.0, outside + billow * smoothstep(3.0, 12.0, outside));
+        let air = frame.haze.rgb * view.exposure * frame.balance.rgb * (0.78 + billow * 0.016);
+        color = mix(color, air, max(far, select(0.0, 1.0, depth <= 0.0)));
     }
 
     let kind = i32(frame.overlay.w);

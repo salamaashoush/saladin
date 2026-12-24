@@ -49,7 +49,6 @@ impl GraphicsQuality {
                 resolution: 2048,
                 filter: ShadowFilteringMethod::Gaussian,
             },
-            contact_shadow_steps: 8,
             occlusion: Some(OcclusionLevel::Low),
             cloud_shadows: true,
             antialiasing: Antialiasing::Spatial,
@@ -66,7 +65,6 @@ impl GraphicsQuality {
                     filter: ShadowFilteringMethod::Hardware2x2,
                     ..medium.shadows
                 },
-                contact_shadow_steps: 0,
                 occlusion: None,
                 cloud_shadows: false,
                 antialiasing: Antialiasing::Fast,
@@ -78,7 +76,6 @@ impl GraphicsQuality {
             Self::Medium => medium,
             Self::High => QualitySettings {
                 shadows: ShadowSettings { cascades: 3, resolution: 4096, ..medium.shadows },
-                contact_shadow_steps: 16,
                 occlusion: Some(OcclusionLevel::High),
                 antialiasing: Antialiasing::Temporal,
                 grass_density: 1.0,
@@ -88,7 +85,6 @@ impl GraphicsQuality {
             },
             Self::Ultra => QualitySettings {
                 shadows: ShadowSettings { cascades: 4, resolution: 4096, ..medium.shadows },
-                contact_shadow_steps: 24,
                 occlusion: Some(OcclusionLevel::Ultra),
                 antialiasing: Antialiasing::Temporal,
                 screen_space_reflections: true,
@@ -119,7 +115,6 @@ pub struct ShadowSettings {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QualitySettings {
     pub shadows: ShadowSettings,
-    pub contact_shadow_steps: u32,
     pub occlusion: Option<OcclusionLevel>,
     pub cloud_shadows: bool,
     pub antialiasing: Antialiasing,
@@ -209,7 +204,6 @@ mod tests {
             let (low, high) = (pair[0].settings(), pair[1].settings());
             let texels = |s: &QualitySettings| s.shadows.cascades * s.shadows.resolution * s.shadows.resolution;
             assert!(texels(&low) < texels(&high));
-            assert!(low.contact_shadow_steps < high.contact_shadow_steps);
             assert!(low.occlusion.is_none() || high.occlusion.is_some());
             assert!(low.cloud_shadows <= high.cloud_shadows);
             assert!(low.grass_density < high.grass_density);

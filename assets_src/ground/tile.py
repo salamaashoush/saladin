@@ -408,7 +408,7 @@ def bake(tile, samples=256, reach=.45):
     geo = N.new('ShaderNodeNewGeometry')
     nm = N.new('ShaderNodeMix')
     nm.data_type = 'VECTOR'
-    nv = [i for i in nm.inputs if i.type == 'VECTOR']
+    nv = [i for i in nm.inputs if i.identifier in ('A_Vector', 'B_Vector')]
     L.new(attr('lea', 'Fac'), nm.inputs[0])
     L.new(geo.outputs['Normal'], nv[0])
     L.new(attr('sft', 'Vector'), nv[1])

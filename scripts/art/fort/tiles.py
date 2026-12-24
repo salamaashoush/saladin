@@ -3,6 +3,7 @@
 Every wall tile gets one `wall_top` (the walkway) raised to the wall's height and,
 for each of its edges:
     wall_side    where the neighbour is not wall; authored on the -Y edge
+    wall_end     where the neighbour is a gate or tower: closes the core, leaves the walkway open
     wall_corner  where two such edges meet; authored at (+X, -Y)
     wall_inner   where both neighbours are wall but the diagonal is not; same corner,
                  authored at height 0 and raised like the walkway
@@ -35,9 +36,17 @@ def wall_side(faction, height, low):
     kit.string_course(face, top - 0.05, count=4, reach=0.045, height=0.06)
     y = -FACE + RAIL_DEPTH / 2 - 0.045
     kit.block((0, y, top + RAIL / 2), (1.0, RAIL_DEPTH, RAIL))
-    kit.block((0, -FACE + RAIL_DEPTH + 0.02, top + 0.02), (1.0, 0.10, 0.05))
+    kit.block((0, -FACE + RAIL_DEPTH, top + 0.02), (1.0, 0.11, 0.05))
     for x in (-1 / 3, 0, 1 / 3):
         kit.merlon((x, y, top + RAIL), 0, 0.185, RAIL_DEPTH, MERLON)
+    return kit
+
+
+def wall_end(faction, height, low):
+    top = HEIGHTS[height]
+    kit = Kit(f"wall_end_{height}_{faction}", STYLES[faction], low, seed=50)
+    kit.masonry(Plane((-0.5, -0.485), (0.5, -0.485), 0, TALUS, mitre=0), course=0.17, brick=0.30, relief=0.007, shade=0.94)
+    kit.masonry(Plane((-FACE, -0.485), (FACE, -0.485), TALUS, top, mitre=0), course=0.15, brick=0.27)
     return kit
 
 
@@ -107,19 +116,19 @@ def breach(faction, low):
     kit = Kit(f"breach_{faction}", STYLES[faction], low, seed=46)
     core = scaled(mixed(kit.mortar, kit.warm, 0.3), 0.92)
     rings, sides = (0.47, 0.34, 0.17), 10
-    heights = (0.0, 0.17, 0.27)
+    heights = (0.0, 0.10, 0.24)
     points = []
     for r, z in zip(rings, heights):
         for i in range(sides):
             a = i / sides * math.tau
-            k = r * kit.placement.uniform(0.86, 1.04)
+            k = r * kit.placement.uniform(0.74, 1.04)
             points.append((k * math.cos(a), k * math.sin(a), z * kit.placement.uniform(0.7, 1.25)))
     points.append((0.02, 0, 0.31))
     faces = [(j * sides + i, j * sides + (i + 1) % sides, (j + 1) * sides + (i + 1) % sides, (j + 1) * sides + i) for j in range(2) for i in range(sides)]
     faces += [(2 * sides + i, 2 * sides + (i + 1) % sides, 3 * sides) for i in range(sides)]
     kit.add(points, faces, core)
-    for i in range(34):
-        r = kit.placement.uniform(0.02, 0.42)
+    for i in range(44):
+        r = kit.placement.uniform(0.02, 0.44)
         a = kit.placement.uniform(0, math.tau)
         x, y = r * math.cos(a), r * math.sin(a)
         size = [kit.placement.uniform(*span) for span in ((0.09, 0.19), (0.07, 0.13), (0.06, 0.11))]
@@ -186,6 +195,6 @@ BUILDERS = {}
 for faction in STYLES:
     for piece in (wall_inner, wall_top, breach, palisade, palisade_arm, stakes):
         BUILDERS[f"{piece.__name__}_{faction}"] = lambda low=False, piece=piece, faction=faction: piece(faction, low)
-    for piece in (wall_side, wall_corner, stair):
+    for piece in (wall_side, wall_end, wall_corner, stair):
         for height in HEIGHTS:
             BUILDERS[f"{piece.__name__}_{height}_{faction}"] = lambda low=False, piece=piece, faction=faction, height=height: piece(faction, height, low)

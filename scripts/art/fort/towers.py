@@ -2,7 +2,7 @@
 
 import math
 
-from kit import GOLD, IRON, METAL, TIMBER, VOID, WOOD, Drum, Kit, Plane, linear, scaled
+from kit import IRON, METAL, TIMBER, VOID, WOOD, Drum, Kit, Plane, linear, scaled
 
 from .parts import hatch, round_tower, square_tower
 from .style import PLASTER, STYLES, TILE, cross, edges, loop_corners, roundel, scatter

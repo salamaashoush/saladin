@@ -16,6 +16,8 @@ def thick_wall(tiles, height, faction, origin, place, joins=()):
             yaw = turn * math.pi / 2
             nx, ny = TURNS[(turn + 1) % 4]
             here, after = (x + dx, y + dy) in solid, (x + nx, y + ny) in solid
+            if (x + dx, y + dy) in joins:
+                place(f"wall_end_{height}_{faction}", at, yaw)
             if not here:
                 place(f"wall_side_{height}_{faction}", at, yaw)
             if not here and not after:

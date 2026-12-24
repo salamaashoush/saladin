@@ -39,6 +39,7 @@ def barracks_crusader(low=False):
     """Hall of arms with a round stair tower and a drill yard."""
     kit = Kit("barracks_crusader", STYLES["crusader"], low, seed=101)
     walls = p.shell(kit, -0.52, 0.02, 0.86, 0.84, 0, 1.10, course=0.14)
+    p.back_windows(kit, walls, 0.72, shutters=False)
     p.gable(kit, -0.52, 0.02, 0.86, 0.84, 1.10, 0.50, color=TILE)
     kit.string_course(walls[0], 0.62, reach=0.03, height=0.04)
     round_tower(kit, -0.64, 0.14, 0.255, 1.72, foot=0.06, foot_height=0.40, merlons=8, reach=0.05, launch=False)
@@ -67,6 +68,7 @@ def barracks_ayyubid(low=False):
     kit = Kit("barracks_ayyubid", STYLES["ayyubid"], low, seed=102)
     dark = kit.style["dark"]
     walls = p.shell(kit, -0.86, 0.06, 0.86, 0.84, 0, 0.92, course=0.14)
+    p.back_windows(kit, walls, 0.50, 0.11, 0.22, shutters=False)
     for a, b in edges(p.rect(-0.86, 0.06, 0.86, 0.84)):
         kit.crenellate(a, b, 0.92, depth=0.07, base=0.05, height=0.12, pitch=0.20)
     kit.floor(-0.86, 0.06, 0.86, 0.84, 0.935, color=scaled(linear(PLASTER), 0.95))
@@ -78,7 +80,7 @@ def barracks_ayyubid(low=False):
         p.window(kit, walls[1], u, 0.44, 0.11, 0.26, shutters=False)
     square_tower(kit, 0.72, 0.70, 0.19, 0.19, 0, 1.52, loops=(0.8,), corbels=3, pitch=0.16, reach=0.035, launch=False)
     kit.dome(-0.42, 0.50, 0.24, 0.94, PLASTER, ribs=10)
-    kit.flag(0.72, 0.70, 1.53, height=0.60, width=0.30, drop=0.20)
+    kit.flag(0.72, 0.70, 1.53, height=0.60, width=0.26, drop=0.20)
     for x in (-0.60, 0.60):
         kit.cloth((x, 0.06, 0.86), (1, 0, 0), (0, -1, 0), 0.20, 0.34, roundel, swallow=True)
     p.weapon_rack(kit, 0.60, -0.22, 0.44, 6)
@@ -99,6 +101,8 @@ def stable(faction, low):
     crusader = faction == "crusader"
     finish = "stone" if crusader else "plaster"
     walls = p.shell(kit, -0.88, 0.52, 0.88, 0.86, 0, 0.88, finish)
+    for u in (0.35, 0.88, 1.41):
+        p.window(kit, walls[2], u, 0.56, 0.16, 0.12, shutters=False)
     for x in (-0.88, 0.78):
         p.shell(kit, x, 0.12, x + 0.10, 0.52, 0, 0.88, finish)
     front = Plane((-0.78, 0.52), (0.78, 0.52), 0, 0.88)
@@ -123,7 +127,7 @@ def stable(faction, low):
         p.gable(kit, -0.18, -0.05, 0.18, 0.40, 1.26, 0.18, axis="y", over=0.04, color=SHINGLE, ends=(True, False), finish="wood")
         p.haystack(kit, 0, -0.06, 0.09, 0.12, 0.98)
     else:
-        p.flat_roof(kit, -0.88, 0.12, 0.88, 0.86, 0.88)
+        p.flat_roof(kit, -0.88, 0.12, 0.88, 0.86, 0.88, beams=False)
         kit.dome(0.52, 0.52, 0.21, 0.90, PLASTER, ribs=8)
         p.haystack(kit, -0.50, 0.55, 0.20, 0.24, 0.92)
         roof = Plane((-0.88, 0.09), (0.88, 0.09), 0, 0.84)

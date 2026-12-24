@@ -25,14 +25,14 @@ def gatehouse_wide(faction, low=False):
     passage(kit, front, 2.0)
     kit.floor(-0.62, -front, 0.62, front, top + 0.012)
     hatch(kit, 0, 0.1, top + 0.012)
-    for x in (-0.765, 0.765):
+    for x in (-0.735, 0.735):
         if ayyubid:
-            square_tower(kit, x, 0, 0.19, 0.44, 0, 2.78, foot=0.035, foot_height=0.5, loops=(0.42, 0.72), corbels=4, pitch=0.20, reach=0.035, course=0.16, relief=0.013, launch=False)
+            square_tower(kit, x, 0, 0.19, 0.42, 0, 2.78, foot=0.035, foot_height=0.5, loops=(0.42, 0.72), corbels=4, pitch=0.20, reach=0.035, course=0.16, relief=0.013, launch=False)
         else:
-            for y in (-0.24, 0.24):
-                round_tower(kit, x, y, 0.185, 2.72, foot=0.045, foot_height=0.55, merlons=7, reach=0.035, launch=False)
-            kit.masonry(Plane((x + 0.185, -0.24), (x + 0.185, 0.24), 0, 2.72, mitre=0) if x > 0 else Plane((x - 0.185, 0.24), (x - 0.185, -0.24), 0, 2.72, mitre=0))
-            kit.floor(x - 0.19, -0.24, x + 0.19, 0.24, 2.735)
+            for y in (-0.22, 0.22):
+                round_tower(kit, x, y, 0.182, 2.72, foot=0.02, foot_height=0.55, merlons=7, reach=0.035, launch=False)
+            kit.masonry(Plane((x + 0.185, -0.22), (x + 0.185, 0.22), 0, 2.72, mitre=0) if x > 0 else Plane((x - 0.185, 0.22), (x - 0.185, -0.22), 0, 2.72, mitre=0))
+            kit.floor(x - 0.19, -0.22, x + 0.19, 0.22, 2.735)
         kit.flag(x - 0.05, 0.12, 2.79, height=0.62, width=0.26, drop=0.18)
         kit.launch += [(x, -0.46, 2.0), (x, 0.46, 2.0)]
     return kit
@@ -94,7 +94,7 @@ def great_tower(faction, low=False):
     for along, out in (((1, 0, 0), (0, -1, 0)), ((0, 1, 0), (1, 0, 0))):
         kit.cloth((out[0] * 1.16, out[1] * 1.16, 2.02 + 0.62), along, out, 0.46, 0.60, emblem, swallow=ayyubid)
     for x, y in ((corners[0], corners[2])[i] for i in (0, 1)):
-        kit.flag(x * 0.94, y * 0.94, top + 0.38 + 0.05 * ayyubid, height=0.8, width=0.42, drop=0.24)
+        kit.flag(x * 0.94, y * 0.94, top + 0.38 + 0.05 * ayyubid, height=0.8, width=0.38, drop=0.24)
     scatter(kit, 1.38, 18)
     return kit
 

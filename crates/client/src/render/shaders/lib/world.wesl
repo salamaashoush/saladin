@@ -18,17 +18,25 @@ struct Site {
     ore: f32,
 }
 
+// Tiles of country every world map holds beyond each border of the playable
+// square, whose edge length is `size`.
+const APRON: f32 = 32.0;
+
+fn map_share(world: vec2<f32>, size: f32) -> vec2<f32> {
+    return clamp((world + APRON) / (size + 2.0 * APRON), vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
 // Maps store samples on lattice corners, so the first and last texel centres
-// sit on the world edge.
+// sit on the outer edge of the apron.
 fn corner_uv(world: vec2<f32>, size: f32, texels: f32) -> vec2<f32> {
-    return (clamp(world / size, vec2<f32>(0.0), vec2<f32>(1.0)) * (texels - 1.0) + 0.5) / texels;
+    return (map_share(world, size) * (texels - 1.0) + 0.5) / texels;
 }
 
 // x: ground or lake bed, y: water surface (nearest water's level on dry land).
 // Float32 textures cannot be filtered, so this interpolates by hand.
 fn world_heights(map: texture_2d<f32>, world: vec2<f32>, size: f32) -> vec2<f32> {
     let last = vec2<f32>(textureDimensions(map)) - 1.0;
-    let p = clamp(world / size, vec2<f32>(0.0), vec2<f32>(1.0)) * last;
+    let p = map_share(world, size) * last;
     let low = vec2<i32>(floor(p));
     let high = min(low + 1, vec2<i32>(last));
     let t = p - floor(p);
@@ -37,6 +45,22 @@ fn world_heights(map: texture_2d<f32>, world: vec2<f32>, size: f32) -> vec2<f32>
         mix(textureLoad(map, vec2<i32>(low.x, high.y), 0).xy, textureLoad(map, high, 0).xy, t.x),
         t.y,
     );
+}
+
+// Height on the drawn triangles, for anything rooted in the ground.
+fn lattice_height(map: texture_2d<f32>, relief: texture_2d<f32>, world: vec2<f32>, size: f32) -> f32 {
+    let last = vec2<f32>(textureDimensions(map)) - 1.0;
+    let p = map_share(world, size) * last;
+    let cell = min(vec2<i32>(floor(p)), vec2<i32>(last) - 1);
+    let t = p - vec2<f32>(cell);
+    let a = textureLoad(map, cell, 0).x;
+    let b = textureLoad(map, cell + vec2<i32>(1, 0), 0).x;
+    let c = textureLoad(map, cell + vec2<i32>(0, 1), 0).x;
+    let d = textureLoad(map, cell + vec2<i32>(1, 1), 0).x;
+    if textureLoad(relief, cell, 0).w > 0.5 {
+        return select(a + (d - c) * t.x + (c - a) * t.y, a + (b - a) * t.x + (d - b) * t.y, t.x >= t.y);
+    }
+    return select(d + (c - d) * (1.0 - t.x) + (b - d) * (1.0 - t.y), a + (b - a) * t.x + (c - a) * t.y, t.x + t.y <= 1.0);
 }
 
 fn world_normal(map: texture_2d<f32>, world: vec2<f32>, size: f32) -> vec3<f32> {

@@ -6,7 +6,6 @@ quarter steps. Arms are therefore mirror-symmetric about X, and both pieces
 share walk height and parapet lines so any junction closes.
 """
 
-import math
 
 from kit import Drum, Kit, Plane, mixed, scaled
 

@@ -30,8 +30,10 @@ from kit import CLOTH, METAL, WOOD
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOLUTION = {"keep": 2048, "great_tower": 2048}
-SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wall_corner_low", "wall_corner_high", "wall_inner", "stair_low", "stair_high", "breach", "palisade", "palisade_arm", "stakes")
+SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wall_end_low", "wall_end_high", "wall_corner_low", "wall_corner_high", "wall_inner", "stair_low", "stair_high", "breach", "palisade", "palisade_arm", "stakes")
 SUPERSAMPLE = 2
+# Pieces this plain have nothing left to collapse.
+FLAT = 12
 CAGE, REACH = 0.045, 0.13
 ROUGHNESS = {WOOD: 0.80, METAL: 0.42, CLOTH: 0.92}
 
@@ -268,7 +270,7 @@ def reduced(game, level):
     mesh.to_mesh(copy.data)
     mesh.free()
     target = triangles(game) * (0.45 if level == 1 else 0.18)
-    if triangles(copy) > target:
+    if triangles(copy) > max(target, FLAT):
         modifier = copy.modifiers.new("collapse", "DECIMATE")
         modifier.ratio = target / triangles(copy)
         modifier.use_collapse_triangulate = True

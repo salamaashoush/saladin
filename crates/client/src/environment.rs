@@ -1,17 +1,14 @@
-//! Ambient life along the coast: glints on the water, shore ripples, gulls.
+//! Ambient life along the coast.
 
 use bevy::prelude::*;
 
-/// Shallow/deep-water tiles that border land — anchor points for shore
-/// ripples and gull roosts. Computed once per match.
+use crate::MatchScoped;
+use crate::render::core::sim_source::{APRON, LATTICE, PLAY, lattice_at};
+use crate::terrain::HeightField;
+
+/// Where water meets land, for gulls and the sound of waves.
 #[derive(Resource, Default)]
 pub struct ShoreList(pub Vec<Vec3>);
-
-/// A drifting glint layer over the open water (scrolling baked sparkle dots).
-#[derive(Component)]
-pub struct SparkleLayer {
-    pub speed: Vec2,
-}
 
 #[derive(Component)]
 pub struct Gull {
@@ -27,64 +24,60 @@ pub struct GullWing {
     pub phase: f32,
 }
 
-/// Soft white sparkle dots on transparency, tiled across the sea.
-pub fn sparkle_image() -> Image {
-    use bevy::asset::RenderAssetUsages;
-    use bevy::image::{ImageSampler, ImageSamplerDescriptor};
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    let n = 128u32;
-    let mut data = vec![0u8; (n * n * 4) as usize];
-    let mut h = 0x1234_5678u32;
-    let mut rnd = || {
-        h ^= h << 13;
-        h ^= h >> 17;
-        h ^= h << 5;
-        h
-    };
-    for _ in 0..70 {
-        let cx = (rnd() % n) as i32;
-        let cy = (rnd() % n) as i32;
-        let bright = 190 + (rnd() % 66) as i32;
-        // a 2-3px soft glint
-        for dy in -1i32..=1 {
-            for dx in -1i32..=1 {
-                let (x, y) = ((cx + dx).rem_euclid(n as i32), (cy + dy).rem_euclid(n as i32));
-                let fall = if dx == 0 && dy == 0 { 1.0 } else { 0.35 };
-                let i = ((y as u32 * n + x as u32) * 4) as usize;
-                let a = (bright as f32 * fall) as u8;
-                data[i] = 255;
-                data[i + 1] = 255;
-                data[i + 2] = 255;
-                data[i + 3] = data[i + 3].max(a);
+/// A point every couple of tiles along the edge of the water inside the
+/// playable square.
+pub fn shoreline(field: &HeightField) -> Vec<Vec3> {
+    let fields = field.fields();
+    let mut points = Vec::new();
+    for z in (APRON * 2..(APRON + PLAY) * 2).step_by(2) {
+        for x in (APRON * 2..(APRON + PLAY) * 2).step_by(2) {
+            let i = z * LATTICE + x;
+            let ashore = [i - 1, i + 1, i - LATTICE, i + LATTICE].iter().any(|j| fields.shore[*j] >= 0.0);
+            if fields.shore[i] < 0.0 && ashore {
+                points.push(Vec3::new(lattice_at(x), fields.water[i], lattice_at(z)));
             }
         }
     }
-    let mut img = Image::new(
-        Extent3d { width: n, height: n, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: bevy::image::ImageAddressMode::Repeat,
-        address_mode_v: bevy::image::ImageAddressMode::Repeat,
-        ..ImageSamplerDescriptor::linear()
-    });
-    img
+    points
 }
 
-/// Scroll the two glint layers in opposite drifts — the sea glitters.
-pub fn animate_sparkle(
-    time: Res<Time>,
-    q: Query<(&SparkleLayer, &MeshMaterial3d<StandardMaterial>)>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+/// Most of the flock keeps to the player's own coast.
+pub fn spawn_gulls(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    shore: &[Vec3],
+    seed: u64,
 ) {
-    let t = time.elapsed_secs();
-    for (layer, handle) in &q {
-        if let Some(mut mat) = mats.get_mut(&handle.0) {
-            mat.uv_transform.translation = layer.speed * t;
-        }
+    if shore.is_empty() {
+        return;
+    }
+    let Some(parts) = crate::render::models::baked::gull_meshes() else { return };
+    let [body, left, right] = parts.map(|mesh| meshes.add(mesh));
+    let white = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.96, 0.96, 0.94),
+        perceptual_roughness: 0.8,
+        ..default()
+    });
+    let home = saladin_sim::start_point(seed, 0);
+    let home = Vec2::new(home.x.to_num(), home.y.to_num());
+    let mut near = shore.to_vec();
+    near.sort_by(|a, b| a.xz().distance_squared(home).total_cmp(&b.xz().distance_squared(home)));
+    for i in 0..9usize {
+        let at = if i < 5 { near[(i * 13).min(near.len() - 1)] } else { shore[(i * 7919) % shore.len()] };
+        let phase = i as f32 * 0.81;
+        let gull = Gull {
+            center: at + Vec3::Y * 3.2,
+            r: 2.5 + (i % 4) as f32 * 1.1,
+            w: (0.22 + (i % 3) as f32 * 0.08) * if i % 2 == 0 { 1.0 } else { -1.0 },
+            phase,
+        };
+        commands.spawn((gull, Transform::from_translation(at), Visibility::Inherited, MatchScoped)).with_children(|p| {
+            p.spawn((Mesh3d(body.clone()), MeshMaterial3d(white.clone())));
+            for (side, wing) in [(true, &left), (false, &right)] {
+                p.spawn((GullWing { left: side, phase }, Mesh3d(wing.clone()), MeshMaterial3d(white.clone())));
+            }
+        });
     }
 }
 
@@ -111,46 +104,5 @@ pub fn animate_gulls(
         let beat = ((t * (6.2 + w.phase * 0.12) + w.phase).sin() * 0.48 * burst + 0.10)
             * if w.left { 1.0 } else { -1.0 };
         tf.rotation = Quat::from_rotation_z(beat);
-    }
-}
-
-/// Occasionally bloom a foam ring on a shore tile (expand-and-fade pulse via
-/// the shared particle curve).
-pub fn spawn_shore_ripples(
-    time: Res<Time>,
-    mut commands: Commands,
-    shore: Option<Res<ShoreList>>,
-    assets: Option<Res<crate::render::sync::RenderAssets>>,
-    rmats: Option<Res<crate::render::sync::RenderMaterials>>,
-    cam: Res<crate::camera::CameraState>,
-    mut acc: Local<f32>,
-) {
-    let (Some(shore), Some(assets), Some(rmats)) = (shore, assets, rmats) else { return };
-    if shore.0.is_empty() {
-        return;
-    }
-    // only bloom ripples the camera can actually see
-    let reach = cam.view_size * 1.6;
-    let c = cam.center;
-    let visible: Vec<&Vec3> = shore
-        .0
-        .iter()
-        .filter(|p| (p.x - c.x).abs() < reach && (p.z - c.z).abs() < reach)
-        .collect();
-    if visible.is_empty() {
-        return;
-    }
-    *acc += time.delta_secs() * 6.0;
-    let t = time.elapsed_secs();
-    while *acc >= 1.0 {
-        *acc -= 1.0;
-        let k = ((t * 977.0 + *acc * 131.0).sin() * 0.5 + 0.5).abs();
-        let at = *visible[(k * (visible.len() - 1) as f32) as usize];
-        commands.spawn((
-            crate::render::sync::Particle { vel: Vec3::ZERO, age: 0.0, life: 1.6, base: 0.55 },
-            Mesh3d(assets.ripple.clone()),
-            MeshMaterial3d(rmats.foam.clone()),
-            Transform::from_translation(at + Vec3::Y * 0.04).with_scale(Vec3::splat(0.01)),
-        ));
     }
 }

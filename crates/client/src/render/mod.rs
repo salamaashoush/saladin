@@ -3,6 +3,10 @@
 
 pub mod ghost;
 pub mod core;
+pub mod flora;
+pub mod ground;
+pub mod stamps;
+pub mod water;
 pub mod post;
 pub mod shaders;
 pub mod sky;
@@ -12,19 +16,11 @@ pub mod launch;
 pub mod deform;
 pub mod mounted;
 pub mod picking;
-pub mod groundcover;
-pub mod groundcover_material;
 pub mod readiness;
 pub mod models;
 pub mod inspect;
 pub mod sync;
-pub mod terrain_material;
 pub mod surface_material;
-pub mod trails;
-pub mod terrain_chunks;
-pub mod substrate;
-pub mod channel_surface;
-pub mod water_material;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 
@@ -37,11 +33,11 @@ impl PluginGroup for SaladinRenderPlugins {
             .add(core::RenderCorePlugin)
             .add(sky::SkyPlugin)
             .add(post::PostPlugin)
-            .add(terrain_material::TerrainMaterialPlugin)
-            .add(water_material::WaterMaterialPlugin)
+            .add(stamps::StampPlugin)
+            .add(ground::GroundPlugin)
+            .add(water::WaterPlugin)
+            .add(flora::FloraPlugin)
             .add(surface_material::SurfaceMaterialPlugin)
-            .add(groundcover_material::GroundCoverMaterialPlugin)
-            .add(trails::TrailPlugin)
             .add(deform::DeformationPlugin)
             .add(readiness::RenderReadinessPlugin)
     }
