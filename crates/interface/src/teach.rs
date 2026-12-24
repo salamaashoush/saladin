@@ -59,7 +59,7 @@ const LESSONS: &[Lesson] = &[
         name: "house",
         icon: Icon::House,
         title: "Give people a reason to come",
-        ask: "Press {key} and choose a House. Turn it with the wheel, then set it near the Keep.",
+        ask: "Press {key} and choose a House. Turn it with R, then set it near the Keep.",
         why: "Settlers walk in by themselves while there is a free bed and the town is content.",
         key: Some(Binding::Build),
         mark: Some("build"),

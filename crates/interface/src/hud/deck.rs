@@ -169,6 +169,11 @@ fn plan_panel(c: &Common, art: &Art, f: &TownFacts, p: &Plan) -> El {
     let lined = def.pen == Pen::Line;
     let set = |p: Plan| UiAction::Mode(Mode::Build(p));
     let price = price_at(p.kind, p.level);
+    let hands: &[(&str, &str)] = if lined {
+        &[("Enter", "build"), ("Back", "undo a bend"), ("Esc", "leave")]
+    } else {
+        &[("R", "turn"), ("Shift", "place another"), ("Esc", "leave")]
+    };
     kit::titled(l, words::building_name(p.kind, l.faction), Icon::Building, Some(kit::close(l, UiAction::Mode(Mode::Select))))
         .w(WIDE)
         .kid(
@@ -197,15 +202,7 @@ fn plan_panel(c: &Common, art: &Art, f: &TownFacts, p: &Plan) -> El {
             )
         })
         .kid(prose(deep, Type::Voice).px(16.5).tint(theme::PEARL_DIM))
-        .kid(
-            row(6.)
-                .kid(kit::cap("Wheel"))
-                .kid(text("turn", Type::Small))
-                .kid(kit::cap("Shift"))
-                .kid(text(if lined { "bend the line" } else { "place another" }, Type::Small))
-                .kid(kit::cap("Esc"))
-                .kid(text("leave", Type::Small)),
-        )
+        .kid(row(5.).kids(hands.iter().flat_map(|(key, does)| [kit::cap(key), text(*does, Type::Small)])))
 }
 
 struct Order {

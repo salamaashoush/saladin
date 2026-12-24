@@ -327,7 +327,7 @@ fn help(c: &Common) -> El {
             .kid(hand("Right", "Go there, or attack what is there."))
             .kid(hand("Drag", "Right button held: draw the line to form."))
             .kid(hand("Shift", "Add to the selection, or to the orders."))
-            .kid(hand("Wheel", "Nearer and farther. Turns a plan."))
+            .kid(hand("Wheel", "Nearer and farther. Thickens a wall in hand."))
             .kid(kit::section("With the keys").rigid())
             .kid(line(Binding::Build, "Build. Letters choose, numbers turn the page."))
             .kid(hand("1 to 0", "Groups. Hold Ctrl to store one."))
