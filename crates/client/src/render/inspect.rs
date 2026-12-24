@@ -346,7 +346,7 @@ fn inventory(world: &mut World) -> Value {
             "links": draw.links,
         }));
     }
-    for draw in &scene.props {
+    for draw in scene.props.iter().chain(scene.standing.iter()) {
         roots.push(json!({ "id": draw.id, "look": draw.look, "pos": xyz(draw.at), "scale": xyz(draw.scale) }));
     }
 
@@ -374,7 +374,7 @@ fn inventory(world: &mut World) -> Value {
         "roots": roots.len(),
         "figures": figures.len(),
         "structures": structures.len(),
-        "props": scene.props.len(),
+        "props": scene.props.len() + scene.standing.len(),
         "banners": scene.banners.len(),
         "rings": scene.rings.len(),
         "sim_rows": placed.len(),

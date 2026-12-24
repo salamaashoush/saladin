@@ -37,6 +37,8 @@ struct Scenery {
     props: HashMap<ActorId, Entity>,
     rows: Rows<ActorRow>,
     seen: u64,
+    /// Told of, but their models were not there yet.
+    waiting: HashSet<ActorId>,
     eye: Vec3,
 }
 
@@ -46,6 +48,7 @@ impl Default for Scenery {
             props: HashMap::new(),
             rows: Rows::new(MAX_SCENERY),
             seen: 0,
+            waiting: HashSet::new(),
             eye: Vec3::ZERO,
         }
     }
@@ -109,9 +112,15 @@ fn match_props(
     mut props: Query<(&mut Prop, &mut Transform)>,
 ) {
     let fresh = scenery.seen != scene.revision;
-    scenery.seen = scene.revision;
     let scenery = &mut *scenery;
-    for draw in scene.props.iter().filter(|draw| !is_tree(draw.look)) {
+    let restood = scene.restood(scenery.seen);
+    scenery.seen = scene.revision;
+    let ids = restood.filter(|_| fresh).unwrap_or(&[]).iter().copied().chain(std::mem::take(&mut scenery.waiting));
+    let told: Vec<&PropDraw> = match restood {
+        Some(_) => ids.filter_map(|id| scene.standing.get(id)).collect(),
+        None => scene.standing.iter().collect(),
+    };
+    for draw in told.into_iter().chain(&scene.props).filter(|draw| !is_tree(draw.look)) {
         let current = scenery.props.get(&draw.id).copied();
         if let Some((mut prop, mut transform)) = current.and_then(|e| props.get_mut(e).ok()) {
             if prop.draw == *draw {
@@ -126,6 +135,7 @@ fn match_props(
                 continue;
             }
             if models.prop(draw.look).is_none() {
+                scenery.waiting.insert(draw.id);
                 continue;
             }
             scenery.rows.give_back(prop.row);
@@ -134,7 +144,10 @@ fn match_props(
         } else if current.is_some() {
             continue;
         }
-        let Some(model) = models.prop(draw.look) else { continue };
+        let Some(model) = models.prop(draw.look) else {
+            scenery.waiting.insert(draw.id);
+            continue;
+        };
         if let Some(entity) = raise(&mut commands, &mut scenery.rows, draw, model) {
             scenery.props.insert(draw.id, entity);
             scenery.eye = Vec3::INFINITY;
@@ -146,7 +159,7 @@ fn match_props(
     let present: HashSet<_> = scene.props.iter().map(|p| p.id).collect();
     let Scenery { props: entities, rows, .. } = scenery;
     entities.retain(|id, entity| {
-        if present.contains(id) {
+        if present.contains(id) || scene.standing.get(*id).is_some() {
             return true;
         }
         let Ok((prop, _)) = props.get(*entity) else { return true };
@@ -209,6 +222,21 @@ mod tests {
         app.world_mut().resource_mut::<ActorScene>().begin(0.0);
         app.update();
         assert!(app.world().get_entity(entity).is_err());
+
+        // What stands is told once and stays until it is taken away.
+        let drawn = |app: &App| app.world().resource::<Scenery>().props.len();
+        for told in [Some(draw), None, None] {
+            let mut scene = app.world_mut().resource_mut::<ActorScene>();
+            scene.begin(0.0);
+            told.into_iter().for_each(|draw| scene.standing.set(draw));
+            app.update();
+            assert_eq!(drawn(&app), 1);
+        }
+        let mut scene = app.world_mut().resource_mut::<ActorScene>();
+        scene.begin(0.0);
+        scene.standing.take(4);
+        app.update();
+        assert_eq!(drawn(&app), 0);
         assert_eq!(app.world_mut().resource_mut::<Scenery>().rows.take(ActorRow::default()), Some(0));
     }
 }

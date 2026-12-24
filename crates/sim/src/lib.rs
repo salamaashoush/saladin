@@ -7,7 +7,6 @@ pub mod cause;
 pub mod combat;
 pub mod companies;
 pub mod constants;
-pub mod elevation;
 pub mod enums;
 pub mod farming;
 pub mod flow;
@@ -34,24 +33,10 @@ pub mod spatial;
 pub mod steer;
 pub mod structures;
 pub mod supply;
-pub mod water;
-
-// The present generator. Gameplay reaches it only through `map::GameMap`.
-mod basins;
-pub mod channels;
-pub mod climate;
-pub mod content;
-mod geography;
-mod geomorphology;
-mod hydrology;
-pub mod noise;
-pub mod plates;
-pub mod presets;
 pub mod surface;
-pub mod terrain;
-pub mod worldgrid;
+pub mod water;
+pub mod worldgen;
 
-pub use basins::WaterBalance;
 pub use biomes::Biome;
 pub use companies::{CompanyDef, CompanyKind, Role, Standard, Trait, company_def, strength_of};
 pub use constants::WORLD_SIZE;
@@ -61,7 +46,7 @@ pub use fortress::Layer;
 pub use goods::{Good, Goods};
 pub use labour::{Calling, Wait};
 pub use map::{
-    GameMap, KEEP_FOOTPRINT, MapSpec, NodeKind, NodeSeed, RegionId, Seat, SiteKind, SiteSeed,
+    Domain, GameMap, KEEP_FOOTPRINT, MapSpec, NodeKind, NodeSeed, RegionId, Seat, SiteKind, SiteSeed,
     Theatre, Tile,
 };
 pub use math::{Fnv1a, Fx, ONE, V2, ZERO, dist, dist2, fx_sqrt, step_toward};
@@ -74,4 +59,3 @@ pub use rng::{Rng, hash2, hash2_u32};
 pub use rules::{MAX_PLAYERS, MAX_TEAMS, Rules, hostile};
 pub use spatial::Buckets;
 pub use structures::{BuildState, BuildingKind, GateStance, StructureDef, structure_def};
-pub use terrain::Domain;

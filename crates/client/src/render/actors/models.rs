@@ -198,7 +198,7 @@ fn start_loads(mut models: ResMut<Models>, server: Res<AssetServer>) {
                 }
                 files
             }
-            Key::Prop(name) => vec![format!("models/props/{name}")],
+            Key::Prop(name) => vec![CATALOGUE.prop_file(name)],
         };
         let handles = files.into_iter().map(|file| load_geometry(&server, format!("{file}.glb"))).collect();
         models.entries.insert(key, Entry::Loading(handles));

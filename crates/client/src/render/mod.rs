@@ -16,6 +16,7 @@ pub mod readiness;
 pub mod inspect;
 pub mod landmarks;
 pub mod sync;
+mod town_life;
 
 use bevy::app::{PluginGroup, PluginGroupBuilder};
 

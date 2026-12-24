@@ -4,7 +4,7 @@ use crate::biomes::Biome;
 use crate::map::{GameMap, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::structures::{BuildState, BuildingKind};
-use crate::terrain::Domain;
+use crate::map::Domain;
 use serde::{Deserialize, Serialize};
 
 /// Tiles across one cell of the sight grid, and cells across the largest map.

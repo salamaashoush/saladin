@@ -188,7 +188,7 @@ fn gather(
                 kills: c.kills,
                 refilling: c.refilling,
                 housed,
-                fighting: nerve.last_blow > 0 && tick.0.saturating_sub(nerve.last_blow) < 5 * TICKS_PER_SECOND,
+                fighting: nerve.under_blows(tick.0),
                 group: (1..=10).map(|g| g % 10).find(|&g| groups.0[g].contains(&id.0)).map(|g| g as u8),
                 at: v2(at.unwrap_or(route.anchor)),
                 order: orders.now,

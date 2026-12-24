@@ -1,9 +1,7 @@
 use crate::math::Fx;
 use serde::{Deserialize, Serialize};
 
-/// One row per biome: render colors, gameplay flags, movement cost and
-/// per-resource spawn densities. Single source of truth — `terrain.rs`
-/// classifies a tile into a `Biome` and reads everything else from here.
+/// One row per biome: render colors, gameplay flags and movement cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Biome {
@@ -45,17 +43,6 @@ pub enum Biome {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Density {
-    pub tree: Fx,
-    pub rock: Fx,
-    pub game: Fx,
-    pub fish: Fx,
-    pub gold: Fx,
-}
-
-const Z: Fx = crate::fx!("0");
-
-#[derive(Clone, Copy, Debug)]
 pub struct BiomeDef {
     pub label: &'static str,
     pub color: u32,
@@ -64,13 +51,7 @@ pub struct BiomeDef {
     pub buildable: bool,
     /// Movement/pathing multiplier; `Fx::MAX` stands in for the impassable ∞.
     pub move_cost_mul: Fx,
-    pub density: Density,
 }
-
-const fn d(tree: Fx, rock: Fx, game: Fx, fish: Fx, gold: Fx) -> Density {
-    Density { tree, rock, game, fish, gold }
-}
-const NONE_DENS: Density = d(Z, Z, Z, Z, Z);
 
 const BIOME_DEFS: [BiomeDef; 25] = [
     // DeepWater
@@ -81,7 +62,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: false,
         buildable: false,
         move_cost_mul: Fx::MAX,
-        density: NONE_DENS,
     },
     // ShallowWater
     BiomeDef {
@@ -91,7 +71,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: false,
         buildable: false,
         move_cost_mul: Fx::MAX,
-        density: NONE_DENS,
     },
     // Sand
     BiomeDef {
@@ -101,7 +80,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.1"),
-        density: d(Z, Z, Z, crate::fx!("0.6"), Z),
     },
     // Desert
     BiomeDef {
@@ -111,7 +89,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.2"),
-        density: NONE_DENS,
     },
     // Dunes
     BiomeDef {
@@ -121,7 +98,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.5"),
-        density: NONE_DENS,
     },
     // Steppe
     BiomeDef {
@@ -131,7 +107,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.0"),
-        density: d(crate::fx!("0.06"), crate::fx!("0.12"), crate::fx!("0.28"), crate::fx!("0.1"), Z),
     },
     // Grassland
     BiomeDef {
@@ -141,7 +116,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.0"),
-        density: d(crate::fx!("0.32"), crate::fx!("0.05"), crate::fx!("0.4"), crate::fx!("0.15"), Z),
     },
     // Forest
     BiomeDef {
@@ -151,7 +125,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.3"),
-        density: d(crate::fx!("0.85"), Z, crate::fx!("0.12"), Z, Z),
     },
     // Hills
     BiomeDef {
@@ -161,7 +134,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.4"),
-        density: d(Z, crate::fx!("0.55"), Z, Z, crate::fx!("0.18")),
     },
     // Mountain
     BiomeDef {
@@ -171,7 +143,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: false,
         buildable: false,
         move_cost_mul: Fx::MAX,
-        density: d(Z, crate::fx!("0.4"), Z, Z, crate::fx!("0.35")),
     },
     // Snow
     BiomeDef {
@@ -183,7 +154,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: false,
         move_cost_mul: crate::fx!("1.9"),
-        density: NONE_DENS,
     },
     // Oasis
     BiomeDef {
@@ -193,7 +163,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.0"),
-        density: d(crate::fx!("0.45"), Z, crate::fx!("0.35"), crate::fx!("0.2"), Z),
     },
     // River — carved freshwater channel; impassable except at fords
     BiomeDef {
@@ -203,7 +172,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: false,
         buildable: false,
         move_cost_mul: Fx::MAX,
-        density: d(Z, Z, Z, crate::fx!("0.5"), Z),
     },
     // Ford — shallow river crossing: walkable, slow, never buildable (keeps the
     // chokepoint a chokepoint instead of a tower platform)
@@ -214,7 +182,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: false,
         move_cost_mul: crate::fx!("1.6"),
-        density: NONE_DENS,
     },
     // Cliff — an elevation step too steep to walk; ramps interrupt it
     BiomeDef {
@@ -224,7 +191,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: false,
         buildable: false,
         move_cost_mul: Fx::MAX,
-        density: d(Z, crate::fx!("0.3"), Z, Z, crate::fx!("0.2")),
     },
     // Lake — fresh water in a closed basin: the inland fishery
     BiomeDef {
@@ -234,7 +200,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: false,
         buildable: false,
         move_cost_mul: Fx::MAX,
-        density: d(Z, Z, Z, crate::fx!("0.9"), Z),
     },
     // Marsh — wadeable but ruinous ground: no foundations hold here
     BiomeDef {
@@ -244,7 +209,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: false,
         move_cost_mul: crate::fx!("2.0"),
-        density: d(crate::fx!("0.05"), Z, crate::fx!("0.2"), crate::fx!("0.35"), Z),
     },
     // Wadi — a dry channel: the desert's road, and where placer gold settles
     BiomeDef {
@@ -254,7 +218,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: false,
         move_cost_mul: crate::fx!("0.9"),
-        density: d(Z, crate::fx!("0.1"), crate::fx!("0.08"), Z, crate::fx!("0.3")),
     },
     // SaltFlat — evaporite pan: dead flat, dead empty, quick to cross
     BiomeDef {
@@ -264,7 +227,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("0.85"),
-        density: NONE_DENS,
     },
     // Hammada — stone desert: the quarry belt of an arid map
     BiomeDef {
@@ -274,7 +236,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.35"),
-        density: d(Z, crate::fx!("0.7"), Z, Z, crate::fx!("0.12")),
     },
     // Savanna — hot grass and acacia: herds graze here in numbers
     BiomeDef {
@@ -284,7 +245,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.0"),
-        density: d(crate::fx!("0.12"), crate::fx!("0.05"), crate::fx!("0.55"), Z, Z),
     },
     // Scrub — maquis: thorn, berries and firewood on a dry hillside
     BiomeDef {
@@ -294,7 +254,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.15"),
-        density: d(crate::fx!("0.18"), crate::fx!("0.08"), crate::fx!("0.3"), Z, Z),
     },
     // Pine — cedar and fir on the high slopes: the timber prize
     BiomeDef {
@@ -304,7 +263,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.35"),
-        density: d(crate::fx!("1.0"), crate::fx!("0.05"), crate::fx!("0.1"), Z, Z),
     },
     // OliveGrove — terraced groves: wood and food off one slope
     BiomeDef {
@@ -314,7 +272,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.05"),
-        density: d(crate::fx!("0.45"), Z, crate::fx!("0.25"), Z, Z),
     },
     // Alpine — above the tree line: thin meadow over exposed ore-bearing rock
     BiomeDef {
@@ -324,7 +281,6 @@ const BIOME_DEFS: [BiomeDef; 25] = [
         passable: true,
         buildable: true,
         move_cost_mul: crate::fx!("1.5"),
-        density: d(Z, crate::fx!("0.5"), Z, Z, crate::fx!("0.25")),
     },
 ];
 
@@ -340,34 +296,6 @@ pub fn biome_buildable(b: Biome) -> bool {
 }
 pub fn move_cost_mul(b: Biome) -> Fx {
     biome_def(b).move_cost_mul
-}
-pub fn tree_density(b: Biome) -> Fx {
-    biome_def(b).density.tree
-}
-pub fn rock_density(b: Biome) -> Fx {
-    biome_def(b).density.rock
-}
-pub fn game_density(b: Biome) -> Fx {
-    biome_def(b).density.game
-}
-pub fn fish_density(b: Biome) -> Fx {
-    biome_def(b).density.fish
-}
-pub fn gold_density(b: Biome) -> Fx {
-    biome_def(b).density.gold
-}
-
-/// Motherlode accept-probability: rich deposits live ONLY in the high
-/// country (hill belts at the mountain fringe) — remote, contested, worth
-/// the trek. Zero everywhere comfortable.
-pub fn motherlode_density(b: Biome) -> Fx {
-    match b {
-        Biome::Hills => crate::fx!("0.5"),
-        Biome::Alpine => crate::fx!("0.6"),
-        Biome::Hammada => crate::fx!("0.35"),
-        Biome::Snow => crate::fx!("0.2"),
-        _ => crate::fx!("0"),
-    }
 }
 
 /// What KIND of water a biome is, and the single authority on the question.
@@ -426,12 +354,6 @@ mod tests {
         assert!(!biome_passable(Biome::DeepWater));
         assert!(!biome_passable(Biome::Mountain));
         assert!(biome_passable(Biome::Grassland));
-    }
-
-    #[test]
-    fn forest_is_treeful() {
-        assert_eq!(tree_density(Biome::Forest), crate::fx!("0.85"));
-        assert_eq!(tree_density(Biome::Desert), crate::fx!("0"));
     }
 
     const ALL: [Biome; 25] = [

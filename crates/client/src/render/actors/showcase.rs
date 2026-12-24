@@ -367,7 +367,7 @@ impl Set<'_> {
         let id = self.id();
         let at = self.ground(at);
         let turn = Quat::from_rotation_y(turn);
-        self.scene.props.push(PropDraw { id, look, at, turn, scale: Vec3::splat(scale), tint: Vec3::ONE });
+        self.scene.standing.set(PropDraw { id, look, at, turn, scale: Vec3::splat(scale), tint: Vec3::ONE });
     }
 
     /// True on the frame a repeating moment comes round.

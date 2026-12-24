@@ -5,7 +5,7 @@ use crate::biomes::Biome;
 use crate::map::{GameMap, RegionId, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::sight::covers;
-use crate::terrain::Domain;
+use crate::map::Domain;
 use std::cmp::Reverse;
 
 pub const CELL: i32 = 4;

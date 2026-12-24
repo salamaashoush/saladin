@@ -14,7 +14,6 @@ pub mod sim_source;
 pub mod streams;
 pub mod tile_world;
 pub mod timings;
-pub mod world_file;
 pub mod world_maps;
 
 use bevy::prelude::*;

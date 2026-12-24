@@ -42,8 +42,8 @@ impl Default for CameraState {
         CameraState {
             center: Vec3::new(c, 0.0, c),
             target_center: Vec3::new(c, 0.0, c),
-            view_size: 18.0,
-            target_view: 18.0,
+            view_size: 20.0,
+            target_view: 20.0,
             yaw: 0.0,
             target_yaw: 0.0,
             framed: false,
@@ -525,8 +525,8 @@ pub fn frame_keep(
     let Some((_, keep)) = q.iter().filter(own).min_by_key(|(o, _)| o.0) else { return };
     let c = WORLD_SIZE as f32 / 2.0;
     let Vec2 { x, y: z } = flat(keep.centre());
-    let fx = x + (c - x).signum() * 5.0;
-    let fz = z + (c - z).signum() * 5.0;
+    let fx = x + (c - x).signum() * 1.5;
+    let fz = z + (c - z).signum() * 1.5;
     let fy = field.map(|f| height_at(&f, fx, fz)).unwrap_or(0.0);
     state.snap_center(Vec3::new(fx, fy, fz));
     state.framed = true;

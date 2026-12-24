@@ -9,6 +9,7 @@ use crate::render::actors::ActorSystems;
 use crate::render::actors::catalogue::CATALOGUE;
 use crate::render::actors::clips::Clip;
 use crate::render::actors::figures::Figure;
+use crate::render::actors::props::Prop;
 use crate::render::actors::rig::Skeleton;
 use crate::render::actors::scene::{ActorId, ActorScene, BurstDraw, BurstLook, Stage, StructureLook};
 use crate::render::actors::structures::Structure;
@@ -244,17 +245,52 @@ fn arrivals(particles: &mut Particles, rate: f32, dt: f32) -> usize {
     due as usize + usize::from(particles.roll() < due.fract())
 }
 
+const CAMPFIRE: &str = "campfire";
+
+/// Flames no higher than a hand.
+fn small_fire(particles: &mut Particles, at: Vec3, near: f32, dt: f32) {
+    for _ in 0..arrivals(particles, 9.0 * near, dt) {
+        let from = at + particles.scatter() * Vec3::new(0.05, 0.01, 0.05);
+        let one = Particle {
+            kind: Kind::Flame,
+            seconds: 0.35 + particles.roll() * 0.3,
+            size: Vec2::new(0.075, 0.05),
+            lift: 0.5,
+            ..puff(from, Vec3::ONE)
+        };
+        particles.add(one);
+    }
+}
+
 pub fn keep_burning(
     frame: Res<Frame>,
     lens: Lens,
     mut particles: ResMut<Particles>,
     mut hearths: ResMut<Hearths>,
     structures: Query<(&Structure, &Transform)>,
+    props: Query<&Prop>,
 ) {
     hearths.0.clear();
     let dt = frame.time.z.min(0.1);
     let Some(eye) = lens.eye() else { return };
     let particles = &mut *particles;
+    for prop in props.iter().filter(|p| p.draw.look == CAMPFIRE && in_view(&eye, p.draw.at, 6.0)) {
+        let at = prop.draw.at;
+        let near = (eye.pixels(at, 1.0) / 60.0).clamp(0.25, 1.0);
+        hearths.0.push((at + Vec3::Y * 0.3, 0.6));
+        small_fire(particles, at + Vec3::Y * 0.12, near * 1.6, dt);
+        for _ in 0..arrivals(particles, 2.2 * near, dt) {
+            let one = Particle {
+                velocity: particles.scatter() * 0.06 + Vec3::Y * 0.5,
+                seconds: 3.0 + particles.roll() * 1.6,
+                size: Vec2::new(0.05, 0.26 + 0.14 * particles.roll()),
+                drag: 1.1,
+                lift: 0.30,
+                ..puff(at + Vec3::Y * 0.5, HEARTH * (0.8 + 0.3 * particles.roll()))
+            };
+            particles.add(one);
+        }
+    }
     for (structure, place) in &structures {
         let draw = structure.draw;
         let spec = CATALOGUE.structure(draw.look);
@@ -285,17 +321,7 @@ pub fn keep_burning(
             for site in &structure.sites.fire {
                 let at = place.transform_point(*site);
                 hearths.0.push((at, 0.42));
-                for _ in 0..arrivals(particles, 9.0 * near, dt) {
-                    let from = at + particles.scatter() * Vec3::new(0.05, 0.01, 0.05);
-                    let one = Particle {
-                        kind: Kind::Flame,
-                        seconds: 0.35 + particles.roll() * 0.3,
-                        size: Vec2::new(0.075, 0.05),
-                        lift: 0.5,
-                        ..puff(from, Vec3::ONE)
-                    };
-                    particles.add(one);
-                }
+                small_fire(particles, at, near, dt);
             }
         }
         if draw.fire > 0.01 {

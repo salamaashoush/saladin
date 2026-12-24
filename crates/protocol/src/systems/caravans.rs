@@ -53,7 +53,8 @@ pub(super) fn trade(world: &mut World) {
             continue;
         }
         let goal = place(world, &lay, owner, caravan.to);
-        let home = goal.is_some_and(|g| dist2(g, at) <= HOME_REACH * HOME_REACH);
+        let door = goal.map(|g| world.resource::<Map>().halt(at, g));
+        let home = door.is_some_and(|g| dist2(g, at) <= HOME_REACH * HOME_REACH);
         if home {
             if let Some(mut t) = get_mut::<Treasury>(world, owner) {
                 t.0.add_all(&caravan.load);
@@ -86,6 +87,8 @@ pub(super) fn trade(world: &mut World) {
 
 fn send(world: &mut World, lay: &Lay, khan: u64, owner: u64, from: V2) {
     let Some((to, goal, mut gold)) = destination(lay, owner) else { return };
+    let map = world.resource::<Map>().clone();
+    let from = map.nearest_open(Domain::Land, map.halt(goal, from), 9).unwrap_or(from);
     let compact = get::<Council>(world, owner)
         .zip(get::<Realm>(world, owner))
         .is_some_and(|(c, r)| c.has(r.faction, Boon::ItalianCompact));
@@ -188,6 +191,7 @@ impl Ground for Country<'_> {
 /// The last point is on open ground beside the goal.
 fn road(world: &mut World, team: u8, from: V2, goal: V2) -> Option<Vec<V2>> {
     let map = world.resource::<Map>().clone();
+    let goal = map.halt(from, goal);
     let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
     let joints = world.resource::<Joints>();
     let country = Country { joints, map: &map, works: world.resource::<Works>(), team, from: Tile::under(from) };

@@ -150,6 +150,7 @@ fn alike(a: &El, b: &El) -> bool {
         && a.scrolls == b.scrolls
         && a.modal == b.modal
         && a.locates == b.locates
+        && a.over.is_some() == b.over.is_some()
         && a.mark == b.mark
 }
 
@@ -309,6 +310,11 @@ impl Hands<'_> {
                 }
                 None => {}
             }
+        }
+        if let Some(over) = el.over
+            && old.and_then(|o| o.over) != Some(over)
+        {
+            e.insert(over);
         }
         if let Some(s) = &el.slide
             && old.and_then(|o| o.slide.as_ref()) != Some(s)
