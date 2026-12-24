@@ -1,0 +1,541 @@
+//! The ground as a commander thinks of it: how far things are on foot, where the
+//! road runs narrow, where there is water and where men can hide.
+
+use crate::biomes::Biome;
+use crate::map::{GameMap, RegionId, Tile};
+use crate::math::{Fx, V2, dist2};
+use crate::sight::covers;
+use crate::terrain::Domain;
+use std::cmp::Reverse;
+
+pub const CELL: i32 = 4;
+/// Distances are kept in tenths of a tile of plain ground.
+pub const FAR: u16 = u16::MAX;
+const TENTHS: i32 = 10;
+const AROUND: [(i32, i32); 8] = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (-1, -1), (1, -1)];
+/// Ground with less than this many tiles either side is a defile.
+pub const NARROW: u8 = 6;
+
+/// How hard a kind of country dries men out: 0 wet, 1 steppe, 2 desert.
+fn dryness(cover: Biome) -> u8 {
+    match cover {
+        Biome::Desert | Biome::Dunes | Biome::Hammada | Biome::SaltFlat | Biome::Wadi => 2,
+        Biome::Steppe | Biome::Savanna | Biome::Scrub => 1,
+        _ => 0,
+    }
+}
+
+/// Everything here follows from the map alone, so it is worked out once and
+/// never saved.
+pub struct Ground {
+    size: i32,
+    side: i32,
+    /// Tenths of a tile to cross one tile here; zero where nobody can stand.
+    cost: Vec<u8>,
+    /// Which neighbours can be walked to, one bit each in the order of `AROUND`.
+    links: Vec<u8>,
+    foot: Vec<Tile>,
+    dry: Vec<u8>,
+    wet: Vec<bool>,
+    hides: Vec<bool>,
+    /// Tiles from the middle of the widest gap in the cell to its sides.
+    room: Vec<u8>,
+    ford: Vec<bool>,
+    /// Tiles that hold a deposit, which nothing may be built on.
+    pub deposits: Vec<bool>,
+}
+
+/// Room to work in, kept between searches.
+#[derive(Default)]
+pub struct Scratch {
+    /// Cells waiting, by distance modulo the number of lanes.
+    lanes: Vec<Vec<u16>>,
+    tolls: Vec<u16>,
+}
+
+/// More than the dearest single step with its toll, and a power of two.
+const LANES: usize = 2048;
+const TOLL_MAX: u32 = 600;
+const UNASKED: u16 = u16::MAX;
+
+impl Ground {
+    pub fn lay(map: &GameMap) -> Ground {
+        let size = map.size();
+        let side = (size + CELL - 1) / CELL;
+        let cells = (side * side) as usize;
+        let room_at = clearance(map);
+        let mut g = Ground {
+            size,
+            side,
+            cost: vec![0; cells],
+            links: vec![0; cells],
+            foot: vec![Tile::new(0, 0); cells],
+            dry: vec![0; cells],
+            wet: vec![false; cells],
+            hides: vec![false; cells],
+            room: vec![0; cells],
+            ford: vec![false; cells],
+            deposits: vec![false; (size * size) as usize],
+        };
+        for n in map.nodes() {
+            if let Some(i) = map.index(Tile::under(n.pos)) {
+                g.deposits[i] = true;
+            }
+        }
+        let mut region: Vec<Option<RegionId>> = vec![None; cells];
+        let mut springs = Vec::new();
+        for c in 0..cells {
+            let corner = Tile::new(c as i32 % side * CELL, c as i32 / side * CELL);
+            let middle = corner.step(CELL / 2, CELL / 2).centre();
+            let (mut sum, mut open, mut dry, mut trees) = (Fx::ZERO, 0i32, 0i32, 0i32);
+            let mut best: Option<(Fx, Tile)> = None;
+            let mut fresh = false;
+            for t in (0..CELL * CELL).map(|n| corner.step(n % CELL, n / CELL)).filter(|&t| map.contains(t)) {
+                let info = map.tile(t);
+                fresh |= map.is_fresh_water(t) || matches!(info.cover, Biome::Ford | Biome::Oasis);
+                g.ford[c] |= info.cover == Biome::Ford;
+                if !map.passable(Domain::Land, t) {
+                    continue;
+                }
+                sum += map.move_cost(Domain::Land, t);
+                open += 1;
+                dry += i32::from(dryness(info.cover));
+                trees += i32::from(covers(info.cover));
+                g.room[c] = g.room[c].max(room_at[(t.ty * size + t.tx) as usize]);
+                let rank = (dist2(t.centre(), middle), t);
+                if best.is_none_or(|b| rank < b) {
+                    best = Some(rank);
+                }
+            }
+            if fresh {
+                springs.push(c);
+            }
+            let Some((_, foot)) = best else { continue };
+            // A cell half shut is slower going than its open tiles say.
+            let crowd = Fx::from_num(CELL * CELL + open) / Fx::from_num(2 * open);
+            g.cost[c] = (sum / Fx::from_num(open) * crowd * TENTHS as i64).to_num::<i32>().clamp(TENTHS, 250) as u8;
+            g.foot[c] = foot;
+            g.dry[c] = ((dry * 2 + open) / (2 * open)) as u8;
+            g.hides[c] = trees * 2 >= open;
+            region[c] = map.region(Domain::Land, foot.centre());
+        }
+        for c in springs {
+            for (n, _) in g.beside(c, 1) {
+                g.wet[n] = true;
+            }
+        }
+        g.join(map, &region);
+        g
+    }
+
+    fn join(&mut self, map: &GameMap, region: &[Option<RegionId>]) {
+        let cells = region.len();
+        let same = |t: Tile, r: Option<RegionId>| r.is_some() && map.region(Domain::Land, t.centre()) == r;
+        for c in 0..cells {
+            let (x, y) = (c as i32 % self.side, c as i32 / self.side);
+            for (bit, (dx, dy)) in AROUND.iter().enumerate().take(2) {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= self.side || ny >= self.side {
+                    continue;
+                }
+                let n = (ny * self.side + nx) as usize;
+                let corner = Tile::new(x * CELL, y * CELL);
+                let meets = (0..CELL).any(|k| {
+                    let a = if bit == 0 { corner.step(CELL - 1, k) } else { corner.step(k, CELL - 1) };
+                    same(a, region[c]) && same(a.step(*dx, *dy), region[n]) && region[c] == region[n]
+                });
+                if meets {
+                    self.links[c] |= 1 << bit;
+                    self.links[n] |= 1 << (bit + 2);
+                }
+            }
+        }
+        // A corner may be cut only where both ways round it are open.
+        for c in 0..cells {
+            for bit in 4..8 {
+                let (dx, dy) = AROUND[bit];
+                let across = AROUND.iter().position(|&d| d == (dx, 0)).expect("a side");
+                let along = AROUND.iter().position(|&d| d == (0, dy)).expect("a side");
+                let turn = |first: usize, then: usize| {
+                    self.links[c] & (1 << first) != 0
+                        && self.neighbour(c, first).is_some_and(|n| self.links[n] & (1 << then) != 0)
+                };
+                if turn(across, along) && turn(along, across) {
+                    self.links[c] |= 1 << bit;
+                }
+            }
+        }
+    }
+
+    fn neighbour(&self, c: usize, bit: usize) -> Option<usize> {
+        let (dx, dy) = AROUND[bit];
+        let (x, y) = (c as i32 % self.side + dx, c as i32 / self.side + dy);
+        ((0..self.side).contains(&x) && (0..self.side).contains(&y)).then(|| (y * self.side + x) as usize)
+    }
+
+    fn beside(&self, c: usize, r: i32) -> impl Iterator<Item = (usize, (i32, i32))> + use<> {
+        let (x, y, side) = (c as i32 % self.side, c as i32 / self.side, self.side);
+        (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| (dx, dy))).filter_map(move |(dx, dy)| {
+            let (x, y) = (x + dx, y + dy);
+            ((0..side).contains(&x) && (0..side).contains(&y)).then(|| ((y * side + x) as usize, (dx, dy)))
+        })
+    }
+
+    pub fn cells(&self) -> usize {
+        self.cost.len()
+    }
+
+    pub fn cell(&self, p: V2) -> usize {
+        let last = self.size - 1;
+        let t = Tile::under(p);
+        (t.ty.clamp(0, last) / CELL * self.side + t.tx.clamp(0, last) / CELL) as usize
+    }
+
+    /// A place to stand in a cell.
+    pub fn at(&self, c: usize) -> V2 {
+        self.foot[c].centre()
+    }
+
+    pub fn open(&self, c: usize) -> bool {
+        self.cost[c] > 0
+    }
+
+    pub fn dry(&self, p: V2) -> u8 {
+        self.dry[self.cell(p)]
+    }
+
+    pub fn wet(&self, p: V2) -> bool {
+        self.wet[self.cell(p)]
+    }
+
+    pub fn ford(&self, c: usize) -> bool {
+        self.ford[c]
+    }
+
+    pub fn hides(&self, p: V2) -> bool {
+        self.hides[self.cell(p)]
+    }
+
+    pub fn deposit(&self, t: Tile) -> bool {
+        let inside = t.tx >= 0 && t.ty >= 0 && t.tx < self.size && t.ty < self.size;
+        inside && self.deposits[(t.ty * self.size + t.tx) as usize]
+    }
+
+    /// Walking distance from the nearest of `from` to every cell, with `toll`
+    /// added for each cell entered. With `goal` given it stops there, and cells
+    /// further off are left with no more than a guess.
+    pub fn measure(&self, from: &[V2], goal: Option<V2>, toll: impl Fn(usize) -> u32, out: &mut Vec<u16>, s: &mut Scratch) {
+        out.clear();
+        out.resize(self.cells(), FAR);
+        s.lanes.resize_with(LANES, Vec::new);
+        s.lanes.iter_mut().for_each(Vec::clear);
+        s.tolls.clear();
+        s.tolls.resize(self.cells(), UNASKED);
+        let mut waiting = 0usize;
+        for &p in from {
+            let c = self.cell(p);
+            let c = if self.open(c) {
+                c
+            } else {
+                let near = self.beside(c, 2).filter(|&(n, _)| self.open(n));
+                match near.min_by_key(|&(n, (x, y))| (x * x + y * y, n)) {
+                    Some((n, _)) => n,
+                    None => continue,
+                }
+            };
+            out[c] = 0;
+            s.lanes[0].push(c as u16);
+            waiting += 1;
+        }
+        // A goal nobody can stand on is reached beside it, so go on a little.
+        let goal = goal.map(|p| self.cell(p)).filter(|&c| self.open(c));
+        let side = self.side as isize;
+        let hops = AROUND.map(|(x, y)| y as isize * side + x as isize);
+        let mut d = 0u32;
+        while waiting > 0 {
+            let mut lane = std::mem::take(&mut s.lanes[d as usize % LANES]);
+            waiting -= lane.len();
+            for &c in &lane {
+                let c = usize::from(c);
+                if u32::from(out[c]) != d {
+                    continue;
+                }
+                for (bit, hop) in hops.iter().enumerate() {
+                    if self.links[c] & (1 << bit) == 0 {
+                        continue;
+                    }
+                    let n = c.wrapping_add_signed(*hop);
+                    let step = (u32::from(self.cost[c]) + u32::from(self.cost[n])) * CELL as u32 / 2;
+                    let step = if bit < 4 { step } else { step * 14 / 10 };
+                    if d + step >= u32::from(out[n]) {
+                        continue;
+                    }
+                    if s.tolls[n] == UNASKED {
+                        s.tolls[n] = toll(n).min(TOLL_MAX) as u16;
+                    }
+                    let there = (d + step + u32::from(s.tolls[n])).min(u32::from(FAR) - 1);
+                    if there < u32::from(out[n]) {
+                        out[n] = there as u16;
+                        s.lanes[there as usize % LANES].push(n as u16);
+                        waiting += 1;
+                    }
+                }
+            }
+            lane.clear();
+            s.lanes[d as usize % LANES] = lane;
+            if goal.is_some_and(|g| u32::from(out[g]) <= d) {
+                break;
+            }
+            d += 1;
+        }
+    }
+
+    /// Tiles of plain walking to `p` in a measured field, or nothing when there
+    /// is no way.
+    pub fn walk(&self, field: &[u16], p: V2) -> Option<Fx> {
+        let c = self.cell(p);
+        let near = if field[c] != FAR {
+            Some(field[c])
+        } else {
+            self.beside(c, 2).map(|(n, _)| field[n]).filter(|&d| d != FAR).min()
+        };
+        near.map(|d| Fx::from_num(d) / TENTHS as i64)
+    }
+
+    /// The cells walked from where the field was measured to `to`, both included.
+    pub fn way(&self, field: &[u16], to: V2) -> Vec<u16> {
+        let mut c = self.cell(to);
+        if field[c] == FAR {
+            let near = self.beside(c, 2).filter(|&(n, _)| field[n] != FAR);
+            match near.min_by_key(|&(n, (x, y))| (x * x + y * y, n)) {
+                Some((n, _)) => c = n,
+                None => return Vec::new(),
+            }
+        }
+        let mut out = vec![c as u16];
+        while field[c] != 0 && out.len() < 512 {
+            let next = (0..8)
+                .filter(|bit| self.links[c] & (1 << bit) != 0)
+                .filter_map(|bit| self.neighbour(c, bit))
+                .min_by_key(|&n| (field[n], n));
+            match next {
+                Some(n) if field[n] < field[c] => c = n,
+                _ => break,
+            }
+            out.push(c as u16);
+        }
+        out.reverse();
+        out
+    }
+
+    /// A few points that keep a march on `way`: the corners that matter, never
+    /// more than `most`, always ending at its end.
+    pub fn waypoints(&self, way: &[u16], most: usize) -> Vec<V2> {
+        let at: Vec<V2> = way.iter().map(|&c| self.at(usize::from(c))).collect();
+        let Some(&last) = at.last() else { return Vec::new() };
+        let mut keep = vec![0, at.len() - 1];
+        while keep.len() <= most {
+            // The point furthest off the line drawn so far is the next corner.
+            let mut worst: Option<(Fx, usize)> = None;
+            for w in keep.windows(2) {
+                for i in w[0] + 1..w[1] {
+                    let off = off_line(at[i], at[w[0]], at[w[1]]);
+                    if off > Fx::from_num(6) && worst.is_none_or(|b| (off, Reverse(i)) > (b.0, Reverse(b.1))) {
+                        worst = Some((off, i));
+                    }
+                }
+            }
+            let Some((_, i)) = worst else { break };
+            keep.push(i);
+            keep.sort_unstable();
+        }
+        let mut out: Vec<V2> = keep[1..].iter().map(|&i| at[i]).collect();
+        *out.last_mut().expect("the end is kept") = last;
+        out
+    }
+
+    /// Thirst men gain on this way at `speed` before they next drink, and where
+    /// along it they last could.
+    pub fn thirst(&self, way: &[u16], speed: Fx, start: Fx) -> (Fx, Option<V2>) {
+        let (mut now, mut worst, mut spring) = (start, start, None);
+        for w in way.windows(2) {
+            let (a, b) = (self.at(usize::from(w[0])), self.at(usize::from(w[1])));
+            let c = usize::from(w[1]);
+            if self.wet[c] {
+                (now, spring) = (Fx::ZERO, Some(b));
+                continue;
+            }
+            let secs = b.sub(a).len() * i64::from(self.cost[c]) / TENTHS as i64 / speed.max(Fx::ONE);
+            now += secs * i64::from(self.dry[c]) / 2;
+            worst = worst.max(now);
+        }
+        (worst, spring)
+    }
+
+    /// The narrowest place on a way, away from both its ends: which cell, and
+    /// how many tiles across.
+    pub fn narrows(&self, way: &[u16]) -> Option<(usize, u8)> {
+        if way.len() < 9 {
+            return None;
+        }
+        way[4..way.len() - 4]
+            .iter()
+            .map(|&c| (self.room[usize::from(c)], usize::from(c)))
+            .min()
+            .filter(|&(room, _)| room < NARROW)
+            .map(|(room, c)| (c, room * 2))
+    }
+
+    /// The nearest place to `p` where halted men are not seen, at least `least`
+    /// and at most `most` tiles from it.
+    pub fn cover_by(&self, p: V2, least: i32, most: i32, ok: impl Fn(V2) -> bool) -> Option<V2> {
+        let home = self.cell(p);
+        let r = most / CELL + 1;
+        self.beside(home, r)
+            .filter(|&(c, _)| self.open(c) && self.hides[c])
+            .map(|(c, _)| (dist2(self.at(c), p), c))
+            .filter(|&(d, c)| {
+                d >= Fx::from_num(least * least) && d <= Fx::from_num(most * most) && ok(self.at(c))
+            })
+            .min()
+            .map(|(_, c)| self.at(c))
+    }
+
+    /// The cell with water nearest by `field`.
+    pub fn spring(&self, field: &[u16]) -> Option<(V2, Fx)> {
+        (0..self.cells())
+            .filter(|&c| self.wet[c] && self.open(c) && field[c] != FAR)
+            .min_by_key(|&c| (field[c], c))
+            .map(|c| (self.at(c), Fx::from_num(field[c]) / TENTHS as i64))
+    }
+
+    /// An open place about `r` tiles from `centre` on the side of `toward`.
+    pub fn stand_off(&self, centre: V2, toward: V2, r: Fx) -> V2 {
+        let way = toward.sub(centre);
+        let len = way.len().max(Fx::ONE);
+        let want = centre.add(way.scale(r / len));
+        let c = self.cell(want);
+        if self.open(c) {
+            return self.at(c);
+        }
+        self.beside(c, 3)
+            .filter(|&(n, _)| self.open(n))
+            .min_by_key(|&(n, _)| (dist2(self.at(n), want), n))
+            .map_or(centre, |(n, _)| self.at(n))
+    }
+}
+
+/// How far a point lies from the straight way between two others.
+pub fn off_line(p: V2, a: V2, b: V2) -> Fx {
+    let (along, rel) = (b.sub(a), p.sub(a));
+    let len = along.len();
+    if len < Fx::ONE {
+        return rel.len();
+    }
+    ((rel.x * along.y - rel.y * along.x) / len).abs()
+}
+
+/// Steps from every tile to the nearest one that cannot be walked, capped.
+fn clearance(map: &GameMap) -> Vec<u8> {
+    let size = map.size();
+    let n = (size * size) as usize;
+    let mut out: Vec<u8> = (0..n)
+        .map(|i| {
+            let t = Tile::new(i as i32 % size, i as i32 / size);
+            if map.passable(Domain::Land, t) { 100 } else { 0 }
+        })
+        .collect();
+    let mut relax = |x: i32, y: i32, near: [(i32, i32); 4]| {
+        let i = (y * size + x) as usize;
+        for (dx, dy) in near {
+            let (nx, ny) = (x + dx, y + dy);
+            if (0..size).contains(&nx) && (0..size).contains(&ny) {
+                out[i] = out[i].min(out[(ny * size + nx) as usize] + 1);
+            }
+        }
+    };
+    for y in 0..size {
+        for x in 0..size {
+            relax(x, y, [(-1, 0), (0, -1), (-1, -1), (1, -1)]);
+        }
+    }
+    for y in (0..size).rev() {
+        for x in (0..size).rev() {
+            relax(x, y, [(1, 0), (0, 1), (1, 1), (-1, 1)]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: i32, y: i32) -> V2 {
+        Tile::new(x, y).centre()
+    }
+
+    /// Two plains with a cliff between them and a gap four wide.
+    fn pass() -> GameMap {
+        let row = |y: i32| -> String {
+            (0..80).map(|x| if (38..42).contains(&x) && !(60..64).contains(&y) { '#' } else { '.' }).collect()
+        };
+        GameMap::from_ascii(&(0..80).map(row).collect::<Vec<_>>().join("\n"))
+    }
+
+    fn measured(g: &Ground, from: V2) -> Vec<u16> {
+        let mut out = Vec::new();
+        g.measure(&[from], None, |_| 0, &mut out, &mut Scratch::default());
+        out
+    }
+
+    #[test]
+    fn the_way_goes_through_the_pass_and_knows_it_is_narrow() {
+        let g = Ground::lay(&pass());
+        let field = measured(&g, v(10, 10));
+        let walk = g.walk(&field, v(70, 10)).unwrap();
+        assert!(walk > Fx::from_num(100) && walk < Fx::from_num(150), "{walk}");
+        let way = g.way(&field, v(70, 10));
+        let (c, width) = g.narrows(&way).unwrap();
+        assert!((34..46).contains(&Tile::under(g.at(c)).tx) && width <= 6, "{width}");
+        let points = g.waypoints(&way, 5);
+        assert!(points.len() <= 5 && points.iter().any(|p| p.y > 54), "{points:?}");
+        assert!(dist2(*points.last().unwrap(), v(70, 10)) < 20);
+    }
+
+    #[test]
+    fn a_wall_without_a_gap_has_no_way_round() {
+        let g = Ground::lay(&GameMap::from_ascii(&"....................####....................\n".repeat(44)));
+        let field = measured(&g, v(4, 20));
+        assert_eq!(g.walk(&field, v(40, 20)), None);
+        assert!(g.way(&field, v(40, 20)).is_empty());
+    }
+
+    #[test]
+    fn a_toll_turns_the_march_aside() {
+        let g = Ground::lay(&GameMap::from_ascii(&format!("{}\n", ".".repeat(80)).repeat(80)));
+        let mut out = Vec::new();
+        let feared = g.cell(v(40, 40));
+        g.measure(
+            &[v(4, 40)],
+            None,
+            |c| if dist2(g.at(c), g.at(feared)) < 200 { 200 } else { 0 },
+            &mut out,
+            &mut Scratch::default(),
+        );
+        let way = g.way(&out, v(76, 40));
+        assert!(way.iter().all(|&c| dist2(g.at(usize::from(c)), g.at(feared)) >= 150));
+    }
+
+    #[test]
+    fn desert_dries_men_and_an_oasis_on_the_way_does_not() {
+        let art = |middle: &str| format!("{}{middle}{}\n", "d".repeat(80), "d".repeat(78)).repeat(160);
+        let dry = |middle| {
+            let g = Ground::lay(&GameMap::from_ascii(&art(middle)));
+            let way = g.way(&measured(&g, v(2, 80)), v(156, 80));
+            g.thirst(&way, crate::fx!("2.2"), Fx::ZERO).0
+        };
+        assert!(dry("dd") > Fx::from_num(60));
+        assert!(dry("--") < dry("dd") * 2 / 3);
+    }
+}

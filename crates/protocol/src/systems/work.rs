@@ -6,11 +6,11 @@ use crate::*;
 use bevy_platform::collections::HashMap;
 use std::collections::VecDeque;
 use saladin_sim::farming::{REAP_SECS, sheaf};
-use saladin_sim::flow::{Aim, Flow, PAVED, Piece, TILE, Walk};
+use saladin_sim::flow::{Aim, Dread, Flow, PAVED, Piece, TILE, Walk};
 use saladin_sim::labour::*;
 use saladin_sim::structures::{Footing, Pen, Recipe};
 use saladin_sim::{
-    BuildState, BuildingKind, Domain, Fx, Good, Goods, NodeKind, Tile, dist2, fx, hash2_u32, placement, prospect,
+    BuildState, BuildingKind, Domain, Fx, Good, Goods, NodeKind, Role, Tile, company_def, dist2, fx, hash2_u32, placement, prospect,
 };
 
 pub(super) const WORK_DT: Fx = fx!("0.2");
@@ -37,6 +37,19 @@ const WORTH_GOING: u32 = 60 * TILE;
 const LOOK_AT: usize = 12;
 /// Builders keep this far from an enemy.
 const DANGER: Fx = fx!("14");
+/// Whoever sees a horseman this near runs, in half tiles as the enemy walks.
+const FLEE: u8 = 36;
+/// Nobody goes to work nearer to the enemy than this.
+const WARY: u8 = 44;
+/// Men on foot may come this much nearer.
+const AFOOT: u8 = 12;
+/// Work ticks everybody stays away after the enemy has gone.
+const HIDE: u16 = 5 * PER_SEC;
+/// Fear lends legs.
+const RUN: Fx = fx!("1.3");
+/// Enemies further from a town than a cell of this many tiles or the next do
+/// not concern it.
+const CELL: i32 = 24;
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(work.in_set(SimSet::Work));
@@ -133,6 +146,8 @@ pub(super) struct Place {
     lie: i32,
     /// Its seep has run out.
     dry: bool,
+    /// The enemy can walk to every side of it in no time.
+    pub feared: bool,
     /// Somebody is at the millstone, the oven or the anvil.
     busy: bool,
     /// Loads on their way here.
@@ -237,7 +252,10 @@ pub(super) struct Town {
     /// Deposits in reach of a store, by lord and kind, gathered when first asked for.
     near: Vec<(usize, NodeKind, Vec<Deposit>)>,
     at_node: HashMap<u64, u8>,
-    foes: Vec<(u8, V2)>,
+    /// Team, whether on foot, and where.
+    foes: Vec<(u8, bool, V2)>,
+    /// How near the enemy is, one for each lord.
+    dread: Vec<Dread>,
     /// Every realm, whoever's turn it is.
     teams: Vec<(u64, u8)>,
 }
@@ -471,6 +489,7 @@ impl Town {
                 crew: 0,
                 lie: 0,
                 dry: false,
+                feared: false,
                 busy: false,
                 coming: Goods::NONE,
                 open: false,
@@ -523,13 +542,55 @@ impl Town {
                 _ => {}
             }
         }
-        if self.places.iter().any(Place::damaged) {
-            let mut all = world.query::<(&Owner, &Body, &Soldier)>();
-            for (o, b, _) in all.iter(world) {
-                let team = self.teams.iter().find(|t| t.0 == o.0).map_or(works::NEUTRAL, |t| t.1);
-                self.foes.push((team, b.pos));
+        let mut all = world.query_filtered::<(&Owner, &Body, &Soldier), Without<Housed>>();
+        for (o, b, s) in all.iter(world).filter(|s| company_def(s.2.kind).domain == Domain::Land) {
+            let team = self.teams.iter().find(|t| t.0 == o.0).map_or(works::NEUTRAL, |t| t.1);
+            self.foes.push((team, company_def(s.kind).role != Role::Horse, b.pos));
+        }
+        self.look_out(map);
+    }
+
+    /// See how near the enemy is to everything and everybody.
+    fn look_out(&mut self, map: &Map) {
+        let mut dread = std::mem::take(&mut self.dread);
+        dread.resize_with(self.lords.len(), Dread::default);
+        let side = map.size() / CELL + 3;
+        let cell = |p: V2| {
+            let t = Tile::under(p);
+            (t.ty / CELL + 1) * side + t.tx / CELL + 1
+        };
+        let mut home = vec![false; (side * side) as usize];
+        let mut from: Vec<(u8, bool, Tile)> = Vec::new();
+        for (l, d) in dread.iter_mut().enumerate() {
+            d.clear();
+            let team = self.lords[l].team;
+            home.fill(false);
+            let places = self.places.iter().filter(|p| p.lord == l).map(|p| p.b.centre());
+            for p in places.chain(self.hands.iter().filter(|h| h.lord == l).map(|h| h.body.pos)) {
+                home[cell(p) as usize] = true;
+            }
+            let near = |p: V2| {
+                (-1..=1).any(|y| (-1..=1).any(|x| home.get((cell(p) + y * side + x) as usize).is_some_and(|h| *h)))
+            };
+            from.clear();
+            let foes = self.foes.iter().filter(|f| saladin_sim::hostile(team, f.0) && near(f.2));
+            from.extend(foes.map(|f| (f.0, f.1, Tile::under(f.2))));
+            from.sort_unstable();
+            from.dedup();
+            for host in from.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                let stand: Vec<Tile> = host.iter().map(|h| h.2).collect();
+                self.flow.dread(map, host[0].0, &stand, if host[0].1 { AFOOT } else { 0 }, WARY, d);
             }
         }
+        let mut sides = Vec::with_capacity(24);
+        for p in self.places.iter_mut().filter(|p| !dread[p.lord].is_none()) {
+            let team = self.lords[p.lord].team;
+            sides.clear();
+            p.dest().goals(&mut sides);
+            sides.retain(|&t| self.flow.walkable(team, t));
+            p.feared = !sides.is_empty() && sides.iter().all(|&t| dread[p.lord].at(t) < WARY);
+        }
+        self.dread = dread;
     }
 
     /// Enter somebody at his work, or strike him off it.
@@ -682,9 +743,9 @@ impl Town {
             return false;
         }
         if p.damaged() {
-            return p.hands < 2 && p.calm && !self.in_danger(p);
+            return p.hands < 2 && p.calm && !p.feared && !self.in_danger(p);
         }
-        if !p.open {
+        if !p.open || p.feared {
             return false;
         }
         // One pair of hands for every ten seconds of labour lying ready.
@@ -696,7 +757,7 @@ impl Town {
 
     fn in_danger(&self, p: &Place) -> bool {
         let (team, at) = (self.lords[p.lord].team, p.b.centre());
-        self.foes.iter().any(|f| saladin_sim::hostile(team, f.0) && dist2(f.1, at) < DANGER * DANGER)
+        self.foes.iter().any(|f| saladin_sim::hostile(team, f.0) && dist2(f.2, at) < DANGER * DANGER)
     }
 
     /// Why a workshop would stand still now, if it would.
@@ -705,6 +766,9 @@ impl Town {
         let (shop, lord) = (p.shop?, &self.lords[p.lord]);
         if shop.paused {
             return Some(Wait::Halted);
+        }
+        if p.feared {
+            return Some(Wait::Enemy);
         }
         if p.b.kind == BuildingKind::Market {
             return self.surplus(p.lord).is_none().then_some(Wait::NoSurplus);
@@ -794,6 +858,9 @@ impl Town {
             }
             let lord = &self.lords[l];
             if p.b.standing() && p.field.is_some() {
+                if p.feared {
+                    continue;
+                }
                 room[Calling::Farming as usize] += lord.headroom(Good::Food, i32::from(FARM_HANDS));
             } else if p.shop.is_some() {
                 room[calling_at(p.b.kind) as usize] += self.shop_calls(n);
@@ -900,7 +967,7 @@ impl Town {
         let mut seen = 0;
         for &(_, id, t, store) in &self.near[near].2 {
             // Somebody may have finished it since the list was made.
-            let free = self.at_node.get(&id).is_none_or(|&n| n < NODE_HANDS);
+            let free = self.at_node.get(&id).is_none_or(|&n| n < NODE_HANDS) && self.dread[l].at(t) >= WARY;
             if free && get::<Node>(world, id).is_some_and(|n| n.left > 0) {
                 best[seen] = (id, t, store);
                 seen += 1;
@@ -929,7 +996,11 @@ impl Town {
 
     fn act(&mut self, world: &mut World, map: &Map, tick: u64, h: &mut Hand) {
         let l = h.lord;
-        if let Errand::Enlisting { at } = h.s.errand {
+        let near = self.dread[l].at(Tile::under(h.body.pos));
+        let afraid = h.host == 0 && near < FLEE;
+        if let Errand::Enlisting { at } = h.s.errand
+            && !afraid
+        {
             return self.go_in(world, map, h, at);
         }
         if self.lords[l].policy.alarm {
@@ -938,19 +1009,27 @@ impl Town {
                 h.s = Settler { errand: Errand::Sheltering, pinned: h.s.pinned, work: if h.s.pinned { h.s.work } else { 0 }, calling: h.s.calling, load: h.s.load, ..Settler::default() };
                 self.count(h, 1);
             }
-            if h.host != 0 {
-                return;
-            }
-            let near = self.nearest_store(l, h.body.pos, h.body.pos);
-            let keep = self.places.iter().position(|p| p.lord == l && p.b.kind == BuildingKind::Keep && p.b.standing());
-            let Some(shelter) = keep.or(near) else {
-                h.s.wait = Some(Wait::NoStore);
-                return;
-            };
-            return self.go_in(world, map, h, self.places[shelter].id);
+            return self.take_cover(world, map, h);
+        }
+        if afraid && h.s.errand != Errand::Sheltering {
+            self.count(h, -1);
+            let work = if h.s.pinned { h.s.work } else { 0 };
+            h.s = Settler { errand: Errand::Sheltering, work, wait: None, ..h.s };
+            self.count(h, 1);
         }
         if h.s.errand == Errand::Sheltering {
+            let peril = match self.place(h.host) {
+                Some(p) => self.places[p].feared,
+                None => near < WARY,
+            };
+            h.s.timer = if peril { HIDE } else { h.s.timer.min(HIDE).saturating_sub(1) };
+            if h.s.timer > 0 {
+                self.take_cover(world, map, h);
+                h.s.wait = Some(Wait::Enemy);
+                return;
+            }
             self.come_out(world, h);
+            h.s.wait = None;
             h.s.errand = if h.s.pinned { Errand::ToWork } else { Errand::Idle };
         }
         if h.host != 0 {
@@ -980,6 +1059,44 @@ impl Town {
         }
     }
 
+    /// To the Keep, or away from the enemy if he stands between.
+    fn take_cover(&mut self, world: &mut World, map: &Map, h: &mut Hand) {
+        if h.host != 0 {
+            return;
+        }
+        let l = h.lord;
+        let keep = self.places.iter().position(|p| p.lord == l && p.b.kind == BuildingKind::Keep && p.b.standing());
+        let Some(shelter) = keep.or_else(|| self.nearest_store(l, h.body.pos, h.body.pos)) else {
+            h.s.wait = Some(Wait::NoStore);
+            return;
+        };
+        let (id, dest) = (self.places[shelter].id, self.places[shelter].dest());
+        let team = self.lords[l].team;
+        let here = self.dread[l].at(Tile::under(h.body.pos));
+        let stride = SETTLER_SPEED * RUN * WORK_DT;
+        let aim = Aim { team, place: id, service: false };
+        let next = match self.flow.walk(map, aim, |g| dest.goals(g), h.body.pos, lane(h.id), stride) {
+            Walk::There => return self.go_in(world, map, h, id),
+            Walk::Step(p) => Some(p),
+            Walk::Lost => None,
+        };
+        let mut doors = Vec::with_capacity(24);
+        dest.goals(&mut doors);
+        let left = self.cost(map, team, dest, Tile::under(h.body.pos)).unwrap_or(u32::MAX) / (TILE / 2);
+        let dread = &self.dread[l];
+        // A horseman makes two strides to his one. Whoever can be inside first
+        // runs for the door even if that is toward them.
+        let door = doors.iter().map(|&t| dread.at(t)).max().unwrap_or(0);
+        let in_time = left.saturating_mul(2) <= u32::from(door);
+        if let Some(p) = next.filter(|&p| in_time || dread.at(Tile::under(p)) >= here.min(WARY)) {
+            return Self::stride(h, p);
+        }
+        match self.flow.shrink_back(map, team, &self.dread[l], h.body.pos, dest_centre(&dest), stride) {
+            Some(p) => Self::stride(h, p),
+            None => h.s.wait = Some(Wait::Enemy),
+        }
+    }
+
     fn rest(h: &mut Hand, why: Wait) {
         (h.s.errand, h.s.wait, h.s.timer) = (Errand::Idle, Some(why), LOOK_AGAIN);
     }
@@ -1000,7 +1117,12 @@ impl Town {
                 true
             }
             Walk::Step(p) => {
-                Self::stride(h, p);
+                let dread = |p: V2| self.dread[h.lord].at(Tile::under(p));
+                if dread(p) < FLEE && dread(p) < dread(h.body.pos) {
+                    Self::rest(h, Wait::Enemy);
+                } else {
+                    Self::stride(h, p);
+                }
                 false
             }
             Walk::Lost => {
@@ -1022,6 +1144,7 @@ impl Town {
         if h.host == host {
             return;
         }
+        self.come_out(world, h);
         let Some(p) = self.place(host) else {
             Self::rest(h, Wait::NoWay);
             return;
@@ -1081,8 +1204,13 @@ impl Town {
         // No way is shorter than a street straight there, so the nearest is asked
         // first and what cannot beat it is never asked at all.
         let mut all: Vec<(u32, usize)> = Vec::with_capacity(16);
+        let mut held = false;
         for (n, p) in self.places.iter().enumerate().filter(|(_, p)| p.lord == l && p.b.standing()) {
             let store = p.b.def().store;
+            held |= store && p.feared;
+            if p.feared {
+                continue;
+            }
             let made_here = p.recipe().is_some_and(|r| r.gives.0 == good);
             let shop = !store && !made_here && p.wants(good) >= amount.min(8) && (good != Good::Grain || self.lords[l].bread);
             if store || shop {
@@ -1107,7 +1235,7 @@ impl Town {
                 best = Some((rank, id));
             }
         }
-        best.map(|b| b.1).ok_or(if any { Wait::NoWay } else { Wait::NoStore })
+        best.map(|b| b.1).ok_or(if held { Wait::Enemy } else if any { Wait::NoWay } else { Wait::NoStore })
     }
 
     fn carry_off(&mut self, map: &Map, h: &mut Hand) {
@@ -1172,7 +1300,12 @@ impl Town {
         if self.lords[l].full(good) {
             return Err(Wait::Full(good));
         }
-        self.pick_node(world, map, l, kind, false).map(|n| n.0).ok_or(Wait::NoDeposit(kind))
+        if let Some(n) = self.pick_node(world, map, l, kind, false) {
+            return Ok(n.0);
+        }
+        let near = self.look_round(world, l, kind);
+        let held = self.near[near].2.iter().any(|n| self.dread[l].at(n.2) < WARY);
+        Err(if held { Wait::Enemy } else { Wait::NoDeposit(kind) })
     }
 
     fn find_rock(&mut self, world: &mut World, map: &Map, l: usize) -> Result<u64, Wait> {
@@ -1206,7 +1339,7 @@ impl Town {
         let field = self
             .places
             .iter()
-            .filter(|p| p.lord == l && p.b.standing() && p.hands < FARM_HANDS)
+            .filter(|p| p.lord == l && p.b.standing() && !p.feared && p.hands < FARM_HANDS)
             .filter_map(|p| {
                 let ripe = p.field?.ripe;
                 let crowded = p.hands >= share + u8::from(ripe);
@@ -1224,7 +1357,12 @@ impl Town {
             return Ok(self.places[n].id);
         }
         self.find_node(world, map, l, NodeKind::Herd)
-            .map_err(|_| if self.lords[l].farms > 0 { Wait::NoPlace } else { Wait::NeedsWorks(BuildingKind::Farm) })
+            .map_err(|why| match why {
+                Wait::Enemy => why,
+                _ if self.places.iter().any(|p| p.lord == l && p.field.is_some() && p.feared) => Wait::Enemy,
+                _ if self.lords[l].farms > 0 => Wait::NoPlace,
+                _ => Wait::NeedsWorks(BuildingKind::Farm),
+            })
     }
 
     fn find_shop(&self, h: &Hand) -> Result<u64, Wait> {
@@ -1246,7 +1384,11 @@ impl Town {
     }
 
     fn why_no_site(&self, l: usize) -> Wait {
-        self.places.iter().filter(|p| p.lord == l).find_map(|p| p.lacks).unwrap_or(Wait::NoPlace)
+        let mine = || self.places.iter().filter(|p| p.lord == l);
+        if mine().any(|p| p.feared && (p.open || p.damaged())) {
+            return Wait::Enemy;
+        }
+        mine().find_map(|p| p.lacks).unwrap_or(Wait::NoPlace)
     }
 
     /// The next site for a builder: in drawing order, and along one drawn line
@@ -1257,7 +1399,7 @@ impl Town {
                 let p = &self.places[n];
                 p.lord == h.lord
                     && match with {
-                        Some(g) => p.open && p.hands < p.elbow_room() && p.missing().get(g) > 0,
+                        Some(g) => p.open && !p.feared && p.hands < p.elbow_room() && p.missing().get(g) > 0,
                         None => self.site_calls(n),
                     }
             })
@@ -1280,7 +1422,7 @@ impl Town {
             return false;
         };
         let to = place.b.centre();
-        let Some(store) = self.nearest_store(h.lord, h.body.pos, to) else { return false };
+        let Some(store) = self.nearest_store(h.lord, h.body.pos, to).filter(|&s| !self.places[s].feared) else { return false };
         if self.cost(map, self.lords[h.lord].team, self.places[store].dest(), Tile::under(h.body.pos)).is_none() {
             return false;
         }
@@ -1535,6 +1677,7 @@ impl Town {
                 let good = self.surplus(l).expect("or it would wait").1;
                 let at = place.b.centre();
                 match self.nearest_store(l, at, at) {
+                    Some(store) if self.places[store].feared => Wait::Enemy,
                     Some(store) if self.cost(map, self.lords[l].team, self.places[store].dest(), Tile::under(h.body.pos)).is_some() => {
                         self.places[p].coming.add(good, CART);
                         (h.s.errand, h.s.wait, h.s.timer) = (Errand::Fetching { from: self.places[store].id, good }, None, 0);
@@ -1619,7 +1762,7 @@ impl Town {
             let mut from: Vec<(Fx, usize)> = Vec::new();
             for n in 0..self.places.len() {
                 let q = &self.places[n];
-                if q.lord != l || !q.b.standing() {
+                if q.lord != l || !q.b.standing() || q.feared {
                     continue;
                 }
                 let stocked = q.b.def().store && self.lords[l].goods.get(good) >= r.takes.get(good);
@@ -1782,6 +1925,13 @@ fn quarry(kind: BuildingKind) -> NodeKind {
 }
 
 /// Whether taking him off his work now would waste nothing.
+fn dest_centre(d: &Dest) -> V2 {
+    match *d {
+        Dest::Piece(_, b) => b.centre(),
+        Dest::Spot(_, t) => t.centre(),
+    }
+}
+
 fn can_change(s: &Settler) -> bool {
     !s.pinned
         && s.load.is_none()
@@ -1829,7 +1979,7 @@ pub fn ledger(world: &World, player: u64) -> Ledger {
         if p.b.standing() {
             out.beds += beds(p.b.kind, p.b.level);
         }
-        let nobody = (p.hands == 0).then_some(Wait::NoHands);
+        let nobody = (p.hands == 0).then_some(if p.feared { Wait::Enemy } else { Wait::NoHands });
         let why = if p.raising.is_some() {
             if p.labour_ready() > Fx::ZERO { nobody } else { p.lacks.or(nobody) }
         } else if p.shop.is_some() {
@@ -1837,7 +1987,7 @@ pub fn ledger(world: &World, player: u64) -> Ledger {
         } else if p.yard {
             let here = town.hands.iter().filter(|h| h.s.errand == Errand::Enlisting { at: p.id }).count();
             let short = get::<Yard>(world, p.id).map_or(0, |y| super::muster::people_short(y, here as i32));
-            (short > 0).then_some(Wait::NeedsPeople(short))
+            (short > 0).then_some(if p.feared { Wait::Enemy } else { Wait::NeedsPeople(short) })
         } else {
             nobody.filter(|_| p.field.is_some())
         };

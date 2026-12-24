@@ -288,3 +288,43 @@ fn the_commander_rides_with_his_company() {
     let gap = dist(at, part::<Route>(&app, id).anchor);
     assert!(gap < fx!("6"), "he is {gap} tiles from his men");
 }
+
+#[test]
+fn an_army_sent_round_a_wall_sets_off_at_once_and_arrives_whole() {
+    let mut app = meadow(100);
+    for y in 0..70 {
+        build(&mut app, 1, BuildingKind::Palisade, (50, y), 0);
+    }
+    let ids: Vec<u64> = (0..12)
+        .map(|n| raise(&mut app, 1, CompanyKind::Sergeants, (20 + n % 3 * 5, 15 + n / 3 * 9), 0))
+        .collect();
+    let before: Vec<Body> = ids.iter().flat_map(|&id| bodies(&app, id)).collect();
+    send(&mut app, 1, &ids, Task::March, (75, 30));
+    tick(&mut app, 2);
+    let after: Vec<Body> = ids.iter().flat_map(|&id| bodies(&app, id)).collect();
+    assert!(before.iter().zip(&after).all(|(a, b)| a.pos != b.pos), "somebody waited for a way");
+    tick(&mut app, 1600);
+    for &id in &ids {
+        assert!(bodies(&app, id).iter().all(|b| b.pos.x > Fx::from_num(55)), "{:?}", part::<Route>(&app, id));
+    }
+}
+
+#[test]
+fn a_company_wheels_into_line_as_it_arrives() {
+    let mut app = meadow(80);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (10, 20), 0);
+    let intent = Intent { facing: Some(4), ..Intent::to(Task::March, Tile::new(50, 20).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false });
+    // Forty tiles at two a second, and half a second to dress the ranks.
+    tick(&mut app, 20 * 20 + 10);
+    let route = part::<Route>(&app, id);
+    assert!(route.arrived);
+    for (slot, (_, at)) in men(&app, id).into_iter().enumerate() {
+        let off = (0..12)
+            .map(|s| battle_line::slot_at(route.anchor, 4, Shape::Line, s, 12, route.files, battle_line::pitch(CompanyKind::Sergeants)))
+            .map(|p| dist(p, at))
+            .min()
+            .unwrap();
+        assert!(off < fx!("0.3"), "man {slot} is {off} from any place");
+    }
+}

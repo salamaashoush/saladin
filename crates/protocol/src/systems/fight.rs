@@ -623,9 +623,11 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
         let reach = b.spread + fx!("2");
         dist2(b.middle, at) <= reach * reach
     });
+    // A shot at the foot of a wall does not find the men on top of it.
+    let level = mark.map_or(Layer::Ground, |f| f.body.layer);
     if burst > Fx::ZERO {
         for b in standing {
-            for j in b.men().filter(|j| near(j, burst)) {
+            for j in b.men().filter(|j| near(j, burst) && s.roster.men[*j].body.layer == level) {
                 let foe = &s.roster.men[j];
                 let much = if near(&j, fx!("0.5")) { Fx::ONE } else { fx!("0.6") };
                 wounds.push(Wound { to: foe.id, by, hurt: blow(arms.attack, if engine { DamageType::Blunt } else { arms.damage }, arms_of(foe).armor, much) });
@@ -639,8 +641,7 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     let (mut friends, mut foes) = (0, 0);
     let mut friend = None;
     for b in standing {
-        // A shot at the foot of a wall does not find the men on top of it.
-        for j in b.men().filter(|j| near(j, fx!("1")) && mark.is_none_or(|f| f.body.layer == s.roster.men[*j].body.layer)) {
+        for j in b.men().filter(|j| near(j, fx!("1")) && s.roster.men[*j].body.layer == level) {
             if s.roster.men[j].team == m.team {
                 friends += 1;
                 friend = friend.min(Some(j)).or(Some(j));

@@ -12,5 +12,8 @@ ctt = { version = "0.7", default-features = false, features = ["encoder-bc7enc",
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 
+[dev-dependencies]
+bcdec_rs = "0.2"
+
 [profile.dev]
 opt-level = 3

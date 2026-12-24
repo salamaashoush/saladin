@@ -7,7 +7,7 @@ use crate::action::{Drawer, UiAction};
 use crate::art::{Icon, Surface};
 use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::tell::{Tidings, Weight};
-use crate::facts::town::TownFacts;
+use crate::facts::town::{TownFacts, care, smoke};
 use crate::facts::war::{AllyMind, Banner, WarFacts};
 use crate::keys::Binding;
 use crate::kit;
@@ -17,10 +17,11 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_bridge::Mode;
 use saladin_protocol::{PlayerCommand, SignalKind};
+use saladin_sim::planner::voice;
 use saladin_sim::labour::{CALLINGS, quotas};
-use saladin_sim::mood::WELCOMING;
+use saladin_sim::mood::{FEAST, FEAST_SECS, SERVICES, WELCOMING, feast_price};
 use saladin_sim::rules::TRIBUTE_PCT;
-use saladin_sim::{Calling, Good, Ration, Tax, structure_def};
+use saladin_sim::{BuildingKind, Calling, Good, Ration, Tax, structure_def};
 
 const WIDE: f32 = 428.;
 
@@ -70,6 +71,50 @@ fn labour(l: &Livery, f: &TownFacts) -> El {
             .when(short, |e| e.kid(text(format!("of {want}"), Type::Small)))
     });
     col(1.).kids(rows)
+}
+
+/// What the homes, the great work and the feast do to the mood.
+fn comforts(l: &Livery, f: &TownFacts) -> El {
+    let cell = |device: Icon, by: i32, tip: Tip| {
+        row(3.).centred().grow().h(30.).surface(Surface::well(l)).tip(tip).kid(icon(device, 19.).tint(theme::PEARL_DIM)).kid(kit::signed(by, Type::Strong).px(15.5))
+    };
+    let services = SERVICES.iter().zip(f.served).map(|(&kind, n)| {
+        let name = words::building_name(kind, l.faction);
+        let device = match kind {
+            BuildingKind::Well => Icon::Well,
+            BuildingKind::Bakery => Icon::Food,
+            BuildingKind::Shrine => Icon::Star,
+            _ => Icon::Trade,
+        };
+        let line = if f.homes == 0 { "No home stands yet.".into() } else { format!("Reaches {n} of {}.", words::count(f.homes, "home", "homes")) };
+        cell(device, care(n, f.homes), Tip::new(name, line).deep("Up to 10 when it reaches every home: nine tiles of open ground, or fifteen along a road."))
+    });
+    let smoke = (f.smoked > 0).then(|| {
+        cell(Icon::Fire, smoke(f.smoked, f.homes), Tip::new("Smoke and stench", format!("{} of {} lie in it.", f.smoked, words::count(f.homes, "home", "homes"))).deep("Smithies, stables, pitch works and fisheries foul the air for seven tiles around."))
+    });
+    let pride = (f.pride > 0).then(|| cell(Icon::Crown, f.pride, Tip::new(words::building_name(BuildingKind::GreatWork, l.faction), "Everybody is proud of it.")));
+    row(4.).kids(services).maybe(smoke).maybe(pride)
+}
+
+fn feast(l: &Livery, f: &TownFacts) -> El {
+    if f.feast > 0 {
+        return row(space::SMALL)
+            .h(38.)
+            .kid(icon(Icon::Mood, 22.).tint(theme::GOOD))
+            .kid(text(format!("They feast for {} s more.", f.feast), Type::Body).grow())
+            .kid(kit::signed(FEAST, Type::Strong));
+    }
+    let price = feast_price(f.people);
+    let tip = Tip::new("Hold a feast", format!("Lifts the mood by {FEAST} for {FEAST_SECS} seconds.")).price(kit::price_list(&price, &f.goods()));
+    let short = f.goods().lacking(&price);
+    kit::quiet(l, "Hold a feast", UiAction::Command(PlayerCommand::Feast))
+        .h(38.)
+        .kid(kit::price(&price, Some(&f.goods()), 15.5))
+        .shut(short.is_some() || f.people == 0)
+        .tip(match short {
+            Some((g, n)) => tip.fault(format!("{n} {} short.", words::good(g).to_lowercase())),
+            None => tip,
+        })
 }
 
 fn town(c: &Common, f: &TownFacts) -> El {
@@ -144,7 +189,7 @@ fn town(c: &Common, f: &TownFacts) -> El {
         .kid(row(space::SMALL).kid(kit::section("Who does what").grow()).kid(text(format!("{} people, {} beds", f.people, f.beds), Type::Small)))
         .kid(labour(l, f))
         .when(any, |e| e.kid(kit::section("Who waits, and why")).kid(col(4.).kids(waits).kids(held)));
-    let rule = col(space::SMALL).rigid().kid(kit::section("Mood")).kid(mood).kid(prose(arrive, Type::Small)).kid(rations).kid(taxes);
+    let rule = col(space::SMALL).rigid().kid(kit::section("Mood")).kid(mood).kid(prose(arrive, Type::Small)).kid(comforts(l, f)).kid(rations).kid(taxes).kid(feast(l, f));
     kit::titled(l, "The town", Icon::People, Some(kit::close(l, UiAction::ShutDrawer)))
         .kid(if short(c) {
             row(space::WIDE).align(AlignItems::FlexStart).kid(work.w(WIDE - 28.)).kid(rule.w(WIDE - 110.))
@@ -179,7 +224,7 @@ fn mind(c: &Common, war: &WarFacts, m: &AllyMind) -> El {
     let now = p.steps.get(usize::from(p.at)).map(|s| format!("{} now, step {} of {n}.", words::step_name(s.step), p.at + 1));
     col(5.)
         .kid(row(space::SMALL).kid(icon(device, 24.).tint(theme::BRASS_LIGHT)).kid(text(title, Type::Strong)))
-        .kid(prose(format!("\"{} We go {}.\"", words::reason(p.reason), words::method(p.method)), Type::Voice).px(17.))
+        .kid(prose(format!("\"{}\"", war.aloud(m.id, |n| voice::plan(p, n))), Type::Voice).px(17.))
         .when(n > 0, |e| e.kid(steps))
         .maybe(now.map(|t| text(t, Type::Small)))
 }

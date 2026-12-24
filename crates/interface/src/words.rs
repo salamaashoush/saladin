@@ -4,7 +4,8 @@
 use crate::art::Icon;
 use saladin_protocol::{SignalKind, Terms};
 use saladin_sim::map::GateKind;
-use saladin_sim::mind::{Goal, Method, Reason, Step};
+use saladin_sim::mind::{Goal, Step};
+use saladin_sim::prospect::Effect;
 use saladin_sim::{
     NodeKind,
     BuildingKind, Call, Calling, Choice, CompanyKind, Difficulty, Drill, Faction, GateStance, Good, Grant, Moment,
@@ -150,7 +151,7 @@ pub fn company_line(k: CompanyKind) -> (&'static str, &'static str) {
 pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
     match k {
         BuildingKind::Keep => ("Your seat. If it falls, 400 Cause falls with it.", "Raise it twice for a higher company cap and a council each time."),
-        BuildingKind::House => ("Room for six settlers.", "A house served by a bakery, a shrine and a market is content. Roads carry service further."),
+        BuildingKind::House => ("Room for six settlers.", "A house served by a well, a bakery, a shrine and a market is content. Roads carry service further."),
         BuildingKind::Store => ("Goods are banked here. Supply starts here.", "Put it beside the work. Holds 300 more of each good, and burns with its share."),
         BuildingKind::Market => ("Trade one good for another.", "Caravans from your khans unload here. Lifts the mood of houses it reaches."),
         BuildingKind::Shrine => ("Lifts the mood of houses it reaches.", "Gives one company a preacher, who steadies its nerve and its neighbours'."),
@@ -181,8 +182,84 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
 }
 
 /// The device for a kind without a painted render.
+/// How far a piece has been raised.
+pub fn level(k: BuildingKind, level: u8) -> &'static str {
+    let n = usize::from(level.clamp(1, 3)) - 1;
+    match k {
+        BuildingKind::Keep => ["First", "Second", "Third"][n],
+        BuildingKind::GreatWork => ["First stage", "Second stage", "Finished"][n],
+        BuildingKind::House => ["One storey", "Two storeys", ""][n],
+        BuildingKind::Store | BuildingKind::Smithy => ["Small", "Large", ""][n],
+        _ => ["Low", "High", ""][n],
+    }
+}
+
+/// What raising it to this level is called, and what it brings.
+pub fn raise(k: BuildingKind, to: u8) -> (&'static str, String) {
+    use saladin_sim::labour::{beds, room_in};
+    match k {
+        BuildingKind::Keep => ("Raise the Keep", "Two more companies, and a council that lasts the whole match.".into()),
+        BuildingKind::GreatWork => {
+            let cause = saladin_sim::structures::GREAT_CAUSE[usize::from(to.clamp(1, 3)) - 1] / 10;
+            let name = if to == 3 { "Finish it" } else { "Raise the next stage" };
+            (name, format!("Wins {cause} Cause while it stands, and lifts the mood by {}.", saladin_sim::mood::PRIDE))
+        }
+        BuildingKind::House => ("Add a storey", format!("Beds for {} more.", beds(k, to) - beds(k, to - 1))),
+        BuildingKind::Store => ("Enlarge it", format!("Room for {} more of every good.", room_in(k, to) - room_in(k, to - 1))),
+        BuildingKind::Smithy => ("Enlarge it", "Mail for every new company, which bears a fifth more.".into()),
+        _ => ("Raise it higher", "Higher, and three quarters stronger.".into()),
+    }
+}
+
+/// One line of what a place is worth: its sign, the number, the words, and
+/// whether that is good.
+pub struct Worth {
+    pub icon: Icon,
+    pub figure: String,
+    pub words: String,
+    pub tone: i32,
+}
+
+pub fn worth(effects: &[Effect], faction: Faction) -> Vec<Worth> {
+    let name = |k: BuildingKind| building_name(k, faction);
+    let mut out = Vec::new();
+    let reach = |pick: fn(&Effect) -> Option<BuildingKind>| effects.iter().filter_map(pick).map(name).collect::<Vec<_>>().join(", ");
+    let near = reach(|e| if let Effect::Served(k) = e { Some(*k) } else { None });
+    let far = reach(|e| if let Effect::Unserved(k) = e { Some(*k) } else { None });
+    if !near.is_empty() {
+        out.push(Worth { icon: Icon::Mood, figure: "In reach".into(), words: near, tone: 1 });
+    }
+    if !far.is_empty() {
+        out.push(Worth { icon: Icon::MoodLow, figure: "Too far".into(), words: far, tone: -1 });
+    }
+    for e in effects {
+        let (icon, figure, words) = match *e {
+            Effect::Served(_) | Effect::Unserved(_) => continue,
+            Effect::Harvest { grain, pct } => (Icon::Grain, format!("{:+}%", pct - 100), format!("soil: {grain} grain a harvest")),
+            Effect::Wind(pct) if pct > 0 => (Icon::Fast, format!("{pct:+}%"), "pace, open to the wind".into()),
+            Effect::Wind(pct) => (Icon::Fast, format!("{pct:+}%"), "pace, sheltered from the wind".into()),
+            Effect::Yard(pct) => (Icon::Link, format!("{pct:+}%"), "pace, one yard with a store".into()),
+            Effect::Carry { tiles, seconds } => (Icon::Clock, format!("{seconds} s"), format!("a load, the store {} off", count(tiles, "tile", "tiles"))),
+            Effect::Deposits { good: g, count: n, pct } => {
+                let what = match g {
+                    Good::Wood => "trees near".to_string(),
+                    _ => format!("{} {} near", good(g).to_lowercase(), if n == 1 { "deposit" } else { "deposits" }),
+                };
+                (good_icon(g), n.to_string(), if pct > 0 { format!("{what}, {pct:+}% a load") } else { what })
+            }
+            Effect::Serves(n) => (Icon::Mood, n.to_string(), format!("more {} served", if n == 1 { "home" } else { "homes" })),
+            Effect::Fouls(n) => (Icon::MoodLow, n.to_string(), format!("{} under its smoke", if n == 1 { "home" } else { "homes" })),
+            Effect::Fouled(k) => (Icon::MoodLow, "Smoke".into(), format!("from the {}", name(k))),
+        };
+        out.push(Worth { icon, figure, words, tone: e.tone() });
+    }
+    out
+}
+
 pub fn building_icon(k: BuildingKind) -> Icon {
     match k {
+        BuildingKind::Well => Icon::Well,
+        BuildingKind::GreatWork => Icon::Crown,
         BuildingKind::Road => Icon::Road,
         BuildingKind::Ditch => Icon::Ditch,
         BuildingKind::PitchTrench => Icon::PitchTrench,
@@ -402,36 +479,6 @@ pub fn goal(g: Goal) -> (Icon, &'static str) {
     }
 }
 
-pub fn method(m: Method) -> &'static str {
-    match m {
-        Method::Direct => "straight at it",
-        Method::FeintAndBreach => "a feint at one gate, engines at another",
-        Method::Starve => "by hunger, not by storm",
-        Method::Escalade => "over a low wall, quickly",
-        Method::Mask => "leaving a screen and passing by",
-        Method::Ambush => "from cover",
-        Method::Flank => "around the flank",
-        Method::Ring => "a ring around the whole town",
-        Method::Bastion => "one strong point, no ring",
-    }
-}
-
-/// Why, in the voice of whoever decided it.
-pub fn reason(r: Reason) -> String {
-    match r {
-        Reason::Undefended { .. } => "Nobody was guarding it.".into(),
-        Reason::Outnumbered { ours, theirs } => format!("They had {theirs} companies there. We had {ours}."),
-        Reason::Stronger { ours, theirs } => format!("We had {ours} companies to their {theirs}."),
-        Reason::Thirsty => "The men were dry.".into(),
-        Reason::Hungry => "The stores were low.".into(),
-        Reason::BlindSince { tick, .. } => format!("Nobody had looked there since {}.", clock(tick)),
-        Reason::CameThisWayBefore { .. } => "They came that way before.".into(),
-        Reason::AllyAsked { .. } => "An ally asked for it.".into(),
-        Reason::CauseRunningOut => "The Cause was running out.".into(),
-        Reason::StepFailed { step } => format!("{} had failed.", step_name(step)),
-    }
-}
-
 pub fn step_name(s: Step) -> &'static str {
     match s {
         Step::Scout { .. } => "The scouting",
@@ -445,6 +492,10 @@ pub fn step_name(s: Step) -> &'static str {
         Step::Raise { .. } => "Raising men",
         Step::Draw { .. } => "The wall",
         Step::Offer { .. } => "The offer of terms",
+        Step::Turn { .. } => "The ride round",
+        Step::Lurk { .. } => "The ambush",
+        Step::Strike { .. } => "The attack",
+        Step::Drink { .. } => "Watering the men",
         Step::Withdraw => "The withdrawal",
     }
 }

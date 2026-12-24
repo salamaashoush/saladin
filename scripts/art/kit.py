@@ -242,7 +242,7 @@ class Kit:
         for i, (u0, u1, top) in enumerate(zip(cuts, cuts[1:], tops)):
             inside = arch and left - 1e-6 <= u0 and u1 <= right + 1e-6
             feet = [arch.height(min(max(u, left), right)) for u in (u0, u1)] if inside else [wall.z0] * 2
-            if top <= max(feet) + 0.02:
+            if top <= max(feet) + (0.12 if wall.z0 > 0.2 else 0.02):
                 continue
             steps = 1 if self.low or wall.segments == 1 else 3
             for j in range(steps):
@@ -454,6 +454,8 @@ class Kit:
 
     def merlon(self, point, yaw, width, depth, height):
         x, y, z = point
+        if self.crown and min(self.crown(x + dx, y + dy) for dx in (-0.13, 0, 0.13) for dy in (-0.13, 0, 0.13)) < z:
+            return
         if self.style["merlon"] == "stepped":
             self.block((x, y, z + height * 0.31), (width, depth, height * 0.62), yaw=yaw)
             self.block((x, y, z + height * 0.86), (width * 0.52, depth * 0.96, height * 0.52), yaw=yaw)

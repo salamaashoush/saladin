@@ -1,0 +1,232 @@
+//! Lays the wall out on the ground once, and raises it piece by piece: the gate
+//! first, so that nobody is ever shut in, then the stretch beside it.
+
+use super::Desk;
+use super::eyes::{HOME, foes_near};
+use super::hand::Hand;
+use super::steward::{at_war, promised};
+use crate::*;
+use saladin_sim::placement::{covered, line_tiles};
+use saladin_sim::planner::Ground;
+use saladin_sim::planner::castle::{self, Plot, RAYS, Works as Plan};
+use saladin_sim::planner::odds::points;
+use saladin_sim::planner::town;
+use saladin_sim::structures::{Footing, Pen};
+use saladin_sim::{BuildingKind, Domain, Good, Tile, dist2, structure_def};
+
+/// Tiles from the Keep within which the line must hold.
+const OUTSIDE: i32 = 34;
+
+/// The ground to a mason. With `works` given, houses count as part of the wall
+/// they stand in; without, only the land does.
+pub fn plot(map: &Map, ground: &Ground, works: Option<&Works>, t: Tile) -> Plot {
+    if !map.contains(t) || !map.passable(Domain::Land, t) {
+        return Plot::Shut;
+    }
+    if let Some(c) = works.and_then(|w| w.cell(t)) {
+        return match structure_def(c.kind).footing {
+            _ if structure_def(c.kind).pen == Pen::Line || matches!(c.kind, BuildingKind::Gatehouse | BuildingKind::Tower) => {
+                Plot::Free
+            }
+            Footing::Solid => Plot::Shut,
+            _ => Plot::Bad,
+        };
+    }
+    if !map.buildable(t) || ground.deposit(t) { Plot::Bad } else { Plot::Free }
+}
+
+fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
+    let ground = desk.study.ground();
+    let keep = Tile::under(h.seat);
+    let toward = mind
+        .wits
+        .rivals
+        .iter()
+        .min_by_key(|r| (dist2(r.seat.centre(), h.seat), r.player))
+        .map_or(Tile::new(desk.map.size() / 2, desk.map.size() / 2), |r| r.seat);
+    let look = |t: Tile| plot(desk.map, &ground, Some(world.resource::<Works>()), t);
+    let first = town::front(desk.map, keep, toward.centre());
+    let (near, want, far) = town::girth(h.ch);
+    let t = &mut mind.wits.town;
+    (t.laid, t.front) = (true, first);
+    // The best side for the street is not always one a gate can stand on.
+    'found: for near in [near, near - 2] {
+        let Some(ring) = castle::ring(keep, (near, want, far), &[0; RAYS], look) else { continue };
+        for turn in [0, 1, 3, 2] {
+            let front = (first + turn) % 4;
+            let w = castle::works(keep, front, &ring, look);
+            if !w.gates.is_empty() && castle::holds(keep, &w, look, OUTSIDE) == (true, true) {
+                (t.front, t.ring) = (front, ring);
+                break 'found;
+            }
+        }
+    }
+}
+
+pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+    if h.keep.is_none() {
+        return;
+    }
+    if !mind.wits.town.laid {
+        lay(world, desk, h, mind);
+        return;
+    }
+    if mind.wits.town.ring.is_empty() {
+        return;
+    }
+    let danger = points(&foes_near(h, mind, h.seat, HOME, 60 * TICKS_PER_SECOND));
+    let begin = 150 + (100 - u64::from(h.ch.stone)) * 7;
+    if h.secs() < begin && danger < 1 || danger > 0 && at_war(mind) && h.secs() < begin {
+        return;
+    }
+    let open = h.buildings.iter().filter(|p| p.rising && is_wall(p.b.kind)).count();
+    if open > 10 {
+        return;
+    }
+    let ground = desk.study.ground();
+    let keep = Tile::under(h.seat);
+    let works = world.resource::<Works>();
+    let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
+    let t = &mind.wits.town;
+    let plan = castle::works(keep, t.front, &t.ring, look);
+    if castle::holds(keep, &plan, look, OUTSIDE) != (true, true) {
+        return;
+    }
+    let promised = promised(world, h);
+    let free = |g: Good| h.has(g) - promised.get(g);
+    let works = world.resource::<Works>();
+    let stone = free(Good::Stone) - spare_stone(h);
+    let standing = |p: &castle::Piece| {
+        covered(p.kind, p.at, p.facing).any(|t| {
+            works.cell(t).is_some_and(|c| c.kind == p.kind && c.owner == h.player) || works.plan(h.player, t).is_some()
+        })
+    };
+    let clear = |t: Tile| works.cell(t).is_none_or(|c| c.owner == h.player && is_wall(c.kind)) && works.plan(h.player, t).is_none();
+    let build = |p: &castle::Piece| PlayerCommand::Build { kind: p.kind, at: p.at, facing: p.facing };
+    if let Some(g) = plan.gates.iter().find(|g| !standing(g)) {
+        let price = structure_def(g.kind).price;
+        if stone >= price.get(Good::Stone) && free(Good::Wood) >= price.get(Good::Wood)
+            && covered(g.kind, g.at, g.facing).all(clear)
+        {
+            desk.orders.push(build(g));
+        }
+        return;
+    }
+    let gate_done = h.standing(BuildingKind::Gatehouse).next().is_some();
+    if !gate_done {
+        return;
+    }
+    let size = desk.map.size();
+    let snags = &mind.wits.town.snags;
+    let gap = next_stretch(&plan, works, h.player, |s| !snags.contains(&s[0]))
+        .map(|(s, bricks)| (s[0], inside(&s, size), bricks));
+    // Two towers over the main gate, then the wall, then the rest of the towers.
+    let raised = plan.towers.iter().filter(|t| standing(t)).count();
+    let tower = plan.towers.iter().find(|t| !standing(t) && covered(t.kind, t.at, t.facing).all(clear));
+    let price = structure_def(BuildingKind::Tower).price.get(Good::Stone);
+    if let Some(tower) = tower.filter(|_| gap.is_none() || raised < 2 && h.ch.stone >= 60) {
+        if stone >= price {
+            desk.orders.push(build(tower));
+        }
+        return;
+    }
+    if let Some((first, corners, bricks)) = gap {
+        let each = structure_def(BuildingKind::Wall).price.get(Good::Stone);
+        if stone >= (bricks as i32 * each).min(120) {
+            desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1 });
+            let t = &mut mind.wits.town;
+            t.drawn += 1;
+            let times = t.asked.filter(|a| a.0 == first).map_or(1, |a| a.1 + 1);
+            t.asked = Some((first, times));
+            if times >= 4 {
+                t.snags.push(first);
+            }
+        }
+        return;
+    }
+    second_line(world, desk, h, mind, stone);
+}
+
+/// Stone kept back for a taller Keep by those who care more for banners than
+/// for walls.
+fn spare_stone(h: &Hand) -> i32 {
+    let level = h.keep.map_or(1, |k| k.1.level);
+    // A town without a market cannot buy stone once its own runs out.
+    let town = if h.standing(BuildingKind::Market).next().is_none() { 90 } else { 30 };
+    if h.ch.stone < 60 && level < 2 { 200 } else { town }
+}
+
+pub fn is_wall(kind: BuildingKind) -> bool {
+    matches!(
+        kind,
+        BuildingKind::Wall
+            | BuildingKind::Palisade
+            | BuildingKind::Gatehouse
+            | BuildingKind::Tower
+            | BuildingKind::GreatTower
+            | BuildingKind::Stair
+    )
+}
+
+/// The corners of the part of a line that lies on the map.
+fn inside(line: &[Tile], size: i32) -> Vec<Tile> {
+    let on = |t: &Tile| (0..size).contains(&t.tx) && (0..size).contains(&t.ty);
+    if line.iter().all(on) {
+        return line.to_vec();
+    }
+    let tiles: Vec<Tile> = line_tiles(line, 1).into_iter().filter(on).collect();
+    let turn = |a: Tile, b: Tile, c: Tile| (b.tx - a.tx, b.ty - a.ty) != (c.tx - b.tx, c.ty - b.ty);
+    let last = tiles.len().saturating_sub(1);
+    let corner = |i: usize| i == 0 || i == last || turn(tiles[i - 1], tiles[i], tiles[i + 1]);
+    (0..tiles.len()).filter(|&i| corner(i)).map(|i| tiles[i]).collect()
+}
+
+/// The first stretch, going out from the gate, that has tiles without a wall.
+fn next_stretch(plan: &Plan, works: &Works, player: u64, wanted: impl Fn(&[Tile]) -> bool) -> Option<(Vec<Tile>, usize)> {
+    plan.walls.iter().filter(|s| wanted(s)).find_map(|s| {
+        let bare = |t: &Tile| {
+            plan.bricks.binary_search(t).is_ok() && works.cell(*t).is_none() && works.plan(player, *t).is_none()
+        };
+        let n = line_tiles(s, 1).iter().filter(|t| bare(t)).count();
+        (n > 0).then(|| (s.clone(), n))
+    })
+}
+
+/// A second line close round the Keep for lords who trust in stone, and higher
+/// walls beside the gate for the rest.
+fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone: i32) {
+    let Some((_, keep)) = h.keep else { return };
+    if h.ch.stone < 75 || keep.level < 2 || stone < 150 {
+        return;
+    }
+    let ground = desk.study.ground();
+    let works = world.resource::<Works>();
+    let middle = Tile::under(h.seat);
+    let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
+    let t = &mut mind.wits.town;
+    if t.inner.is_empty() {
+        let Some(ring) = castle::ring(middle, (5, 6, 9), &[0; RAYS], look) else { return };
+        t.inner = ring;
+    }
+    let plan = castle::works(middle, t.front, &t.inner, look);
+    // Houses may have closed the ground meanwhile; then there is no second line.
+    if castle::holds(middle, &plan, look, 12) != (true, true) {
+        return;
+    }
+    let gate = plan.gates.first().copied();
+    let up = |p: &castle::Piece| {
+        covered(p.kind, p.at, p.facing).any(|t| works.cell(t).is_some_and(|c| c.kind == p.kind) || works.plan(h.player, t).is_some())
+    };
+    match gate {
+        Some(g) if !up(&g) => {
+            if h.has(Good::Wood) >= 40 {
+                desk.orders.push(PlayerCommand::Build { kind: g.kind, at: g.at, facing: g.facing });
+            }
+        }
+        _ => {
+            if let Some((corners, _)) = next_stretch(&plan, works, h.player, |_| true) {
+                desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1 });
+            }
+        }
+    }
+}

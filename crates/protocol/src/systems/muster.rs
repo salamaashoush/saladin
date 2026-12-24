@@ -47,9 +47,9 @@ fn muster(world: &mut World) {
         let enlisted: Vec<Hand> =
             town.hands.iter().filter(|h| h.s.errand == Errand::Enlisting { at: id }).copied().collect();
         let short = need - enlisted.len() as i32;
-        if short > 0 {
+        if short > 0 && !town.places[n].feared {
             call_up(world, &mut town, l, id, b.centre(), short);
-        } else {
+        } else if short < 0 {
             enlisted.iter().rev().filter(|h| h.host != id).take((-short) as usize).for_each(|h| send_home(world, h));
         }
         let inside = enlisted.iter().find(|h| h.host == id);
