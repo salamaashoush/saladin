@@ -824,7 +824,7 @@ fn cost() {
         (
             start.after(SimSet::Command).before(SimSet::Know),
             know_done.after(SimSet::Know).before(SimSet::Think),
-            start.after(SimSet::March).before(systems::CastleWork),
+            start.after(SimSet::March).before(systems::CastleWork).ambiguous_with_all(),
             works_done.in_set(SimSet::Fight).before(systems::Blows::Men),
         ),
     );
