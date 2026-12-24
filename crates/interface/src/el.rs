@@ -71,6 +71,9 @@ impl Tip {
 pub enum Motion {
     /// Arrives from this far away.
     Slide(Vec2),
+    /// Comes up from this far below, after so many seconds. Its parent clips
+    /// it until then.
+    Rise(f32, f32),
     /// Swells and settles, over and over, until somebody looks.
     Pulse,
     /// Starts large and settles; anew whenever the number changes.
