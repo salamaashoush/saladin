@@ -59,7 +59,10 @@ fn country(world: vec2<f32>) -> Tone {
     let along = vec2<f32>(dot(world, frame.wind.xy), dot(world, vec2<f32>(-frame.wind.y, frame.wind.x)));
     let swath = value_noise(along * vec2<f32>(0.10, 0.24) + 61.0) * 0.6 + value_noise(along * vec2<f32>(0.27, 0.55) + 13.0) * 0.4;
     let bands = (smoothstep(0.34, 0.66, swath) - 0.5) * 0.20 * (turf.x + turf.y);
+    // Herds keep some of the grass short and leave the rest to stand and dry.
+    let grazed = smoothstep(0.44, 0.60, value_noise(world / 11.0 + 7.7) * 0.72 + value_noise(world / 3.6 + 19.0) * 0.28) * (turf.x + turf.y);
     var color = raw.rgb * climate * (1.0 + wander.x * 0.52 + bands);
+    color *= mix(vec3<f32>(0.90, 0.94, 0.88), vec3<f32>(1.17, 1.09, 0.98), grazed);
     let straw = vec3<f32>(1.22, 1.02, 0.72);
     let sap = vec3<f32>(0.84, 1.03, 0.82);
     color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 2.0, 0.75) * (turf.x + turf.y));
@@ -91,7 +94,7 @@ fn land_at(world: vec2<f32>) -> Land {
 // How far a way here goes through the water rather than beside it. The two
 // part company a few tiles up and down the stream.
 fn wades(world: vec2<f32>, flow: vec2<f32>) -> f32 {
-    let along = flow / max(length(flow), 0.001) * 3.0;
+    let along = flow / max(length(flow), 0.001) * 4.0;
     let beside = max(land_at(world + along).road, land_at(world - along).road);
     return (1.0 - smoothstep(-1.1, -0.2, beside)) * step(0.02, length(flow));
 }

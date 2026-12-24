@@ -235,6 +235,12 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     lead.albedo = mix(first.albedo, again.albedo, twin * 0.65);
     lead.height = mix(first.height, again.height, twin * 0.5);
     lead.slope = mix(first.slope, again.slope, twin * 0.6);
+    if best.x == BROKEN {
+        // Its facets are as large as a man, so spread wide they read as a
+        // crumpled sheet. They only break up a calmer stone.
+        lead.albedo = mix(lead.albedo, layers.means[BROKEN].rgb * (0.95 + grit * 0.14), 0.35);
+        lead.slope *= 0.60;
+    }
     if best.x == SAND {
         // The sea combs its own beach flat; only dry sand keeps the wind's ripples.
         let combed = mix(0.85, 0.45, smoothstep(4.0, 9.0, water.shore));
@@ -264,7 +270,7 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     var goal = mix(tone.color, vec3<f32>(0.40, 0.29, 0.175) * (1.0 + grit * 0.25), tread * 0.8);
     goal = mix(goal, mix(vec3<f32>(0.23, 0.17, 0.105), vec3<f32>(0.36, 0.32, 0.25), stony), margin * 0.85);
     goal = mix(goal, vec3<f32>(0.62, 0.54, 0.41) * (1.0 + grit * 0.3), ford * 0.9);
-    let talus = mix(rock(frame), tone.color, 0.30) * (1.12 + grit * 0.25);
+    let talus = mix(rock(frame), tone.color, 0.50) * (1.12 + grit * 0.25);
     goal = mix(goal, talus, max(scree * 0.85, brim * 0.40));
     let pull = mix(0.62, 0.86, distance);
     // From high up the tufts and clods of the art are only an even stipple.
@@ -303,7 +309,9 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
         let other = read_layer(STRATA, Footing(side.uv * vec2<f32>(0.73, 1.0) + vec2<f32>(0.43, 0.375), side.ddx, side.ddy));
         face = Sample(mix(face.albedo, other.albedo, stretch), mix(face.height, other.height, stretch), mix(face.slope, other.slope, stretch),
             mix(face.roughness, other.roughness, stretch), mix(face.occlusion, other.occlusion, stretch));
-        let rubble = read_turned(BROKEN, footing(plane, BROKEN), vec2<f32>(0.92, 0.39), 1.2);
+        var rubble = read_turned(BROKEN, footing(plane, BROKEN), vec2<f32>(0.92, 0.39), 1.2);
+        rubble.albedo = mix(rubble.albedo, layers.means[BROKEN].rgb, 0.35);
+        rubble.slope *= 0.60;
         let shelf = smoothstep(0.62, 0.86, uphill.y + (face.height - 0.5) * 0.25);
         // Joints split the beds from top to bottom, and whole panels of the
         // face are plain where a slab came away.
@@ -314,7 +322,7 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
         var stone = mix(face.albedo, rubble.albedo, shelf);
         let stone_mean = mix(layers.means[STRATA].rgb, layers.means[BROKEN].rgb, shelf);
         let bed = hash21(vec2<f32>(floor(level * 7.5), 3.0));
-        let hue = mix(rock(frame), tone.color, 0.25) * (0.92 + bed * 0.36);
+        let hue = mix(rock(frame), tone.color, 0.50) * (0.98 + bed * 0.52);
         stone = mix(stone, stone / stone_mean * hue, 0.8);
         stone = mix(stone, hue * (0.90 + rubble.height * 0.25), bare * 0.70 * (1.0 - shelf));
         stone *= 1.0 - crack * 0.18 * (1.0 - shelf);

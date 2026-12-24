@@ -527,6 +527,9 @@ fn balks(fields: &WorldFields) -> impl Iterator<Item = f32> {
     })
 }
 
+/// Lattice steps over which a hill is measured against the country around it.
+const MASSIF: usize = 14;
+
 const BALK: GroundKind = GroundKind::Pasture;
 
 fn cover_bytes(fields: &WorldFields) -> (Vec<u8>, Vec<u8>) {
@@ -582,6 +585,11 @@ fn tone_bytes(fields: &WorldFields) -> Vec<u8> {
     let crop: Vec<f32> = fields.plot.iter().map(|plot| if *plot == 0 { 0.5 } else { draw(i32::from(*plot), 0, 0xc409) }).collect();
     let balk = palette::linear(BALK.look().tone);
     let mut balks = balks(fields);
+    // Whole ranges stand light out of the plain, and the ways between them lie
+    // dark, so a pass shows from far above.
+    let mut around = fields.ground.clone();
+    blur(&mut around, LATTICE, MASSIF);
+    let mut standing = fields.ground.iter().zip(around).map(|(ground, around)| ((ground - around) * 0.09).clamp(-0.24, 0.20));
     let mut level: Vec<[f32; 4]> = Vec::with_capacity(LATTICE * LATTICE);
     over_lattice(&[r, g, b, furrows, grown, crop], |[r, g, b, furrows, grown, crop]| {
         // Grass is the greener the more it drinks, within every kind of it.
@@ -589,7 +597,8 @@ fn tone_bytes(fields: &WorldFields) -> Vec<u8> {
         let ripe = (crop - 0.5) * 0.34;
         let tone = Vec3::new(r, g, b)
             * Vec3::new(1.0 - sap * 0.8 + straw * 0.5, 1.0 - sap * 0.25 + straw * 0.12, 1.0 - sap * 0.4 - straw * 0.2)
-            * Vec3::new(1.0 + ripe, 1.0 + ripe * 0.7, 1.0 + ripe * 0.2);
+            * Vec3::new(1.0 + ripe, 1.0 + ripe * 0.7, 1.0 + ripe * 0.2)
+            * (1.0 + standing.next().unwrap_or(0.0));
         let turf = balks.next().unwrap_or(0.0) * 0.75;
         let tone = tone.lerp(balk.truncate(), turf);
         level.push([tone.x, tone.y, tone.z, furrows * (1.0 - turf)]);
