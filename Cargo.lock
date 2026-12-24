@@ -5064,6 +5064,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "saladin-bridge"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "saladin-protocol",
+ "saladin-sim",
+ "serde",
+]
+
+[[package]]
 name = "saladin-client"
 version = "0.1.0"
 dependencies = [
@@ -5082,6 +5092,18 @@ dependencies = [
  "toml",
  "wesl",
  "wgpu-types",
+]
+
+[[package]]
+name = "saladin-interface"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "saladin-bridge",
+ "saladin-protocol",
+ "saladin-sim",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
