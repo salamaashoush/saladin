@@ -300,7 +300,7 @@ impl<S: Site> Town<'_, S> {
                 let t = at.step(x, y);
                 let core = (0..d).contains(&y) && (0..w).contains(&x);
                 let built = self.site.piece(t).is_some_and(|(k, _)| k != Road);
-                !(built || core && street(self.keep, self.front, t) || self.wall.binary_search(&t).is_ok())
+                !(built || core && (street(self.keep, self.front, t) || self.map.tile(t).road) || self.wall.binary_search(&t).is_ok())
             })
         });
         roomy

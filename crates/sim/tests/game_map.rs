@@ -130,6 +130,22 @@ fn no_tile_is_both_ground_and_water_and_fish_live_in_the_water() {
     }
 }
 
+/// A road runs up to every Keep, so a ring of wall has to cross it.
+#[test]
+fn a_wall_or_a_gate_can_stand_across_a_road() {
+    let mut crossed = 0;
+    for map in generated(4, 1..=4) {
+        for t in tiles(&map).filter(|t| map.passable(Domain::Land, *t)) {
+            let here = map.tile(t);
+            if here.road && here.slope <= fx!("0.3") && biomes::biome_buildable(here.cover) {
+                assert!(map.buildable(t), "{:?}: the road at {t:?} leaves a hole in the wall", map.spec());
+                crossed += 1;
+            }
+        }
+    }
+    assert!(crossed > 1000, "only {crossed} tiles of road were tried");
+}
+
 #[test]
 fn every_map_has_its_contested_places_where_every_seat_can_come() {
     for players in [1, 2, 4, 8] {
