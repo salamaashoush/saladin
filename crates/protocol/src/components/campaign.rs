@@ -7,6 +7,8 @@ pub(super) fn rows(r: &mut Rows) {
     r.component::<Site>();
     r.component::<Caravan>();
     r.component::<Siege>();
+    r.component::<Guest>();
+    r.component::<Marked>();
 }
 
 /// A place worth holding. `Owner` says who does.
@@ -49,6 +51,19 @@ pub struct Siege {
     pub by: u64,
     pub since: u64,
     pub terms: Terms,
+}
+
+/// A man lent for a while, however his company is split or merged.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guest {
+    pub until: u64,
+}
+
+/// On a commander the Fida'is have been sent for.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marked {
+    pub by: u64,
+    pub at: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

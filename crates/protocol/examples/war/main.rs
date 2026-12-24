@@ -4,6 +4,8 @@
 //!   war tell  [seed] [minutes]            one match, minute by minute, and the
 //!                                         story in the bots' own words
 //!   war duel  [seeds] [minutes]           harder against easier, over many seeds
+//!   war ends  [matches] [minutes]         whole matches of PLAYERS seats, the
+//!                                         last IDLE of them empty: how each ended
 //!   war cost  [seed] [minutes]            the price of seven bots, tick by tick
 //!
 //! `WATCH`, `FROM` and `STEP` follow one player's companies in `tell`.
@@ -50,10 +52,10 @@ impl Table {
                 name: format!("Salama {}", n + 1),
                 faction: if n % 2 == 0 { Faction::Crusader } else { Faction::Ayyubid },
                 team: n % number("TEAMS", 4) as u8,
-                control: Control::Bot {
+                control: if u64::from(n) + number("IDLE", 0) >= u64::from(players) { Control::Human } else { Control::Bot {
                     difficulty: Difficulty::from_u8(pick(levels, usize::from(n), 2)).unwrap(),
                     persona: Persona::from_u8(pick(personas, usize::from(n), n % 4)).unwrap(),
-                },
+                } },
             })
             .collect();
         let mut app = App::new();
@@ -382,6 +384,64 @@ fn duel(seeds: u64, minutes: u64) {
     }
 }
 
+/// How whole matches end, and what each player's Cause went on.
+fn ends(matches: u64, minutes: u64) {
+    let players = number("PLAYERS", 4) as u8;
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let done = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n >= matches {
+                        break;
+                    }
+                    let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"));
+                    let (mut blow, mut holders, mut razed) = (None, BTreeMap::<u64, u64>::new(), 0);
+                    while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
+                        step(t.world());
+                        let w = t.world();
+                        let tick = w.resource::<Tick>().0;
+                        for e in &w.resource::<Chronicle>().0 {
+                            match e {
+                                Event::Fell { .. } => blow = blow.or(Some(tick)),
+                                Event::Razed { .. } => razed += 1,
+                                _ => {}
+                            }
+                        }
+                        if tick.is_multiple_of(1200) {
+                            let city = w.query::<(&Owner, &Site)>().iter(w).find(|(_, s)| s.kind == SiteKind::City).map(|(o, _)| o.0);
+                            *holders.entry(city.unwrap_or(0)).or_default() += 1;
+                        }
+                    }
+                    let w = t.world();
+                    let (ended, winner) = (w.resource::<Tick>().0, w.resource::<Match>().winner);
+                    let over = w.resource::<Match>().phase == Phase::Over;
+                    let mut told = format!(
+                        "seed {} {} at {}, winner {winner:?}, first blood {}, {razed} pieces razed, minutes of the City by holder {holders:?}",
+                        11 + n * 7,
+                        if over { "ended" } else { "OPEN" },
+                        clock(ended),
+                        blow.map_or("-".into(), clock)
+                    );
+                    for p in 1..=u64::from(players) {
+                        let (c, r) = (get::<Cause>(w, p).unwrap(), get::<Realm>(w, p).unwrap());
+                        let paid: Vec<String> = Toll::ALL.iter().filter(|t| c.tolls[**t as usize] > 0).map(|t| format!("{t:?} {}", c.tolls[*t as usize] / 10)).collect();
+                        told += &format!("\n    {p}: Cause {} fallen {} | {}", c.left / 10, r.fallen_at.map_or("-".into(), clock), paid.join(", "));
+                    }
+                    println!("{told}");
+                    done.lock().unwrap().push((over, ended));
+                }
+            });
+        }
+    });
+    let done = done.into_inner().unwrap();
+    let mut at: Vec<u64> = done.iter().filter(|d| d.0).map(|d| d.1).collect();
+    at.sort_unstable();
+    println!("{} of {} ended, median {}", at.len(), done.len(), at.get(at.len() / 2).map_or("-".into(), |t| clock(*t)));
+}
+
 fn city(w: &mut World) -> String {
     let city = w.query::<(&Owner, &Site)>().iter(w).find(|(_, s)| s.kind == SiteKind::City).map(|(o, s)| (o.0, *s));
     let Some((owner, s)) = city else { return String::new() };
@@ -407,6 +467,7 @@ fn main() {
     let arg = |n: usize, or: u64| args.get(n).and_then(|a| a.parse().ok()).unwrap_or(or);
     match args.first().map(String::as_str) {
         Some("cost") => cost(arg(1, 4), arg(2, 20), arg(3, 3)),
+        Some("ends") => ends(arg(1, 8), arg(2, 45)),
         Some("duel") => duel(arg(1, 4), arg(2, 40)),
         _ => tell(arg(1, 4), arg(2, 20)),
     }

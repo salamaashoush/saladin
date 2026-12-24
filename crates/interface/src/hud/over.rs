@@ -190,7 +190,7 @@ fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
             Event::CommanderDown { player, by } => {
                 let who = if player == me { "You were".into() } else { format!("{} was", name(player)) };
                 let by = if by == me { "you".into() } else { name(by) };
-                add(t, Icon::Captive, format!("{who} taken by {by}, and 250 Cause went with it."), None);
+                add(t, Icon::Captive, format!("{who} taken by {by}, and the Cause paid for it."), None);
             }
             Event::Shattered { company: id } => {
                 if let Some((owner, n)) = company(id)

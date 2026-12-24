@@ -6,8 +6,9 @@ mod ranks;
 mod way;
 
 pub use way::path_between;
+pub(super) use way::{Joints, Paths};
 
-use super::roster::{Band, Roster};
+use super::roster::{Band, Man, Roster};
 use crate::commands::{place_of_subject, refuge};
 use crate::*;
 use ranks::{Gait, Goal};
@@ -15,10 +16,10 @@ use saladin_sim::battle_line::default_files;
 use saladin_sim::formation::{HEADINGS, heading_dir, heading_of};
 use saladin_sim::steer::turn;
 use saladin_sim::{
-    AStar, BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Layer, Order, Role, Shape, Spot, Task, Tile, company_def,
+    BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Layer, Order, Role, Shape, Spot, Task, Tile, company_def,
     Ground, dist, dist2, fx,
 };
-use way::{Joints, Lie};
+use way::Lie;
 
 const TICK: Fx = fx!("0.05");
 /// Tiles one search may look at, and all searches of a tick together. A company
@@ -43,9 +44,6 @@ const DEPTH: Fx = fx!("1.5");
 const WHEEL: Fx = fx!("2.5");
 /// How far a feigned flight goes.
 const FEIGN: i32 = 12;
-
-#[derive(Resource, Default)]
-struct Paths(AStar);
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems((march, leaders::lead, leaders::carry).chain().in_set(SimSet::March));
@@ -141,13 +139,16 @@ fn lead_band(world: &mut World, map: &Map, band: &Band, s: &mut Scratch) {
             route.heading = turn(route.heading, will.facing, 1);
         }
     } else if !gait.rooted && (new_way || route.short && looks_again(world, band, &will, tick)) {
-        let mut astar = std::mem::take(&mut world.resource_mut::<Paths>().0);
-        lay(world, map, band, s, &mut astar, &mut route, &will);
-        world.resource_mut::<Paths>().0 = astar;
+        let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
+        lay(world, map, band, s, &mut paths, &mut route, &will);
+        world.insert_resource(paths);
+        if new_way && route.short && will.subject == 0 && route.order == Some(now.orders) {
+            world.resource_mut::<Chronicle>().0.push(Event::NoWay { company: band.id });
+        }
     }
     let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
     if !gait.rooted && !gait.halted {
-        advance(world, &lie, band, &mut route, &will, gait);
+        advance(world, &lie, band, &mut route, &will, gait, &s.roster.men[band.men()]);
     }
     let halt = route.arrived && !before.2;
     ranks::form(world, &lie, band, &mut route, (&will, gait), halt, s);
@@ -240,10 +241,10 @@ fn will_of(world: &World, map: &Map, band: &Band, now: &Affairs, route: &Route) 
 }
 
 /// Lay the way to an order's place, setting off from amid the men.
-fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, astar: &mut AStar, route: &mut Route, order: &Order) {
+fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, paths: &mut Paths, route: &mut Route, order: &Order) {
     let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
     let men = &s.roster.men[band.men()];
-    let front = Spot { at: men[0].body.pos, layer: men[0].body.layer };
+    let front = way::vanguard(men, band.middle);
     let in_ranks = route.order.is_some() && dist2(route.anchor, band.middle) < fx!("9") && route.layer == front.layer;
     let from = if order.subject != 0 && in_ranks && order.task == Task::Attack {
         Spot { at: route.anchor, layer: route.layer }
@@ -278,13 +279,13 @@ fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, astar: &mut AStar
     let own = get::<Orders>(world, band.id).is_some_and(|o| same_business(&o.now, order));
     let chase = !own && order.task == Task::Attack;
     // Nothing need be looked at for a straight way over open ground.
-    let known = Some(astar.search(&lie, from, goal, 0)).filter(|w| w.whole).map(|w| w.points);
+    let known = Some(paths.search(&lie, from, goal, 0)).filter(|w| w.whole).map(|w| w.points);
     let known = known.or_else(|| with_the_others(world, &lie, band, s, from, goal, order));
     let in_time = in_time || known.is_some();
     if let Some(way) = known {
         found = way;
     } else if in_time {
-        let way = astar.search(&lie, from, goal, if chase { CHASE_BUDGET } else { ROUTE_BUDGET });
+        let way = paths.search(&lie, from, goal, if chase { CHASE_BUDGET } else { ROUTE_BUDGET });
         s.spent += way.looked;
         short |= !way.whole;
         found = way.points;
@@ -408,7 +409,7 @@ fn looks_again(world: &World, band: &Band, order: &Order, tick: u64) -> bool {
 }
 
 /// Walk the standard on along its way.
-fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Order, gait: Gait) {
+fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Order, gait: Gait, men: &[Man]) {
     if route.arrived {
         return;
     }
@@ -419,7 +420,7 @@ fn advance(world: &World, lie: &Lie, band: &Band, route: &mut Route, order: &Ord
     }
     let here = Tile::under(route.anchor);
     let pace = if order.pace > Fx::ZERO && !gait.runs { order.pace.min(gait.speed) } else { gait.speed };
-    let mut left = pace * TICK * lie.pace(here, route.layer) * ranks::patience(band, route);
+    let mut left = pace * TICK * lie.pace(here, route.layer) * ranks::patience(band, route, men);
     while let Some(&goal) = route.points.get(usize::from(route.next)) {
         let gap = dist(route.anchor, goal.at);
         let last = usize::from(route.next) + 1 == route.points.len();

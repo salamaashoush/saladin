@@ -4,6 +4,9 @@ use super::*;
 
 const COMMANDER_SPEED: Fx = fx!("3.6");
 const LEADER: CompanyKind = CompanyKind::Turcopoles;
+/// He follows the way his company went while it is no more than this longer than
+/// twice the straight one.
+const TRAIL: Fx = fx!("12");
 /// A company steps aboard from this close.
 const GANGPLANK: Fx = fx!("3.5");
 
@@ -16,7 +19,9 @@ pub(super) fn lead(world: &mut World) {
         .map(|(id, e, c, b, o)| (id.0, e, *c, *b, o.0))
         .collect();
     all.sort_unstable_by_key(|c| c.0);
-    for (_, e, him, body, owner) in all {
+    let tick = world.resource::<Tick>().0;
+    let mut spent = 0;
+    for (id, e, him, body, owner) in all {
         if him.fate != Fate::Free {
             continue;
         }
@@ -41,13 +46,15 @@ pub(super) fn lead(world: &mut World) {
         let team = get::<Realm>(world, owner).map_or(works::NEUTRAL, |r| r.team);
         let here = Spot { at: body.pos, layer: body.layer };
         let mut route = world.get_mut::<Route>(e).map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
-        let mut astar = std::mem::take(&mut world.resource_mut::<Paths>().0);
+        let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
         let lie = Lie::new(world, &map, world.resource::<Joints>(), team, LEADER);
-        let stale = route.points.last().is_none_or(|p| dist2(p.at, goal.at) > STRAY * STRAY);
-        if stale || usize::from(route.next) >= route.points.len() {
+        let stale = route.points.last().is_none_or(|p| dist2(p.at, goal.at) > STRAY * STRAY || p.layer != goal.layer);
+        let walked = usize::from(route.next) >= route.points.len();
+        // Where no way leads there now, he looks again only from time to time.
+        let waits = route.short && !(tick + id).is_multiple_of(LOOK_AGAIN);
+        if (stale || walked) && !waits && spent < TICK_BUDGET {
             let goal = way::beside(&lie, goal, here.at).unwrap_or(here);
-            route.points = astar.search(&lie, here, goal, ROUTE_BUDGET).points;
-            route.next = 1;
+            spent += follow_on(&lie, &mut paths, &mut route, here, goal);
         }
         let step = COMMANDER_SPEED * TICK * lie.pace(Tile::under(here.at), here.layer);
         let mut there = here;
@@ -60,12 +67,45 @@ pub(super) fn lead(world: &mut World) {
         let moved = there.at.sub(here.at);
         let heading = if moved.len2() > Fx::ZERO { turn(body.heading, heading_of(moved), 3) } else { body.heading };
         (route.anchor, route.layer, route.heading) = (there.at, there.layer, heading);
-        world.resource_mut::<Paths>().0 = astar;
+        world.insert_resource(paths);
         if let Some(mut r) = world.get_mut::<Route>(e) {
             *r = route;
         }
         *world.get_mut::<Body>(e).expect("listed above") = Body { pos: there.at, heading, layer: there.layer };
     }
+}
+
+/// Lengthen the way he is on to where his company has got to, or lay another.
+/// Returns the tiles looked at.
+fn follow_on(lie: &Lie, paths: &mut Paths, route: &mut Route, here: Spot, goal: Spot) -> usize {
+    route.short = false;
+    let straight = paths.search(lie, here, goal, 0);
+    if straight.whole {
+        (route.points, route.next) = (straight.points, 1);
+        return 0;
+    }
+    let walked = usize::from(route.next).saturating_sub(1);
+    let left: Fx = route.points.get(walked..).unwrap_or_default().windows(2).map(|w| dist(w[0].at, w[1].at)).sum();
+    if let Some(&last) = route.points.last().filter(|_| left > Fx::ZERO && left < dist(here.at, goal.at) * 2 + TRAIL) {
+        let on = paths.search(lie, last, goal, CHASE_BUDGET);
+        if on.whole {
+            route.points.drain(..walked);
+            route.next = 1;
+            // A corner he can cut is no corner.
+            let before = route.points.len().checked_sub(2).map(|n| route.points[n]);
+            if on.points.len() == 2
+                && route.points.len() > 2
+                && before.is_some_and(|b| b.layer == goal.layer && last.layer == goal.layer && lie.clear(b.at, goal.at, goal.layer))
+            {
+                route.points.pop();
+            }
+            route.points.extend_from_slice(&on.points[1..]);
+            return on.looked;
+        }
+    }
+    let way = paths.search(lie, here, goal, ROUTE_BUDGET);
+    (route.points, route.next, route.short) = (way.points, 1, !way.whole);
+    way.looked
 }
 
 /// Whoever is aboard goes where the hull goes, and a company sent to a hull goes

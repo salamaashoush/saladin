@@ -321,7 +321,7 @@ pub fn site(k: SiteKind) -> (Icon, &'static str, &'static str) {
     match k {
         SiteKind::City => (Icon::City, "The Holy City", "Whoever holds it drains the Cause of every enemy."),
         SiteKind::Village => (Icon::Village, "Village", "Gives one grant: food and gold, a larger army, or the favour of the faithful."),
-        SiteKind::Well => (Icon::Well, "Well", "Water and supply for 20 tiles around. Held by an enemy, it gives you nothing."),
+        SiteKind::Well => (Icon::Well, "Well", "Water and supply for 20 tiles around. In green country it also watches as far. Held by an enemy, it gives you nothing."),
         SiteKind::Khan => (Icon::Khan, "Khan", "Sends a caravan of 60 gold to your market every 90 seconds."),
     }
 }
@@ -486,16 +486,16 @@ pub fn step_name(s: Step) -> &'static str {
         Step::Move { .. } => "The march",
         Step::Pitch { .. } => "Pitching camp",
         Step::Feint { .. } => "The feint",
+        Step::Turn { .. } => "The ride round their flank",
+        Step::Lurk { .. } => "The ambush",
+        Step::Strike { .. } => "The attack",
+        Step::Drink { .. } => "The halt at the water",
         Step::Breach { .. } => "The breach",
         Step::Storm { .. } => "The storm",
         Step::Hold { .. } => "Holding ground",
         Step::Raise { .. } => "Raising men",
         Step::Draw { .. } => "The wall",
         Step::Offer { .. } => "The offer of terms",
-        Step::Turn { .. } => "The ride round",
-        Step::Lurk { .. } => "The ambush",
-        Step::Strike { .. } => "The attack",
-        Step::Drink { .. } => "Watering the men",
         Step::Withdraw => "The withdrawal",
     }
 }

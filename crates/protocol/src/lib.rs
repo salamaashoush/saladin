@@ -154,6 +154,22 @@ pub enum Event {
     RealmFell { player: u64 },
     Stewarded { player: u64 },
     Returned { player: u64 },
+    /// Somebody has begun to take a held site, or to besiege the open City.
+    SiteThreatened { site: u64, by: u64 },
+    CaravanSent { caravan: u64, owner: u64 },
+    CaravanTaken { owner: u64, by: u64, at: V2, gold: i32 },
+    CaravanHome { owner: u64, gold: i32 },
+    CouncilOpen { player: u64 },
+    CallTaken { player: u64, call: saladin_sim::Call },
+    /// The Fida'is have been sent for this player's commander.
+    CommanderMarked { player: u64, by: u64 },
+    CityHailed { player: u64 },
+    /// The Keep is lost and the realm is ruled from here now.
+    SeatMoved { player: u64, at: V2 },
+    /// A captive commander is back at his seat, for this much gold.
+    CommanderHome { player: u64, ransom: i32 },
+    /// Something built bars the way to where this company was sent.
+    NoWay { company: u64 },
 }
 
 pub struct SimPlugin;
