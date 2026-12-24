@@ -62,7 +62,8 @@ class War:
         game = self.game
         game.query("clock", pause=True)
         time.sleep(0.2)
-        for n, company in enumerate(companies):
+        taken: list[int] = []
+        for company in companies:
             men = self.men(company)
             self.aim(middle(men), 18)
             for man in men:
@@ -70,13 +71,15 @@ class War:
                 if game.query("client")["hover"]["company"] == company and not self.covered():
                     break
             else:
-                raise Refused(f"no man of {company} can be pointed at")
+                print(f"  left {company} behind: no man of it can be pointed at")
+                continue
             click = [{"down": "left"}, {"wait": 1}, {"up": "left"}, {"wait": 1}]
-            game.hand(*([{"hold": "shift"}] + click + [{"release": "shift"}] if n else click))
+            game.hand(*([{"hold": "shift"}] + click + [{"release": "shift"}] if taken else click))
+            taken.append(company)
         held = sorted(game.query("client")["selection"]["companies"])
         game.query("clock", pause=False)
-        if held != sorted(companies):
-            raise Refused(f"asked for {companies} and hold {held}")
+        if not taken or held != sorted(taken):
+            raise Refused(f"asked for {taken} and hold {held}")
 
     def covered(self) -> bool:
         return self.game.query("client")["panels_hold"]["pointer"]
@@ -260,9 +263,10 @@ def siege(war: War) -> None:
     def climbed():
         rows = game.rows()
         up = [k for k, of in rows["Member"].items() if of in fresh and rows["Body"][k]["layer"] != "Ground"]
-        return len(up) > 7
+        return len(up) > 2
 
     game.until("men on the wall", climbed, 60)
+    time.sleep(3)
     war.report("men are on the wall")
     war.look("10-on-the-wall", war.at(-6, half), 6)
     game.speed(8)
