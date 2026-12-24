@@ -1,6 +1,6 @@
 """Lit review sheets, no Blender render: layer contact sheet, 3x3 tilings, game-scale downsample.
 blender -b -P sheet.py -- <outdir>"""
-import json, math, os, sys
+import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True

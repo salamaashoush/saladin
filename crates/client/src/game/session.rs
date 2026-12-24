@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use saladin_bridge::{Link, LocalPlayer, Notice, Outcome, Room};
+use saladin_bridge::{Link, LocalPlayer, Notice, Outcome, Room, Screen};
+use saladin_interface::state::{CatchingUp, Happened};
 use saladin_protocol::net_msg::Msg;
 use saladin_protocol::{
     Chronicle, GameId, LockstepDriver, Match, MemTransport, NetEvent, PlayerCommand, Realm, Refusals, TICKS_PER_SECOND,
@@ -21,6 +22,8 @@ const CATCH_UP: u32 = 5;
 /// rather than played by it.
 const FAR_BEHIND: u64 = 10;
 const REPLAY_BUDGET: Duration = Duration::from_millis(12);
+/// The same while the loading page is all there is to see.
+const RETURN_BUDGET: Duration = Duration::from_millis(40);
 
 /// Where the batches come from.
 pub enum Line {
@@ -56,13 +59,18 @@ pub struct Session {
     pub driver: LockstepDriver,
     /// The network end is `Send` but not `Sync`.
     pub line: Mutex<Line>,
+    /// When it was sat down to, which names its files.
+    pub began: u64,
+    /// The tick this machine joined at.
+    pub first: u64,
     owed: Duration,
     waiting: Duration,
 }
 
 impl Session {
     pub fn new(driver: LockstepDriver, line: Line) -> Self {
-        Self { driver, line: Mutex::new(line), owed: Duration::ZERO, waiting: Duration::ZERO }
+        let first = driver.tick;
+        Self { driver, line: Mutex::new(line), began: super::shelf::stamp(), first, owed: Duration::ZERO, waiting: Duration::ZERO }
     }
 
     pub fn networked(&self) -> bool {
@@ -74,7 +82,8 @@ pub fn advance(world: &mut World) {
     let commands = std::mem::take(&mut world.resource_mut::<LocalInput>().0);
     *world.resource_mut::<Happenings>() = Happenings::default();
     let mut session = world.remove_resource::<Session>().expect("the run condition asked for it");
-    let Session { driver, line, owed, waiting } = &mut session;
+    let Session { driver, line, owed, waiting, first, .. } = &mut session;
+    let returning = world.contains_resource::<CatchingUp>();
     let line = line.get_mut().expect("the line is only used on this thread");
     for command in commands {
         driver.push(command);
@@ -95,7 +104,7 @@ pub fn advance(world: &mut World) {
     let started = Instant::now();
     let mut stalled = false;
     loop {
-        let replayed = !alone && driver.behind(line.transport()) > FAR_BEHIND && started.elapsed() < REPLAY_BUDGET;
+        let replayed = !alone && driver.behind(line.transport()) > FAR_BEHIND && started.elapsed() < if returning { RETURN_BUDGET } else { REPLAY_BUDGET };
         if !replayed && *owed < TICK {
             break;
         }
@@ -108,9 +117,26 @@ pub fn advance(world: &mut World) {
         devctl::capture_feedback(world);
         let events = std::mem::take(&mut world.resource_mut::<Chronicle>().0);
         let refusals = std::mem::take(&mut world.resource_mut::<Refusals>().0);
+        let tick = world.resource::<Tick>().0;
+        world.write_message_batch(events.iter().map(|event| Happened { tick, event: *event }));
+        if returning {
+            continue;
+        }
         let mut told = world.resource_mut::<Happenings>();
         told.events.extend(events);
         told.refusals.extend(refusals);
+    }
+    if returning {
+        let behind = driver.behind(line.transport());
+        let done = driver.tick - *first;
+        world.insert_resource(CatchingUp { done, of: done + behind });
+        if behind <= FAR_BEHIND && driver.tick > *first {
+            world.remove_resource::<CatchingUp>();
+            world.resource_mut::<NextState<Screen>>().set(Screen::Playing);
+        }
+    }
+    if world.resource::<LocalPlayer>().id == 0 {
+        super::reel::watching_live(world);
     }
     *waiting = if stalled { *waiting + delta } else { Duration::ZERO };
     world.resource_mut::<Pace>().overstep = owed.min(&mut TICK.clone()).as_secs_f32();
@@ -165,5 +191,8 @@ pub fn judge(
         None if fallen => Outcome::Lost,
         None => Outcome::Undecided,
     };
-    outcome.set_if_neq(now);
+    if outcome.set_if_neq(now) && now != Outcome::Undecided {
+        // There is nothing left to come back to.
+        super::shelf::forget();
+    }
 }

@@ -1,22 +1,28 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use saladin_bridge::{LocalPlayer, Sighted};
+use saladin_interface::state::Playback;
 use saladin_protocol::{Match, Tick, Vision, systems};
 use saladin_sim::sight::Memory;
 use saladin_sim::{Rules, V2};
 
-/// The eyes of the side this window plays. A watcher, and a match without fog,
-/// sees everything.
+/// The eyes of the side this window plays. A watcher sees everything until he
+/// borrows somebody's eyes, and so does everyone in a match without fog.
 #[derive(SystemParam)]
 pub struct Eyes<'w> {
     local: Res<'w, LocalPlayer>,
     vision: Res<'w, Vision>,
     game: Res<'w, Match>,
+    playback: Option<Res<'w, Playback>>,
 }
 
 impl Eyes<'_> {
+    fn above(&self) -> bool {
+        self.local.id == 0 && self.playback.as_ref().is_none_or(|playback| playback.follow.is_none())
+    }
+
     pub fn all(&self) -> bool {
-        self.local.id == 0 || !self.game.rules.has(Rules::FOG)
+        self.above() || !self.game.rules.has(Rules::FOG)
     }
 
     pub fn team(&self) -> u8 {
@@ -24,7 +30,7 @@ impl Eyes<'_> {
     }
 
     pub fn mine(&self, team: u8) -> bool {
-        self.local.id == 0 || team == self.local.team
+        self.above() || team == self.local.team
     }
 
     pub fn sees(&self, at: V2) -> bool {

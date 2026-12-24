@@ -44,7 +44,8 @@ pub fn chart(fields: &WorldFields, size: usize) -> Vec<u8> {
             let normal = Vec3::new(-rise(1), 1.0, -rise(LATTICE)).normalize();
             let shade = 0.42 + normal.dot(light).max(0.0) * 1.05;
             let steep = ((0.72 - normal.y) * 4.0).clamp(0.0, 0.6);
-            pixels.push(tone.lerp(ink, steep) * shade);
+            let snow = palette[7].truncate();
+            pixels.push(tone.lerp(ink, steep).lerp(snow, fields.snow[i]) * shade);
         }
     }
     for line in &fields.roads {

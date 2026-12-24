@@ -161,6 +161,19 @@ impl Surface {
         s
     }
 
+    /// Dust that drifts in what light is left.
+    pub fn dusty(mut self, on: bool) -> Surface {
+        self.more[3] = f32::from(u8::from(on));
+        self
+    }
+
+    /// A wheel of strapwork that turns by itself, or stands.
+    pub fn rosette(moves: bool, strength: f32) -> Surface {
+        let mut s = Surface::new(9., theme::BRASS, &Livery::default());
+        s.more = [f32::from(u8::from(moves)), strength, 0., 0.];
+        s
+    }
+
     fn key(&self) -> [u32; 20] {
         let mut out = [0; 20];
         let colours = [self.base, self.second, self.accent].map(|c| c.to_linear().to_f32_array());

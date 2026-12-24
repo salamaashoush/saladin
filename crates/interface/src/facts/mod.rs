@@ -9,6 +9,7 @@ pub mod tell;
 pub mod town;
 pub mod war;
 
+use crate::state::Playback;
 use crate::theme::{Livery, Side};
 use bevy::prelude::*;
 use saladin_bridge::{LocalPlayer, Screen};
@@ -25,6 +26,8 @@ pub struct Me {
     pub livery: Livery,
     /// Plays nobody, and only looks on.
     pub watching: bool,
+    /// Watches with nobody's eyes, and so sees everything.
+    pub above: bool,
     pub fallen: bool,
 }
 
@@ -37,6 +40,7 @@ impl Default for Me {
             faction: Faction::Ayyubid,
             livery: Livery::default(),
             watching: false,
+            above: false,
             fallen: false,
         }
     }
@@ -60,11 +64,19 @@ pub fn v2(p: V2) -> Vec2 {
     Vec2::new(p.x.to_num(), p.y.to_num())
 }
 
-fn who(local: Res<LocalPlayer>, realms: Query<(&GameId, &Realm)>, mut me: ResMut<Me>) {
+fn who(
+    local: Res<LocalPlayer>,
+    playback: Option<Res<Playback>>,
+    realms: Query<(&GameId, &Realm)>,
+    mut me: ResMut<Me>,
+    mut turns: ResMut<Turns>,
+) {
     let own = realms.iter().find(|(id, _)| id.0 == local.id && local.id != 0);
     // A watcher sees as the first seat does until he picks another.
-    let shown = own.or_else(|| realms.iter().min_by_key(|(id, _)| id.0));
+    let lent = playback.and_then(|p| p.follow);
+    let shown = own.or_else(|| realms.iter().find(|(id, _)| Some(id.0) == lent)).or_else(|| realms.iter().min_by_key(|(id, _)| id.0));
     let Some((id, realm)) = shown else { return };
+    let was = me.id;
     me.set_if_neq(Me {
         id: id.0,
         team: realm.team,
@@ -72,8 +84,12 @@ fn who(local: Res<LocalPlayer>, realms: Query<(&GameId, &Realm)>, mut me: ResMut
         faction: realm.faction,
         livery: Livery::of(realm.faction),
         watching: own.is_none(),
+        above: own.is_none() && lent.is_none(),
         fallen: realm.fallen_at.is_some(),
     });
+    if me.id != was {
+        turns.bypass_change_detection().now = (1 << BOOKS) - 1;
+    }
 }
 
 /// Books that are read again after a tick. There are three frames or so to a

@@ -3,6 +3,8 @@
 
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{RenderCreation, WgpuSettings};
 use saladin_bridge::{Act, BridgePlugin, FrameSet, Screen, Shell};
 
 mod audio;
@@ -17,10 +19,6 @@ mod perf;
 mod render;
 mod terrain;
 mod title_scene;
-
-/// The bundled face; Bevy's own has no accents.
-#[derive(Resource, Clone)]
-pub struct UiFont(pub Handle<Font>);
 
 /// Where the art lies: beside the program, under the working directory, or in
 /// the source tree.
@@ -43,14 +41,32 @@ pub fn asset_root() -> &'static std::path::Path {
     })
 }
 
+fn copy_text(
+    mut asked: MessageReader<saladin_interface::state::CopyText>,
+    mut clipboard: ResMut<bevy::clipboard::Clipboard>,
+) {
+    for text in asked.read() {
+        if let Err(problem) = clipboard.set_text(text.0.clone()) {
+            warn!("nothing was copied: {problem:?}");
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let connect = args.iter().position(|a| a == "connect").and_then(|i| args.get(i + 1)).cloned();
     let settings = config::load();
     let mut app = App::new();
-    app.add_plugins(
+    app.add_plugins(audio::output(dev::windowing(
         DefaultPlugins
             .set(AssetPlugin { file_path: asset_root().to_string_lossy().into_owned(), ..default() })
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    memory_hints: render::core::memory::block_sizes(),
+                    ..default()
+                })),
+                ..default()
+            })
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "Saladin".into(),
@@ -61,17 +77,20 @@ fn main() {
                     },
                     canvas: Some("#bevy".into()),
                     fit_canvas_to_parent: true,
+                    focused: !dev::scripted(dev::is_set),
                     ..default()
                 }),
                 ..default()
             }),
-    )
+    )))
     .add_plugins(FrameTimeDiagnosticsPlugin::default())
     .insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::deferred())
     .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.09)))
-    .insert_resource(UiScale(settings.ui_scale.clamp(0.75, 1.5)))
     .add_plugins((BridgePlugin, saladin_protocol::SimPlugin))
     .insert_resource(settings)
+    .insert_resource(config::load_preferences())
+    .add_plugins(saladin_interface::InterfacePlugin)
+    .add_systems(Update, (config::keep_preferences, copy_text))
     .add_plugins(render::SaladinRenderPlugins)
     .add_plugins((title_scene::TitleScenePlugin, game::GamePlugin, control::ControlPlugin))
     .init_resource::<camera::CameraState>()
@@ -97,9 +116,6 @@ fn main() {
         )
             .run_if(in_state(Screen::Playing)),
     );
-    let font = Font::from_bytes(include_bytes!("../assets/fonts/fira.ttf").to_vec());
-    let font = app.world_mut().resource_mut::<Assets<Font>>().add(font);
-    app.insert_resource(UiFont(font));
     camera::spawn_camera(app.world_mut());
     audio::register(&mut app);
     devctl_client::register(&mut app);

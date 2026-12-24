@@ -22,25 +22,35 @@ pub const NORMAL_ROUGH_AO: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a
 struct LayerFacts {
     mean: [f32; 3],
     mean_height: f32,
+    height_span: f32,
+    height_gamma: f32,
 }
 
-/// Mean linear colour and height of every layer.
-pub fn layer_means() -> [Vec4; LAYERS] {
+/// World units the art of a layer was sculpted across.
+const SCULPTED: f32 = 8.0;
+
+/// Mean linear colour and height of every layer; then the depth of its relief
+/// as a share of its width, and the power that undoes the bend its heights were
+/// stored with.
+pub fn layer_facts() -> [[Vec4; LAYERS]; 2] {
     let path = crate::asset_root().join("ground/layers.json");
     let facts = std::fs::read(&path)
         .map_err(|error| error.to_string())
         .and_then(|bytes| serde_json::from_slice::<Vec<LayerFacts>>(&bytes).map_err(|error| error.to_string()));
     match facts {
         Ok(facts) if facts.len() == LAYERS => {
-            std::array::from_fn(|i| Vec3::from(facts[i].mean).extend(facts[i].mean_height))
+            [
+                std::array::from_fn(|i| Vec3::from(facts[i].mean).extend(facts[i].mean_height)),
+                std::array::from_fn(|i| Vec4::new(facts[i].height_span / SCULPTED, facts[i].height_gamma.recip(), 0.0, 0.0)),
+            ]
         }
         Ok(facts) => {
             error!("{} lists {} layers, not {LAYERS}", path.display(), facts.len());
-            [Vec4::splat(0.5); LAYERS]
+            [[Vec4::splat(0.5); LAYERS], [Vec4::new(0.03, 1.0, 0.0, 0.0); LAYERS]]
         }
         Err(error) => {
             error!("{}: {error}", path.display());
-            [Vec4::splat(0.5); LAYERS]
+            [[Vec4::splat(0.5); LAYERS], [Vec4::new(0.03, 1.0, 0.0, 0.0); LAYERS]]
         }
     }
 }
@@ -145,8 +155,29 @@ fn finish(
 }
 
 #[cfg(test)]
+#[path = "../../../../../scripts/pack_ground/src/sources.rs"]
+mod sources;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_packed_art_was_made_from_the_layers_that_lie_there_now() {
+        let Ok(now) = sources::list(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets_src/ground/layers")) else {
+            return;
+        };
+        let packed = std::fs::read_to_string(crate::asset_root().join("ground").join(sources::LIST)).unwrap_or_default();
+        assert_eq!(sources::changed(&packed, &now), Vec::<String>::new(), "run scripts/pack_ground");
+    }
+
+    #[test]
+    fn an_edited_added_or_lost_layer_is_noticed() {
+        let packed = "01 a.png\n02 b.png\n03 c.png\n";
+        assert!(sources::changed(packed, packed).is_empty());
+        assert_eq!(sources::changed(packed, "01 a.png\n09 b.png\n04 d.png\n"), ["b.png", "c.png", "d.png"]);
+        assert_eq!(sources::changed("", packed).len(), 3);
+    }
 
     #[test]
     fn the_packed_art_keeps_every_layer_and_its_mips() {
@@ -168,7 +199,8 @@ mod tests {
 
     #[test]
     fn every_layer_reports_its_own_facts() {
-        let means = layer_means();
+        let [means, relief] = layer_facts();
+        assert!(relief.iter().all(|v| (0.01..0.1).contains(&v.x) && (0.4..2.5).contains(&v.y)));
         assert!(means.iter().all(|a| a.max_element() < 0.95 && a.truncate().min_element() > 0.01));
         assert!((1..LAYERS).all(|i| means[i] != means[i - 1]));
     }

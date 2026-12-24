@@ -71,6 +71,7 @@ fn chat(c: Common, heard: Res<Heard>, room: Res<Room>, war: Res<WarFacts>, forms
                 e.kid(
                     row(space::SMALL)
                         .key(u64::MAX)
+                        .mark(crate::interact::mark::CHAT)
                         .solid()
                         .surface(Surface::panel(l))
                         .pad(8., 8.)

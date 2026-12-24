@@ -18,7 +18,8 @@ use bevy::camera::RenderTarget;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::image::Image;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureUsages;
+use bevy::render::RenderApp;
+use bevy::render::render_resource::{PipelineCache, TextureUsages};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{ExitCondition, WindowPlugin};
@@ -29,7 +30,7 @@ use saladin_interface::facts::tell::Tidings;
 use saladin_interface::ground::{Ground, Survey};
 use saladin_protocol::SimPlugin;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Component)]
 struct Backdrop;
@@ -138,6 +139,10 @@ fn backdrop(world: &mut World, dir: Option<&PathBuf>, name: &str, size: UVec2) {
     world.spawn((Backdrop, Sprite::from_image(picture), Transform::from_scale(Vec3::splat(scale))));
 }
 
+fn compiling(app: &App) -> bool {
+    app.get_sub_app(RenderApp).is_some_and(|r| r.world().resource::<PipelineCache>().waiting_pipelines().next().is_some())
+}
+
 fn behind(world: &World) -> &'static str {
     let selected = world.resource::<Selection>();
     let fighting = !selected.companies.is_empty() || world.resource::<Tidings>().hanging.len() > 2;
@@ -176,8 +181,13 @@ fn main() {
             (scene.then)(app.world_mut());
             let behind = behind(app.world());
             backdrop(app.world_mut(), a.back.as_ref(), behind, *size);
-            for _ in 0..30 {
+            // The title comes up line by line.
+            let least = Duration::from_millis(if scene.name.starts_with("title") { 2200 } else { 0 });
+            let since = Instant::now();
+            let mut frames = 0;
+            while frames < 30 || since.elapsed() < least || compiling(&app) {
                 app.update();
+                frames += 1;
             }
             let path = a.out.join(format!("{}_{}x{}.png", scene.name, size.x, size.y));
             let before = app.world().resource::<Taken>().0;

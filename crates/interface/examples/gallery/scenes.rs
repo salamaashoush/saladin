@@ -1,7 +1,7 @@
 use super::mock::{self, ALLY, FOE, ME, NOW, Troupe, edit};
 use bevy::prelude::*;
 use saladin_bridge::{
-    BuildHint, CameraView, Groups, Hover, Link, Loading, LocalPlayer, Mode, Outcome, Plan, Room, Screen, Selection, Settings,
+    BuildHint, CameraView, Groups, Hover, Link, Loading, LocalPlayer, Mode, Notice, Outcome, Plan, Room, Screen, Selection, Settings,
 };
 use saladin_interface::action::{Chart, Drawer, Overlay, Page, ResultsTab, SettingsTab, Trade, UiAction};
 use saladin_interface::mount::Acts;
@@ -14,6 +14,7 @@ use saladin_interface::theme::Dyes;
 use saladin_protocol::net_msg::Lobby;
 use saladin_protocol::Event;
 use saladin_protocol::*;
+use saladin_sim::prospect::Effect;
 use saladin_sim::{
     BuildingKind, Call, Difficulty, Faction, Good, Goods, Moment, Persona, Rules, Theatre, Tile,
 };
@@ -40,6 +41,7 @@ pub const ALL: &[Scene] = &[
         w.resource_mut::<Drafted>().0 = mock::setup(Faction::Ayyubid, 4);
         w.resource_mut::<Forms>().seed = "11".into();
     }),
+    Scene { then: |w| _ = w.write_message(Notice::Said("Cannot reach relay.example.com:5000: connection refused".into())), ..scene("unreachable", |w| menu(w, Page::Friends)) },
     scene("skirmish_eight", |w| {
         menu(w, Page::Skirmish);
         let mut s = mock::setup(Faction::Crusader, 8);
@@ -87,6 +89,11 @@ pub const ALL: &[Scene] = &[
     Scene { then: |w| { calm(w); tab(w, Trade::Castle); }, ..scene("build_castle", play) },
     Scene { then: |w| { calm(w); place_wall(w); }, ..scene("place_wall", play) },
     Scene { then: |w| { calm(w); place_mill(w); }, ..scene("place_refused", play) },
+    Scene { then: |w| { calm(w); place(w, BuildingKind::House, &[Effect::Served(BuildingKind::Well), Effect::Served(BuildingKind::Bakery), Effect::Unserved(BuildingKind::Shrine), Effect::Unserved(BuildingKind::Market), Effect::Fouled(BuildingKind::Smithy)]); }, ..scene("place_house", play) },
+    Scene { then: |w| { calm(w); place(w, BuildingKind::Smithy, &[Effect::Yard(25), Effect::Fouls(3)]); }, ..scene("place_smithy", play) },
+    Scene { then: |w| { calm(w); place(w, BuildingKind::Mill, &[Effect::Wind(34), Effect::Carry { tiles: 14, seconds: 19 }]); point(w, Vec2::new(0.93, 0.52)); }, ..scene("place_corner", play) },
+    Scene { then: |w| { calm(w); place(w, BuildingKind::Store, &[Effect::Deposits { good: Good::Stone, count: 4, pct: 30 }, Effect::Deposits { good: Good::Wood, count: 11, pct: 0 }]); }, ..scene("place_store", play) },
+    Scene { then: |w| { calm(w); let id = w.resource::<Troupe>().0.great; edit::<Building>(w, id, |b| b.level = 2); hold(w, |t| t.great); }, ..scene("great_work", play) },
     Scene { then: |w| { calm(w); hold(w, |t| t.barracks); }, ..scene("barracks", play) },
     Scene { then: |w| { calm(w); hold(w, |t| t.smithy); }, ..scene("smithy", play) },
     Scene { then: |w| { calm(w); hold(w, |t| t.market); }, ..scene("market", play) },
@@ -107,6 +114,7 @@ pub const ALL: &[Scene] = &[
     Scene { then: |w| { calm(w); lesson(w, "village"); }, ..scene("lesson", play) },
     Scene { then: |w| { calm(w); lesson(w, "house"); }, ..scene("lesson_build", play) },
     Scene { then: |w| { calm(w); w.resource_mut::<Nav>().overlay = Some(Overlay::Menu); }, ..scene("pause", play) },
+    Scene { then: |w| { calm(w); w.resource_mut::<Nav>().overlay = Some(Overlay::Menu); w.write_message(Notice::Saved); w.write_message(Notice::Said("The recording could not be written".into())); }, ..scene("saved", play) },
     Scene { then: |w| { calm(w); w.insert_resource(Link { networked: true, ..default() }); w.resource_mut::<Nav>().overlay = Some(Overlay::ConfirmLeave); }, ..scene("leave", play) },
     Scene { then: |w| { calm(w); talk(w); }, ..scene("chat", play) },
     Scene { then: |w| { calm(w); rest_on(w, |a| matches!(a, UiAction::Drawer(Drawer::Town))); w.resource_mut::<Preferences>().tip_delay = 0.; }, ..scene("tip_deep", play) },
@@ -278,9 +286,24 @@ fn talk(world: &mut World) {
     world.resource_mut::<Nav>().chatting = true;
 }
 
+fn place(world: &mut World, kind: BuildingKind, effects: &[Effect]) {
+    world.insert_resource(Mode::Build(Plan::of(kind)));
+    world.insert_resource(BuildHint {
+        effects: effects.to_vec(),
+        tiles: 1,
+        refused: 0,
+        cost: saladin_sim::structures::price_at(kind, 1),
+        affordable: true,
+        fault: None,
+        at: Some(Tile::new(100, 100)),
+    });
+    point(world, Vec2::new(0.52, 0.45));
+}
+
 fn place_wall(world: &mut World) {
     world.insert_resource(Mode::Build(Plan { thick: 3, ..Plan::of(BuildingKind::Wall) }));
     world.insert_resource(BuildHint {
+        effects: Vec::new(),
         tiles: 42,
         refused: 0,
         cost: Goods::of(&[(Good::Stone, 252)]),
@@ -294,6 +317,7 @@ fn place_wall(world: &mut World) {
 fn place_mill(world: &mut World) {
     world.insert_resource(Mode::Build(Plan::of(BuildingKind::Tower)));
     world.insert_resource(BuildHint {
+        effects: Vec::new(),
         tiles: 1,
         refused: 1,
         cost: saladin_sim::structures::price_at(BuildingKind::Tower, 1),
@@ -394,7 +418,7 @@ fn ended(world: &mut World, tab: ResultsTab, outcome: Outcome) {
         .enumerate()
         .filter_map(|(i, id)| {
             let c = world.get::<Company>(mock::entity(world, *id))?;
-            Some((id + 1_000_000, Remembered { owner: ME, kind: c.kind, number: c.number + 9, kills: 3 + i as u16 * 2, honours: 0, gone: Some(21_000 + i as u64 * 900) }))
+            Some((id + 1_000_000, Remembered { owner: ME, kind: c.kind, number: c.number + 9, kills: 3 + i as u16 * 2, honours: 0, gone: Some(21_000 + i as u64 * 900), at: Some(Vec2::new(150. + 19. * i as f32, 210. - 13. * i as f32)) }))
         })
         .collect();
     let mut events = vec![

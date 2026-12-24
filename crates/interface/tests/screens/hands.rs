@@ -4,11 +4,11 @@ use bevy::input_focus::InputFocus;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use saladin_bridge::act::Pick;
-use saladin_bridge::{Act, InterfaceFocus, Mode, Selection, Shell, Verb};
+use saladin_bridge::{Act, InterfaceFocus, LocalPlayer, Mode, Notice, Plan, Screen, Selection, Shell, Verb};
 use saladin_interface::action::{Drawer, Overlay, Page, Trade, UiAction};
 use saladin_interface::keys::Binding;
 use saladin_interface::mount::Acts;
-use saladin_interface::state::{Nav, Preferences};
+use saladin_interface::state::{Nav, Playback, Preferences};
 use saladin_interface::tips::Tips;
 use saladin_protocol::{PlayerCommand, Policy, Tick, Treasury};
 use saladin_sim::{BuildingKind, Good, Ration};
@@ -195,6 +195,9 @@ fn nothing_is_drawn_while_nothing_changes() {
     let mut t = Table::new(DESK);
     for scene in ["title", "skirmish", "town", "build_castle", "results_graphs"] {
         t.show(scene);
+        if ["title", "skirmish"].contains(&scene) {
+            land_drawn(&mut t);
+        }
         // Tidings leave by themselves.
         t.frames(500);
         let before = t.work();
@@ -265,4 +268,372 @@ fn a_company_that_is_no_more_stays_on_the_roll() {
     t.world().resource_mut::<Tick>().0 += 400;
     t.frames(2);
     assert!(t.world().resource::<Past>().companies[&id].gone.is_some());
+}
+
+/// The part of the client that these tests need: it takes up a mode it is
+/// asked for, and Escape puts a plan down while no panel has the keyboard.
+fn seat_a_client(t: &mut Table) {
+    fn client(
+        mut acts: MessageReader<Act>,
+        input: Res<ButtonInput<KeyCode>>,
+        focus: Res<InterfaceFocus>,
+        mut before: Local<bool>,
+        mut mode: ResMut<Mode>,
+    ) {
+        for act in acts.read() {
+            if let Act::Mode(m) = act {
+                *mode = m.clone();
+            }
+        }
+        if input.just_pressed(KeyCode::Escape) && !focus.typing && !*before {
+            *mode = Mode::Select;
+        }
+        *before = focus.typing;
+    }
+    use saladin_bridge::FrameSet::{Control, Interface};
+    t.0.add_systems(Update, client.in_set(Control)).configure_sets(Update, Control.after(Interface));
+}
+
+fn typing(t: &mut Table) -> bool {
+    t.world().resource::<InterfaceFocus>().typing
+}
+
+fn mode(t: &mut Table) -> Mode {
+    t.world().resource::<Mode>().clone()
+}
+
+#[test]
+fn a_plan_picked_with_the_mouse_gives_the_keyboard_back() {
+    let mut t = Table::new(DESK);
+    seat_a_client(&mut t);
+    t.show("field");
+    t.world().insert_resource(Selection::default());
+    t.frames(4);
+    let tab = t.find(|a| matches!(a, UiAction::BuildTab(Trade::Castle)));
+    t.press(tab, PointerButton::Primary);
+    assert!(typing(&mut t), "the letters choose a building now");
+    let card = t.find(|a| matches!(a, UiAction::Mode(Mode::Build(p)) if p.kind == BuildingKind::Palisade));
+    t.press(card, PointerButton::Primary);
+    assert!(matches!(mode(&mut t), Mode::Build(p) if p.kind == BuildingKind::Palisade));
+    assert!(!typing(&mut t), "Enter and Escape are for the line");
+    t.press(Vec2::new(900., 500.), PointerButton::Primary);
+    t.press(Vec2::new(980., 500.), PointerButton::Primary);
+    t.key(KeyCode::Escape);
+    assert_eq!(mode(&mut t), Mode::Select);
+    assert!(!typing(&mut t));
+}
+
+#[test]
+fn escape_and_the_build_key_both_leave_the_build_menu() {
+    let mut t = Table::new(DESK);
+    seat_a_client(&mut t);
+    t.show("company");
+    for shut in [KeyCode::Escape, KeyCode::KeyB] {
+        t.key(KeyCode::KeyB);
+        assert!(typing(&mut t));
+        t.key(shut);
+        assert!(!typing(&mut t), "{shut:?}");
+        assert_eq!(t.world().resource::<Nav>().overlay, None);
+    }
+    t.world().insert_resource(Mode::Build(Plan::of(BuildingKind::Wall)));
+    t.frames(2);
+    t.key(KeyCode::KeyB);
+    t.frames(4);
+    assert_eq!(mode(&mut t), Mode::Select, "the menu takes the place of the plan");
+    assert!(typing(&mut t));
+}
+
+type Deed = (&'static str, fn(&mut Table));
+
+/// Everything that can hold the keyboard, and everything that can take its
+/// panel away without asking it.
+#[test]
+fn no_panel_keeps_the_keyboard_after_it_has_gone() {
+    let hold: [Deed; 4] = [
+        ("the build menu", |t| t.key(KeyCode::KeyB)),
+        ("the chat", |t| t.key(KeyCode::Enter)),
+        ("the focus", |t| {
+            t.world().resource_mut::<Nav>().drawer = Some(Drawer::Town);
+            t.frames(4);
+            t.key(KeyCode::Slash);
+            let world = t.world();
+            let close = world
+                .query::<(Entity, &Acts)>()
+                .iter(world)
+                .find(|(_, a)| matches!(a.left, Some(UiAction::ShutDrawer)))
+                .expect("a way to shut the drawer")
+                .0;
+            world.insert_resource(InputFocus::from_entity(close));
+            world.resource_mut::<bevy::input_focus::InputFocusVisible>().0 = true;
+        }),
+        ("a key being changed", |t| {
+            let mut nav = t.world().resource_mut::<Nav>();
+            nav.overlay = Some(Overlay::Settings);
+            nav.settings = saladin_interface::action::SettingsTab::Keys;
+            t.frames(4);
+            let line = t.find(|a| matches!(a, UiAction::Listen(Binding::Town)));
+            t.press(line, PointerButton::Primary);
+        }),
+    ];
+    let take: [Deed; 6] = [
+        ("a menu raised and lowered", |t| {
+            for a in [UiAction::Raise(Overlay::Menu), UiAction::Lower] {
+                t.world().write_message(a);
+                t.frames(6);
+            }
+        }),
+        ("the campaign map", |t| {
+            t.world().write_message(UiAction::Atlas);
+            t.world().write_message(UiAction::ShutDrawer);
+        }),
+        ("a plan in hand", |t| {
+            t.world().insert_resource(Mode::Build(Plan::of(BuildingKind::House)));
+            t.world().write_message(UiAction::ShutDrawer);
+            t.world().write_message(UiAction::Atlas);
+        }),
+        ("the end of the host", |t| {
+            let e = crate::mock::entity(t.world(), ME);
+            t.world().get_mut::<saladin_protocol::Realm>(e).unwrap().fallen_at = Some(1);
+            t.world().resource_mut::<Tick>().0 += 1;
+            t.world().write_message(UiAction::ShutDrawer);
+            t.world().write_message(UiAction::Atlas);
+        }),
+        ("the end of the war", |t| {
+            t.world().insert_resource(saladin_bridge::Outcome::Won);
+            t.frames(6);
+            t.world().write_message(UiAction::Lower);
+        }),
+        ("another match", |t| {
+            for s in [Screen::Menu, Screen::Loading, Screen::Playing] {
+                t.world().resource_mut::<NextState<Screen>>().set(s);
+                t.frames(4);
+            }
+        }),
+    ];
+    let mut t = Table::new(DESK);
+    for (held, hold) in hold {
+        for (taken, take) in take {
+            t.show("field");
+            hold(&mut t);
+            t.frames(2);
+            assert!(typing(&mut t), "{held} takes the keyboard");
+            take(&mut t);
+            t.frames(8);
+            t.world().resource_mut::<Nav>().overlay = None;
+            t.frames(8);
+            if (held, taken) == ("the build menu", "the campaign map") {
+                // They lie side by side, so the letters still choose.
+                assert!(typing(&mut t));
+                t.key(KeyCode::Escape);
+                assert!(t.world().resource::<Nav>().atlas, "one thing at a time");
+            }
+            assert!(!typing(&mut t), "{held}, after {taken}");
+        }
+    }
+}
+
+/// On the pages outside a match the keyboard is always the interface's, but
+/// nothing left over from one page may swallow the keys of the next.
+#[test]
+fn escape_leads_back_from_every_page() {
+    let mut t = Table::new(DESK);
+    t.show("settings_keys");
+    let line = t.find(|a| matches!(a, UiAction::Listen(Binding::Town)));
+    t.press(line, PointerButton::Primary);
+    t.world().write_message(UiAction::SettingsTab(saladin_interface::action::SettingsTab::Sound));
+    t.frames(6);
+    assert_eq!(t.world().resource::<Nav>().listening, None);
+    t.key(KeyCode::Escape);
+    for page in ["skirmish", "friends", "settings_picture"] {
+        t.show(page);
+        t.key(KeyCode::Tab);
+        t.key(KeyCode::Escape);
+        assert_ne!(t.world().resource::<Nav>().page, Page::Settings, "{page}");
+        assert_eq!(t.world().resource::<Nav>().page, Page::Title, "{page}");
+    }
+}
+
+fn said(t: &mut Table, words: &str) -> bool {
+    let world = t.world();
+    world.query::<&Text>().iter(world).any(|text| text.0.contains(words))
+}
+
+#[test]
+fn a_lesson_ends_with_its_match() {
+    let mut t = Table::new(DESK);
+    t.show("lesson");
+    assert!(said(&mut t, "End lessons"));
+    t.world().resource_mut::<NextState<Screen>>().set(Screen::Menu);
+    t.frames(6);
+    assert!(!said(&mut t, "End lessons"));
+}
+
+#[test]
+fn the_ledger_shows_the_goods_of_whoever_is_followed() {
+    let mut t = Table::new(DESK);
+    t.show("field");
+    t.world().insert_resource(LocalPlayer::default());
+    t.world().insert_resource(Playback { recorded: true, length: 44_000, speed: 1., paused: true, follow: None });
+    for id in [crate::mock::ALLY, crate::mock::FOE] {
+        let e = crate::mock::entity(t.world(), id);
+        let wood = 7_000 + id as i32;
+        let mut stock = t.world().get_mut::<Treasury>(e).unwrap();
+        let more = wood - stock.0.get(Good::Wood);
+        stock.0.add(Good::Wood, more);
+        t.world().resource_mut::<Playback>().follow = Some(id);
+        t.frames(3);
+        assert_eq!(t.world().resource::<saladin_interface::facts::Me>().id, id);
+        assert!(said(&mut t, &wood.to_string()), "the wood of {id}, though no tick has passed");
+    }
+}
+
+#[test]
+fn a_save_is_told_where_it_was_asked_for() {
+    let mut t = Table::new(DESK);
+    t.show("pause");
+    let at = t.find(|a| matches!(a, UiAction::Save));
+    t.press(at, PointerButton::Primary);
+    assert!(matches!(t.asked()[..], [Act::Shell(Shell::Match(_))]));
+    assert!(!said(&mut t, "Saved at"));
+    t.world().write_message(Notice::Saved);
+    t.frames(2);
+    assert!(said(&mut t, "Saved at"));
+}
+
+#[test]
+fn a_fault_outside_a_match_is_told_and_then_put_away() {
+    let mut t = Table::new(DESK);
+    t.show("friends");
+    t.world().write_message(Notice::Said("Cannot reach 192.0.2.7".into()));
+    t.frames(2);
+    assert!(said(&mut t, "Cannot reach 192.0.2.7."));
+    t.frames(160);
+    assert!(!said(&mut t, "Cannot reach 192.0.2.7."));
+}
+
+/// The land of the match being set up is painted away from the frame, and that
+/// takes as long as it takes.
+fn land_drawn(t: &mut Table) {
+    use saladin_interface::ground::Survey;
+    for _ in 0..6_000 {
+        t.frames(1);
+        let asked = t.world().resource::<saladin_interface::state::Drafted>().0.map;
+        if t.world().resource::<Survey>().spec == Some(asked) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the land was never drawn");
+}
+
+#[test]
+fn only_another_land_sends_the_scouts_out() {
+    use saladin_interface::action::Draft;
+    use saladin_interface::ground::Survey;
+    let mut t = Table::new(DESK);
+    t.show("skirmish");
+    let scouts = |t: &mut Table| said(t, "The scouts are drawing this ground");
+    land_drawn(&mut t);
+    t.frames(1);
+    assert!(!scouts(&mut t), "gone as soon as the land lies there");
+    let first = t.world().resource::<Survey>().spec.unwrap();
+    t.world().write_message(UiAction::Draft(Draft::AddLord));
+    t.frames(2);
+    assert!(!scouts(&mut t), "one more seat is the same land");
+    t.world().write_message(UiAction::Draft(Draft::DropLord(1)));
+    t.world().write_message(UiAction::Draft(Draft::Seed(first.seed + 1)));
+    t.frames(2);
+    assert!(scouts(&mut t));
+    land_drawn(&mut t);
+    t.world().write_message(UiAction::Draft(Draft::Seed(first.seed)));
+    t.frames(2);
+    assert!(!scouts(&mut t), "a land seen before is still there");
+    assert_eq!(t.world().resource::<Survey>().spec, Some(first));
+}
+
+fn company_card(t: &mut Table) -> (u64, Vec2) {
+    let id = t.world().resource::<Troupe>().0.companies[2];
+    (id, t.find(move |a| matches!(a, UiAction::Select { what, .. } if what.companies == [id])))
+}
+
+#[test]
+fn the_right_button_does_only_what_is_meant_for_it() {
+    let mut t = Table::new(DESK);
+    t.show("field");
+    let (id, card) = company_card(&mut t);
+    t.press(card, PointerButton::Secondary);
+    let asked = t.asked();
+    assert!(matches!(&asked[..], [Act::Select { what, add: true }] if what.companies == [id]), "{asked:?}");
+    t.press(card, PointerButton::Middle);
+    assert!(t.asked().is_empty());
+    t.press(card, PointerButton::Primary);
+    assert!(matches!(t.asked()[..], [Act::Select { add: false, .. }]), "the left one is as it was");
+
+    t.show("barracks");
+    let muster = t.find(|a| matches!(a, UiAction::Mode(Mode::Rally(_))));
+    t.press(muster, PointerButton::Secondary);
+    assert!(matches!(t.asked()[..], [Act::Command(PlayerCommand::Rally { at: None, .. })]));
+    // Room for another company, and the goods for it.
+    for id in t.world().resource::<Troupe>().0.companies.clone().split_off(3) {
+        let e = crate::mock::entity(t.world(), id);
+        t.world().despawn(e);
+    }
+    let me = crate::mock::entity(t.world(), ME);
+    for good in [Good::Food, Good::Wood, Good::Iron, Good::Arms, Good::Gold] {
+        t.world().get_mut::<Treasury>(me).unwrap().0.add(good, 500);
+    }
+    t.world().resource_mut::<Tick>().0 += 1;
+    t.frames(4);
+    let raise = t.find(|a| matches!(a, UiAction::Command(PlayerCommand::Raise { .. })));
+    t.press(raise, PointerButton::Secondary);
+    assert!(matches!(t.asked()[..], [Act::Command(PlayerCommand::Raise { count: 5, .. })]));
+}
+
+#[test]
+fn the_right_button_leaves_everything_else_alone() {
+    let mut t = Table::new(DESK);
+    t.show("company");
+    let hold = t.find(|a| matches!(a, UiAction::Verb(Verb::Hold)));
+    t.press(hold, PointerButton::Secondary);
+    assert!(t.asked().is_empty());
+    let menu = t.find(|a| matches!(a, UiAction::Raise(Overlay::Menu)));
+    t.press(menu, PointerButton::Secondary);
+    assert_eq!(t.world().resource::<Nav>().overlay, None);
+
+    t.show("settings_sound");
+    let world = t.world();
+    let slider = world
+        .query_filtered::<&UiGlobalTransform, With<bevy::ui_widgets::Slider>>()
+        .iter(world)
+        .next()
+        .expect("a slider")
+        .translation;
+    let at = slider + Vec2::new(-60., 0.);
+    let state = |t: &mut Table| (t.asked().len(), t.world().resource::<Preferences>().clone());
+    let before = state(&mut t).1;
+    t.press(at, PointerButton::Secondary);
+    assert!(state(&mut t) == (0, before.clone()));
+    t.press(at, PointerButton::Primary);
+    assert!(state(&mut t) != (0, before), "the left one moves it");
+}
+
+#[test]
+fn enter_and_space_do_what_the_left_button_does() {
+    let mut t = Table::new(DESK);
+    t.show("field");
+    let (id, _) = company_card(&mut t);
+    for key in [KeyCode::Enter, KeyCode::Space] {
+        let world = t.world();
+        let card = world
+            .query::<(Entity, &Acts)>()
+            .iter(world)
+            .find(|(_, a)| matches!(&a.left, Some(UiAction::Select { what, .. }) if what.companies == [id]))
+            .expect("the card")
+            .0;
+        world.insert_resource(InputFocus::from_entity(card));
+        world.resource_mut::<bevy::input_focus::InputFocusVisible>().0 = true;
+        t.key(key);
+        let asked = t.asked();
+        assert!(matches!(&asked[..], [Act::Select { what, add: false }] if what.companies == [id]), "{key:?}: {asked:?}");
+    }
 }

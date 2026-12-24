@@ -40,6 +40,10 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
                 Err(why) => ask.err(why),
             }
         }
+        "panels" => {
+            let v = crate::control::script::panels(world);
+            ask.ok(v);
+        }
         "client" => {
             let v = client(world);
             ask.ok(v);
@@ -48,7 +52,11 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             Ok(v) => ask.ok(v),
             Err(why) => ask.err(why),
         },
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, hand, act)")),
+        "memory" => {
+            let v = crate::render::core::memory::report(world);
+            ask.ok(v);
+        }
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act)")),
     }
 }
 
@@ -101,6 +109,7 @@ fn client(world: &World) -> Value {
     let selection = world.resource::<saladin_bridge::Selection>();
     let hint = world.resource::<saladin_bridge::BuildHint>();
     let hover = world.resource::<saladin_bridge::Hover>();
+    let focus = world.resource::<saladin_bridge::InterfaceFocus>();
     let loading = world.resource::<saladin_bridge::Loading>();
     let shown = world.resource::<super::readiness::MatchPresentation>();
     json!({
@@ -125,6 +134,7 @@ fn client(world: &World) -> Value {
             "fault": hint.fault.map(|fault| fault.to_string()),
         },
         "hover": { "id": hover.id, "company": hover.company },
+        "panels_hold": { "pointer": focus.pointer, "keys": focus.typing },
         "script_left": crate::control::script::left(world),
     })
 }

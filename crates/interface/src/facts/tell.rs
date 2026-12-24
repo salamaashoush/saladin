@@ -250,6 +250,18 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
                 return None;
             }
         }
+        Event::Hallowed { building, owner, stage } => {
+            let at = rows.at(building);
+            let faction = war.banner(owner).map_or(me.faction, |b| b.faction);
+            let work = saladin_sim::structures::great_name(faction);
+            let done = usize::from(stage) == saladin_sim::structures::GREAT_CAUSE.len();
+            let how = if done { "is finished" } else { "has risen another stage" };
+            match side(owner) {
+                Side::Mine => (Icon::Crown, format!("Your {work} {how}. The Cause gains."), Fair, at),
+                Side::Ally => (Icon::Crown, format!("The {work} of {} {how}.", name(owner)), Fair, at),
+                _ => (Icon::Crown, format!("The {work} of {} {how}. Their Cause gains.", name(owner)), Warning, at),
+            }
+        }
         Event::RealmFell { player } => match side(player) {
             Side::Mine => (Icon::Skull, "Your host dissolves.".into(), Grave, None),
             Side::Ally => (Icon::Skull, format!("{} has fallen.", name(player)), Grave, None),

@@ -4,7 +4,7 @@ use crate::camera::CameraState;
 use crate::render::actors::scene::{Activity, ActorScene};
 use saladin_bridge::Screen;
 
-pub const MUSIC_GAIN: f32 = 0.65;
+pub const MUSIC_GAIN: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cue { Settlement, Battle }
@@ -42,7 +42,7 @@ pub fn bake_music(mut commands: Commands, mut sources: ResMut<Assets<AudioSource
 pub fn sequence_music(
     mut commands: Commands,
     time: Res<Time<Real>>,
-    cfg: Res<saladin_bridge::Settings>,
+    volumes: super::Volumes,
     game: Res<State<Screen>>,
     cam: Res<CameraState>,
     bank: Option<Res<MusicBank>>,
@@ -76,7 +76,7 @@ pub fn sequence_music(
         let wanted = phrase.cue == cue;
         phrase.gain = if wanted { (phrase.gain + fade).min(1.0) } else { (phrase.gain - fade).max(0.0) };
         if !wanted && phrase.gain == 0.0 { commands.entity(entity).despawn(); continue; }
-        let volume = Volume::Linear(phrase.gain * MUSIC_GAIN * super::master(&cfg));
+        let volume = Volume::Linear(phrase.gain * MUSIC_GAIN * volumes.music());
         settings.volume = volume;
         if let Some(mut sink) = sink { sink.set_volume(volume); }
     }
@@ -104,6 +104,7 @@ mod tests {
         app.init_resource::<Assets<AudioSource>>().init_resource::<Time<Real>>()
             .init_resource::<CameraState>()
             .insert_resource(saladin_bridge::Settings { master_volume: 0.0, ..default() })
+            .init_resource::<saladin_interface::state::Preferences>()
             .insert_resource(State::new(Screen::Playing))
             .add_systems(Startup, bake_music).add_systems(Update, sequence_music);
         app.update();

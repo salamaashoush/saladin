@@ -5,7 +5,7 @@ pub mod grass;
 pub mod models;
 pub mod plants;
 pub mod ruins;
-mod thin;
+mod terraces;
 mod timber;
 
 use bevy::prelude::*;

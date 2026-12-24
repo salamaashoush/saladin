@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex};
 pub const MAX_WATCHERS: usize = 4;
 /// How long a dropped player's realm waits for him before a bot minds it.
 pub const STEWARD_AFTER: u64 = 60 * TICKS_PER_SECOND;
+/// A match shorter than this is quicker to play again than to send.
+const SNAPSHOT_WORTH: u64 = 30 * TICKS_PER_SECOND;
+/// How long one snapshot serves whoever asks next.
+const SNAPSHOT_KEEPS: u64 = 60 * TICKS_PER_SECOND;
 const MAX_NAME: usize = 24;
 
 struct Seat {
@@ -40,6 +44,13 @@ struct Room {
     setup: Option<MatchSetup>,
     agreed: bool,
     seq: Sequencer,
+    /// The match as one player had it just before a tick.
+    snapshot: Option<(u64, Vec<u8>)>,
+    /// Who was asked for the next one, and who waits for it.
+    asked: Option<u64>,
+    newcomers: Vec<Sender<Msg>>,
+    /// How many agreed hashes the watchers have heard.
+    spread: usize,
 }
 
 impl Room {
@@ -55,6 +66,10 @@ impl Room {
             setup: None,
             agreed: false,
             seq: Sequencer::default(),
+            snapshot: None,
+            asked: None,
+            newcomers: Vec::new(),
+            spread: 0,
         }
     }
 
@@ -151,13 +166,63 @@ impl Room {
         if let Some(failure) = self.seq.failure() {
             self.tell_all(&Msg::SyncFailure { failure: failure.clone() });
         }
+        self.spread_hashes();
+    }
+
+    /// Those who follow without a say in the hashes measure themselves by them.
+    fn spread_hashes(&mut self) {
+        let agreed = self.seq.agreed();
+        for &(tick, hash) in &agreed[self.spread..] {
+            let returning = self.seats.iter().filter(|s| !self.seq.is_live(s.lobby.setup.player));
+            let boxes = returning.filter_map(|s| s.mailbox.as_ref()).chain(self.watchers.iter().map(|w| &w.mailbox));
+            for tx in boxes {
+                let _ = tx.send(Msg::Agreed { tick, hash });
+            }
+        }
+        self.spread = agreed.len();
+    }
+
+    /// Bring somebody up to date, by a snapshot if the match is long.
+    fn welcome_late(&mut self, mailbox: Sender<Msg>) {
+        if !self.started() {
+            return;
+        }
+        let next = self.seq.next_tick();
+        let fresh = self.snapshot.as_ref().is_some_and(|(tick, _)| next < tick + SNAPSHOT_KEEPS);
+        if next < SNAPSHOT_WORTH || fresh {
+            self.catch_up(&mailbox);
+        } else {
+            self.newcomers.push(mailbox);
+            self.ask_for_snapshot();
+        }
+    }
+
+    fn ask_for_snapshot(&mut self) {
+        if self.asked.is_some() || self.newcomers.is_empty() {
+            return;
+        }
+        let player = |s: &&Seat| self.seq.is_live(s.lobby.setup.player);
+        let Some(seat) = self.present().find(player) else {
+            // Nobody plays. The commands alone still tell the whole match.
+            std::mem::take(&mut self.newcomers).iter().for_each(|m| self.catch_up(m));
+            return;
+        };
+        let _ = seat.mailbox.as_ref().expect("he is present").send(Msg::WantSnapshot);
+        self.asked = Some(seat.lobby.setup.player);
     }
 
     /// The match so far, to one mailbox.
     fn catch_up(&self, mailbox: &Sender<Msg>) {
         let Some(setup) = &self.setup else { return };
         let _ = mailbox.send(Msg::Welcome { setup: setup.clone() });
-        let _ = mailbox.send(Msg::History { until: self.seq.next_tick(), batches: self.seq.log().to_vec() });
+        let (from, save) = self.snapshot.clone().map_or((0, None), |(tick, save)| (tick, Some(save)));
+        let _ = mailbox.send(Msg::History {
+            from,
+            save,
+            until: self.seq.next_tick(),
+            batches: self.seq.log().iter().filter(|b| b.0 >= from).cloned().collect(),
+            agreed: self.seq.agreed().iter().filter(|h| h.0 > from).copied().collect(),
+        });
     }
 }
 
@@ -225,8 +290,8 @@ impl Rooms {
                 }
                 let key = self.secret();
                 let _ = mailbox.send(Msg::Seated { code: code.clone(), player: 0, token: 0 });
-                r.catch_up(&mailbox);
-                r.watchers.push(Watcher { key, mailbox });
+                r.watchers.push(Watcher { key, mailbox: mailbox.clone() });
+                r.welcome_late(mailbox);
                 if !r.started() {
                     r.show_lobby();
                 }
@@ -238,7 +303,7 @@ impl Rooms {
                 let player = seat.lobby.setup.player;
                 seat.mailbox = Some(mailbox.clone());
                 let _ = mailbox.send(Msg::Seated { code: code.clone(), player, token: *token });
-                r.catch_up(&mailbox);
+                r.welcome_late(mailbox);
                 Ok(handle(Who::Player(player)))
             }
             _ => {
@@ -342,6 +407,12 @@ impl ClientHandle {
                 if let Some(failure) = r.seq.report(me, completed_tick, hash) {
                     r.tell_all(&Msg::SyncFailure { failure });
                 }
+                r.spread_hashes();
+            }
+            Msg::Snapshot { tick, save } if r.asked == Some(me) && tick <= r.seq.next_tick() => {
+                r.asked = None;
+                r.snapshot = Some((tick, save));
+                std::mem::take(&mut r.newcomers).iter().for_each(|m| r.catch_up(m));
             }
             Msg::Resume if !r.seq.is_live(me) => {
                 // Late enough for the news to reach him and his answer to return.
@@ -379,6 +450,10 @@ impl ClientHandle {
                 r.tell_all(&Msg::PeerLeft { player: me });
                 r.compare_ground();
                 r.flush();
+                if r.asked == Some(me) {
+                    r.asked = None;
+                    r.ask_for_snapshot();
+                }
             }
             Who::Player(me) => {
                 r.seats.retain(|s| s.lobby.setup.player != me);

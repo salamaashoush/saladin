@@ -116,6 +116,8 @@ pub enum Msg {
     StateReport { completed_tick: u64, hash: u64 },
     /// I have caught up; wait for my input again.
     Resume,
+    /// The match just before `tick`, as `WantSnapshot` asked.
+    Snapshot { tick: u64, save: Vec<u8> },
     Pause { on: bool },
     Say { text: String },
 
@@ -128,9 +130,14 @@ pub enum Msg {
     /// The match is fixed. Lay the ground, report its digest, and play when
     /// batches come.
     Welcome { setup: MatchSetup },
-    /// The match so far, for somebody who missed it: every batch before `until`
-    /// that was not empty.
-    History { until: u64, batches: Vec<(u64, Batch)> },
+    /// The match so far, for somebody who missed it: a save taken before tick
+    /// `from`, or none when that is the first; every batch before `until` that
+    /// was not empty; and the hashes to measure himself against.
+    History { from: u64, save: Option<Vec<u8>>, until: u64, batches: Vec<(u64, Batch)>, agreed: Vec<(u64, u64)> },
+    /// The hash the players had, for those who only follow.
+    Agreed { tick: u64, hash: u64 },
+    /// Somebody missed the match; send it as it stands.
+    WantSnapshot,
     Batch { tick: u64, batch: Batch },
     /// Submit from this tick on.
     ActiveFrom { tick: u64 },

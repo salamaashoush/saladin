@@ -50,16 +50,18 @@ def dyed(color, surface, part, height, team, tunic):
     return tuple(c * (1 - share) + t * light * share for c, t in zip(color, team))
 
 
-def show(figure, at, turn, team, tunic):
+def show(figure, at, turn, team, tunic, z=0.0, mirror=True):
+    """`mirror` as the client does to everyone who walks or rides, and to nothing else."""
+    x, order = (-1, -1) if mirror else (1, 1)
     rider = getattr(figure, "mounted", False)
     points, faces, colors, kinds = [], [], [], []
     for part, own, shapes, tints, surface in figure.pieces:
         base = len(points)
-        points += [(-p[0] * figure.unit, -p[2] * figure.unit, p[1] * figure.unit) for p in own]
+        points += [(x * p[0] * figure.unit, -p[2] * figure.unit, p[1] * figure.unit) for p in own]
         lift = 0.64 if rider else 0.0
         dye = tunic if not (rider and part == "Body") else 0.0
         colors += [dyed(c, surface, part, p[1] - lift, team, dye) for c, p in zip(tints, own)]
-        faces += [tuple(base + i for i in f[::-1]) for f in shapes]
+        faces += [tuple(base + i for i in f[::order]) for f in shapes]
         kinds += [surface] * len(shapes)
     mesh = bpy.data.meshes.new(figure.name)
     mesh.from_pydata(points, [], faces)
@@ -74,8 +76,9 @@ def show(figure, at, turn, team, tunic):
     mesh.shade_smooth()
     mesh.set_sharp_from_angle(angle=math.radians(48))
     obj = bpy.data.objects.new(figure.name, mesh)
-    obj.location, obj.rotation_euler = (at[0], at[1], 0), (0, 0, turn)
+    obj.location, obj.rotation_euler = (at[0], at[1], z), (0, 0, turn)
     bpy.context.scene.collection.objects.link(obj)
+    return obj
 
 
 def main():
@@ -104,7 +107,7 @@ def main():
         width = min(args.columns, len(wanted) - row * args.columns)
         at = right * (column - (width - 1) / 2) * args.spacing - up * (row - (rows - 1) / 2) * args.spacing * args.deep
         team = studio.srgb(studio.TEAM_COLORS["ayyubid" if "ayyubid" in name else "crusader"])
-        show(build(), at, facing + math.radians(args.turn), team, spec.get("tunic", 0.0))
+        show(build(), at, facing + math.radians(args.turn), team, spec.get("tunic", 0.0), mirror=spec["folder"] == "units")
     studio.camera(Vector((0, 0, 0.5)), args.view, 0.0)
     studio.render(args.out)
 

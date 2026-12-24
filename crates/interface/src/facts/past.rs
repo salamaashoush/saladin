@@ -1,5 +1,6 @@
 //! What the match looked like as it went, for the story told afterwards.
 
+use super::army::ArmyFacts;
 use super::{Book, Gather, turn};
 use crate::state::Happened;
 use bevy::platform::collections::HashMap;
@@ -21,7 +22,7 @@ pub struct Sample {
 }
 
 /// A company as it stood when last seen, so that it can be named after its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Remembered {
     pub owner: u64,
     pub kind: CompanyKind,
@@ -29,6 +30,8 @@ pub struct Remembered {
     pub kills: u16,
     pub honours: u8,
     pub gone: Option<u64>,
+    /// Where it was last seen, for those of the player.
+    pub at: Option<Vec2>,
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
@@ -63,7 +66,7 @@ struct Rows<'w, 's> {
     settlers: Query<'w, 's, &'static Owner, With<Settler>>,
 }
 
-fn record(tick: Res<Tick>, rows: Rows, mut news: MessageReader<Happened>, mut past: ResMut<Past>, mut last: Local<Option<u64>>) {
+fn record(tick: Res<Tick>, rows: Rows, army: Res<ArmyFacts>, mut news: MessageReader<Happened>, mut past: ResMut<Past>, mut last: Local<Option<u64>>) {
     let beat = tick.0 / EVERY;
     if last.is_some_and(|l| beat < l) {
         // Wound back, or another match.
@@ -114,9 +117,10 @@ fn record(tick: Res<Tick>, rows: Rows, mut news: MessageReader<Happened>, mut pa
         }
     }
     for (id, o, c) in &rows.companies {
+        let at = army.get(id.0).map(|c| c.at).or_else(|| past.companies.get(&id.0)?.at);
         past.companies.insert(
             id.0,
-            Remembered { owner: o.0, kind: c.kind, number: c.number, kills: c.kills, honours: c.honours, gone: None },
+            Remembered { owner: o.0, kind: c.kind, number: c.number, kills: c.kills, honours: c.honours, gone: None, at },
         );
     }
 }

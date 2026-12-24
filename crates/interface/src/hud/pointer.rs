@@ -3,7 +3,7 @@
 
 use super::Common;
 use crate::art::Icon;
-use crate::el::{El, col, icon, row, text};
+use crate::el::{El, col, icon, row, rule, text};
 use crate::facts::town::TownFacts;
 use crate::facts::war::WarFacts;
 use crate::kit;
@@ -87,8 +87,9 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
     if !c.clear() || c.nav.atlas {
         return None;
     }
+    let worth = if matches!(*u.mode, Mode::Build(_)) { words::worth(&u.hint.effects, c.me.faction) } else { Vec::new() };
     let body = match &*u.mode {
-        Mode::Build(p) if u.hint.at.is_some() => {
+        Mode::Build(p) if u.hint.at.is_some() && !u.focus.pointer => {
             let h = &u.hint;
             let stock = u.town.goods();
             let fault = h.fault.map(|f| {
@@ -102,6 +103,19 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
                 .kid(kit::price(&h.cost, Some(&stock), 16.))
                 .maybe(fault)
                 .maybe(poor)
+                .when(!worth.is_empty(), |e| {
+                    e.kid(rule().margin(0., 3., 0., 1.)).kids(worth.iter().map(|w| {
+                        let tint = match w.tone {
+                            1 => theme::GOOD,
+                            -1 => theme::WARN,
+                            _ => theme::PEARL,
+                        };
+                        row(7.)
+                            .kid(icon(w.icon, 20.).tint(tint))
+                            .kid(text(w.figure.clone(), Type::Strong).tint(tint))
+                            .kid(text(w.words.clone(), Type::Small).tint(theme::PEARL))
+                    }))
+                })
         }
         _ if u.focus.pointer => return None,
         Mode::Target(v) => {
@@ -130,8 +144,8 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
     };
     let size = c.canvas.size;
     // Never under the hand, and never past the edge.
-    let (left, right) = if here.x < size.x - 330. { (Some(here.x + 22.), None) } else { (None, Some(size.x - here.x + 14.)) };
-    let (top, bottom) = if here.y < size.y - 130. { (Some(here.y + 20.), None) } else { (None, Some(size.y - here.y + 14.)) };
+    let (left, right) = if here.x < size.x - 390. { (Some(here.x + 22.), None) } else { (None, Some(size.x - here.x + 14.)) };
+    let (top, bottom) = if here.y < size.y - 130. - 26. * worth.len() as f32 { (Some(here.y + 20.), None) } else { (None, Some(size.y - here.y + 14.)) };
     Some(plaque(body).pin(left, top, right, bottom).z(60))
 }
 

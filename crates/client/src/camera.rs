@@ -4,11 +4,13 @@ use crate::terrain::{HeightField, height_at};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
-use saladin_bridge::{CameraView, InterfaceFocus, LocalPlayer, Mode};
+use saladin_bridge::{CameraView, LocalPlayer, Mode};
+use saladin_interface::keys::Binding;
+use saladin_interface::state::Preferences;
 use saladin_protocol::{Building, Owner};
 use saladin_sim::{BuildingKind, WORLD_SIZE};
 
-use crate::control::{build, pointer::Pointer};
+use crate::control::{build, keys::Kept, pointer::Pointer};
 use crate::render::core::sim_source::flat;
 
 #[derive(Component)]
@@ -189,23 +191,23 @@ pub fn pan_camera(
     windows: Query<&Window>,
     time: Res<Time>,
     user: Res<saladin_bridge::Settings>,
-    focus: Res<InterfaceFocus>,
+    (kept, bound): (Res<Kept>, Res<Preferences>),
     field: Option<Res<HeightField>>,
     mut state: ResMut<CameraState>,
 ) {
-    let pressed = |a, b| !focus.typing && keys.any_pressed([a, b]);
+    let pressed = |bind, arrow| !kept.0 && keys.any_pressed([bound.keys.key(bind), arrow]);
     let mut dx = 0.0_f32;
     let mut dz = 0.0_f32;
-    if pressed(KeyCode::KeyW, KeyCode::ArrowUp) {
+    if pressed(Binding::PanUp, KeyCode::ArrowUp) {
         dz -= 1.0;
     }
-    if pressed(KeyCode::KeyS, KeyCode::ArrowDown) {
+    if pressed(Binding::PanDown, KeyCode::ArrowDown) {
         dz += 1.0;
     }
-    if pressed(KeyCode::KeyA, KeyCode::ArrowLeft) {
+    if pressed(Binding::PanLeft, KeyCode::ArrowLeft) {
         dx -= 1.0;
     }
-    if pressed(KeyCode::KeyD, KeyCode::ArrowRight) {
+    if pressed(Binding::PanRight, KeyCode::ArrowRight) {
         dx += 1.0;
     }
     // edge scroll (toggle in settings)
@@ -331,16 +333,21 @@ pub fn drag_pan(
     state.target_center = clamp_center(target, state.target_view);
 }
 
-/// Q/E rotate the view in 90-degree steps (the rig glides between them).
-pub fn rotate_camera(keys: Res<ButtonInput<KeyCode>>, focus: Res<InterfaceFocus>, mut state: ResMut<CameraState>) {
-    if focus.typing {
+/// Turns the view in 90-degree steps (the rig glides between them).
+pub fn rotate_camera(
+    keys: Res<ButtonInput<KeyCode>>,
+    kept: Res<Kept>,
+    bound: Res<Preferences>,
+    mut state: ResMut<CameraState>,
+) {
+    if kept.0 {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyQ) {
+    if keys.just_pressed(bound.keys.key(Binding::TurnLeft)) {
         state.zoom_anchor = None;
         state.target_yaw += std::f32::consts::FRAC_PI_2;
     }
-    if keys.just_pressed(KeyCode::KeyE) {
+    if keys.just_pressed(bound.keys.key(Binding::TurnRight)) {
         state.zoom_anchor = None;
         state.target_yaw -= std::f32::consts::FRAC_PI_2;
     }

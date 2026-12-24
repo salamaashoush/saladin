@@ -7,6 +7,7 @@ use half::f16;
 use std::sync::Arc;
 
 use super::ground_kind::{GroundKind, SWARD_TALL, Sward};
+use super::crags;
 use super::palette::{self, Palette};
 use super::streams::{self, Near};
 use super::sim_source::{APRON, LATTICE, PLAY, Road, TILES, WorldFields, lattice_at};
@@ -39,7 +40,7 @@ pub const WATER_FIELD: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6
 /// from its low corner to its high corner.
 pub const RELIEF_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a24");
 /// Rgba8UnormSrgb: the colour the country has from far above; share of its
-/// soil drawn in furrows.
+/// soil drawn in furrows. Its coarser levels hold the tone of whole regions.
 pub const TONE_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a18");
 /// Rgba8Unorm: leaf litter, signed distance into a road (0.5 on its edge, one
 /// tile per `ROAD_SCALE`), fresh rather than salt water, bare rock.
@@ -159,13 +160,16 @@ impl Plugin for WorldMapsPlugin {
             (&SITE_MAP, LATTICE, TextureFormat::Rgba8Unorm, vec![128, 128, 0, 0]),
             (&WATER_FIELD, WATER_MAP, TextureFormat::Rgba16Float, half_texel([SHORE_REACH, 0.0, 0.0, 0.0])),
             (&RELIEF_MAP, LATTICE, TextureFormat::Rgba16Float, half_texel([0.0, 0.0, 1.0, 1.0])),
-            (&TONE_MAP, LATTICE, TextureFormat::Rgba8UnormSrgb, vec![0xB8, 0xAE, 0x6C, 0]),
             (&LAND_MAP, LATTICE, TextureFormat::Rgba8Unorm, vec![0; 4]),
             (&SWARD_MAP, LATTICE, TextureFormat::Rgba8Unorm, vec![0; 4]),
             (&VISION_MAP, PLAY, TextureFormat::Rg8Unorm, vec![255; 2]),
         ] {
             images.insert(handle, map_image(size, format, texel.repeat(size * size))).expect("a uuid handle always has a slot");
         }
+        let tone = even(LATTICE, TONE_LEVELS, &[0xB8, 0xAE, 0x6C, 0]);
+        images
+            .insert(&TONE_MAP, layered_image(LATTICE, TONE_LEVELS, TextureFormat::Rgba8UnormSrgb, tone))
+            .expect("a uuid handle always has a slot");
         app.init_resource::<WorldMaps>()
             .add_systems(Update, bake.run_if(super::land_is_drawn));
     }
@@ -175,14 +179,25 @@ fn half_texel(texel: [f32; 4]) -> Vec<u8> {
     texel.into_iter().flat_map(|v| f16::from_f32(v).to_le_bytes()).collect()
 }
 
+/// One texel repeated through `levels` halvings of a square.
+fn even(size: usize, levels: u32, texel: &[u8]) -> Vec<u8> {
+    let texels: usize = (0..levels).map(|level| (size >> level).pow(2)).sum();
+    texel.repeat(texels)
+}
+
 pub fn map_image(size: usize, format: TextureFormat, data: Vec<u8>) -> Image {
-    let mut image = Image::new(
+    layered_image(size, 1, format, data)
+}
+
+fn layered_image(size: usize, levels: u32, format: TextureFormat, data: Vec<u8>) -> Image {
+    let mut image = Image::new_uninit(
         Extent3d { width: size as u32, height: size as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        data,
         format,
         RenderAssetUsages::RENDER_WORLD,
     );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
     // Without COPY_DST a new upload would allocate a new texture and leave
     // every bind group pointing at the old one.
     image.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
@@ -210,13 +225,15 @@ fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images
             (&COVER_B, LATTICE, TextureFormat::Rgba8Unorm, baked.cover_b),
             (&SITE_MAP, LATTICE, TextureFormat::Rgba8Unorm, baked.site),
             (&RELIEF_MAP, LATTICE, TextureFormat::Rgba16Float, baked.relief_map),
-            (&TONE_MAP, LATTICE, TextureFormat::Rgba8UnormSrgb, baked.tone),
             (&LAND_MAP, LATTICE, TextureFormat::Rgba8Unorm, baked.land),
             (&SWARD_MAP, LATTICE, TextureFormat::Rgba8Unorm, baked.sward),
             (&WATER_FIELD, WATER_MAP, TextureFormat::Rgba16Float, baked.water),
         ] {
             images.insert(handle, map_image(size, format, data)).expect("a uuid handle always has a slot");
         }
+        images
+            .insert(&TONE_MAP, layered_image(LATTICE, TONE_LEVELS, TextureFormat::Rgba8UnormSrgb, baked.tone))
+            .expect("a uuid handle always has a slot");
         maps.current = Some(WorldFacts {
             digest,
             relief: baked.relief,
@@ -250,7 +267,7 @@ pub fn bake_world(fields: &WorldFields) -> BakedWorld {
         sward: sward_bytes(fields),
         water: water_bytes(fields, &shoreline),
         relief: Relief::measure(fields),
-        snow_line: snow_line(fields),
+        snow_line: fields.snow_line.unwrap_or(1e4),
         palette: Palette::for_climate(fields.climate).unwrap_or_default(),
         wind: fields.wind,
         identity: fields.identity,
@@ -473,14 +490,36 @@ fn soften(values: &mut Vec<f32>) {
     }
 }
 
+/// How far wild country runs into its neighbours, in tiles. Fields and beaches
+/// keep the edge somebody or something cut.
+const MELT: usize = 2;
+
+/// A tile field per value of a kind, wild kinds melted together.
+fn melted<const N: usize>(fields: &WorldFields, value: impl Fn(GroundKind) -> [f32; N]) -> [Vec<f32>; N] {
+    use GroundKind::*;
+    let crisp = |kind: GroundKind| crags::farmed(kind) || matches!(kind, Seabed | Riverbed | Ford | Stream | Beach | Cliff);
+    let mut wild: Vec<f32> = fields.kind.iter().map(|kind| f32::from(!crisp(*kind))).collect();
+    let held = wild.clone();
+    blur(&mut wild, TILES, MELT);
+    let values = GroundKind::ALL.map(value);
+    std::array::from_fn(|k| {
+        let sharp: Vec<f32> = fields.kind.iter().map(|kind| values[*kind as usize][k]).collect();
+        // Only wild tiles spill, or a wheat field would stain the grass.
+        let mut soft: Vec<f32> = sharp.iter().zip(&held).map(|(v, held)| v * held).collect();
+        blur(&mut soft, TILES, MELT);
+        (0..TILES * TILES).map(|i| if held[i] > 0.0 { soft[i] / wild[i].max(1e-4) } else { sharp[i] }).collect()
+    })
+}
+
 fn cover_bytes(fields: &WorldFields) -> (Vec<u8>, Vec<u8>) {
-    let covers: Vec<[f32; 8]> = GroundKind::ALL.into_iter().map(|kind| kind.look().cover.to_array()).collect();
-    let layers: [Vec<f32>; 8] = std::array::from_fn(|k| {
-        fields.kind.iter().map(|kind| covers[*kind as usize][k]).collect()
-    });
+    let layers = melted(fields, |kind| kind.look().cover.to_array());
+    let mut snow = fields.snow.iter();
     let mut a = Vec::with_capacity(LATTICE * LATTICE * 4);
     let mut b = Vec::with_capacity(LATTICE * LATTICE * 4);
-    over_lattice(&layers, |weights| {
+    over_lattice(&layers, |mut weights| {
+        let snow = snow.next().copied().unwrap_or(0.0);
+        weights.iter_mut().for_each(|w| *w *= 1.0 - snow);
+        weights[7] += snow;
         a.extend(weights[..4].iter().map(|w| unorm(*w)));
         b.extend(weights[4..].iter().map(|w| unorm(*w)));
     });
@@ -501,23 +540,45 @@ fn sward_bytes(fields: &WorldFields) -> Vec<u8> {
     out
 }
 
+/// Levels of the tone map. Each holds the colours of country twice as broad.
+pub const TONE_LEVELS: u32 = 5;
+
 fn tone_bytes(fields: &WorldFields) -> Vec<u8> {
-    let looks: Vec<[f32; 4]> = GroundKind::ALL
-        .into_iter()
-        .map(|kind| {
-            let look = kind.look();
-            let tone = palette::linear(look.tone);
-            [tone.x, tone.y, tone.z, look.furrows]
-        })
-        .collect();
-    let layers: [Vec<f32>; 4] = std::array::from_fn(|k| {
-        fields.kind.iter().map(|kind| looks[*kind as usize][k]).collect()
+    let layers = melted(fields, |kind| {
+        let look = kind.look();
+        let tone = palette::linear(look.tone);
+        [tone.x, tone.y, tone.z, look.furrows]
     });
-    let mut out = Vec::with_capacity(LATTICE * LATTICE * 4);
-    over_lattice(&layers, |[r, g, b, furrows]| {
-        out.extend(Color::linear_rgb(r, g, b).to_srgba().to_u8_array_no_alpha());
-        out.push(unorm(furrows));
-    });
+    let mut level: Vec<[f32; 4]> = Vec::with_capacity(LATTICE * LATTICE);
+    over_lattice(&layers, |texel| level.push(texel));
+    let mut out = Vec::with_capacity(LATTICE * LATTICE * 16 / 3);
+    let mut side = LATTICE;
+    for step in 0..TONE_LEVELS {
+        if step > 0 {
+            let half = side / 2;
+            level = (0..half * half)
+                .map(|i| {
+                    // A tent wider than the texel: a coarse level is read far
+                    // enlarged, where a box would show its squares.
+                    let (x, z) = (i % half * 2, i / half * 2);
+                    let mut sum = [0.0; 4];
+                    for (dz, wz) in [(-1isize, 1.0), (0, 3.0), (1, 3.0), (2, 1.0)] {
+                        for (dx, wx) in [(-1isize, 1.0), (0, 3.0), (1, 3.0), (2, 1.0f32)] {
+                            let hold = |v: usize, d: isize| (v as isize + d).clamp(0, side as isize - 1) as usize;
+                            let from = level[hold(z, dz) * side + hold(x, dx)];
+                            sum.iter_mut().zip(from).for_each(|(sum, v)| *sum += v * wx * wz / 64.0);
+                        }
+                    }
+                    sum
+                })
+                .collect();
+            side = half;
+        }
+        for [r, g, b, furrows] in &level {
+            out.extend(Color::linear_rgb(*r, *g, *b).to_srgba().to_u8_array_no_alpha());
+            out.push(unorm(*furrows));
+        }
+    }
     out
 }
 
@@ -620,19 +681,6 @@ fn site_bytes(fields: &WorldFields) -> Vec<u8> {
     out
 }
 
-/// Height above which most ground is snow; far above the world where none is.
-fn snow_line(fields: &WorldFields) -> f32 {
-    let mut heights: Vec<f32> = (0..TILES * TILES)
-        .filter(|&i| fields.kind[i] == GroundKind::Snow)
-        .map(|i| fields.ground[(i / TILES * 2 + 1) * LATTICE + i % TILES * 2 + 1])
-        .collect();
-    if heights.len() < 16 {
-        return 1e4;
-    }
-    heights.sort_by(f32::total_cmp);
-    heights[heights.len() / 10]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,8 +701,10 @@ mod tests {
             streams: Vec::new(),
             flow: vec![Vec2::new(0.5, -0.25); count],
             kind: (0..TILES * TILES)
-                .map(|i| if i % TILES < 100 + APRON { GroundKind::Seabed } else { GroundKind::Snow })
+                .map(|i| if i % TILES < 100 + APRON { GroundKind::Seabed } else { GroundKind::Meadow })
                 .collect(),
+            snow: (0..count).map(|i| f32::from(x(i) > 300.0)).collect(),
+            snow_line: Some(20.0),
             site: vec![Site { moisture: 0.5, fertility: 1.0, slope: 1.0, ..default() }; TILES * TILES],
             roads: vec![Road { points: vec![Vec2::new(200.0, 50.0), Vec2::new(200.0, 90.0)], width: 2.0 }],
             seats: Vec::new(),
@@ -727,6 +777,7 @@ mod tests {
             partial += usize::from((20..205).contains(&baked.cover_a[i + 3]));
         }
         assert!((1..=4).contains(&partial), "the border spans {partial} half tiles");
+        assert_eq!(baked.cover_a[(row + 500) * 4], 255);
         assert_eq!(baked.cover_b[(row + 700) * 4 + 3], 255);
     }
 
@@ -748,6 +799,7 @@ mod tests {
             assert_eq!(baked.height.len(), LATTICE * LATTICE * 8);
             assert_eq!(baked.cover_a.len(), LATTICE * LATTICE * 4);
             assert_eq!(baked.water.len(), WATER_MAP * WATER_MAP * 8);
+            assert_eq!(baked.tone.len(), even(LATTICE, TONE_LEVELS, &[0; 4]).len());
             let wet = fields.shore.iter().filter(|v| **v < 0.0).count();
             assert!(wet > LATTICE && wet < LATTICE * LATTICE / 10 * 9, "{:?}: {wet} wet samples", map.spec());
             let stray = (0..WATER_MAP * WATER_MAP)

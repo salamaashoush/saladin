@@ -230,6 +230,10 @@ pub fn structure_look(kind: BuildingKind, level: u8) -> Option<StructureLook> {
         BuildingKind::GreatTower => StructureLook::GreatTower,
         BuildingKind::Gatehouse => StructureLook::Gatehouse,
         BuildingKind::Stakes => StructureLook::Stakes,
+        BuildingKind::Well => StructureLook::Well,
+        BuildingKind::GreatWork if level > 2 => StructureLook::GreatWork,
+        BuildingKind::GreatWork if level == 2 => StructureLook::GreatWorkWalls,
+        BuildingKind::GreatWork => StructureLook::GreatWorkFootings,
         BuildingKind::Road | BuildingKind::Ditch | BuildingKind::PitchTrench => return None,
     })
 }

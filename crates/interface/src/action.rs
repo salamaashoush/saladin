@@ -70,6 +70,8 @@ pub enum UiAction {
     Playback(PlaybackAsk),
 
     Set(Setting),
+    /// Hear one of the sounds.
+    Hear(crate::state::Cue),
     Listen(Binding),
     ResetKeys,
     Leave,

@@ -16,6 +16,10 @@ fn pose(m: Motion, t: f32) -> UiTransform {
             let d = from * (1. - settle(t / pace::CALM));
             UiTransform::from_translation(Val2::px(d.x, d.y))
         }
+        Motion::Rise(from, wait) => {
+            let left = 1. - settle((t - wait) / pace::STATELY);
+            UiTransform::from_translation(Val2::px(0., from * left))
+        }
         Motion::Pulse => UiTransform::from_scale(Vec2::splat(1. + 0.035 * (t * 4.4).sin().max(0.))),
         Motion::Stamp(_) => UiTransform::from_scale(Vec2::splat(1. + 0.32 * (1. - settle(t / pace::GRAND)))),
     }
@@ -40,8 +44,8 @@ mod tests {
 
     #[test]
     fn arrivals_end_where_they_belong() {
-        for m in [Motion::Slide(Vec2::new(40., 0.)), Motion::Stamp(3)] {
-            assert_eq!(pose(m, 1.), UiTransform::IDENTITY, "{m:?}");
+        for m in [Motion::Slide(Vec2::new(40., 0.)), Motion::Stamp(3), Motion::Rise(90., 0.1)] {
+            assert_eq!(pose(m, 2.), UiTransform::IDENTITY, "{m:?}");
             assert_ne!(pose(m, 0.), UiTransform::IDENTITY);
         }
     }

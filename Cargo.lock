@@ -5077,6 +5077,7 @@ dependencies = [
 name = "saladin-client"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bevy",
  "bytemuck",
  "getrandom 0.3.4",
@@ -5086,12 +5087,14 @@ dependencies = [
  "local-ip-address",
  "naga",
  "saladin-bridge",
+ "saladin-interface",
  "saladin-protocol",
  "saladin-sim",
  "serde",
  "serde_json",
  "toml",
  "wesl",
+ "wgpu",
  "wgpu-types",
 ]
 

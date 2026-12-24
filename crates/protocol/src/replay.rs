@@ -1,8 +1,10 @@
 use crate::net::Batch;
-use crate::{CommandQueue, StateHash, step};
+use crate::save::{Loaded, SaveError};
+use crate::{CommandQueue, Map, StateHash, step};
 use bevy_ecs::prelude::*;
-use saladin_sim::MapSpec;
+use saladin_sim::{GameMap, MapSpec};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 4] = b"SLDR";
 
@@ -11,7 +13,13 @@ const MAGIC: &[u8; 4] = b"SLDR";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Replay {
     pub map: MapSpec,
+    /// The first tick it holds, and one past the last.
+    pub first: u64,
     pub ticks: u64,
+    /// The match clock at its end. It stands still while the match is paused.
+    pub length: u64,
+    /// The saved match it goes on from; empty when it starts with the seating.
+    opening: Vec<u8>,
     batches: Vec<(u64, Batch)>,
     hashes: Vec<(u64, u64)>,
 }
@@ -38,7 +46,22 @@ impl std::error::Error for ReplayError {}
 
 impl Replay {
     pub fn new(map: MapSpec) -> Replay {
-        Replay { map, ticks: 0, batches: Vec::new(), hashes: Vec::new() }
+        Replay { map, first: 0, ticks: 0, length: 0, opening: Vec::new(), batches: Vec::new(), hashes: Vec::new() }
+    }
+
+    /// Everything after a save taken just before tick `first`.
+    pub fn after(save: Vec<u8>, first: u64) -> Result<Replay, SaveError> {
+        let map = Loaded::read(&save)?.map();
+        Ok(Replay { first, ticks: first, opening: save, ..Replay::new(map) })
+    }
+
+    /// Put an empty world where the recording starts.
+    pub fn open(&self, world: &mut World, map: Arc<GameMap>) -> Result<(), SaveError> {
+        if self.opening.is_empty() {
+            world.insert_resource(Map(map));
+            return Ok(());
+        }
+        Loaded::read(&self.opening)?.restore(world, map)
     }
 
     pub(crate) fn note(&mut self, tick: u64, batch: &Batch) {
