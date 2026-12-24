@@ -84,8 +84,8 @@ pub fn vantage(kind: BuildingKind, level: u8) -> Vantage {
     let taller = if kind == BuildingKind::Wall { i32::from(level.saturating_sub(1)) } else { 0 };
     let cover = match kind {
         BuildingKind::Stair => Fx::ZERO,
-        BuildingKind::Tower | BuildingKind::GreatTower => crate::fx!("0.5"),
-        _ => crate::fx!("0.4"),
+        BuildingKind::Tower | BuildingKind::GreatTower => crate::fx!("0.65"),
+        _ => crate::fx!("0.6"),
     };
     Vantage { height, range: structure_def(kind).height_range + Fx::from_num(taller), cover }
 }
@@ -126,10 +126,10 @@ pub fn bite(tool: Tool, kind: BuildingKind) -> Fx {
         (Tool::Ram, B::Wall | B::Stair) => crate::fx!("0.05"),
         (Tool::Ram, B::Tower | B::Keep) => crate::fx!("0.05"),
         (Tool::Ram, B::GreatTower) => crate::fx!("0.03"),
-        (Tool::Stone, B::Wall | B::Stair) => crate::fx!("0.15"),
+        (Tool::Stone, B::Wall | B::Stair) => crate::fx!("0.3"),
         (Tool::Stone, B::Gatehouse) => crate::fx!("0.05"),
         (Tool::Stone, B::Keep) => crate::fx!("0.1"),
-        (Tool::Stone, B::Tower) => crate::fx!("0.25"),
+        (Tool::Stone, B::Tower) => crate::fx!("0.45"),
         (Tool::Stone, B::GreatTower) => crate::fx!("0.2"),
         (Tool::Axe, B::Wall | B::Stair | B::Tower | B::GreatTower) => Fx::ZERO,
         (Tool::Axe, B::Gatehouse | B::Keep) => crate::fx!("0.1"),
