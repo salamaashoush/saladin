@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use saladin_bridge::{Link, Outcome, Settings};
 use saladin_protocol::{Event, GameId, Mind, Realm, Tally, TICKS_PER_SECOND};
 use saladin_sim::mind::Thought;
+use saladin_sim::planner::voice;
 use saladin_sim::SiteKind;
 
 fn menu(c: &Common, link: &Link, saved: Option<u64>) -> El {
@@ -458,7 +459,7 @@ fn graphs(c: &Common, e: &Ended) -> El {
         }))
 }
 
-fn thought(t: &Thought) -> El {
+fn thought(war: &WarFacts, whose: u64, t: &Thought) -> El {
     let (device, name) = words::goal(t.goal);
     row(space::SMALL)
         .rigid()
@@ -467,7 +468,7 @@ fn thought(t: &Thought) -> El {
         .kid(icon(device, 22.).tint(theme::BRASS_LIGHT))
         .kid(
             col(0.).grow().kid(text(name, Type::Strong)).kid(
-                prose(format!("{} So: {}.", words::reason(t.reason), words::method(t.method)), Type::Voice).px(16.5).tint(theme::PEARL_DIM),
+                prose(war.aloud(whose, |n| voice::thought(t, n)), Type::Voice).px(16.5).tint(theme::PEARL_DIM),
             ),
         )
 }
@@ -494,7 +495,7 @@ fn minds(c: &Common, e: &Ended) -> El {
                     .kid(kit::shield(l, c.prefs.dyes, b, 34.))
                     .kid(col(0.).kid(text(b.name.clone(), Type::Heading)).kid(text(persona, Type::Small))),
             )
-            .kid(col(11.).scrolls().kids(m.journal.iter().rev().take(24).rev().map(thought)))
+            .kid(col(11.).scrolls().kids(m.journal.iter().rev().take(24).rev().map(|t| thought(&e.war, b.id, t))))
     });
     let body = row(space::BASE).align(AlignItems::Stretch);
     if n == 0 {

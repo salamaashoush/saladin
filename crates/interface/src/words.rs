@@ -4,7 +4,7 @@
 use crate::art::Icon;
 use saladin_protocol::{SignalKind, Terms};
 use saladin_sim::map::GateKind;
-use saladin_sim::mind::{Goal, Method, Reason, Step};
+use saladin_sim::mind::{Goal, Step};
 use saladin_sim::prospect::Effect;
 use saladin_sim::{
     NodeKind,
@@ -479,36 +479,6 @@ pub fn goal(g: Goal) -> (Icon, &'static str) {
     }
 }
 
-pub fn method(m: Method) -> &'static str {
-    match m {
-        Method::Direct => "straight at it",
-        Method::FeintAndBreach => "a feint at one gate, engines at another",
-        Method::Starve => "by hunger, not by storm",
-        Method::Escalade => "over a low wall, quickly",
-        Method::Mask => "leaving a screen and passing by",
-        Method::Ambush => "from cover",
-        Method::Flank => "around the flank",
-        Method::Ring => "a ring around the whole town",
-        Method::Bastion => "one strong point, no ring",
-    }
-}
-
-/// Why, in the voice of whoever decided it.
-pub fn reason(r: Reason) -> String {
-    match r {
-        Reason::Undefended { .. } => "Nobody was guarding it.".into(),
-        Reason::Outnumbered { ours, theirs } => format!("They had {theirs} companies there. We had {ours}."),
-        Reason::Stronger { ours, theirs } => format!("We had {ours} companies to their {theirs}."),
-        Reason::Thirsty => "The men were dry.".into(),
-        Reason::Hungry => "The stores were low.".into(),
-        Reason::BlindSince { tick, .. } => format!("Nobody had looked there since {}.", clock(tick)),
-        Reason::CameThisWayBefore { .. } => "They came that way before.".into(),
-        Reason::AllyAsked { .. } => "An ally asked for it.".into(),
-        Reason::CauseRunningOut => "The Cause was running out.".into(),
-        Reason::StepFailed { step } => format!("{} had failed.", step_name(step)),
-    }
-}
-
 pub fn step_name(s: Step) -> &'static str {
     match s {
         Step::Scout { .. } => "The scouting",
@@ -522,6 +492,10 @@ pub fn step_name(s: Step) -> &'static str {
         Step::Raise { .. } => "Raising men",
         Step::Draw { .. } => "The wall",
         Step::Offer { .. } => "The offer of terms",
+        Step::Turn { .. } => "The ride round",
+        Step::Lurk { .. } => "The ambush",
+        Step::Strike { .. } => "The attack",
+        Step::Drink { .. } => "Watering the men",
         Step::Withdraw => "The withdrawal",
     }
 }
