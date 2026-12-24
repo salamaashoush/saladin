@@ -24,6 +24,8 @@ pub enum Doing {
     Mending,
     /// At the stone, the oven, the anvil, the nets or the pitch kettle.
     Crafting,
+    /// Running from the enemy.
+    Fleeing,
     /// Inside a building, out of sight.
     Within,
 }
@@ -130,6 +132,9 @@ pub fn scene(world: &World, out: &mut Scene) {
 }
 
 fn doing(world: &World, s: &Settler, place: Option<&Bustle>) -> Doing {
+    if s.errand == Errand::Sheltering {
+        return Doing::Fleeing;
+    }
     if s.wait.is_some() || s.errand == Errand::Idle {
         return Doing::Resting;
     }

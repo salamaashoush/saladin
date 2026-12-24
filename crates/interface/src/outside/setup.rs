@@ -88,7 +88,8 @@ pub fn preview(survey: &Survey, dyes: Dyes, seats: &[(Faction, u8, bool)], side:
                 })
                 .when(survey.busy, |e| {
                     e.kid(
-                        row(0.).centred().cover().fill(theme::NIGHT.with_alpha(0.35)).kid(
+                        // The land before this one must not pass for the one that was asked for.
+                        row(0.).centred().cover().fill(theme::VELLUM.darker(0.12).with_alpha(0.9)).kid(
                             row(space::SMALL)
                                 .pad(18., 10.)
                                 .round(5.)

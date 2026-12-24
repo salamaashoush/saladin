@@ -31,7 +31,7 @@ def catalogue():
         yield name, lambda build=build: build().shade(alone=MOVING), {"folder": folder}
     for name, (build, levels) in LIFE.items():
         for detail in range(levels):
-            yield name + (f"_lod{detail}" if detail else ""), lambda build=build, detail=detail: build(detail=detail).shade(alone=MOVING), {"folder": "props"}
+            yield name + (f"_lod{detail}" if detail else ""), lambda build=build, detail=detail: build(detail=detail).shade(alone=MOVING).reduced(), {"folder": "props"}
     for name, (build, levels) in NATURE.items():
         for detail in range(levels):
             reach = 0.45 if name.startswith(("tree", "cliff")) else 0.22

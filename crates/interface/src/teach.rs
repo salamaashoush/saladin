@@ -202,9 +202,16 @@ fn teach(
     }
 }
 
-fn view(lessons: Res<Lessons>, prefs: Res<Preferences>, me: Res<Me>, canvas: Res<Canvas>, nav: Res<Nav>) -> Option<El> {
+fn view(
+    lessons: Res<Lessons>,
+    prefs: Res<Preferences>,
+    me: Res<Me>,
+    canvas: Res<Canvas>,
+    nav: Res<Nav>,
+    screen: Res<State<Screen>>,
+) -> Option<El> {
     let i = lessons.now?;
-    if nav.overlay.is_some() || nav.atlas || nav.drawer.is_some() {
+    if *screen.get() != Screen::Playing || nav.overlay.is_some() || nav.atlas || nav.drawer.is_some() {
         return None;
     }
     let l = &LESSONS[i];
@@ -303,11 +310,12 @@ pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<Lessons>()
         .add_systems(Startup, hang_halo)
         .add_systems(OnEnter(Screen::Loading), forget)
+        .add_systems(OnExit(Screen::Playing), forget)
         .add_systems(Update, teach.after(Gather).before(crate::Draw).run_if(in_state(Screen::Playing)))
         .add_systems(
             Update,
             view.pipe(mount::<Slot>)
-                .run_if(resource_changed::<Lessons>.or_else(resource_changed::<Nav>).or_else(resource_changed::<Canvas>))
+                .run_if(resource_changed::<Lessons>.or_else(resource_changed::<Nav>).or_else(resource_changed::<Canvas>).or_else(state_changed::<Screen>))
                 .in_set(crate::Draw),
         )
         .add_systems(Update, point.after(crate::Draw));

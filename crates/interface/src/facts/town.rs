@@ -1,12 +1,14 @@
 use super::{Book, Gather, Me, turn};
 use crate::words;
 use bevy::prelude::*;
-use saladin_protocol::commands::strength_led;
+use bevy::platform::collections::HashMap;
+use saladin_protocol::commands::{prospect, strength_led};
 use saladin_protocol::systems::{Ledger, ledger};
-use saladin_protocol::{Building, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Tick, Treasury};
+use saladin_protocol::{Building, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Tick, Treasury, Works};
 use saladin_sim::goods::GOODS;
 use saladin_sim::labour::{CALLINGS, calling_at, calling_for};
-use saladin_sim::mood::{eaten, mood_target, taxed};
+use saladin_sim::mood::{FEAST, PRIDE, SERVICES, eaten, mood_target, taxed};
+use saladin_sim::prospect::Effect;
 use saladin_sim::{BuildingKind, Calling, Fx, Good, Goods, NodeKind, Ration, Tax, Wait, structure_def};
 use std::collections::VecDeque;
 
@@ -47,6 +49,14 @@ pub struct TownFacts {
     pub mood: i32,
     /// Where the mood is heading, and what pulls it.
     pub mood_to: i32,
+    /// Homes, how many of them each of `SERVICES` reaches, and how many lie
+    /// in smoke.
+    pub homes: i32,
+    pub served: [i32; SERVICES.len()],
+    pub smoked: i32,
+    /// Mood won by a great work, and seconds a feast has still to run.
+    pub pride: i32,
+    pub feast: i32,
     pub prices: Prices,
     pub idle: Vec<(Wait, i32)>,
     pub held_up: Vec<(u64, BuildingKind, Wait)>,
@@ -55,6 +65,24 @@ pub struct TownFacts {
     /// Standing pieces of each kind, and pieces being raised.
     pub standing: Vec<i32>,
     pub rising: Vec<i32>,
+}
+
+/// What a mood that is made of shares of the homes gains or loses by them.
+pub fn care(part: i32, homes: i32) -> i32 {
+    mood_of([part, 0, 0, 0], 0, homes) - mood_of([0; 4], 0, homes)
+}
+
+pub fn smoke(part: i32, homes: i32) -> i32 {
+    mood_of([0; 4], part, homes) - mood_of([0; 4], 0, homes)
+}
+
+fn mood_of(served: [i32; SERVICES.len()], smoked: i32, homes: i32) -> i32 {
+    mood_at(Ration::Full, Tax::Light, served, smoked, homes)
+}
+
+fn mood_at(ration: Ration, tax: Tax, served: [i32; SERVICES.len()], smoked: i32, homes: i32) -> i32 {
+    let part = |n: i32| Fx::from_num(n) / Fx::from_num(homes.max(1));
+    mood_target(ration, tax, served.map(part), part(smoked))
 }
 
 impl TownFacts {
@@ -83,6 +111,8 @@ impl TownFacts {
 /// A minute of what came and went, in slices of two seconds.
 #[derive(Resource, Default)]
 pub struct Meter {
+    /// Whose stores it measures.
+    of: u64,
     last: Option<(u64, Goods)>,
     slices: VecDeque<([i32; GOODS], [i32; GOODS])>,
     started: u64,
@@ -99,7 +129,7 @@ impl Meter {
             return;
         };
         if now < then {
-            *self = Meter { last: self.last, ..default() };
+            *self = Meter { of: self.of, last: self.last, ..default() };
             self.started = now / SLICE;
             self.slices.push_back(default());
             return;
@@ -127,45 +157,115 @@ impl Meter {
 }
 
 /// What the town's own books say, read less often: it walks the whole town.
-#[derive(Resource, Default, PartialEq)]
+#[derive(Resource, Clone, Default, PartialEq)]
 struct Books {
     ledger: Ledger,
     cap: i32,
+    of: u64,
+    homes: HashMap<u64, Comfort>,
+    /// The home that was looked at last, and how many are still to be looked at
+    /// again since something was built or fell.
+    last: u64,
+    left: usize,
+    works: Option<u32>,
+}
+
+/// What reaches one home.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Comfort {
+    served: [bool; SERVICES.len()],
+    smoked: bool,
+}
+
+/// Every way from a home is walked to find this out, so of the homes that were
+/// seen before only one is looked at each time, and none while nothing is built.
+fn look_in(world: &mut World, books: &mut Books) {
+    let me = books.of;
+    let works = world.get_resource::<Works>().map(|w| w.version);
+    let mut all = world.query::<(&GameId, &Owner, &Building)>();
+    let mut stand: Vec<(u64, Building)> = all
+        .iter(world)
+        .filter(|(_, o, b)| o.0 == me && b.standing() && b.kind == BuildingKind::House)
+        .map(|(id, _, b)| (id.0, *b))
+        .collect();
+    stand.sort_unstable_by_key(|h| h.0);
+    if books.works != works {
+        (books.works, books.left) = (works, stand.len());
+    }
+    books.homes.retain(|id, _| stand.iter().any(|h| h.0 == *id));
+    let next = stand.iter().find(|h| h.0 > books.last).or(stand.first()).map(|h| h.0);
+    let again = next.filter(|_| books.left > 0);
+    books.last = again.unwrap_or(books.last);
+    books.left = books.left.saturating_sub(1);
+    for (id, b) in stand {
+        if Some(id) == again || !books.homes.contains_key(&id) {
+            books.homes.insert(id, comfort(world, me, &b));
+        }
+    }
+}
+
+fn comfort(world: &World, me: u64, home: &Building) -> Comfort {
+    let mut now = Comfort::default();
+    for effect in prospect(world, me, BuildingKind::House, home.at, home.facing) {
+        match effect {
+            Effect::Served(kind) => {
+                if let Some(i) = SERVICES.iter().position(|s| *s == kind) {
+                    now.served[i] = true;
+                }
+            }
+            Effect::Fouled(_) => now.smoked = true,
+            _ => {}
+        }
+    }
+    now
 }
 
 fn read_books(world: &mut World) {
     let me = world.resource::<Me>().id;
     let cap = strength_led(world, me).1.to_num();
-    let books = Books { ledger: ledger(world, me), cap };
+    let was = world.resource::<Books>();
+    let mut books = if was.of == me { was.clone() } else { Books { of: me, ..default() } };
+    look_in(world, &mut books);
+    (books.ledger, books.cap) = (ledger(world, me), cap);
     world.resource_mut::<Books>().set_if_neq(books);
 }
+
+type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast);
 
 fn gather(
     me: Res<Me>,
     tick: Res<Tick>,
     books: Res<Books>,
-    realms: Query<(&GameId, &Treasury, &Policy, &Mood, &Prices), With<Realm>>,
+    realms: Query<Purse, With<Realm>>,
     pieces: Query<(&GameId, &Owner, &Building, Has<Raising>)>,
     mut meter: ResMut<Meter>,
     mut facts: ResMut<TownFacts>,
 ) {
-    let Some((_, stock, policy, mood, prices)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
+    let Some((_, stock, policy, mood, prices, feast)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
+    let another = meter.of != me.id;
+    if another {
+        *meter = Meter { of: me.id, ..default() };
+    }
     meter.read(tick.0, &stock.0);
     let mut standing = vec![0; BuildingKind::ALL.len()];
     let mut rising = standing.clone();
     let mut keep = 0;
+    let mut pride = 0;
     for (.., b, raising) in pieces.iter().filter(|(_, o, ..)| o.0 == me.id) {
         if b.standing() {
             standing[b.kind as usize] += 1;
             if b.kind == BuildingKind::Keep {
                 keep = b.level;
             }
+            if b.kind == BuildingKind::GreatWork {
+                pride += i32::from(b.level) * PRIDE;
+            }
         }
         if raising || !b.standing() {
             rising[b.kind as usize] += 1;
         }
     }
-    let (books, cap) = (&books.ledger, books.cap);
+    let (homes, books, cap) = (&books.homes, &books.ledger, books.cap);
     let mut idle: Vec<(Wait, i32)> = Vec::new();
     for (_, w) in &books.resting {
         match idle.iter_mut().find(|(k, _)| k == w) {
@@ -187,9 +287,18 @@ fn gather(
         cap,
         standing,
         rising,
+        homes: homes.len() as i32,
+        pride,
+        feast: (feast.0.saturating_sub(tick.0) / TICKS_PER_SECOND) as i32,
         ..default()
     };
-    next.mood_to = mood_target(policy.ration, policy.tax, saladin_sim::mood::SERVICES.map(|k| Fx::from_num(i32::from(next.has(k)))), Fx::ZERO);
+    // A service that is only planned comforts nobody yet.
+    next.served = std::array::from_fn(|i| if next.has(SERVICES[i]) { homes.values().filter(|h| h.served[i]).count() as i32 } else { 0 });
+    next.smoked = homes.values().filter(|h| h.smoked).count() as i32;
+    let larder: i32 = [Good::Food, Good::Grain, Good::Flour].iter().map(|&g| stock.0.get(g)).sum();
+    let ration = if larder == 0 { Ration::None } else { policy.ration };
+    let cheer = pride + if next.feast > 0 { FEAST } else { 0 };
+    next.mood_to = (mood_at(ration, policy.tax, next.served, next.smoked, next.homes) + cheer).min(100);
     for &good in Good::ALL {
         let i = good as usize;
         let (gain, loss) = meter.rate(i);
@@ -197,7 +306,7 @@ fn gather(
     }
     for &good in Good::ALL {
         let i = good as usize;
-        next.shown[i] = facts.shown[i] || belongs(good, &next);
+        next.shown[i] = !another && facts.shown[i] || belongs(good, &next);
         next.short[i] = why_short(good, &next);
     }
     facts.set_if_neq(next);

@@ -6,9 +6,11 @@
 //!
 //! town sweep [seeds]                     looks for anybody stuck, on any ground
 //! town cost [players]                    what a tick of it costs
+//! town raid [seeds]                      horsemen among the fields, four times
 
 mod plan;
 
+use bevy_ecs::prelude::*;
 use plan::*;
 use saladin_protocol::*;
 use saladin_sim::*;
@@ -76,7 +78,7 @@ fn play(map: &Arc<GameMap>, layout: Layout, minutes: u64) -> (Vec<Minute>, Watch
     (out, watch, steward.refused)
 }
 
-fn detail(w: &mut bevy_ecs::world::World) {
+fn detail(w: &mut World) {
     let l = systems::ledger(w, 1);
     println!("    callings {:?} resting {:?}", l.callings, l.resting.iter().map(|r| r.1.to_string()).collect::<Vec<_>>());
     for (id, why) in &l.held_up {
@@ -100,6 +102,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "sweep") {
         return sweep(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(48));
+    }
+    if args.first().is_some_and(|a| a == "raid") {
+        return raid(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(12));
     }
     if args.first().is_some_and(|a| a == "cost") {
         return cost(args.get(1).and_then(|a| a.parse().ok()).unwrap_or(8));
@@ -225,4 +230,105 @@ fn cost(players: u64) {
     println!("one tick: median {:.0} us, 90% {:.0}, 99% {:.0}, 99.9% {:.0}, worst {:.0}", part(0.5), part(0.9), part(0.99), part(0.999), part(1.0));
     let mean = took.iter().map(|t| t.0).sum::<f64>() / took.len() as f64;
     println!("mean {mean:.0} us; the five dearest, by tick: {:?}", took.iter().rev().take(5).map(|t| (t.1, t.0 as u32)).collect::<Vec<_>>());
+}
+
+/// A plain town is ridden through for a minute in every three, by horse and foot
+/// that nobody fights. Who dies, who comes too near, and how soon is the town
+/// itself again? The same town left in peace is what it is held against.
+fn raid(seeds: u64) {
+    let seeds: Vec<u64> = (1..=seeds).collect();
+    let rows: Vec<String> = seeds
+        .chunks(6)
+        .flat_map(|lot| {
+            std::thread::scope(|s| {
+                let lot: Vec<_> = lot.iter().map(|&seed| s.spawn(move || raided(seed))).collect();
+                lot.into_iter().map(|h| h.join().expect("a town fell over")).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    rows.iter().for_each(|r| println!("{r}"));
+}
+
+fn raided(seed: u64) -> String {
+    const MINUTE: u64 = 60 * TICKS_PER_SECOND;
+    let map = Arc::new(GameMap::generate(MapSpec { seed, theatre: Theatre::Outremer, players: 2 }));
+    let go = |raids: bool| {
+        let mut app = begin(map.clone(), 2);
+        let mut steward = Steward::new(1, Layout::Plain);
+        let mut watch = Watch::default();
+        let (mut band, mut dead, mut near, mut slow, mut before, mut away) = (Vec::new(), 0, 0u64, Vec::new(), 0, None);
+        for t in 1..=16 * MINUTE {
+            let w = app.world_mut();
+            let mine = |w: &mut World| {
+                let mut all: Vec<(u64, V2, Settler, bool)> = w
+                    .query::<(&GameId, &Owner, &Body, &Settler, Has<Housed>)>()
+                    .iter(w)
+                    .filter(|s| s.1.0 == 1)
+                    .map(|(id, _, b, s, h)| (id.0, b.pos, *s, h))
+                    .collect();
+                all.sort_unstable_by_key(|s| s.0);
+                all
+            };
+            let busy = |all: &[(u64, V2, Settler, bool)]| all.iter().filter(|s| s.2.wait.is_none() && s.2.errand != Errand::Idle).count();
+            steward.think(w);
+            let turn = t.checked_sub(4 * MINUTE).map(|t| t % (3 * MINUTE));
+            if raids && turn == Some(0) {
+                before = busy(&mine(w));
+                let mut farms: Vec<(u64, V2)> = w
+                    .query::<(&GameId, &Owner, &Building)>()
+                    .iter(w)
+                    .filter(|b| b.1.0 == 1 && b.2.kind == BuildingKind::Farm && b.2.standing())
+                    .map(|b| (b.0.0, b.2.centre()))
+                    .collect();
+                farms.sort_unstable_by_key(|f| f.0);
+                let keep = map.seats()[0].keep.centre();
+                let at = farms.last().map_or(keep, |f| f.1);
+                let out = at.sub(keep);
+                let far = out.len().max(Fx::ONE);
+                let from = at.add(out.scale(Fx::from_num(26) / far));
+                let from = map.nearest_open(Domain::Land, from, 20).unwrap_or(at);
+                for kind in [CompanyKind::Mamluks, CompanyKind::Archers] {
+                    let id = setup::raise_company(w, 2, kind, company_def(kind).men as usize, from, 0);
+                    give(w, 2, PlayerCommand::Order { companies: vec![id], intent: Intent::to(Task::Advance, at), queued: false });
+                    band.push(id);
+                }
+            }
+            if raids && turn == Some(MINUTE) {
+                for id in band.drain(..) {
+                    give(w, 2, PlayerCommand::Disband { company: id });
+                }
+                away = Some(t);
+            }
+            let had = mine(w);
+            step(w);
+            if t % 4 == 1 {
+                watch.look(w);
+            }
+            let all = mine(w);
+            if raids && turn.is_some_and(|t| t < MINUTE) {
+                for s in had.iter().filter(|s| !matches!(s.2.errand, Errand::Enlisting { .. }) && all.binary_search_by_key(&s.0, |a| a.0).is_err()) {
+                    dead += 1;
+                    if std::env::var("TOWN_DETAIL").is_ok() {
+                        println!("{seed} {t} {:?} wait {:?} load {:?} from the Keep {}", s.2.errand, s.2.wait, s.2.load, dist(s.1, map.seats()[0].keep.centre()));
+                    }
+                }
+                let foes: Vec<V2> = w.query::<(&Owner, &Body, &Soldier)>().iter(w).filter(|s| s.0.0 == 2).map(|s| s.1.pos).collect();
+                near += all.iter().filter(|s| !s.3 && foes.iter().any(|f| dist2(*f, s.1) < fx!("36"))).count() as u64;
+            }
+            if away.is_some_and(|a| busy(&all) * 10 >= before * 9 || t > a + MINUTE) {
+                slow.push((t - away.take().expect("just seen")) / TICKS_PER_SECOND);
+            }
+        }
+        let w = app.world_mut();
+        let broken = invariants::check(w);
+        assert!(broken.is_empty(), "{broken:?}");
+        let made = get::<Tally>(w, 1).unwrap().gathered;
+        let people = w.query::<(&Owner, &Settler)>().iter(w).filter(|s| s.0.0 == 1).count();
+        (made, people, dead, near / TICKS_PER_SECOND, slow, watch)
+    };
+    let (peace, war) = (go(false), go(true));
+    format!(
+        "seed {seed:>2}: gathered {} in peace, {} raided ({}%); people {} and {}; {} killed; {} man-seconds within 6 tiles; nine in ten back after {:?} s; unexplained {} ticks, longest load {} s",
+        peace.0, war.0, war.0 * 100 / peace.0, peace.1, war.1, war.2, war.3, war.4, war.5.worst, war.5.carried / TICKS_PER_SECOND,
+    )
 }

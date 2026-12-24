@@ -58,7 +58,7 @@ def ruined(zones, seed, half):
     return crown
 
 
-# kind: (builder, half extents, courses raised, what a ruin keeps, crane spot)
+# Zone standing for "everything else" in the tables below.
 WALLS = None
 CASTLE = {
     "keep": (lambda side, low: (keep_crusader if side == "crusader" else keep_ayyubid).build(low), (1.5, 1.5)),

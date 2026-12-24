@@ -126,7 +126,9 @@ fn write(path: &Path, layers: &[Vec<(usize, Vec<u8>)>], srgb: bool) -> Result<()
     let image = ImageRef {
         surfaces,
         kind: TextureKind::Texture2D,
-        desc: FormatDesc { format: source, color_space, alpha: AlphaMode::Straight },
+        // The alpha holds height or occlusion. Declared as real alpha, the other
+        // channels would be multiplied by it and lost wherever it is empty.
+        desc: FormatDesc { format: source, color_space, alpha: AlphaMode::Opaque },
     };
     let settings = ConvertSettings {
         format: Some(TargetFormat::Compressed { format: target, encoder: Encoder::Auto }),

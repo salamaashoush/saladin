@@ -10,7 +10,7 @@ use crate::facts::army::{ArmyFacts, CompanyFact};
 use crate::facts::focus::{BuildingFact, Focus, FocusFacts, Worker};
 use crate::facts::town::TownFacts;
 use crate::facts::war::{SiteFact, WarFacts};
-use crate::interact::BUILD_KEYS;
+use crate::interact::{BUILD_KEYS, mark};
 use crate::keys::{self, Binding};
 use crate::kit;
 use crate::mount::mount;
@@ -152,7 +152,7 @@ fn build_menu(c: &Common, art: &Renders, f: &TownFacts, mode: &Mode) -> El {
     let (_, name, line) = trade_words(now);
     kit::titled(l, "Build", Icon::Building, Some(kit::cap(&c.key(Binding::Build)).tip(Tip::new("Open the build menu", "The letters then choose a building and the numbers a page."))))
         .w(WIDE)
-        .mark("build")
+        .mark(mark::BUILD)
         .kid(row(4.).kids(tabs))
         .kid(
             row(space::SMALL)
@@ -617,8 +617,7 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
         BuildState::Blueprint => "Planned",
     };
     let level = (def.levels > 1 && standing).then(|| {
-        let names = if keep { ["First", "Second", "Third"][usize::from(b.level.clamp(1, 3)) - 1] } else if b.level > 1 { "High" } else { "Low" };
-        text(names, Type::Heading).px(15.5).tint(theme::PEARL)
+        text(words::level(b.kind, b.level), Type::Heading).px(15.5).tint(theme::PEARL)
     });
     let mut body = kit::titled(l, words::building_name(b.kind, l.faction), words::building_icon(b.kind), level).w(WIDE).kid(
         row(space::BASE)
@@ -632,7 +631,10 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
                     .tip(Tip::new("The next of these", "Look at each in turn."))
                     .kid(match art.frame(b.kind, l.faction).filter(|_| b.state == BuildState::Rising) {
                         Some(frame) => crate::el::image(frame, 92., 76.),
-                        None => build_picture(art, b.kind, l, 92., 76.),
+                        None => match art.stage(b.kind, l.faction, b.level) {
+                            Some(i) => crate::el::image(i, 92., 76.),
+                            None => build_picture(art, b.kind, l, 92., 76.),
+                        },
                     }),
             )
             .kid(
@@ -756,8 +758,7 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
         let mut last = Vec::new();
         if b.level < def.levels && b.raising.is_none() {
             let price = saladin_sim::labour::work_to_raise(b.kind, b.level + 1).0;
-            let what = if keep { "Raise the Keep" } else { "Raise it higher" };
-            let gain = if keep { "Two more companies, and a council that lasts the whole match." } else { "Higher, and half as strong again." };
+            let (what, gain) = words::raise(b.kind, b.level + 1);
             last.push(
                 kit::quiet(l, what, UiAction::Command(PlayerCommand::Upgrade { building: b.id }))
                     .h(34.)

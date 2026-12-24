@@ -1,5 +1,6 @@
 //! What covers the field: the menu, leaving, and the story of a finished match.
 
+use super::aside::Aside;
 use super::{Common, common_changed};
 use crate::action::{Chart, Overlay, ResultsTab, UiAction};
 use crate::art::{Icon, Surface};
@@ -18,9 +19,10 @@ use bevy::prelude::*;
 use saladin_bridge::{Link, Outcome, Settings};
 use saladin_protocol::{Event, GameId, Mind, Realm, Tally, TICKS_PER_SECOND};
 use saladin_sim::mind::Thought;
+use saladin_sim::planner::voice;
 use saladin_sim::SiteKind;
 
-fn menu(c: &Common, link: &Link) -> El {
+fn menu(c: &Common, link: &Link, saved: Option<u64>) -> El {
     let l = &c.me.livery;
     let item = |device: Icon, words: &str, act: UiAction, first: bool| {
         let e = row(space::BASE)
@@ -37,7 +39,14 @@ fn menu(c: &Common, link: &Link) -> El {
         .w(380.)
         .kid(item(Icon::Play, "Return to the field", UiAction::Lower, true))
         .when(!link.networked, |e| {
-            e.kid(item(Icon::Seal, "Save", UiAction::Save, false)).kid(item(Icon::Book, "Load the last save", UiAction::Load, false))
+            let save = item(Icon::Seal, "Save", UiAction::Save, false).maybe(saved.map(|at| {
+                row(5.)
+                    .grow()
+                    .justify(JustifyContent::FlexEnd)
+                    .kid(icon(Icon::Check, 18.).tint(theme::GOOD))
+                    .kid(text(format!("Saved at {}", words::clock(at)), Type::Strong).px(16.).tint(theme::GOOD))
+            }));
+            e.kid(save).kid(item(Icon::Book, "Load the last save", UiAction::Load, false))
         })
         .kid(item(Icon::Gear, "Settings", UiAction::Raise(Overlay::Settings), false))
         .kid(item(Icon::Back, "Leave the match", UiAction::Raise(Overlay::ConfirmLeave), false))
@@ -48,16 +57,16 @@ fn menu(c: &Common, link: &Link) -> El {
         ).px(17.).tint(theme::PEARL_DIM))
 }
 
-fn leave(c: &Common, link: &Link) -> El {
+fn leave(c: &Common, link: &Link, saved: Option<u64>) -> El {
     let l = &c.me.livery;
     let alone = !link.networked;
     kit::titled(l, "Leave the match?", Icon::Back, None)
         .w(470.)
         .kid(prose(
-            if alone {
-                "What is not saved is lost."
-            } else {
-                "A steward will mind your realm. You can come back with the same code while the match lasts."
+            match saved {
+                _ if !alone => "A steward will mind your realm. You can come back with the same code while the match lasts.".to_string(),
+                Some(at) => format!("Saved at {}. What came after is lost.", words::clock(at)),
+                None => "This match has not been saved, and will be lost.".into(),
             },
             Type::Body,
         ))
@@ -250,6 +259,7 @@ struct Ended<'w, 's> {
     outcome: Res<'w, Outcome>,
     link: Res<'w, Link>,
     settings: Res<'w, Settings>,
+    aside: Res<'w, Aside>,
     tallies: Query<'w, 's, (&'static GameId, &'static Tally), With<Realm>>,
     minds: Query<'w, 's, (&'static GameId, &'static Mind)>,
 }
@@ -449,7 +459,7 @@ fn graphs(c: &Common, e: &Ended) -> El {
         }))
 }
 
-fn thought(t: &Thought) -> El {
+fn thought(war: &WarFacts, whose: u64, t: &Thought) -> El {
     let (device, name) = words::goal(t.goal);
     row(space::SMALL)
         .rigid()
@@ -458,7 +468,7 @@ fn thought(t: &Thought) -> El {
         .kid(icon(device, 22.).tint(theme::BRASS_LIGHT))
         .kid(
             col(0.).grow().kid(text(name, Type::Strong)).kid(
-                prose(format!("{} So: {}.", words::reason(t.reason), words::method(t.method)), Type::Voice).px(16.5).tint(theme::PEARL_DIM),
+                prose(war.aloud(whose, |n| voice::thought(t, n)), Type::Voice).px(16.5).tint(theme::PEARL_DIM),
             ),
         )
 }
@@ -485,7 +495,7 @@ fn minds(c: &Common, e: &Ended) -> El {
                     .kid(kit::shield(l, c.prefs.dyes, b, 34.))
                     .kid(col(0.).kid(text(b.name.clone(), Type::Heading)).kid(text(persona, Type::Small))),
             )
-            .kid(col(11.).scrolls().kids(m.journal.iter().rev().take(24).rev().map(thought)))
+            .kid(col(11.).scrolls().kids(m.journal.iter().rev().take(24).rev().map(|t| thought(&e.war, b.id, t))))
     });
     let body = row(space::BASE).align(AlignItems::Stretch);
     if n == 0 {
@@ -543,8 +553,8 @@ fn over(c: Common, e: Ended) -> Option<El> {
         return None;
     }
     let body = match c.nav.overlay? {
-        Overlay::Menu => menu(&c, &e.link),
-        Overlay::ConfirmLeave => leave(&c, &e.link),
+        Overlay::Menu => menu(&c, &e.link, e.aside.saved),
+        Overlay::ConfirmLeave => leave(&c, &e.link, e.aside.saved),
         Overlay::Settings => settings::panel(&c.me.livery, &c.nav, &c.prefs, &e.settings, &c.canvas).kid(
             row(0.).justify(JustifyContent::FlexEnd).kid(kit::button(&c.me.livery, "Done", UiAction::Lower)),
         ),
@@ -596,6 +606,7 @@ pub(super) fn plugin(app: &mut App) {
                     .or_else(resource_changed::<Graphs>)
                     .or_else(resource_changed::<Outcome>)
                     .or_else(resource_changed::<Link>)
+                    .or_else(resource_changed::<Aside>)
                     .or_else(resource_changed::<Settings>),
             ),
             after.pipe(mount::<AfterSlot>).run_if(common_changed.or_else(resource_changed::<Outcome>)),

@@ -49,7 +49,7 @@ const TIERS: [Tier; 4] = [
 ];
 const MAPS: [&str; 3] = ["basecolor_team", "normal", "orm"];
 /// Changes with anything that alters the output for the same input.
-const RECIPE: u32 = 1;
+const RECIPE: u32 = 2;
 
 struct Level {
     side: usize,
@@ -161,7 +161,9 @@ fn write(path: &Path, mips: &[(usize, Vec<u8>)], srgb: bool) -> Result<usize, Bo
     let image = ImageRef {
         surfaces: vec![levels],
         kind: TextureKind::Texture2D,
-        desc: FormatDesc { format: source, color_space, alpha: AlphaMode::Straight },
+        // The alpha holds the team mask. Declared as real alpha, colour would be
+        // multiplied by it and lost wherever the mask is empty.
+        desc: FormatDesc { format: source, color_space, alpha: AlphaMode::Opaque },
     };
     let settings = ConvertSettings {
         format: Some(TargetFormat::Compressed { format: target, encoder: Encoder::Auto }),
@@ -262,4 +264,27 @@ fn main() -> Result<(), Box<dyn Error>> {
     let listing = json!({ "tiers": totals, "assets": homes, "pages": entries });
     std::fs::write(target.join("pages.json"), serde_json::to_string_pretty(&listing)? + "\n")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colour_and_mask_do_not_touch_each_other() {
+        for (srgb, mask) in [(true, 0), (true, 90), (true, 255), (false, 0)] {
+            let stone = [180, 150, 110, mask];
+            let mip = vec![(4, stone.repeat(16))];
+            let path = std::env::temp_dir().join(format!("pack_textures_{}_{srgb}_{mask}.ktx2", std::process::id()));
+            write(&path, &mip, srgb).unwrap();
+            let file = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let image = ctt::input::ktx2::decode_ktx2_image(&file).unwrap();
+            let mut texels = [0; 64];
+            bcdec_rs::bc7(&image.surfaces[0][0].data, &mut texels, 16);
+            for texel in texels.chunks_exact(4) {
+                assert!(texel.iter().zip(stone).all(|(got, want)| got.abs_diff(want) <= 3), "{texel:?} came out of {stone:?}");
+            }
+        }
+    }
 }

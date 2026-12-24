@@ -154,10 +154,15 @@ CROWDS = {
 }
 
 
+# Bystanders are looked at less than soldiers: near, and from afar.
+KEPT = (0.55, 0.17)
+
+
 def crowd(kind, side, detail=0):
-    Sculpt.coarse = (0.62, 0.42)[detail]
+    Sculpt.coarse = 0.7
     try:
         m = Sculpt(f"crowd_{kind}_{side}")
+        m.share = KEPT[detail]
         for who, manner, x, z, turn, n in CROWDS[kind]:
             if who == "child":
                 take(m, _child(side, n), (x, z), turn, 0.66, n)
@@ -179,9 +184,10 @@ def crowd(kind, side, detail=0):
 
 
 def vendor(side, detail=0):
-    Sculpt.coarse = (0.7, 0.45)[detail]
+    Sculpt.coarse = 0.7
     try:
         m = Sculpt(f"vendor_{side}")
+        m.share = KEPT[detail]
         man = pose(settler(side, "man", 2 if side == "crusader" else 1), {"ArmR": (62, 24), "ForearmR": (26, 0), "ArmL": (40, 8), "ForearmL": (50, 0)})
         return take(m, man, n=3)
     finally:
@@ -190,9 +196,10 @@ def vendor(side, detail=0):
 
 def pilgrim(n, detail=0):
     """Kneeling upright with joined hands, facing +z."""
-    Sculpt.coarse = (0.7, 0.45)[detail]
+    Sculpt.coarse = 0.7
     try:
         m = Sculpt(f"pilgrim_{n}_crusader")
+        m.share = KEPT[detail]
         who = pose(settler("crusader", "woman" if n == 2 else "man", n), {"ArmR": (28, 0), "ForearmR": (88, 0, 34), "ArmL": (28, 0), "ForearmL": (88, 0, 34)})
         sit(who, crossed=False, drop=0.24)
         for i, (part, points, *rest) in enumerate(who.pieces[-6:]):
@@ -206,9 +213,10 @@ def pilgrim(n, detail=0):
 
 def worshipper(posture, detail=0):
     """At prayer, facing +z, feet at the rear of a rug."""
-    Sculpt.coarse = (0.7, 0.45)[detail]
+    Sculpt.coarse = 0.7
     try:
         m = Sculpt(f"worshipper_{posture}_ayyubid")
+        m.share = KEPT[detail]
         man = settler("ayyubid", "man", {"standing": 1, "bowing": 3, "sitting": 4, "prostrate": 1}[posture])
         if posture == "standing":
             pose(man, {"ArmR": (18, 5), "ForearmR": (70, 0, 55), "ArmL": (18, 5), "ForearmL": (64, 0, 55)})
