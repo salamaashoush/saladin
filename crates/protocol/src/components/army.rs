@@ -147,6 +147,11 @@ pub struct Contact {
     pub post: V2,
     /// Enough men have an enemy within reach: the standard halts.
     pub locked: bool,
+    /// When it last had him within reach, or was on its way to him.
+    pub tried: u64,
+    /// Whom it has given up as out of reach, and until when.
+    pub shunned: u64,
+    pub until: u64,
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

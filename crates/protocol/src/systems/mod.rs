@@ -102,11 +102,13 @@ pub(crate) fn every(n: u64) -> impl FnMut(Res<Tick>) -> bool + Clone {
     move |tick: Res<Tick>| tick.0.is_multiple_of(n)
 }
 
-/// Drop what the town keeps between ticks. Its ways are filed by row id, and
-/// another match gives the same ids to other things.
+/// Drop what is kept between ticks. The town files its ways by row id, and another
+/// match gives the same ids to other things; the march remembers which castle it
+/// last looked over for roads.
 pub(crate) fn forget(world: &mut World) {
     world.remove_resource::<work::Town>();
     world.remove_resource::<work::Shelf>();
+    march::forget(world);
     world.insert_resource(Wounds::default());
     world.insert_resource(Shocks::default());
 }

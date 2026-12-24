@@ -305,3 +305,46 @@ fn a_battle_is_the_same_on_every_machine_and_from_a_save_in_the_middle() {
     }
     assert!(fell > 20, "{fell} fell");
 }
+
+#[test]
+fn a_company_leaves_alone_whom_it_cannot_get_at_and_goes_on() {
+    let mut app = meadow(70);
+    // A carter who has got himself into the middle of a block of houses.
+    for (x, y) in (0..3).flat_map(|y| (0..3).map(move |x| (28 + 2 * x, 27 + 2 * y))) {
+        build(&mut app, 2, BuildingKind::House, (x, y), 0);
+    }
+    let man = setup::spawn_settler(app.world_mut(), 2, Tile::new(20, 50).centre());
+    let e = entity(app.world(), man).unwrap();
+    app.world_mut().entity_mut(e).remove::<Settler>().insert(Caravan {
+        from: 0,
+        to: 0,
+        load: Goods::default(),
+        route: Vec::new(),
+        next: 0,
+    });
+    get_mut::<Body>(app.world_mut(), man).unwrap().pos = Tile::new(31, 30).centre();
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (15, 34), 0);
+    send(&mut app, 1, &[id], Task::Advance, (52, 34));
+    tick(&mut app, 45 * 20);
+    let at = part::<Route>(&app, id).anchor;
+    assert!(at.x > Fx::from_num(50), "still at {at:?} with {:?}", part::<Contact>(&app, id));
+}
+
+#[test]
+fn a_wagon_can_be_cut_down() {
+    let mut app = meadow(70);
+    let wagon = setup::spawn_settler(app.world_mut(), 2, Tile::new(30, 30).centre());
+    let e = entity(app.world(), wagon).unwrap();
+    app.world_mut().entity_mut(e).remove::<Settler>().insert(Caravan {
+        from: 0,
+        to: 0,
+        load: Goods::default(),
+        route: Vec::new(),
+        next: 0,
+    });
+    let riders = raise(&mut app, 1, CompanyKind::Turcopoles, (18, 30), 0);
+    let intent = Intent { subject: wagon, ..Intent::to(Task::Attack, Tile::new(30, 30).centre()) };
+    give(&mut app, 1, PlayerCommand::Order { companies: vec![riders], intent, queued: false });
+    tick(&mut app, 400);
+    assert!(entity(app.world(), wagon).is_none(), "{:?}", part::<Contact>(&app, riders));
+}

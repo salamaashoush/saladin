@@ -44,6 +44,11 @@ const WHEEL: Fx = fx!("2.5");
 /// How far a feigned flight goes.
 const FEIGN: i32 = 12;
 
+pub(super) fn forget(world: &mut World) {
+    world.remove_resource::<Paths>();
+    world.remove_resource::<Joints>();
+}
+
 #[derive(Resource, Default)]
 struct Paths(AStar);
 
@@ -283,6 +288,8 @@ fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, astar: &mut AStar
     let in_time = in_time || known.is_some();
     if let Some(way) = known {
         found = way;
+    } else if in_time && again && !chase && way::shut_in(&lie, astar, goal, from, &mut s.spent) {
+        return;
     } else if in_time {
         let way = astar.search(&lie, from, goal, if chase { CHASE_BUDGET } else { ROUTE_BUDGET });
         s.spent += way.looked;

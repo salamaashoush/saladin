@@ -202,6 +202,8 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
         if gait.looses
             && let Some(foe) = get::<Body>(world, m.soldier.target)
         {
+            let closes = get::<Soldier>(world, m.soldier.target).is_some_and(|f| def.rides_down(f.kind));
+            let range = if closes { fx!("1.2") } else { range };
             let reach = range + fx!("0.3");
             let gap = dist(foe.pos, m.body.pos);
             let near = gap <= reach;

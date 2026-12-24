@@ -17,6 +17,11 @@ use saladin_sim::{
 /// Whatever reaches this far leaves the hand.
 pub(super) const THROW: Fx = fx!("3");
 
+/// Ticks a company stands before an enemy it cannot get at, and how long it then
+/// leaves him alone.
+const PATIENCE: u64 = 3 * TICKS_PER_SECOND;
+const GRUDGE: u64 = 15 * TICKS_PER_SECOND;
+
 /// Hurt done to one man or beast this tick. Whatever harms people, a siege
 /// included, puts it here before `fight` runs, and it is dealt out there.
 #[derive(Clone, Copy, Debug)]
@@ -213,7 +218,7 @@ fn fight(world: &mut World, mut scratch: Local<Scratch>) {
 
 fn find_prey(world: &mut World, s: &mut Scratch) {
     s.prey.clear();
-    let mut all = world.query_filtered::<(&GameId, &Owner, &Body), (With<Settler>, Without<Housed>)>();
+    let mut all = world.query_filtered::<(&GameId, &Owner, &Body), (Or<(With<Settler>, With<Caravan>)>, Without<Housed>)>();
     s.prey.extend(all.iter(world).map(|(id, o, b)| Prey {
         id: id.0,
         team: get::<Realm>(world, o.0).map_or(works::NEUTRAL, |r| r.team),
@@ -229,15 +234,29 @@ fn gap(a: &Band, b: &Band) -> Fx {
 
 /// Every company looks for the enemy it should be minding.
 fn turn_to_foes(world: &mut World, s: &mut Scratch) {
+    let tick = world.resource::<Tick>().0;
     s.contacts.clear();
     for (n, band) in s.roster.bands.iter().enumerate() {
-        let old = world.get::<Contact>(band.entity).copied().unwrap_or_default();
+        let mut old = world.get::<Contact>(band.entity).copied().unwrap_or_default();
         let Some(t) = s.tempers[n] else {
             s.contacts.push(old);
             continue;
         };
         let post = if old.foe == 0 { t.anchor } else { old.post };
         let named = if t.order.task == Task::Attack { t.order.subject } else { 0 };
+        if old.foe != 0 && old.foe != named {
+            // It has gone as near as it can and stands there. Whoever sits where
+            // nobody gets at him does not keep a company from its business.
+            let stands = world
+                .get::<Route>(band.entity)
+                .is_some_and(|r| r.arrived && r.order.is_some_and(|o| o.subject == old.foe));
+            if !stands {
+                old.tried = tick;
+            } else if tick > old.tried + PATIENCE {
+                (old.shunned, old.until) = (old.foe, tick + GRUDGE);
+            }
+        }
+        let shunned = |id: u64| id == old.shunned && id != named && tick < old.until;
         let mut best: Option<(Fx, u64, V2)> = None;
         let mut offer = |score: Fx, id: u64, at: V2| {
             if best.is_none_or(|b| (score, id) < (b.0, b.1)) {
@@ -255,7 +274,7 @@ fn turn_to_foes(world: &mut World, s: &mut Scratch) {
         };
         if t.seek > Fx::ZERO {
             for foe in &s.roster.bands {
-                if foe.team == band.team {
+                if foe.team == band.team || shunned(foe.id) {
                     continue;
                 }
                 let gap = gap(band, foe);
@@ -279,11 +298,11 @@ fn turn_to_foes(world: &mut World, s: &mut Scratch) {
             }
             for m in &s.roster.men[s.roster.leaders..] {
                 let gap = dist(m.body.pos, band.middle) - band.spread;
-                if m.team != band.team && (m.id == named || gap <= t.seek && !apart(m.body.layer, m.body.pos)) {
+                if m.team != band.team && !shunned(m.id) && (m.id == named || gap <= t.seek && !apart(m.body.layer, m.body.pos)) {
                     offer(if m.id == named { fx!("-100") } else { gap + fx!("1") }, m.id, m.body.pos);
                 }
             }
-            for p in s.prey.iter().filter(|p| p.team != band.team) {
+            for p in s.prey.iter().filter(|p| p.team != band.team && !shunned(p.id)) {
                 let gap = dist(p.at, band.middle) - band.spread;
                 if p.id == named || gap <= t.seek && t.order.task != Task::Hold && !apart(Layer::Ground, p.at) {
                     offer(if p.id == named { fx!("-100") } else { gap + fx!("10") }, p.id, p.at);
@@ -291,8 +310,15 @@ fn turn_to_foes(world: &mut World, s: &mut Scratch) {
             }
         }
         s.contacts.push(match best {
-            Some((_, foe, at)) => Contact { foe, at, post, locked: old.locked && old.foe != 0 },
-            None => Contact::default(),
+            Some((_, foe, at)) => Contact {
+                foe,
+                at,
+                post,
+                locked: old.locked && old.foe != 0,
+                tried: if foe == old.foe { old.tried } else { tick },
+                ..old
+            },
+            None => Contact { shunned: old.shunned, until: old.until, ..Contact::default() },
         });
     }
 }
@@ -378,6 +404,9 @@ fn pick_targets(world: &mut World, map: &Map, s: &mut Scratch) {
         // Once locked it takes an empty front to let go, or the line would jerk.
         let enough = if contact.locked { engaged > 0 } else { engaged >= share };
         s.contacts[n].locked = contact.foe != 0 && enough;
+        if engaged > 0 {
+            s.contacts[n].tried = world.resource::<Tick>().0;
+        }
     }
     for i in s.roster.leaders..s.roster.men.len() {
         let m = s.roster.men[i];
@@ -513,7 +542,15 @@ fn faces(t: &Temper, own: V2, from: V2) -> bool {
 /// A blow hand to hand.
 fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knife: bool, wounds: &mut Vec<Wound>) {
     let by = if m.company != 0 { m.company } else { m.id };
-    let attack = if knife { (Fx::from_num(arms.attack) * combat::SIDEARM).to_num() } else { arms.attack };
+    let attack = match knife {
+        true if s.index.get(&m.soldier.target).is_some_and(|&j| {
+            let foe = &s.roster.men[j];
+            m.company != 0 && foe.company != 0 && company_def(m.soldier.kind).rides_down(foe.soldier.kind)
+        }) => arms.attack,
+        true if arms.mounted => combat::SABRE,
+        true => combat::KNIFE,
+        false => arms.attack,
+    };
     let kind = if knife { DamageType::Slash } else { arms.damage };
     let Some(&j) = s.index.get(&m.soldier.target) else {
         wounds.push(Wound { to: m.soldier.target, by, hurt: blow(attack, kind, ArmorClass::Unarmored, Fx::ONE) });
@@ -534,7 +571,7 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         && ours.is_some_and(|t| t.steady)
         && is_frontal(m.body.heading, m.body.pos, foe.body.pos)
     {
-        much *= combat::SPEARS_KEEP_OFF;
+        much *= if arms.damage == DamageType::Pierce { combat::SPEARS_KEEP_OFF } else { combat::SHIELDS_KEEP_OFF };
     }
 
     if theirs.is_some_and(|t| t.braced && faces(&t, foe.body.pos, m.body.pos)) {
@@ -652,7 +689,8 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     }
     let moving = mark.is_some_and(|f| s.tempers.get(f.band).copied().flatten().is_some_and(|t| !t.steady));
     let gap = dist(at, m.body.pos);
-    if luck(1) >= combat::aim(gap, arms.range, moving) {
+    let scattered = mark.is_some_and(|f| f.company != 0 && company_def(f.soldier.kind).skirmishes());
+    if luck(1) >= combat::aim(gap, arms.range, moving) - if scattered { combat::SCATTERED } else { 0 } {
         return;
     }
     let strays = luck(2) < combat::stray(friends, foes);

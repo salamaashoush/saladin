@@ -11,7 +11,7 @@ use field::{Field, meadow};
 use saladin_protocol::*;
 use saladin_sim::*;
 
-const LIMIT: u32 = 20 * 150;
+const LIMIT: u32 = 20 * 150 + 1;
 
 /// What a full company is worth: arms are iron and wood that somebody smithed,
 /// and every man of it was a pair of working hands.
@@ -76,6 +76,8 @@ enum Plan {
     /// Foot stands braced with bows behind it while the horse rides round, and
     /// charges when the enemy is locked with the foot.
     HammerAndAnvil,
+    /// Foot goes forward with bows behind it, and the horse does as above.
+    Captain,
     /// Keep away from whoever comes near and shoot from a distance.
     Kite,
 }
@@ -104,6 +106,18 @@ impl Side {
     }
 }
 
+/// An army of equal worth for either side, by the shares of its price that go to
+/// the line, to shooters, to heavy and to light horse.
+fn host(side: Faction, budget: f64, shares: [f64; 4]) -> Side {
+    use CompanyKind::*;
+    let kinds = match side {
+        Faction::Crusader => [Sergeants, Crossbows, Knights, Turcopoles],
+        _ => [SpearGuard, Archers, Mamluks, Turkmens],
+    };
+    let army = kinds.iter().zip(shares).flat_map(|(&k, share)| Side::bought(k, budget * share).army).collect();
+    Side { army, plan: vec![(0, Plan::Captain)], place: (0, 0), facing: None }
+}
+
 fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
     // Every other run the sides change ends, so the ground favours nobody.
     let swap = run % 2 == 1;
@@ -117,6 +131,9 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
             let screened = company_def(kind).role == Role::Missile && side.army.iter().any(|a| company_def(a.0).role == Role::Foot);
             let along = if screened { 36 + side.place.0 } else { along };
             let depth = if screened { 5 } else { 0 } + 9 + side.place.1 + run as i32 % 5 / 2;
+            // Nobody meets on a drawing board: they come a little apart and askew.
+            let stray = |salt| (hash2_u32(run as i32, n as i32 + 10 * s as i32, salt) % 7) as i32 - 3;
+            let (depth, along) = (depth + stray(1), along + stray(2));
             let x = if west { 36 - depth } else { 36 + depth };
             let look = if west { 0 } else { 8 };
             let id = f.raise(s as u64 + 1, kind, men, (x, along + run as i32 % 3), side.facing.unwrap_or(look));
@@ -132,6 +149,7 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
     let mut ended = LIMIT;
     let mut kiting = [false; 2];
     let mut hammer = [false; 2];
+    let mut leads = [false; 2];
     let mut broke = [0usize; 2];
     for t in 0..LIMIT {
         for s in 0..2 {
@@ -141,6 +159,7 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
                     Plan::Drill(drill) => f.give(s as u64 + 1, PlayerCommand::Drill { companies: ids[s].clone(), drill }),
                     Plan::Shape(shape) => shapes[s] = shape,
                     Plan::HammerAndAnvil => hammer[s] = true,
+                    Plan::Captain => leads[s] = true,
                     Plan::Kite => kiting[s] = true,
                 }
             }
@@ -149,8 +168,8 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
                 let goal = Tile::new(36, 36).centre();
                 f.order(s as u64 + 1, &ids[s].clone(), Intent { shape: shapes[s], ..Intent::to(Task::Advance, goal) });
             }
-            if hammer[s] {
-                strike_the_anvil(&mut f, s, &ids, t, if swap == (s == 1) { 1 } else { -1 });
+            if hammer[s] || leads[s] {
+                strike_the_anvil(&mut f, s, &ids, t, hammer[s], if swap == (s == 1) { 1 } else { -1 });
             }
             if kiting[s] && t % 10 == 0 {
                 kite(&mut f, s, &ids);
@@ -180,6 +199,25 @@ fn trial(art: &str, sides: &[Side; 2], run: u32, out: &mut Result) {
         let fights = |f: &mut Field, s: usize| {
             ids[s].iter().any(|&i| get::<Nerve>(f.world(), i).is_some_and(|n| n.breaks == 0))
         };
+        // A host is beaten when three in ten of it still stand to their colours.
+        let mut stands = |s: usize| {
+            let steady = |f: &mut Field, i: u64| get::<Nerve>(f.world(), i).is_some_and(|n| !n.broken);
+            let mut left = 0.0;
+            for (&i, &(kind, men)) in ids[s].iter().zip(&sides[s].army) {
+                if t % 10 == 0 && steady(&mut f, i) {
+                    left += worth(kind) / f64::from(company_def(kind).men) * f.men(i).len().min(men) as f64;
+                }
+            }
+            let whole: f64 = sides[s].army.iter().map(|&(k, n)| worth(k) / f64::from(company_def(k).men) * n as f64).sum();
+            left / whole
+        };
+        let left = if ids[0].len().min(ids[1].len()) > 3 && t % 10 == 0 { [stands(0), stands(1)] } else { [1.0; 2] };
+        if left.iter().any(|&l| l < 0.3) || t == LIMIT - 1 && ids[0].len().min(ids[1].len()) > 3 {
+            let winner = usize::from(left[1] > left[0]);
+            out.wins[winner] += 1;
+            ended = t;
+            break;
+        }
         let (a, b) = (fights(&mut f, 0), fights(&mut f, 1));
         if !a || !b {
             out.wins[0] += u32::from(a && !b);
@@ -217,13 +255,16 @@ fn kite(f: &mut Field, s: usize, ids: &[Vec<u64>; 2]) {
     }
 }
 
-fn strike_the_anvil(f: &mut Field, s: usize, ids: &[Vec<u64>; 2], t: u32, ahead: i32) {
+fn strike_the_anvil(f: &mut Field, s: usize, ids: &[Vec<u64>; 2], t: u32, brace: bool, ahead: i32) {
     let player = s as u64 + 1;
     let kind = |f: &mut Field, id: u64| get::<Company>(f.world(), id).map(|c| company_def(c.kind).role);
     for &id in &ids[s] {
         let Some(role) = kind(f, id) else { continue };
         let engaged = ids[s].iter().any(|&i| kind(f, i) == Some(Role::Foot) && get::<Contact>(f.world(), i).is_some_and(|c| c.locked));
         match role {
+            Role::Foot | Role::Missile if t == 0 && !brace => {
+                f.order(player, &[id], Intent::to(Task::Advance, Tile::new(36, 36).centre()))
+            }
             Role::Foot if t == 0 => f.give(player, PlayerCommand::Drill { companies: vec![id], drill: Drill::Brace }),
             Role::Horse if t == 0 => f.order(player, &[id], Intent::to(Task::March, Tile::new(36 + 4 * ahead, 10).centre())),
             Role::Horse if t.is_multiple_of(20) && engaged => {
@@ -246,6 +287,10 @@ fn strike_the_anvil(f: &mut Field, s: usize, ids: &[Vec<u64>; 2], t: u32, ahead:
 }
 
 fn report(name: &str, art: &str, sides: [Side; 2], runs: u32) {
+    judged(name, art, sides, runs, (0.0, 100.0));
+}
+
+fn judged(name: &str, art: &str, sides: [Side; 2], runs: u32, meant: (f64, f64)) {
     let only = std::env::args().nth(2);
     if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
         return;
@@ -258,14 +303,46 @@ fn report(name: &str, art: &str, sides: [Side; 2], runs: u32) {
     let n = f64::from(runs);
     let at_break = if r.at_break.is_empty() { f64::NAN } else { 100.0 * r.at_break.iter().sum::<f64>() / r.at_break.len() as f64 };
     println!(
-        "{name:52} {:>4.0}% {:>4.0}% {:>8.0}% {:>6.0}% {:>9.0}% {:>7.0} s",
+        "{name:52} {:>4.0}% {:>4.0}% {:>8.0}% {:>6.0}% {:>9.0}% {:>7.0} s{}",
         100.0 * f64::from(r.wins[0]) / n,
         100.0 * f64::from(r.wins[1]) / n,
         100.0 * r.lost[0] / n,
         100.0 * r.lost[1] / n,
         at_break,
-        r.secs / n
+        r.secs / n,
+        match 100.0 * f64::from(r.wins[0]) / n {
+            won if won < meant.0 => format!("   meant {:.0} or more", meant.0),
+            won if won > meant.1 => format!("   meant {:.0} or less", meant.1),
+            _ => String::new(),
+        }
     );
+}
+
+/// Wins out of a hundred the first is meant to have of the second when both simply
+/// walk at each other: what each kind is for, and what it has to fear.
+fn meant(a: CompanyKind, b: CompanyKind) -> (f64, f64) {
+    use CompanyKind::*;
+    match (a, b) {
+        (Levy, Sergeants | Knights | Mamluks | SpearGuard | Archers) => (0.0, 30.0),
+        (Levy, Crossbows) => (25.0, 60.0),
+        (Levy, Turcopoles | Turkmens) => (40.0, 90.0),
+        (Levy, Naffatun) => (60.0, 95.0),
+        (Sergeants, SpearGuard | Archers) => (60.0, 90.0),
+        (Sergeants, Turkmens) => (70.0, 100.0),
+        (Sergeants, Mamluks) => (40.0, 75.0),
+        (Sergeants, Naffatun) => (10.0, 40.0),
+        (Crossbows, SpearGuard | Archers) => (10.0, 40.0),
+        (Crossbows, Mamluks) => (50.0, 85.0),
+        (Crossbows, Turkmens | Naffatun) => (65.0, 100.0),
+        (Knights, SpearGuard) => (5.0, 30.0),
+        (Knights, Mamluks) => (40.0, 65.0),
+        (Knights, _) => (75.0, 100.0),
+        (Turcopoles, SpearGuard | Mamluks) => (0.0, 30.0),
+        (Turcopoles, Archers) => (60.0, 90.0),
+        (Turcopoles, Turkmens) => (30.0, 60.0),
+        (Turcopoles, Naffatun) => (70.0, 95.0),
+        _ => (0.0, 100.0),
+    }
 }
 
 fn header(title: &str) {
@@ -288,7 +365,20 @@ fn main() {
                 continue;
             }
             let name = format!("{} v {}", da.label, db.label);
-            report(&name, &field, [Side::bought(a, budget), Side::bought(b, budget)], runs);
+            judged(&name, &field, [Side::bought(a, budget), Side::bought(b, budget)], runs, meant(a, b));
+        }
+    }
+
+    header("mixed armies of equal cost: Crusaders v Ayyubids, both under a captain");
+    let hosts = [
+        ("a line", [0.55, 0.25, 0.2, 0.0]),
+        ("shooters", [0.35, 0.45, 0.0, 0.2]),
+        ("horse", [0.35, 0.15, 0.3, 0.2]),
+    ];
+    for (ours, a) in hosts {
+        for (theirs, b) in hosts {
+            let sides = [host(Faction::Crusader, 2600.0, a), host(Faction::Ayyubid, 2600.0, b)];
+            report(&format!("mixed, {ours} v {theirs}"), &field, sides, runs);
         }
     }
 

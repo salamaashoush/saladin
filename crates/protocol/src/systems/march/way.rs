@@ -201,6 +201,36 @@ impl Ground for Lie<'_> {
     }
 }
 
+/// The same ground walked backwards, from where one would arrive.
+struct Backwards<'a, 'b>(&'b Lie<'a>);
+
+impl Ground for Backwards<'_, '_> {
+    fn size(&self) -> i32 {
+        self.0.size()
+    }
+    fn open(&self, t: Tile, layer: Layer) -> bool {
+        self.0.open(t, layer)
+    }
+    fn joined(&self, a: Tile, b: Tile, layer: Layer) -> bool {
+        self.0.joined(a, b, layer)
+    }
+    fn climbs(&self, from: Tile, layer: Layer, to: Tile) -> bool {
+        let other = if layer == Layer::Ground { Layer::Walkway } else { Layer::Ground };
+        self.0.climbs(to, other, from)
+    }
+}
+
+/// Tiles in the largest place that is recognised as shut from its inside.
+const YARD: usize = 2_500;
+
+/// Whether nothing leads into the place of `goal`. A closed castle is soon looked
+/// over from within, and from without only after all the country round it.
+pub(super) fn shut_in(lie: &Lie, astar: &mut AStar, goal: Spot, from: Spot, spent: &mut usize) -> bool {
+    let way = astar.search(&Backwards(lie), goal, from, YARD);
+    *spent += way.looked;
+    !way.whole && way.looked < YARD
+}
+
 /// Where the standard sets out from: amid the men, on ground they share.
 pub(super) fn foothold(lie: &Lie, middle: V2, front: Spot) -> Spot {
     let amid = Spot { at: middle, layer: front.layer };

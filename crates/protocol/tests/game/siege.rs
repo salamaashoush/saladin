@@ -192,3 +192,40 @@ fn a_broken_garrison_rallies_behind_its_walls() {
     assert!(rallied(true), "they cower in a sound castle");
     assert!(!rallied(false), "they rallied in the face of the enemy");
 }
+
+#[test]
+fn a_stone_that_lands_at_the_foot_of_a_wall_spares_the_men_on_it() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let bows = raise(&mut app, 1, CompanyKind::Crossbows, (33, 31), 0);
+    against(&mut app, 1, bows, Task::Occupy, (36, 31));
+    tick(&mut app, 500);
+    assert_eq!(aloft(&app, bows), 12);
+    // Friends of the engine crowd under the wall and are its only mark.
+    let engine = raise(&mut app, 1, CompanyKind::Mangonel, (27, 31), 0);
+    let foe = raise(&mut app, 2, CompanyKind::Levy, (37, 31), 8);
+    let (ours, theirs) = (hp(&app, bows), hp(&app, foe));
+    let mut shots = 0;
+    for _ in 0..600 {
+        tick(&mut app, 1);
+        let chronicle = &app.world().resource::<Chronicle>().0;
+        shots += chronicle.iter().filter(|e| matches!(e, Event::Shot { by, .. } if *by == engine)).count();
+    }
+    assert!(shots > 0 && hp(&app, foe) < theirs);
+    assert_eq!(hp(&app, bows), ours, "the engine hit its own men on the wall");
+}
+
+#[test]
+fn a_host_waiting_at_a_closed_castle_goes_in_by_the_gate_that_opens() {
+    let mut app = meadow(70);
+    let gate = castle(&mut app);
+    ask(&mut app, 1, PlayerCommand::SetGate { building: gate, stance: GateStance::Shut }).unwrap();
+    let ours = raise(&mut app, 1, CompanyKind::Knights, (12, 30), 0);
+    send(&mut app, 1, &[ours], Task::March, (30, 30));
+    tick(&mut app, 400);
+    assert_eq!(inside(&app, ours), 0);
+    // Nobody repeats the order.
+    ask(&mut app, 1, PlayerCommand::SetGate { building: gate, stance: GateStance::Open }).unwrap();
+    tick(&mut app, 400);
+    assert_eq!(inside(&app, ours), strength(&app, ours), "{:?}", part::<Route>(&app, ours));
+}
