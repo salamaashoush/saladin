@@ -43,8 +43,10 @@ const ROUTE: u32 = 0xE8C46A;
 /// How long a ruin lies before the ground is clear again.
 const RUIN_TICKS: u64 = 600;
 const STAGGER_TICKS: u64 = 7;
-/// How fast a man climbs to a wall walk, in tiles a tick.
+/// How fast a man climbs a ladder, in tiles a tick, and how fast he takes the
+/// stairs inside a wall or a tower.
 const CLIMB: f32 = 0.09;
+const STAIRS: f32 = 0.24;
 /// Lift a man has yet to make at which he is on a ladder rather than a stair.
 const HANGING: f32 = 0.3;
 /// How far out from the middle of a wall a ladder touches it, and how far out
@@ -71,8 +73,8 @@ struct Man {
     reels_until: u64,
     at: Vec2,
     lift: f32,
-    /// Where he last stood on the ground.
-    from: Vec2,
+    /// Where he left the ground, until he is up.
+    from: Option<Vec2>,
 }
 
 /// Where somebody who moves in long steps is drawn between two of them.
@@ -269,8 +271,12 @@ pub fn foresee(
         return;
     }
     if let Some(look) = structure_look(BuildingKind::ALL[done.1 % count], 1 + (done.1 / count) as u8) {
-        for piece in models.pieces(look, side, 0) {
-            models.get(&piece.file, side);
+        let livery = Livery { side, colour: 0 };
+        let whole = StructureDraw::new(0, look, livery, Vec3::ZERO, 0.0);
+        for stage in [Stage::Standing, Stage::Rising(0.0)] {
+            for piece in super::actors::structures::pieces(&StructureDraw { stage, ..whole }).0 {
+                models.get(&piece.file, side);
+            }
         }
     }
     done.1 += 1;
@@ -587,18 +593,19 @@ impl Describer<'_> {
             let before = self.memory.men.get(&id.0).copied();
             let still = before.is_none_or(|b| b.at.distance_squared(at) < 1e-5);
             let wanted = self.lift(body);
-            let lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-CLIMB, CLIMB));
+            let rungs = before.and_then(|b| if b.lift < 0.05 { Some(b.at) } else { b.from });
+            let rungs = rungs.filter(|_| before.is_some_and(|b| wanted - b.lift > HANGING));
+            let pace = if rungs.is_some() { CLIMB } else { STAIRS };
+            let lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
             let mut foot = self.ground(at);
             if def.domain == Domain::Sea {
                 foot.y = water_height_at(self.field, at.x, at.y);
             }
             foot.y += lift;
             // He hangs on the rungs until he is up, whatever tile he counts as on.
-            let hanging = wanted - lift > HANGING;
-            let from = before.map_or(at, |b| if b.lift < 0.05 { b.at } else { b.from });
-            if hanging {
-                let rungs = from.lerp(at, 0.45 * lift / wanted);
-                (foot.x, foot.z) = (rungs.x, rungs.y);
+            if let Some(from) = rungs {
+                let on = from.lerp(at, 0.45 * lift / wanted);
+                (foot.x, foot.z) = (on.x, on.y);
             }
             let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
             let look = match soldier.kind {
@@ -629,7 +636,7 @@ impl Describer<'_> {
                 reels_until: before.map_or(0, |b| b.reels_until),
                 at,
                 lift,
-                from,
+                from: rungs,
             };
             if let Some(before) = before {
                 if health.hp < before.hp && def.role != Role::Hull {

@@ -149,7 +149,7 @@ join = ["models/props/gull_wing_left", "models/props/gull_wing_right"]
 motion = "gull"
 
 # `size` is the footprint in tiles, `height` the wall head that construction
-# climbs to. `instead` names what to draw until a building has its own file.
+# climbs to.
 
 [structures.keep]
 file = "keep"
@@ -165,13 +165,11 @@ smoke = 0.35
 
 [structures.store]
 file = "storehouse"
-instead = "barracks"
 size = 2.0
 height = 1.7
 
 [structures.market]
 file = "market"
-instead = "house"
 size = 3.0
 authored = 2.0
 height = 2.3
@@ -184,7 +182,6 @@ height = 4.4
 
 [structures.farm]
 file = "farm"
-instead = "house"
 size = 2.0
 height = 1.2
 
@@ -202,7 +199,6 @@ smoke = 1.0
 
 [structures.fishery]
 file = "fishing_hut"
-instead = "house"
 size = 2.0
 height = 1.5
 smoke = 0.4
@@ -215,7 +211,6 @@ smoke = 1.2
 
 [structures.pitch_works]
 file = "pitch_works"
-instead = "blacksmith"
 size = 2.0
 height = 1.8
 smoke = 1.6
@@ -229,14 +224,12 @@ smoke = 0.3
 
 [structures.stable]
 file = "stable"
-instead = "barracks"
 size = 3.0
 authored = 2.0
 height = 2.2
 
 [structures.workshop]
 file = "siege_workshop"
-instead = "blacksmith"
 size = 3.0
 authored = 2.0
 height = 2.3
@@ -244,14 +237,12 @@ smoke = 0.5
 
 [structures.harbour]
 file = "harbour"
-instead = "barracks"
 size = 3.0
 authored = 2.0
 height = 2.4
 
 [structures.camp]
 file = "camp"
-instead = "house"
 size = 3.0
 authored = 2.0
 height = 1.9
@@ -260,7 +251,6 @@ smoke = 0.6
 [structures.palisade]
 file = "palisade"
 arm = "palisade_arm"
-instead = "wall"
 size = 1.0
 height = 1.2
 
@@ -282,28 +272,24 @@ deck = 1.7
 
 [structures.stair]
 file = "stair_low"
-instead = "wall"
 size = 1.0
 height = 1.1
 deck = 1.05
 
 [structures.high_stair]
 file = "stair_high"
-instead = "wall"
 size = 1.0
 height = 1.8
 deck = 1.7
 
 [structures.tower]
 file = "tower_large"
-instead = "tower"
 size = 2.0
 height = 3.4
 deck = 2.55
 
 [structures.great_tower]
 file = "great_tower"
-instead = "tower_large"
 size = 3.0
 height = 4.2
 deck = 3.0
@@ -317,32 +303,27 @@ deck = 2.4
 
 [structures.stakes]
 file = "stakes"
-instead = "wall"
 size = 1.0
 height = 0.6
 
 [structures.well]
 file = "well"
-instead = "house"
 size = 1.0
 authored = 1.6
 height = 1.2
 
 [structures.great_work_footings]
 file = "{great}_stage1"
-instead = "keep"
 size = 5.0
 height = 1.6
 
 [structures.great_work_walls]
 file = "{great}_stage2"
-instead = "keep"
 size = 5.0
 height = 3.0
 
 [structures.great_work]
 file = "{great}"
-instead = "keep"
 size = 5.0
 height = 4.2
 
