@@ -31,6 +31,13 @@ impl Tile {
     }
 }
 
+/// What a mover travels on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Domain {
+    Land,
+    Sea,
+}
+
 u8_enum!(Theatre { Outremer = 0, Orontes = 1, Taurus = 2, Isles = 3 } default Outremer);
 
 /// Everything needed to lay the same ground on every machine.
@@ -81,6 +88,30 @@ pub struct NodeSeed {
 
 u8_enum!(SiteKind { City = 0, Village = 1, Well = 2, Khan = 3 } default Village);
 
+impl SiteKind {
+    /// Whether houses and walls stand on the tile this far from the middle.
+    /// The City is an octagon with a gate on each side that faces an axis.
+    pub fn covers(self, dx: i32, dy: i32) -> bool {
+        let (x, y) = (dx.abs(), dy.abs());
+        match self {
+            SiteKind::City => x.max(y) <= 6 && x + y <= 9,
+            SiteKind::Village | SiteKind::Khan => x.max(y) <= 1,
+            SiteKind::Well => false,
+        }
+    }
+
+    /// Tiles from the middle to the outermost one that is built on.
+    pub fn reach(self) -> i32 {
+        match self {
+            SiteKind::City => 6,
+            SiteKind::Village | SiteKind::Khan => 1,
+            SiteKind::Well => 0,
+        }
+    }
+}
+
+/// On a generated map nobody walks where the site `covers` the ground; a drawn
+/// map is open wherever it is drawn open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SiteSeed {
     pub kind: SiteKind,

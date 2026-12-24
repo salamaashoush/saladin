@@ -431,7 +431,8 @@ fn advise(known: Known, mut counsel: ResMut<Counsel>) {
         say(95, Icon::Ram, format!("{} is cut off.", s.name), "A place cut off draws no supplies. Break the ring, or take terms before the garrison is spent.", Some(s.at));
     }
     for c in &army.companies {
-        if c.spirit == Spirit::Wavering {
+        // Out of the fight its nerve comes back by itself.
+        if c.spirit == Spirit::Wavering && c.fighting {
             say(90, Icon::Nerve, format!("{} are about to break.", c.name()), "Withdraw them before they run. Two withdrawals cost less than one flight.", Some(c.at));
         } else if c.thirst >= 40 && c.thirst < 100 && company_def(c.kind).men > 1 {
             say(if c.dry() { 80 } else { 45 }, Icon::Thirst, format!("{} will be parched in {} s.", c.name(), (100 - c.thirst)), "Parched men lose heart and eat twice as much. Bring them to a river, a well you hold, a Camp or home.", Some(c.at));

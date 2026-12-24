@@ -7,6 +7,7 @@ use crate::art::{Icon, Surface};
 use crate::theme::{self, Type};
 use crate::ground::ChartMaterial;
 use bevy::prelude::*;
+use saladin_bridge::Over;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Picture {
@@ -120,6 +121,8 @@ pub struct El {
     pub mark: Option<&'static str>,
     /// A picture of the ground: a press on it is a place.
     pub locates: bool,
+    /// Hangs over this place on the ground.
+    pub over: Option<Over>,
     /// Stops the pointer from reaching the world behind.
     pub solid: bool,
     pub scrolls: bool,
@@ -151,6 +154,7 @@ impl Default for El {
             entry: None,
             mark: None,
             locates: false,
+            over: None,
             solid: false,
             scrolls: false,
             modal: false,
@@ -506,6 +510,11 @@ impl El {
     pub fn locates(mut self) -> El {
         self.locates = true;
         self.solid = true;
+        self
+    }
+
+    pub fn over(mut self, at: Vec2, around: f32) -> El {
+        self.over = Some(Over { at, around });
         self
     }
 

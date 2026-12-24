@@ -1,7 +1,7 @@
 use crate::enums::{ArmorClass, DamageType, Faction, u8_enum};
 use crate::goods::{Good, Goods};
 use crate::math::Fx;
-use crate::terrain::Domain;
+use crate::map::Domain;
 
 /// Fewest and most men one company may hold.
 pub const COMPANY_MIN: usize = 2;

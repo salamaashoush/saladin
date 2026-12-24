@@ -5,7 +5,8 @@ use super::{Common, common_changed};
 use crate::action::{Chart, Overlay, ResultsTab, UiAction};
 use crate::art::{Icon, Surface};
 use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
-use crate::facts::past::{EVERY, Past, Remembered, Sample};
+use crate::facts::Me;
+use crate::facts::past::{EVERY, Past, Remembered, Sample, What};
 use crate::facts::war::{Banner, WarFacts};
 use crate::ground::Ground;
 use crate::kit;
@@ -20,7 +21,8 @@ use saladin_bridge::{Link, Outcome, Settings};
 use saladin_protocol::{Event, GameId, Mind, Realm, Tally, TICKS_PER_SECOND};
 use saladin_sim::mind::Thought;
 use saladin_sim::planner::voice;
-use saladin_sim::SiteKind;
+use saladin_sim::structures::{GREAT_CAUSE, great_name};
+use saladin_sim::{BuildingKind, SiteKind};
 
 fn menu(c: &Common, link: &Link, saved: Option<u64>) -> El {
     let l = &c.me.livery;
@@ -138,7 +140,7 @@ fn draw_graph(c: Common, past: Res<Past>, war: Res<WarFacts>, mut graphs: ResMut
         .collect();
     let most = curves.iter().flat_map(|c| c.values.iter().copied()).max().unwrap_or(0);
     let top = if chart == Chart::Cause { 1000 } else { raster::ceiling(most) };
-    let turn = turning(&c, &past, &war).map(|t| t as f32 / (past.length().max(2) as u64 - 1) as f32 / EVERY as f32);
+    let turn = turning(c.me.id, &past, &war).map(|t| t as f32 / (past.length().max(2) as u64 - 1) as f32 / EVERY as f32);
     let image = raster::chart(px.x, px.y, &curves, top, turn, theme::PEARL_FAINT.with_alpha(0.55));
     *graphs = Graphs { drawn: Some(want), picture: images.add(image), top, minutes: (past.length().saturating_sub(1) as u64 * EVERY / TICKS_PER_SECOND / 60) as i32 };
 }
@@ -147,8 +149,8 @@ fn foe(war: &WarFacts, me: u64) -> Option<&Banner> {
     war.banners.iter().filter(|b| b.side == Side::Enemy && b.id != me).max_by_key(|b| b.cause)
 }
 
-fn turning(c: &Common, past: &Past, war: &WarFacts) -> Option<u64> {
-    past.turning_point(c.me.id, foe(war, c.me.id)?.id)
+fn turning(me: u64, past: &Past, war: &WarFacts) -> Option<u64> {
+    past.turning_point(me, foe(war, me)?.id)
 }
 
 /// Lines that a leaf holds without scrolling.
@@ -159,87 +161,185 @@ struct Line {
     icon: Icon,
     words: String,
     place: Option<Vec2>,
+    /// How much would be missing without it.
+    worth: usize,
+}
+
+/// Fights this near each other in time and on the ground are one battle.
+const BATTLE: u64 = 90 * TICKS_PER_SECOND;
+const FIELD: f32 = 45.;
+/// Walls of one owner that come down within this time are one breach.
+const ASSAULT: u64 = 240 * TICKS_PER_SECOND;
+/// Worth of a line that no story leaves out.
+const GRAVE: usize = 100;
+
+#[derive(Default)]
+struct Battle {
+    from: u64,
+    last: u64,
+    at: Option<Vec2>,
+    /// Each company and whether it was lost for good: ours, then theirs.
+    sides: [Vec<(u64, bool)>; 2],
+}
+
+impl Battle {
+    fn joins(&self, tick: u64, at: Option<Vec2>) -> bool {
+        tick <= self.last + BATTLE && self.at.zip(at).is_none_or(|(a, b)| a.distance(b) < FIELD)
+    }
+}
+
+/// Companies that broke or were lost, gathered into battles.
+fn battles(past: &Past, war: &WarFacts, team: u8) -> Vec<Battle> {
+    let mut out: Vec<Battle> = Vec::new();
+    for d in past.deeds.iter().filter(|d| d.seen) {
+        let (id, lost) = match d.what {
+            What::Told(Event::Broke { company }) => (company, false),
+            What::Told(Event::Shattered { company }) => (company, true),
+            _ => continue,
+        };
+        let Some(owner) = past.companies.get(&id).map(|r| r.owner) else { continue };
+        let theirs = usize::from(war.banner(owner).is_some_and(|b| b.team != team));
+        let known = out.iter().rposition(|b| b.joins(d.tick, d.at)).unwrap_or_else(|| {
+            out.push(Battle { from: d.tick, at: d.at, ..default() });
+            out.len() - 1
+        });
+        let battle = &mut out[known];
+        (battle.last, battle.at) = (d.tick, battle.at.or(d.at));
+        match battle.sides[theirs].iter_mut().find(|(c, _)| *c == id) {
+            Some((_, gone)) => *gone |= lost,
+            None => battle.sides[theirs].push((id, lost)),
+        }
+    }
+    out
+}
+
+fn upper(words: String) -> String {
+    let mut c = words.chars();
+    c.next().map_or(String::new(), |first| first.to_uppercase().chain(c).collect())
 }
 
 /// The match in a few paragraphs. Only what changed it, in the order it came.
-fn story(c: &Common, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
-    let me = c.me.id;
-    let name = |id: u64| if id == me { "You".to_string() } else { war.name_of(id).to_string() };
+fn story(me: &Me, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
+    let name = |id: u64| if id == me.id { "You".to_string() } else { war.name_of(id).to_string() };
+    let whose = |id: u64| if id == me.id { "your".to_string() } else { format!("{}'s", war.name_of(id)) };
     let site = |id: u64| war.site(id).map_or("a place", |s| s.name.as_str()).to_string();
     let kind = |id: u64| war.site(id).map(|s| s.kind);
-    let mine = |id: u64| war.banner(id).is_some_and(|b| b.team == c.me.team);
-    let company = |id: u64| past.companies.get(&id).map(|r| (r.owner, words::company_name(r.kind, r.number)));
+    let mine = |id: u64| war.banner(id).is_some_and(|b| b.team == me.team);
+    let faction = |id: u64| war.banner(id).map_or(me.faction, |b| b.faction);
     let ground = |id: u64| war.site(id).map(|s| Vec2::new(s.at.tx as f32 + 0.5, s.at.ty as f32 + 0.5));
     let mut out: Vec<Line> = Vec::new();
-    let mut add = |at: u64, icon: Icon, words: String, place: Option<Vec2>| out.push(Line { at, icon, words, place });
-    let mut lost: Vec<(u64, String, Option<Vec2>)> = Vec::new();
+    let mut add = |at: u64, icon: Icon, words: String, place: Option<Vec2>, worth: usize| {
+        out.push(Line { at, icon, words: upper(words), place, worth });
+    };
     let mut city = 0;
     let mut first_land = false;
-    for &(t, e) in &past.events {
-        match e {
-            Event::SiteTaken { site: s, by } if kind(s) == Some(SiteKind::City) => {
+    let mut breached: Vec<(u64, BuildingKind, u64)> = Vec::new();
+    for d in past.deeds.iter().filter(|d| d.seen) {
+        let t = d.tick;
+        match d.what {
+            What::Told(Event::SiteTaken { site: s, by }) if kind(s) == Some(SiteKind::City) => {
                 if by != city {
                     city = by;
-                    add(t, Icon::City, format!("{} entered {}.", name(by), site(s)), ground(s));
+                    add(t, Icon::City, format!("{} entered {}.", name(by), site(s)), ground(s), GRAVE);
                 }
             }
-            Event::SiteTaken { site: s, by } if by == me && !first_land => {
+            What::Told(Event::SiteTaken { site: s, by }) if by == me.id && !first_land => {
                 first_land = true;
-                add(t, Icon::Village, format!("{} opened its gate to you, the first of your land.", site(s)), ground(s));
+                add(t, Icon::Village, format!("{} opened its gate to you, the first of your land.", site(s)), ground(s), 8);
             }
-            Event::CommanderDown { player, by } => {
-                let who = if player == me { "You were".into() } else { format!("{} was", name(player)) };
-                let by = if by == me { "you".into() } else { name(by) };
-                add(t, Icon::Captive, format!("{who} taken by {by}, and the Cause paid for it."), None);
+            What::Told(Event::CommanderDown { player, by }) => {
+                let who = if player == me.id { "you were".into() } else { format!("{} was", name(player)) };
+                let by = if by == me.id { "you".into() } else { name(by) };
+                add(t, Icon::Captive, format!("{who} taken by {by}, and the Cause paid for it."), d.at, 30);
             }
-            Event::Shattered { company: id } => {
-                if let Some((owner, n)) = company(id)
-                    && owner == me
-                {
-                    lost.push((t, n, past.companies.get(&id).and_then(|r| r.at)));
+            What::Told(Event::TermsAnswered { place, accepted: true }) => {
+                add(t, Icon::WhiteFlag, "a garrison gave up its walls and marched out under terms.".into(), ground(place), 40);
+            }
+            What::Told(Event::Hallowed { owner, stage, .. }) if usize::from(stage) == GREAT_CAUSE.len() => {
+                add(t, Icon::Crown, format!("{} {} stood finished.", whose(owner), great_name(faction(owner))), None, 40);
+            }
+            What::Told(Event::RealmFell { player }) => {
+                let words = match (player == me.id, mine(player)) {
+                    (true, _) => "you laid down your arms, and your host dissolved.".into(),
+                    (_, true) => format!("{} laid down his arms, and you fought on without him.", name(player)),
+                    _ => format!("{} laid down his arms, and his host dissolved.", name(player)),
+                };
+                add(t, Icon::WhiteFlag, words, None, GRAVE);
+            }
+            What::Breached { of, kind } => {
+                let kind = if matches!(kind, BuildingKind::Gatehouse | BuildingKind::Keep) { kind } else { BuildingKind::Wall };
+                match breached.iter_mut().rev().find(|(o, k, last)| (*o, *k) == (of, kind) && t <= *last + ASSAULT) {
+                    Some(b) => b.2 = t,
+                    None => {
+                        breached.push((of, kind, t));
+                        let (words, worth) = match kind {
+                            BuildingKind::Gatehouse => (format!("{} gate was broken in.", whose(of)), 25),
+                            BuildingKind::Keep => (format!("{} Keep was brought down.", whose(of)), 60),
+                            _ => (format!("a breach was opened in {} wall.", whose(of)), 20),
+                        };
+                        add(t, Icon::Demolish, words, d.at, worth);
+                    }
                 }
             }
-            Event::TermsAnswered { place, accepted: true } => add(t, Icon::WhiteFlag, "A garrison marched out under terms.".into(), ground(place)),
-            Event::RealmFell { player } => add(
-                t,
-                Icon::Skull,
-                match (player == me, mine(player)) {
-                    (true, _) => "Your host dissolved.".into(),
-                    (_, true) => format!("{} fell, and you fought on without him.", name(player)),
-                    _ => format!("The host of {} dissolved.", name(player)),
-                },
-                None,
-            ),
+            What::Climbed { by, of } => add(t, Icon::Castle, format!("{} men went up ladders and stood on {} walls.", whose(by), whose(of)), d.at, 22),
+            What::Entered { by, of } => add(t, Icon::Attack, format!("{} men stormed in, as far as {} Keep.", whose(by), whose(of)), d.at, 35),
             _ => {}
         }
     }
-    // Losses close together are one battle.
-    let mut i = 0;
-    while i < lost.len() {
-        let t = lost[i].0;
-        let n = lost[i..].iter().take_while(|(u, ..)| *u < t + 90 * TICKS_PER_SECOND).count();
-        let named = lost[i..i + n].iter().take(2).map(|(_, n, _)| format!("the {n}")).collect::<Vec<_>>().join(" and ");
-        let more = if n > 2 { format!(" and {} more", n - 2) } else { String::new() };
-        add(t, Icon::Broken, format!("You lost {named}{more}."), lost[i].2);
-        i += n;
-    }
-    if let Some(t) = turning(c, past, war) {
-        let words = if won { "Here the war turned. From this moment your Cause outlasted theirs." } else { "Here the war turned, and it did not turn back." };
-        add(t, Icon::Crown, words.into(), None);
-    }
-    out.sort_by_key(|l| l.at);
-    if out.len() > MOST {
-        // Keep the ends and the turn; thin out the losses between them.
-        while out.len() > MOST {
-            match out.iter().position(|l| l.icon == Icon::Broken) {
-                Some(i) => {
-                    out.remove(i);
-                }
-                None => {
-                    out.remove(out.len() / 2);
-                }
+    let company = |id: u64| past.companies.get(&id).map_or_else(|| "a company".into(), |r| {
+        let n = words::company_name(r.kind, r.number);
+        if r.owner == me.id { format!("the {n}") } else { format!("{} {n}", whose(r.owner)) }
+    });
+    // Two by name; more of them are a number.
+    let named = |of: &[u64]| match of {
+        [] => String::new(),
+        [one] => company(*one),
+        [one, two] => format!("{} and {}", company(*one), company(*two)),
+        many => {
+            let owner = |id: &u64| past.companies.get(id).map(|r| r.owner);
+            match owner(&many[0]).filter(|&o| many.iter().all(|id| owner(id) == Some(o))) {
+                Some(o) => format!("{} of {} companies", many.len(), whose(o)),
+                None => format!("{} companies", many.len()),
             }
         }
+    };
+    for b in battles(past, war, me.team) {
+        let of = |side: usize, lost: bool| b.sides[side].iter().filter(|(_, l)| *l == lost).map(|(id, _)| *id).collect::<Vec<u64>>();
+        let ours = match (of(0, true), of(0, false)) {
+            (lost, broke) if lost.is_empty() && broke.is_empty() => None,
+            (lost, broke) if lost.is_empty() => Some(format!("{} broke and ran", named(&broke))),
+            (lost, broke) if broke.is_empty() => Some(format!("you lost {}", named(&lost))),
+            (lost, broke) => Some(format!("you lost {}, and {} ran", named(&lost), named(&broke))),
+        };
+        let theirs = match (of(1, true), of(1, false)) {
+            (lost, broke) if lost.is_empty() && broke.is_empty() => None,
+            (lost, broke) if lost.is_empty() => Some(format!("{} broke and ran", named(&broke))),
+            (lost, broke) if broke.is_empty() => Some(format!("{} were destroyed", named(&lost))),
+            (lost, broke) => Some(format!("{} were destroyed, and {} ran", named(&lost), named(&broke))),
+        };
+        let weigh = |side: usize| b.sides[side].iter().map(|(_, lost)| if *lost { 2 } else { 1 }).sum::<usize>();
+        let icon = if weigh(0) > weigh(1) { Icon::Broken } else { Icon::Attack };
+        let words = match (ours, theirs) {
+            (Some(ours), Some(theirs)) => format!("in one fight {theirs}. On your side {ours}."),
+            (Some(one), None) | (None, Some(one)) => format!("{one}."),
+            (None, None) => continue,
+        };
+        add(b.from, icon, words, b.at, weigh(0) + weigh(1));
+    }
+    if let Some(t) = turning(me.id, past, war) {
+        let words = if won { "Here the war turned. From this moment your Cause outlasted theirs." } else { "Here the war turned, and it did not turn back." };
+        add(t, Icon::Crown, words.into(), None, GRAVE);
+    }
+    if war.over {
+        for b in war.banners.iter().filter(|b| b.cause == 0 && !b.fallen) {
+            add(war.seconds * TICKS_PER_SECOND, Icon::Skull, format!("the Cause of {} was spent.", if b.id == me.id { "your host".into() } else { b.name.clone() }), None, GRAVE);
+        }
+    }
+    out.sort_by_key(|l| l.at);
+    while out.len() > MOST {
+        // Of two that matter alike, the later one stays.
+        let least = (0..out.len()).min_by_key(|&i| out[i].worth).expect("more than a leaf holds");
+        out.remove(least);
     }
     out
 }
@@ -362,8 +462,8 @@ fn number(i: usize) -> El {
 
 fn told(c: &Common, e: &Ended, tallies: &[(u64, Tally)], won: bool) -> El {
     let l = &c.me.livery;
-    let lines = story(c, &e.war, &e.past, won);
-    let turn = turning(c, &e.past, &e.war);
+    let lines = story(&c.me, &e.war, &e.past, won);
+    let turn = turning(c.me.id, &e.past, &e.war);
     let size = leaf_size(&c.canvas);
     let side = (size.x - TABLE - 660.).min(size.y - 230.);
     let map = field(c, e, &lines, side);
@@ -440,7 +540,7 @@ fn graphs(c: &Common, e: &Ended) -> El {
         });
         row(6.).key(b.id).kid(stroke).kid(kit::shield(l, c.prefs.dyes, b, 20.)).kid(text(b.name.clone(), Type::Body))
     });
-    let turn = turning(c, &e.past, &e.war);
+    let turn = turning(c.me.id, &e.past, &e.war);
     col(space::BASE)
         .kid(kit::choices(l, c.nav.chart, &charts, UiAction::Chart))
         .kid(
@@ -614,4 +714,102 @@ pub(super) fn plugin(app: &mut App) {
             .chain()
             .in_set(crate::Draw),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::past::Deed;
+    use saladin_protocol::Control;
+    use saladin_sim::{CompanyKind, Faction, Tile};
+
+    fn war() -> WarFacts {
+        let side = |id: u64, name: &str, side| Banner {
+            id,
+            name: name.into(),
+            faction: Faction::Crusader,
+            team: id as u8,
+            seat: id as u8,
+            home: Tile::new(0, 0),
+            side,
+            control: Control::Human,
+            stewarded: false,
+            fallen: false,
+            cause: 500,
+            drain: 0,
+            calls: 0,
+            sites: 0,
+        };
+        WarFacts { banners: vec![side(1, "Salama", Side::Mine), side(2, "Raymond", Side::Enemy)], ..default() }
+    }
+
+    fn past(deeds: Vec<Deed>) -> Past {
+        let row = |owner, kind, number| Remembered { owner, kind, number, kills: 0, honours: 0, gone: None, at: None };
+        let mut past = Past { deeds, ..default() };
+        for n in 0..4 {
+            past.companies.insert(10 + n, row(1, CompanyKind::Archers, n as u16 + 1));
+            past.companies.insert(20 + n, row(2, CompanyKind::Sergeants, n as u16 + 1));
+        }
+        past
+    }
+
+    fn told(deeds: Vec<Deed>) -> Vec<String> {
+        let me = Me { id: 1, team: 1, ..default() };
+        story(&me, &war(), &past(deeds), true).into_iter().map(|l| l.words).collect()
+    }
+
+    fn deed(secs: u64, what: What) -> Deed {
+        Deed { tick: secs * TICKS_PER_SECOND, what, at: Some(Vec2::splat(50.)), seen: true }
+    }
+
+    #[test]
+    fn a_battle_tells_of_both_sides() {
+        let broke = |s, company| deed(s, What::Told(Event::Broke { company }));
+        let lost = |s, company| deed(s, What::Told(Event::Shattered { company }));
+        let lines = told(vec![broke(100, 20), broke(110, 11), broke(120, 21), lost(130, 20), broke(140, 22)]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("were destroyed") && lines[0].contains("On your side"), "{lines:?}");
+        assert_eq!(told(vec![broke(100, 20), broke(400, 21)]).len(), 2, "minutes apart they are two");
+        let rout = told((0..4).map(|n| broke(100 + n, 20 + n)).collect());
+        assert_eq!(rout, ["4 of Raymond's companies broke and ran."]);
+    }
+
+    #[test]
+    fn a_siege_is_told_from_the_breach_to_the_surrender() {
+        let of = 2;
+        let lines = told(vec![
+            deed(100, What::Climbed { by: 1, of }),
+            deed(200, What::Breached { of, kind: BuildingKind::Gatehouse }),
+            deed(210, What::Breached { of, kind: BuildingKind::Wall }),
+            deed(220, What::Breached { of, kind: BuildingKind::Wall }),
+            deed(260, What::Entered { by: 1, of }),
+            deed(300, What::Told(Event::RealmFell { player: of })),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                "Your men went up ladders and stood on Raymond's walls.",
+                "Raymond's gate was broken in.",
+                "A breach was opened in Raymond's wall.",
+                "Your men stormed in, as far as Raymond's Keep.",
+                "Raymond laid down his arms, and his host dissolved.",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_nobody_saw_is_not_told() {
+        let unseen = Deed { seen: false, ..deed(9, What::Told(Event::Broke { company: 20 })) };
+        assert!(told(vec![unseen]).is_empty());
+    }
+
+    #[test]
+    fn a_long_war_keeps_its_end_and_drops_the_skirmishes() {
+        let mut deeds: Vec<Deed> = (0..14).map(|n| deed(200 * n, What::Told(Event::Broke { company: 20 + n % 4 }))).collect();
+        deeds.push(deed(150, What::Breached { of: 2, kind: BuildingKind::Gatehouse }));
+        deeds.push(deed(9_000, What::Told(Event::RealmFell { player: 2 })));
+        let lines = told(deeds);
+        assert_eq!(lines.len(), MOST);
+        assert!(lines.iter().any(|l| l.contains("gate")) && lines[MOST - 1].contains("laid down"), "{lines:?}");
+    }
 }

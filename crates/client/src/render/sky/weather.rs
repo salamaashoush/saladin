@@ -201,8 +201,8 @@ mod tests {
         assert!(share("arabia", Sky::Dust) > share("arabia", Sky::Rain) * 5);
         assert!(share("caucasus", Sky::Rain) > 600);
         assert_eq!(share("caucasus", Sky::Dust), 0);
-        for climate in saladin_sim::climate::CLIMATES {
-            assert!(share(climate.id, Sky::Fair) > 1700, "{} is mostly fair", climate.id);
+        for climate in saladin_sim::worldgen::CLIMATES {
+            assert!(share(climate, Sky::Fair) > 1700, "{} is mostly fair", climate);
         }
     }
 

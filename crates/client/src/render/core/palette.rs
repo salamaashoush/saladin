@@ -66,9 +66,9 @@ mod tests {
 
     #[test]
     fn every_climate_the_simulation_rolls_has_its_own_palette() {
-        let palettes: Vec<_> = saladin_sim::climate::CLIMATES
+        let palettes: Vec<_> = saladin_sim::worldgen::CLIMATES
             .iter()
-            .map(|climate| Palette::for_climate(climate.id).unwrap_or_else(|| panic!("{} has no palette", climate.id)))
+            .map(|climate| Palette::for_climate(climate).unwrap_or_else(|| panic!("{climate} has no palette")))
             .collect();
         for (i, a) in palettes.iter().enumerate() {
             assert!(palettes[i + 1..].iter().all(|b| a != b));
@@ -78,10 +78,10 @@ mod tests {
     #[test]
     fn sunlit_sand_is_lighter_than_soil_and_deep_water_is_darkest() {
         let luminance = |c: Vec4| c.truncate().dot(Vec3::new(0.2126, 0.7152, 0.0722));
-        for climate in saladin_sim::climate::CLIMATES {
-            let c = Palette::for_climate(climate.id).unwrap().linear().map(luminance);
-            assert!(c[3] > c[2] && c[7] > c[3], "{}", climate.id);
-            assert!(c[..6].iter().all(|other| *other > c[6]), "{}", climate.id);
+        for climate in saladin_sim::worldgen::CLIMATES {
+            let c = Palette::for_climate(climate).unwrap().linear().map(luminance);
+            assert!(c[3] > c[2] && c[7] > c[3], "{}", climate);
+            assert!(c[..6].iter().all(|other| *other > c[6]), "{}", climate);
         }
     }
 }
