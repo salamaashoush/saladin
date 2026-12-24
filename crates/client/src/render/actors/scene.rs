@@ -2,6 +2,8 @@
 //! simulation: whoever owns the game state fills an [`ActorScene`] with plain
 //! descriptions and the drawing side matches them to entities by id.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 
 pub type ActorId = u64;
@@ -100,6 +102,8 @@ pub enum Activity {
     Dig,
     Reap,
     Graze,
+    /// Up a ladder.
+    Climb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -369,6 +373,43 @@ pub struct LadderDraw {
     pub up: f32,
 }
 
+/// Scenery that stays as it is from one description to the next, so that only
+/// what is different has to be told.
+#[derive(Clone, Debug, Default)]
+pub struct Standing {
+    rows: HashMap<ActorId, PropDraw>,
+    /// Set or taken away in this revision.
+    changed: Vec<ActorId>,
+    /// The revision that swept everything away.
+    swept: u64,
+}
+
+impl Standing {
+    pub fn set(&mut self, draw: PropDraw) {
+        if self.rows.insert(draw.id, draw) != Some(draw) {
+            self.changed.push(draw.id);
+        }
+    }
+
+    pub fn take(&mut self, id: ActorId) {
+        if self.rows.remove(&id).is_some() {
+            self.changed.push(id);
+        }
+    }
+
+    pub fn get(&self, id: ActorId) -> Option<&PropDraw> {
+        self.rows.get(&id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &PropDraw> {
+        self.rows.values()
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+}
+
 #[derive(Resource, Clone, Debug, Default)]
 pub struct ActorScene {
     /// Raise this whenever the lists change; the renderer reads them once per
@@ -382,7 +423,9 @@ pub struct ActorScene {
     pub ahead: f32,
     pub figures: Vec<FigureDraw>,
     pub structures: Vec<StructureDraw>,
+    /// Scenery told anew each time.
     pub props: Vec<PropDraw>,
+    pub standing: Standing,
     pub banners: Vec<BannerDraw>,
     pub ladders: Vec<LadderDraw>,
     pub rings: Vec<RingDraw>,
@@ -402,6 +445,13 @@ pub struct ActorScene {
 }
 
 impl ActorScene {
+    /// What stands otherwise than at revision `seen`, or nothing when that is too
+    /// long ago to say and all of it has to be read.
+    pub fn restood(&self, seen: u64) -> Option<&[ActorId]> {
+        let next = seen == self.revision || seen + 1 == self.revision && self.standing.swept != self.revision;
+        next.then_some(self.standing.changed.as_slice())
+    }
+
     /// Empties the standing lists for a fresh description. Events stay until
     /// they have been drawn.
     pub fn begin(&mut self, step: f32) {
@@ -411,6 +461,7 @@ impl ActorScene {
         self.figures.clear();
         self.structures.clear();
         self.props.clear();
+        self.standing.changed.clear();
         self.grounds.clear();
         self.banners.clear();
         self.ladders.clear();
@@ -420,6 +471,7 @@ impl ActorScene {
 
     pub fn clear(&mut self) {
         self.begin(0.0);
+        self.standing = Standing { swept: self.revision, ..Standing::default() };
         self.plans.clear();
         self.plan_rings.clear();
         self.plan_lines.clear();
