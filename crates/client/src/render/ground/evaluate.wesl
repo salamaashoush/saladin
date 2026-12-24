@@ -4,7 +4,7 @@ import package::render::shaders::lib::{
     noise::{hash21, value_noise},
     palette::{luminance, lush, rock, snow, wetten},
 };
-import super::tone::{country, crowd_at, land_at};
+import super::tone::{country, crowd_at, land_at, wades};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(112) var albedo_height: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(113) var normal_rough_ao: texture_2d_array<f32>;
@@ -91,6 +91,13 @@ fn read_turned(layer: i32, f: Footing, angle: vec2<f32>, scale: f32) -> Sample {
     return found;
 }
 
+// A layer as it lies on the ground: furrows run the way their field was
+// ploughed, given as the cosine and sine of its bearing.
+fn read_laid(layer: i32, f: Footing, plough: vec2<f32>) -> Sample {
+    if layer == FURROWS { return read_turned(layer, f, vec2<f32>(plough.x, -plough.y), 1.0); }
+    return read_layer(layer, f);
+}
+
 fn soil_survey(albedo: vec3<f32>, fertility: f32, land: f32) -> vec3<f32> {
     let barren = vec3<f32>(0.32, 0.06, 0.05);
     let fair = vec3<f32>(0.35, 0.30, 0.05);
@@ -127,6 +134,8 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     let relief = relief_at(p);
     let water = water_at(p);
     let marks = stamps_at(p + frayed * 0.25);
+    let site = site_at(p);
+    let plough = vec2<f32>(cos(site.furrow), sin(site.furrow));
 
     let steep = sqrt(max(1.0 - uphill.y * uphill.y, 0.0)) / max(uphill.y, 0.05);
     let grit = value_noise(p * 0.55 + 9.0) * 0.6 + value_noise(p * 2.3) * 0.4 - 0.5;
@@ -170,6 +179,17 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     weight[CRACKED] += parched;
     weight[SNOW] = 0.0;
 
+    // What the frost breaks off a cliff lies at its foot, coarse against the
+    // wall and thinning out into the grass. Along the brim wind keeps the soil
+    // thin.
+    let scree = smoothstep(0.12, 0.70, -site.verge + grit * 0.55) * (1.0 - crag);
+    let brim = smoothstep(0.55, 0.95, site.verge + grit * 0.5) * (1.0 - crag);
+    let thinned = max(scree * 0.92, brim * 0.45);
+    for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - thinned; }
+    let coarse = smoothstep(0.45, 0.85, -site.verge + frayed.y * 0.5);
+    weight[BROKEN] += scree * coarse * 0.7;
+    weight[GRAVEL] += scree * (0.92 - coarse * 0.6) + brim * 0.45;
+
     for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - margin; }
     let stony = smoothstep(0.40, 0.60, value_noise(p * 0.37 + 60.0));
     weight[GRAVEL] += margin * mix(0.35, 1.0, stony);
@@ -185,8 +205,15 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
         road * smoothstep(0.15, 0.55, verge + grit * 0.6),
         smoothstep(0.35, 0.8, marks.apron * 0.6 + marks.wear * 0.7 + grit * 0.3),
     );
+    // Where the way comes down to fresh water the earth is washed off it and
+    // clean gravel lies across the bed and up both banks.
+    let ford = smoothstep(-1.7, -0.6, land.road + grit * 0.5) * (1.0 - crag) * smoothstep(0.35, 0.65, land.fresh)
+        * (1.0 - smoothstep(0.7, 2.3, water.shore + grit * 0.9)) * wades(p, water.flow);
     weight[SOIL] += tread * (1.0 - paved * 0.5);
     weight[COBBLES] += tread * paved * 0.5;
+    for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - ford; }
+    weight[GRAVEL] += ford * 0.65;
+    weight[COBBLES] += ford * 0.35;
 
     // The three strongest layers carry the pixel.
     var best = vec3<i32>(0);
@@ -199,7 +226,7 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     }
 
     let plane = Planar(p, ddx.xz, ddy.xz);
-    let first = read_layer(best.x, footing(plane, best.x));
+    let first = read_laid(best.x, footing(plane, best.x), plough);
     // A second look at the leading layer, turned and enlarged, breaks the beat
     // the tile would drum across a wide view.
     let again = read_turned(best.x, footing(plane, best.x), vec2<f32>(0.7986, 0.6018), 0.41);
@@ -218,8 +245,8 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     }
     var second = first;
     var third = first;
-    if share.y > 0.02 { second = read_layer(best.y, footing(plane, best.y)); }
-    if share.z > 0.05 { third = read_layer(best.z, footing(plane, best.z)); }
+    if share.y > 0.02 { second = read_laid(best.y, footing(plane, best.y), plough); }
+    if share.z > 0.05 { third = read_laid(best.z, footing(plane, best.z), plough); }
 
     let raised = max(share, vec3<f32>(0.0)) + vec3<f32>(lead.height, second.height, third.height) * 0.55 * step(vec3<f32>(0.02), share);
     var mixed = max(raised - (max(raised.x, max(raised.y, raised.z)) - BLEND), vec3<f32>(0.0));
@@ -236,6 +263,9 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     let distance = smoothstep(16.0, 70.0, frame.time.w);
     var goal = mix(tone.color, vec3<f32>(0.40, 0.29, 0.175) * (1.0 + grit * 0.25), tread * 0.8);
     goal = mix(goal, mix(vec3<f32>(0.23, 0.17, 0.105), vec3<f32>(0.36, 0.32, 0.25), stony), margin * 0.85);
+    goal = mix(goal, vec3<f32>(0.62, 0.54, 0.41) * (1.0 + grit * 0.3), ford * 0.9);
+    let talus = mix(rock(frame), tone.color, 0.30) * (1.12 + grit * 0.25);
+    goal = mix(goal, talus, max(scree * 0.85, brim * 0.40));
     let pull = mix(0.62, 0.86, distance);
     // From high up the tufts and clods of the art are only an even stipple.
     let high = smoothstep(16.0, 40.0, frame.time.w);
@@ -284,23 +314,25 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
         var stone = mix(face.albedo, rubble.albedo, shelf);
         let stone_mean = mix(layers.means[STRATA].rgb, layers.means[BROKEN].rgb, shelf);
         let bed = hash21(vec2<f32>(floor(level * 7.5), 3.0));
-        let hue = mix(rock(frame), tone.color, 0.35) * (0.80 + bed * 0.34);
-        stone = mix(stone, stone / stone_mean * hue, 0.7);
-        stone = mix(stone, hue * (0.86 + rubble.height * 0.35), bare * 0.75 * (1.0 - shelf));
-        stone *= 1.0 - crack * 0.42 * (1.0 - shelf);
+        let hue = mix(rock(frame), tone.color, 0.25) * (0.92 + bed * 0.36);
+        stone = mix(stone, stone / stone_mean * hue, 0.8);
+        stone = mix(stone, hue * (0.90 + rubble.height * 0.25), bare * 0.70 * (1.0 - shelf));
+        stone *= 1.0 - crack * 0.18 * (1.0 - shelf);
+        // Weather bleaches the uppermost bed, which draws the edge of the drop.
+        stone *= 1.0 + smoothstep(0.02, 0.45, site.verge) * 0.30;
         // Earth gathers on the ledges and something always roots in it.
-        let rooted = smoothstep(0.50, 0.62, value_noise(p * 0.42 + 23.0) + (uphill.y - 0.72) * 0.9) * smoothstep(0.55, 0.72, uphill.y);
-        let scrub = mix(tone.color, lush(frame) * vec3<f32>(0.75, 0.85, 0.7), 0.6) * (0.7 + rubble.height * 0.6);
-        stone = mix(stone, scrub, rooted * (1.0 - b.w) * 0.8);
+        let rooted = smoothstep(0.50, 0.66, value_noise(p * 0.42 + 23.0) * 0.7 + value_noise(p * 1.9) * 0.3 + (uphill.y - 0.78) * 0.9) * smoothstep(0.62, 0.82, uphill.y);
+        let scrub = mix(tone.color, lush(frame), 0.35) * (0.8 + rubble.height * 0.5);
+        stone = mix(stone, scrub, rooted * (1.0 - b.w) * 0.7);
         // Rain draws dark streaks down from the lip.
-        stone *= 1.0 - smoothstep(0.55, 0.8, value_noise(vec2<f32>(run * 1.9, world.y * 0.10 + 3.0))) * 0.22 * (1.0 - shelf);
+        stone *= 1.0 - smoothstep(0.55, 0.8, value_noise(vec2<f32>(run * 1.9, world.y * 0.10 + 3.0))) * 0.12 * (1.0 - shelf);
         // The underside of a ledge sees cold sky and little of it.
         let under = clamp(-face.slope.y * 0.8, 0.0, 1.0) * (1.0 - shelf);
-        stone *= mix(vec3<f32>(1.0), vec3<f32>(0.62, 0.68, 0.78), under);
+        stone *= mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.79, 0.86), under);
         let tangent = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), across > 0.5);
         let bump = mix(tangent * face.slope.x - vec3<f32>(0.0, 1.0, 0.0) * face.slope.y,
             vec3<f32>(rubble.slope.x, 0.0, rubble.slope.y), shelf);
-        let carved = normalize(uphill - (bump - uphill * dot(bump, uphill)) * mix(0.5, 1.25, relief_keep));
+        let carved = normalize(uphill - (bump - uphill * dot(bump, uphill)) * mix(0.4, 0.85, relief_keep));
         let edge = smoothstep(0.35, 0.65, crag + (mix(face.height, rubble.height, shelf) - height) * 0.35);
         albedo = mix(albedo, stone, edge);
         normal = normalize(mix(normal, carved, edge));
@@ -349,23 +381,25 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
 
     // The ground under a man is trodden, and he keeps the sky off it.
     albedo *= 1.0 - 0.45 * smoothstep(0.1, 0.9, crowd_at(p));
-    albedo *= mix(0.72, 1.10, smoothstep(0.55, 1.2, relief.open));
+    albedo *= mix(mix(0.72, 0.88, crag), 1.10, smoothstep(0.55, 1.2, relief.open));
     // A layer's own hollows lose the low sun: whatever stands higher along the
     // way to it than the light comes down throws its shadow here.
     let toward = frame.sun_direction.xz / max(length(frame.sun_direction.xz), 0.01);
     let climb = frame.sun_direction.w / max(length(frame.sun_direction.xz), 0.01);
     let sunk = footing(plane, best.x);
+    let laid = select(vec2<f32>(1.0, 0.0), plough, best.x == FURROWS);
+    let turned = mat2x2<f32>(laid.x, -laid.y, laid.y, laid.x);
     let true_relief = layers.relief[best.x];
     var spans = SPAN;
     let depth = true_relief.x * spans[best.x];
     let here = pow(max(first.height, 0.0), true_relief.y) * depth;
     let reach = depth * 0.45;
-    let ahead = textureSampleGrad(albedo_height, layer_sampler, sunk.uv + toward * reach / spans[best.x], best.x, sunk.ddx, sunk.ddy).a;
+    let ahead = textureSampleGrad(albedo_height, layer_sampler, turned * (sunk.uv + toward * reach / spans[best.x]), best.x, turned * sunk.ddx, turned * sunk.ddy).a;
     let blocked = (pow(max(ahead, 0.0), true_relief.y) * depth - here - reach * climb) / max(depth, 0.01);
     let shaded = smoothstep(0.0, 0.35, blocked) * 0.42 * select(1.0, smoothstep(4.0, 9.0, water.shore), best.x == SAND) * relief_keep * mixed.x * (1.0 - crag) * (1.0 - twin * 0.6);
     albedo *= 1.0 - shaded * (1.0 - quiet);
     if frame.overlay.x > 0.0 {
-        albedo = soil_survey(albedo, site_at(p).fertility, 1.0 - under_water);
+        albedo = soil_survey(albedo, site.fertility, 1.0 - under_water);
     }
     return Ground(albedo, normal, clamp(roughness, 0.3, 1.0), occlusion * min(relief.open + 0.1, 1.0));
 }

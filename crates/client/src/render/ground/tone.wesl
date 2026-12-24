@@ -43,7 +43,7 @@ fn country(world: vec2<f32>) -> Tone {
     // their own, or the sand would bleed into the fields behind it.
     let region = world_map_broad(tone_map, map_sampler, world, frame.focus.w, 4.0).rgb;
     let inland = smoothstep(3.0, 9.0, water_at(world).shore);
-    let raw = vec4<f32>(mix(near.rgb, region, smoothstep(14.0, 60.0, frame.time.w) * 0.42 * inland), near.a);
+    let raw = vec4<f32>(mix(near.rgb, region, smoothstep(18.0, 70.0, frame.time.w) * 0.22 * inland), near.a);
     let wander = drift(world);
     let turf = cover_a_at(world);
     let climate = mix(
@@ -59,10 +59,10 @@ fn country(world: vec2<f32>) -> Tone {
     let along = vec2<f32>(dot(world, frame.wind.xy), dot(world, vec2<f32>(-frame.wind.y, frame.wind.x)));
     let swath = value_noise(along * vec2<f32>(0.10, 0.24) + 61.0) * 0.6 + value_noise(along * vec2<f32>(0.27, 0.55) + 13.0) * 0.4;
     let bands = (smoothstep(0.34, 0.66, swath) - 0.5) * 0.20 * (turf.x + turf.y);
-    var color = raw.rgb * climate * (1.0 + wander.x * 0.40 + bands);
+    var color = raw.rgb * climate * (1.0 + wander.x * 0.52 + bands);
     let straw = vec3<f32>(1.22, 1.02, 0.72);
     let sap = vec3<f32>(0.84, 1.03, 0.82);
-    color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 1.5, 0.6) * (turf.x + turf.y));
+    color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 2.0, 0.75) * (turf.x + turf.y));
     // Ground that drinks from a stream stays green through the dry months.
     let l = world_map(land_map, map_sampler, world, frame.focus.w);
     let reach = water_at(world).shore + (value_noise(world * 0.8 + 8.3) - 0.5) * 1.6;
@@ -86,4 +86,12 @@ struct Land {
 fn land_at(world: vec2<f32>) -> Land {
     let l = world_map(land_map, map_sampler, world, frame.focus.w);
     return Land(l.x, (l.y - 0.5) * 8.0, l.z, l.w);
+}
+
+// How far a way here goes through the water rather than beside it. The two
+// part company a few tiles up and down the stream.
+fn wades(world: vec2<f32>, flow: vec2<f32>) -> f32 {
+    let along = flow / max(length(flow), 0.001) * 3.0;
+    let beside = max(land_at(world + along).road, land_at(world - along).road);
+    return (1.0 - smoothstep(-1.1, -0.2, beside)) * step(0.02, length(flow));
 }

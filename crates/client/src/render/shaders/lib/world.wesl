@@ -11,11 +11,12 @@ struct Water {
 }
 
 struct Site {
-    moisture: f32,
+    wood: f32,
     fertility: f32,
-    // world-space drop across one tile
-    slope: f32,
-    ore: f32,
+    // 1 at the brim of a cliff, -1 at its foot
+    verge: f32,
+    // direction the furrows run, in radians
+    furrow: f32,
 }
 
 // Tiles of country every world map holds beyond each border of the playable
@@ -89,7 +90,8 @@ fn world_water(map: texture_2d<f32>, map_sampler: sampler, world: vec2<f32>, siz
 
 fn world_site(map: texture_2d<f32>, map_sampler: sampler, world: vec2<f32>, size: f32) -> Site {
     let s = world_map(map, map_sampler, world, size);
-    return Site(s.x, s.y, s.z * 2.0, s.w);
+    let texel = vec2<i32>(corner_uv(world, size, f32(textureDimensions(map).x)) * vec2<f32>(textureDimensions(map)));
+    return Site(s.x, s.y, s.z * 2.0 - 1.0, textureLoad(map, texel, 0).w * 3.14159265);
 }
 
 // Travelling gust envelope, 0..1.

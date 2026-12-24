@@ -9,7 +9,7 @@ import bevy_pbr::{
     },
     prepass::utils::prepass_depth,
 };
-import package::render::ground::tone::land_at;
+import package::render::ground::tone::{land_at, wades};
 import package::render::shaders::lib::{
     material::{cloud_light_at, frame, water_at},
     noise::{value_noise, value_noise_gradient},
@@ -126,6 +126,18 @@ fn rapids(p: vec2<f32>, flow: vec2<f32>, depth: f32, bank: f32) -> f32 {
     return max(white, lace);
 }
 
+// Where a way wades through: the bed is trodden flat, the water spreads thin
+// over it and breaks white along the edge it falls from.
+fn ford(p: vec2<f32>, flow: vec2<f32>, crossing: f32) -> f32 {
+    let along = heading(flow);
+    let c = carried(p, flow * 0.8);
+    let chatter = mix(value_noise(c.a * 3.4), value_noise(c.b * 3.4), c.share) * 0.65 + value_noise(p * 7.0 + frame.time.x * 0.8) * 0.35;
+    // The band of the crossing fades out at both of its edges; the white lies
+    // on the fading part.
+    let sill = crossing * (1.0 - crossing) * 4.0;
+    return smoothstep(0.42, 0.66, chatter + sill * 0.16) * (sill * 0.85 + crossing * 0.22) * step(0.001, dot(along, along));
+}
+
 fn rings(p: vec2<f32>) -> vec3<f32> {
     var out = vec3<f32>(0.0);
     let count = i32(marks[0].place.x);
@@ -182,14 +194,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     else if struck.w > 0.0 { thickness = max(world.y - struck.y, 0.0); }
 
     // A stream too shallow to colour itself still has to read as water.
-    let channel = 0.16 * smoothstep(0.0, 0.5, off);
-    let depth = mix(thickness, max(thickness, channel), fresh);
+    let crossing = smoothstep(-1.9, -0.7, land.road + nibble) * wades(p, here.flow) * fresh;
+    let channel = 0.34 * smoothstep(0.0, 0.5, off) * (1.0 - crossing * 0.85);
+    let depth = mix(thickness, max(thickness * (1.0 - crossing * 0.6), channel), fresh);
     let fade_in = smoothstep(0.0, 0.10, thickness);
 
-    // Snowmelt and spring water over stones: olive where it runs thin, bottle
-    // green in the pools, never the blue of the sea.
-    let shoal = mix(shallow_water(frame), vec3<f32>(0.105, 0.150, 0.092), fresh);
-    let deep = mix(deep_water(frame), mix(vec3<f32>(0.012, 0.062, 0.058), deep_water(frame), 0.25), fresh);
+    // Snowmelt and spring water over stones: green where it runs thin, a deep
+    // cold blue in the pools, so a river tells from a road at any height.
+    let shoal = mix(shallow_water(frame), vec3<f32>(0.062, 0.165, 0.150), fresh);
+    let deep = mix(deep_water(frame), mix(vec3<f32>(0.010, 0.080, 0.105), deep_water(frame), 0.35), fresh);
     let murk = smoothstep(mix(0.5, 0.15, fresh), mix(5.0, 1.1, fresh), depth);
     let swirl = 1.0 + (value_noise(p * 0.045 + frame.time.x * 0.01) - 0.5) * 0.22;
     let body = mix(shoal, deep, murk) * swirl;
@@ -222,7 +235,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     color = color * (1.0 - mirrored * fade_in) + gleam * fade_in;
     color = mix(color, frame.sky_zenith.rgb * vec3<f32>(0.78, 0.95, 1.0) * view_bindings::view.exposure, sheen);
 
-    let foam = max(mix(surf(p, off, land.rock, open.crest), rapids(p, here.flow, thickness, off), fresh), ring.z);
+    let foam = max(mix(surf(p, off, land.rock, open.crest), max(rapids(p, here.flow, thickness, off) * (1.0 - crossing), ford(p, here.flow, crossing)), fresh), ring.z);
     let lather = vec3<f32>(0.86, 0.90, 0.90) * light;
     color = mix(color, lather, clamp(foam, 0.0, 1.0) * 0.85 * smoothstep(0.0, 0.03, thickness));
 

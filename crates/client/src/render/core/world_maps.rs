@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::ground_kind::{GroundKind, SWARD_TALL, Sward};
 use super::crags;
+use super::noise::draw;
 use super::palette::{self, Palette};
 use super::streams::{self, Near};
 use super::sim_source::{APRON, LATTICE, PLAY, Road, TILES, WorldFields, lattice_at};
@@ -30,7 +31,9 @@ pub const HEIGHT_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a
 pub const COVER_A: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a12");
 /// Rgba8Unorm: gravel, mud, salt, snow.
 pub const COVER_B: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a13");
-/// Rgba8Unorm: moisture, fertility, slope / `SLOPE_SCALE`, ore.
+/// Rgba8Unorm: woodland, fertility, brim (1) or foot (0) of a cliff, direction
+/// of the furrows in turns of half a circle. The last wraps round, so read it
+/// unfiltered.
 pub const SITE_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a14");
 /// Rgba16Float: signed shore distance in tiles (negative in water), depth,
 /// current x, current z.
@@ -52,7 +55,6 @@ pub const SWARD_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4
 /// until something writes it.
 pub const VISION_MAP: Handle<Image> = uuid_handle!("6d0f3a52-1f0e-4c53-9d0a-1f6a4f1f7a16");
 
-pub const SLOPE_SCALE: f32 = 2.0;
 pub const ROAD_SCALE: f32 = 0.125;
 
 /// Coarse height bounds of the playable square, for fitting shadows and culling.
@@ -157,7 +159,7 @@ impl Plugin for WorldMapsPlugin {
             (&HEIGHT_MAP, LATTICE, TextureFormat::Rg32Float, vec![0u8; 8]),
             (&COVER_A, LATTICE, TextureFormat::Rgba8Unorm, vec![0, 255, 0, 0]),
             (&COVER_B, LATTICE, TextureFormat::Rgba8Unorm, vec![0; 4]),
-            (&SITE_MAP, LATTICE, TextureFormat::Rgba8Unorm, vec![128, 128, 0, 0]),
+            (&SITE_MAP, LATTICE, TextureFormat::Rgba8Unorm, vec![0, 128, 128, 0]),
             (&WATER_FIELD, WATER_MAP, TextureFormat::Rgba16Float, half_texel([SHORE_REACH, 0.0, 0.0, 0.0])),
             (&RELIEF_MAP, LATTICE, TextureFormat::Rgba16Float, half_texel([0.0, 0.0, 1.0, 1.0])),
             (&LAND_MAP, LATTICE, TextureFormat::Rgba8Unorm, vec![0; 4]),
@@ -511,13 +513,32 @@ fn melted<const N: usize>(fields: &WorldFields, value: impl Fn(GroundKind) -> [f
     })
 }
 
+/// Share of each lattice sample that is the strip of turf left unploughed
+/// between one plot and the next.
+fn balks(fields: &WorldFields) -> impl Iterator<Item = f32> {
+    (0..LATTICE * LATTICE).map(|i| {
+        let (x, z) = (i % LATTICE, i / LATTICE);
+        let hold = |v: usize| v.min(TILES - 1);
+        // The four tiles, some of them the same, that touch the sample.
+        let around = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| {
+            fields.plot[hold((z.saturating_sub(1) + dz) / 2) * TILES + hold((x.saturating_sub(1) + dx) / 2)]
+        });
+        f32::from(around.iter().any(|plot| *plot != around[0]))
+    })
+}
+
+const BALK: GroundKind = GroundKind::Pasture;
+
 fn cover_bytes(fields: &WorldFields) -> (Vec<u8>, Vec<u8>) {
     let layers = melted(fields, |kind| kind.look().cover.to_array());
-    let mut snow = fields.snow.iter();
+    let (mut snow, mut balks) = (fields.snow.iter(), balks(fields));
+    let balk = BALK.look().cover.to_array();
     let mut a = Vec::with_capacity(LATTICE * LATTICE * 4);
     let mut b = Vec::with_capacity(LATTICE * LATTICE * 4);
     over_lattice(&layers, |mut weights| {
         let snow = snow.next().copied().unwrap_or(0.0);
+        let turf = balks.next().unwrap_or(0.0) * 0.8;
+        weights.iter_mut().zip(balk).for_each(|(w, balk)| *w += (balk - *w) * turf);
         weights.iter_mut().for_each(|w| *w *= 1.0 - snow);
         weights[7] += snow;
         a.extend(weights[..4].iter().map(|w| unorm(*w)));
@@ -536,7 +557,11 @@ fn sward_bytes(fields: &WorldFields) -> Vec<u8> {
     ]
     .map(|value| fields.kind.iter().map(|kind| value(swards[*kind as usize])).collect::<Vec<f32>>());
     let mut out = Vec::with_capacity(LATTICE * LATTICE * 4);
-    over_lattice(&layers, |sward| out.extend(sward.map(unorm)));
+    let (mut balks, balk) = (balks(fields), GroundKind::sward(BALK));
+    over_lattice(&layers, |sward| {
+        let sward = if balks.next() == Some(1.0) { [balk.thick, balk.tall / SWARD_TALL, 0.0, balk.flowers] } else { sward };
+        out.extend(sward.map(unorm));
+    });
     out
 }
 
@@ -544,13 +569,31 @@ fn sward_bytes(fields: &WorldFields) -> Vec<u8> {
 pub const TONE_LEVELS: u32 = 5;
 
 fn tone_bytes(fields: &WorldFields) -> Vec<u8> {
-    let layers = melted(fields, |kind| {
+    let [r, g, b, furrows] = melted(fields, |kind| {
         let look = kind.look();
         let tone = palette::linear(look.tone);
         [tone.x, tone.y, tone.z, look.furrows]
     });
+    let mut moist: Vec<f32> = fields.site.iter().map(|site| site.moisture).collect();
+    blur(&mut moist, TILES, 2);
+    let turf = |kind: GroundKind| f32::from(kind.sward().thick > 0.0 && !crags::farmed(kind));
+    let grown: Vec<f32> = fields.kind.iter().zip(moist).map(|(kind, moist)| (moist - 0.42) * turf(*kind)).collect();
+    // No two fields were sown on the same day or on the same soil.
+    let crop: Vec<f32> = fields.plot.iter().map(|plot| if *plot == 0 { 0.5 } else { draw(i32::from(*plot), 0, 0xc409) }).collect();
+    let balk = palette::linear(BALK.look().tone);
+    let mut balks = balks(fields);
     let mut level: Vec<[f32; 4]> = Vec::with_capacity(LATTICE * LATTICE);
-    over_lattice(&layers, |texel| level.push(texel));
+    over_lattice(&[r, g, b, furrows, grown, crop], |[r, g, b, furrows, grown, crop]| {
+        // Grass is the greener the more it drinks, within every kind of it.
+        let (sap, straw) = (grown.clamp(0.0, 0.3) * 1.3, (-grown).clamp(0.0, 0.3) * 1.1);
+        let ripe = (crop - 0.5) * 0.34;
+        let tone = Vec3::new(r, g, b)
+            * Vec3::new(1.0 - sap * 0.8 + straw * 0.5, 1.0 - sap * 0.25 + straw * 0.12, 1.0 - sap * 0.4 - straw * 0.2)
+            * Vec3::new(1.0 + ripe, 1.0 + ripe * 0.7, 1.0 + ripe * 0.2);
+        let turf = balks.next().unwrap_or(0.0) * 0.75;
+        let tone = tone.lerp(balk.truncate(), turf);
+        level.push([tone.x, tone.y, tone.z, furrows * (1.0 - turf)]);
+    });
     let mut out = Vec::with_capacity(LATTICE * LATTICE * 16 / 3);
     let mut side = LATTICE;
     for step in 0..TONE_LEVELS {
@@ -666,18 +709,19 @@ fn relief_bytes(fields: &WorldFields) -> Vec<u8> {
 }
 
 fn site_bytes(fields: &WorldFields) -> Vec<u8> {
-    let layers = [
-        fields.site.iter().map(|s| s.moisture).collect::<Vec<_>>(),
-        fields.site.iter().map(|s| s.fertility).collect(),
-        fields.site.iter().map(|s| s.slope / SLOPE_SCALE).collect(),
-        fields.site.iter().map(|s| s.ore).collect(),
-    ];
+    use GroundKind::{CedarWood, OakWood, PalmGrove, PineWood};
+    let mut wood: Vec<f32> =
+        fields.kind.iter().map(|kind| f32::from(matches!(kind, OakWood | PineWood | CedarWood | PalmGrove))).collect();
+    soften(&mut wood);
+    let layers = [wood, fields.site.iter().map(|s| s.fertility).collect()];
     let mut out = Vec::with_capacity(LATTICE * LATTICE * 4);
-    for z in 0..LATTICE {
-        for x in 0..LATTICE {
-            out.extend(layers.iter().map(|layer| unorm(tile(layer, x as f32 * 0.5, z as f32 * 0.5))));
-        }
-    }
+    let mut i = 0;
+    over_lattice(&layers, |[wood, fertility]| {
+        let tile = (i / LATTICE / 2).min(TILES - 1) * TILES + (i % LATTICE / 2).min(TILES - 1);
+        out.extend([wood, fertility, fields.verge[i] * 0.5 + 0.5].map(unorm));
+        out.push((fields.furrow[tile] * 255.0) as u8);
+        i += 1;
+    });
     out
 }
 
@@ -705,9 +749,12 @@ mod tests {
                 .collect(),
             snow: (0..count).map(|i| f32::from(x(i) > 300.0)).collect(),
             snow_line: Some(20.0),
-            site: vec![Site { moisture: 0.5, fertility: 1.0, slope: 1.0, ..default() }; TILES * TILES],
+            site: vec![Site { moisture: 0.5, fertility: 1.0 }; TILES * TILES],
             roads: vec![Road { points: vec![Vec2::new(200.0, 50.0), Vec2::new(200.0, 90.0)], width: 2.0 }],
             seats: Vec::new(),
+            verge: vec![0.0; count],
+            plot: vec![0; TILES * TILES],
+            furrow: vec![0.0; TILES * TILES],
             climate: "aegean",
             wind: Vec2::X,
             identity: 7,

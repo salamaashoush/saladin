@@ -1,11 +1,10 @@
-//! Gathers the generator's stands into a picture: a few broad tones to a
-//! region, fields around homes and rivers, bare ground in patches large enough
-//! to mean something. Water, shores and cliffs stay exactly where they are.
+//! Takes the tile steps and the crumbs out of the generator's stands. Water,
+//! shores, cliffs and ploughed land stay exactly where they are.
 
 use bevy::prelude::*;
 
 use super::noise::{noise, ramp};
-use super::sim_source::{APRON, GroundKind, TILES};
+use super::sim_source::{GroundKind, TILES};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
@@ -28,20 +27,14 @@ fn class(kind: GroundKind) -> Class {
     }
 }
 
-/// Tiles from a home, a river and a brook within which people till the land.
-const HOME_FIELDS: f32 = 27.0;
-const RIVER_FIELDS: f32 = 11.0;
-const BROOK_FIELDS: f32 = 4.5;
-
 /// How far a tile looks for its neighbours' common kind, and the fewest tiles
 /// a patch of its class may have.
 fn grain(class: Class) -> (isize, usize) {
     match class {
-        Class::Fixed => (0, 0),
-        Class::Farmed => (3, 64),
-        Class::Wood => (3, 18),
-        Class::Bare => (6, 110),
-        Class::Open => (12, 260),
+        Class::Fixed | Class::Farmed => (0, 0),
+        Class::Wood => (1, 8),
+        Class::Bare => (2, 20),
+        Class::Open => (3, 48),
     }
 }
 
@@ -49,25 +42,6 @@ type Stands = Vec<Option<GroundKind>>;
 
 fn place(i: usize) -> Vec2 {
     Vec2::new((i % TILES) as f32, (i / TILES) as f32)
-}
-
-/// Tiles to the nearest tile that `is`, up to `reach`.
-fn distance_to(kind: &[GroundKind], is: impl Fn(GroundKind) -> bool, reach: usize) -> Vec<f32> {
-    let mut away: Vec<f32> = kind.iter().map(|k| if is(*k) { 0.0 } else { f32::MAX }).collect();
-    let mut front: Vec<usize> = (0..kind.len()).filter(|i| away[*i] == 0.0).collect();
-    for step in 1..=reach {
-        let mut next = Vec::new();
-        for i in front {
-            for j in beside(i) {
-                if away[j] == f32::MAX {
-                    away[j] = step as f32;
-                    next.push(j);
-                }
-            }
-        }
-        front = next;
-    }
-    away
 }
 
 fn beside(i: usize) -> impl Iterator<Item = usize> {
@@ -81,6 +55,9 @@ fn beside(i: usize) -> impl Iterator<Item = usize> {
     .into_iter()
     .flatten()
 }
+
+/// Tiles a border strays from where it was laid.
+const STRAY: f32 = 2.6;
 
 /// Gives every tile of a class the kind most common around it. The place each
 /// tile asks about wanders, so the new borders are no circles and no squares.
@@ -113,7 +90,7 @@ fn gather(stands: &Stands, wanted: Class, salt: u32) -> Stands {
             let p = place(i);
             let stray = Vec2::new(noise(p * 0.11, salt ^ 1), noise(p * 0.11, salt ^ 2)) - 0.5
                 + (Vec2::new(noise(p * 0.37, salt ^ 3), noise(p * 0.37, salt ^ 4)) - 0.5) * 0.4;
-            let q = p + stray * radius as f32 * 1.1;
+            let q = p + stray * STRAY;
             let most = [radius, radius * 3, TILES as isize].into_iter().find_map(|radius| {
                 let hold = |v: f32, d: isize| (v.round() as isize + d).clamp(0, TILES as isize) as usize;
                 let (x0, x1, z0, z1) = (hold(q.x, -radius), hold(q.x, radius + 1), hold(q.y, -radius), hold(q.y, radius + 1));
@@ -143,10 +120,9 @@ fn weed(stands: &mut Stands, wanted: Class, spared: impl Fn(usize) -> bool) {
         let mut next = 0;
         while next < patch.len() {
             for j in beside(patch[next]) {
-                // Plots of one farm hold together whatever grows on them, and
-                // so do the trees of a wood.
+                // The trees of a wood hold together, whatever trees they are.
                 let same = match wanted {
-                    Class::Farmed | Class::Wood | Class::Bare => stands[j].is_some_and(|k| class(k) == wanted),
+                    Class::Wood | Class::Bare => stands[j].is_some_and(|k| class(k) == wanted),
                     _ => stands[j] == Some(kind),
                 };
                 if !seen[j] && same {
@@ -164,36 +140,38 @@ fn weed(stands: &mut Stands, wanted: Class, spared: impl Fn(usize) -> bool) {
     }
 }
 
-/// `seats` are in world space.
-pub fn compose(kind: &[GroundKind], water: &[GroundKind], seats: &[Vec2], salt: u32) -> Vec<GroundKind> {
-    use GroundKind::{Cliff, Ford, Riverbed, Stream};
-    let river = distance_to(water, |kind| matches!(kind, Riverbed | Ford), 20);
-    let brook = distance_to(water, |kind| kind == Stream, 12);
-    let cliff = distance_to(water, |kind| kind == Cliff, 3);
-    let tilled = |i: usize| {
-        let p = place(i);
-        let sway = noise(p * 0.09, salt ^ 0x11) * 1.0 + 0.5;
-        let home = seats.iter().map(|seat| (*seat + APRON as f32).distance(p)).fold(f32::MAX, f32::min);
-        home < HOME_FIELDS * sway || river[i] < RIVER_FIELDS * sway || brook[i] < BROOK_FIELDS * sway
-    };
-    let mut stands: Stands = kind
-        .iter()
-        .enumerate()
-        .map(|(i, kind)| (class(*kind) != Class::Farmed || tilled(i)).then_some(*kind))
-        .collect();
-    for (wanted, salt) in [(Class::Farmed, salt ^ 0x21), (Class::Wood, salt ^ 0x22), (Class::Bare, salt ^ 0x23)] {
+pub fn compose(kind: &[GroundKind], salt: u32) -> Vec<GroundKind> {
+    let mut stands: Stands = kind.iter().copied().map(Some).collect();
+    // Outcrops along a cliff are part of it, however small.
+    let beside_cliff = |i: usize| beside(i).any(|j| kind[j] == GroundKind::Cliff);
+    for (wanted, salt) in [(Class::Wood, salt ^ 0x22), (Class::Bare, salt ^ 0x23), (Class::Open, salt ^ 0x31)] {
         stands = gather(&stands, wanted, salt);
-        weed(&mut stands, wanted, |i| wanted == Class::Bare && cliff[i] <= 1.0);
+        weed(&mut stands, wanted, |i| wanted == Class::Bare && beside_cliff(i));
     }
-    for round in 0..2 {
-        stands = gather(&stands, Class::Open, salt ^ 0x31 ^ round);
-        weed(&mut stands, Class::Open, |_| false);
+    let mut out: Vec<GroundKind> =
+        gather(&stands, Class::Open, salt ^ 0x41).into_iter().zip(kind).map(|(stand, was)| stand.unwrap_or(*was)).collect();
+    for i in (0..out.len()).filter(|i| kind[*i] == GroundKind::Ford) {
+        shingle(&mut out, i);
     }
-    gather(&stands, Class::Open, salt ^ 0x41)
-        .into_iter()
-        .zip(kind)
-        .map(|(stand, was)| stand.unwrap_or(if class(*was) == Class::Farmed { GroundKind::Pasture } else { *was }))
-        .collect()
+    out
+}
+
+/// Spreads the gravel of a ford up its banks, where hooves keep it bare.
+fn shingle(kind: &mut [GroundKind], ford: usize) {
+    const REACH: isize = 3;
+    let (x, z) = ((ford % TILES) as isize, (ford / TILES) as isize);
+    for dz in -REACH..=REACH {
+        for dx in -REACH..=REACH {
+            let (nx, nz) = (x + dx, z + dz);
+            let inside = (0..TILES as isize).contains(&nx) && (0..TILES as isize).contains(&nz);
+            if inside && dx * dx + dz * dz <= REACH * REACH {
+                let there = &mut kind[nz as usize * TILES + nx as usize];
+                if matches!(class(*there), Class::Open | Class::Bare | Class::Wood) || *there == GroundKind::Reeds {
+                    *there = GroundKind::Ford;
+                }
+            }
+        }
+    }
 }
 
 /// Share of the highest ground a snow field needs under it.
@@ -236,57 +214,49 @@ mod tests {
         z * TILES + x
     }
 
-    /// Meadow west and steppe east, speckled with everything else.
+    /// Meadow west and steppe east of a river, a field, a wood and crumbs.
     fn motley() -> Vec<GroundKind> {
         (0..TILES * TILES)
-            .map(|i| {
-                let (x, z) = (i % TILES, i / TILES);
-                if x == 10 {
-                    return GroundKind::Riverbed;
-                }
-                match (x / 5 + z / 5 * 7) % 9 {
-                    0 => GroundKind::Wheat,
-                    1 => GroundKind::Chalk,
-                    2 => GroundKind::Maquis,
-                    _ if x < TILES / 2 => GroundKind::Meadow,
-                    _ => GroundKind::Steppe,
-                }
+            .map(|i| match (i % TILES, i / TILES) {
+                (10, _) => GroundKind::Riverbed,
+                (100..109, 200..206) => GroundKind::Wheat,
+                (140..170, 200..230) => GroundKind::OakWood,
+                (x, z) if x % 7 == 0 && z % 5 == 0 => GroundKind::Chalk,
+                (x, _) if x < TILES / 2 => GroundKind::Meadow,
+                _ => GroundKind::Steppe,
             })
             .collect()
     }
 
     #[test]
-    fn speckles_give_way_to_the_country_around_them() {
+    fn crumbs_give_way_and_everything_laid_out_stays() {
         let kind = motley();
-        let composed = compose(&kind, &kind, &[], 7);
-        // Both sides of the river stay as they are and tell nothing.
-        let borders = |kind: &[GroundKind]| (0..kind.len() - 1).filter(|i| i % TILES > 10 && kind[*i] != kind[i + 1]).count();
-        assert!(borders(&composed) * 12 < borders(&kind), "{} of {}", borders(&composed), borders(&kind));
-        assert_eq!(composed[index(120, 200)], GroundKind::Meadow);
+        let composed = compose(&kind, 7);
+        assert!(!composed.contains(&GroundKind::Chalk));
+        assert_eq!(composed[index(60, 200)], GroundKind::Meadow);
         assert_eq!(composed[index(380, 200)], GroundKind::Steppe);
-        assert!((0..TILES).all(|z| composed[index(10, z)] == GroundKind::Riverbed), "water stays where it was");
-    }
-
-    #[test]
-    fn fields_stand_only_by_homes_and_rivers() {
-        let mut kind = vec![GroundKind::Wheat; TILES * TILES];
-        for z in 0..TILES {
-            kind[index(10, z)] = GroundKind::Riverbed;
-            for x in 200..TILES {
-                kind[index(x, z)] = GroundKind::Pasture;
-            }
+        assert_eq!(composed[index(155, 215)], GroundKind::OakWood);
+        for fixed in [GroundKind::Riverbed, GroundKind::Wheat] {
+            assert!((0..kind.len()).all(|i| (kind[i] == fixed) == (composed[i] == fixed)), "{fixed:?} moved");
         }
-        let seat = Vec2::splat(120.0) - APRON as f32;
-        let composed = compose(&kind, &kind, &[seat], 7);
-        assert_eq!(composed[index(120, 124)], GroundKind::Wheat);
-        assert_eq!(composed[index(13, 300)], GroundKind::Wheat);
-        assert_eq!(composed[index(120, 300)], GroundKind::Pasture);
     }
 
     #[test]
-    fn a_world_of_fields_far_from_home_still_becomes_country() {
-        let kind = vec![GroundKind::Fallow; TILES * TILES];
-        assert!(compose(&kind, &kind, &[], 7).iter().all(|kind| *kind == GroundKind::Pasture));
+    fn gravel_climbs_both_banks_of_a_ford() {
+        let mut kind = motley();
+        kind[index(10, 100)] = GroundKind::Ford;
+        let composed = compose(&kind, 7);
+        assert_eq!((composed[index(8, 100)], composed[index(12, 101)]), (GroundKind::Ford, GroundKind::Ford));
+        assert_eq!(composed[index(10, 101)], GroundKind::Riverbed);
+        assert_ne!(composed[index(15, 100)], GroundKind::Ford);
+    }
+
+    #[test]
+    fn a_ruled_border_comes_to_wander() {
+        let composed = compose(&motley(), 7);
+        let border = |z: usize| (11..TILES).filter(|x| composed[index(*x, z)] == GroundKind::Meadow).max().unwrap();
+        let (low, high) = (250..400).map(border).fold((usize::MAX, 0), |(a, b), x| (a.min(x), b.max(x)));
+        assert!(high > low && high - low < 12, "it runs between {low} and {high}");
     }
 
     #[test]
