@@ -13,17 +13,29 @@ mod march;
 mod muster;
 mod nerve;
 mod outcome;
+mod roster;
 mod siege;
 mod sites;
 mod supply;
 mod vision;
 mod work;
 
+pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
+pub use fight::{Shocks, Wound, Wounds};
 pub use march::path_between;
+pub use siege::shelter;
+pub use vision::{Banner, Known, known};
 
 use crate::{Match, Phase, SimSet, Tick, commands, works};
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{LogLevel, ScheduleBuildSettings, SingleThreadedExecutor};
+
+/// The order within `SimSet::Fight`: courage answers for the blows.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Blows {
+    Men,
+    Nerve,
+}
 
 pub(crate) fn build(schedule: &mut Schedule) {
     schedule.set_build_settings(ScheduleBuildSettings {
@@ -45,6 +57,7 @@ pub(crate) fn build(schedule: &mut Schedule) {
         )
             .chain(),
     );
+    schedule.configure_sets((Blows::Men, Blows::Nerve).chain().in_set(SimSet::Fight));
     for set in [
         SimSet::Know,
         SimSet::Think,

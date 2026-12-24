@@ -239,11 +239,7 @@ fn cancel(world: &mut World, player: u64, building: u64, whole: bool) -> Result<
 
 /// Take a building away, letting out whoever was inside.
 pub(crate) fn raze(world: &mut World, id: u64) {
-    let mut housed = world.query::<(Entity, &Housed)>();
-    let inside: Vec<Entity> = housed.iter(world).filter(|(_, h)| h.host == id).map(|(e, _)| e).collect();
-    for e in inside {
-        world.entity_mut(e).remove::<Housed>();
-    }
+    super::turn_out(world, id);
     let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
     despawn(world, id);
     world.resource_mut::<Chronicle>().0.push(Event::Razed { building: id, owner });

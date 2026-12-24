@@ -29,7 +29,9 @@ pub fn check(world: &World) -> Vec<String> {
             if men.is_empty() || men.len() > saladin_sim::companies::COMPANY_MAX {
                 out.push(format!("company {} has {} men", id.0, men.len()));
             }
-            let slots: Vec<u8> = men.iter().filter_map(|m| world.get::<Soldier>(m.1)).map(|s| s.slot).collect();
+            // Whoever is indoors or aboard has no place in the ranks.
+            let afoot = men.iter().filter(|m| world.get::<Housed>(m.1).is_none());
+            let slots: Vec<u8> = afoot.filter_map(|m| world.get::<Soldier>(m.1)).map(|s| s.slot).collect();
             if slots.windows(2).any(|w| w[0] >= w[1]) {
                 out.push(format!("two men of {} share a place", id.0));
             }

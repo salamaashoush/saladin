@@ -111,6 +111,11 @@ impl Vision {
     pub fn sees(&self, team: u8, at: V2) -> bool {
         self.0.get(usize::from(team)).is_some_and(|s| s.sees(at))
     }
+
+    /// Whether a team can make out this company, or this lone man, of another.
+    pub fn spots(&self, team: u8, id: u64) -> bool {
+        self.0.get(usize::from(team)).is_some_and(|s| s.spots(id))
+    }
 }
 
 /// Orders the bots decided on last tick. They enter by the same door as a
@@ -163,6 +168,8 @@ impl Plugin for SimPlugin {
             .init_resource::<Works>()
             .init_resource::<StateHash>()
             .init_resource::<Chronicle>()
+            .init_resource::<systems::Wounds>()
+            .init_resource::<systems::Shocks>()
             .init_resource::<Refusals>()
             .init_resource::<CommandQueue>()
             .insert_resource(rows::Rows::sim())

@@ -5,7 +5,7 @@ use super::wire::{at, readable, v2_from};
 use crate::commands::check_build;
 use crate::rows::Rows;
 use crate::*;
-use saladin_sim::{AStar, BuildingKind, CompanyKind, Tile};
+use saladin_sim::{AStar, Spot, BuildingKind, CompanyKind, Tile};
 use serde_json::{Map as Json, Value, json};
 
 type Answer = Result<Value, String>;
@@ -117,7 +117,8 @@ fn path(world: &World, req: &Json<String, Value>) -> Answer {
     let kind = if req.contains_key("kind") { parsed(req, "kind")? } else { CompanyKind::Levy };
     let (from, to) = (v2_from(at(req, "from")?)?, v2_from(at(req, "to")?)?);
     // Its own scratch: borrowing the sim's would be a write.
-    let points = systems::path_between(world, &mut AStar::new(), team, kind, from, to);
+    let points = systems::path_between(world, &mut AStar::new(), team, kind, Spot::ground(from), Spot::ground(to));
+    let points: Vec<V2> = points.into_iter().map(|p| p.at).collect();
     Ok(json!({ "reaches": !points.is_empty(), "points": readable(json!(points)) }))
 }
 

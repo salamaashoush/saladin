@@ -1,8 +1,9 @@
 use crate::*;
+use saladin_sim::battle_line::{self, default_files, slot_at, spare_at};
 use saladin_sim::companies::COMPANY_MIN;
 use saladin_sim::structures::hp_at;
 use saladin_sim::{
-    BuildState, BuildingKind, CompanyKind, Difficulty, Faction, Good, Goods, MapSpec, Order, Persona,
+    BuildState, BuildingKind, CompanyKind, Difficulty, Faction, Good, Goods, MapSpec, Order, Persona, Shape,
     Tile, company_def,
 };
 
@@ -125,7 +126,8 @@ fn found_town(world: &mut World, map: &Map, seat: &SeatSetup, keep: Tile) {
         spawn_settler(world, player, spot.centre());
     }
     let spot = spots.next().unwrap_or(keep);
-    spawn(world, (Owner(player), Body::at(spot.centre(), 0), Health::full(COMMANDER_HP), Commander::default()));
+    let stand = Route { anchor: spot.centre(), arrived: true, ..Route::default() };
+    spawn(world, (Owner(player), Body::at(spot.centre(), 0), Health::full(COMMANDER_HP), Commander::default(), stand));
 
     let kind = match seat.faction {
         Faction::Ayyubid => CompanyKind::SpearGuard,
@@ -154,16 +156,23 @@ pub fn raise_company(
     let map = world.resource::<Map>().clone();
     let at = map.nearest_open(def.domain, at, 12).unwrap_or(at);
     let id = new_company(world, player, kind, men.max(if def.men == 1 { 1 } else { COMPANY_MIN }), at, facing);
-    let files = saladin_sim::battle_line::default_files(men as i32);
-    let pitch = saladin_sim::battle_line::pitch(kind);
-    for slot in 0..men {
-        let place = saladin_sim::battle_line::slot_at(
-            at, facing, Default::default(), slot as i32, men as i32, files, pitch,
-        );
-        let clear = map.segment_clear(def.domain, at, place)
-            && world.resource::<Works>().cell(Tile::under(place)).is_none();
-        let soldier = Soldier { kind, slot: slot as u8, cooldown: 0, target: 0 };
-        let body = Body::at(if clear { place } else { at }, facing);
+    let files = default_files(men as i32);
+    let pitch = battle_line::pitch(kind);
+    let clear = |p: &V2| {
+        map.segment_clear(def.domain, at, *p) && world.resource::<Works>().cell(Tile::under(*p)).is_none()
+    };
+    // The same places the company would take up by itself on this ground.
+    let n = men as i32;
+    let mut spare = (0..4 * n).map(|k| spare_at(at, facing, k, n, files, pitch)).filter(|p| clear(p));
+    let places: Vec<V2> = (0..n)
+        .map(|slot| {
+            let own = slot_at(at, facing, Shape::Line, slot, n, files, pitch);
+            if clear(&own) { own } else { spare.next().unwrap_or(at) }
+        })
+        .collect();
+    for (slot, place) in places.into_iter().enumerate() {
+        let soldier = Soldier::new(kind, slot as u8);
+        let body = Body::at(place, facing);
         spawn(world, (Owner(player), Member(id), soldier, body, Health::full(def.hp)));
     }
     if let Some(mut t) = get_mut::<Tally>(world, player) {
@@ -181,7 +190,8 @@ pub(crate) fn new_company(world: &mut World, player: u64, kind: CompanyKind, siz
     });
     let tick = world.resource::<Tick>().0;
     let order = Order::stand(at, facing, tick);
-    let route = Route { order: Some(order), anchor: at, heading: facing, arrived: true, ..Route::default() };
+    let files = default_files(size as i32);
+    let route = Route { order: Some(order), anchor: at, heading: facing, arrived: true, files, ..Route::default() };
     spawn(world, (Owner(player), Company::new(kind, number, size as u8), Orders::stand(order), route))
 }
 

@@ -88,3 +88,41 @@ pub fn march(companies: Vec<u64>, x: i32, y: i32) -> PlayerCommand {
     let at = V2::new(Fx::from_num(x), Fx::from_num(y));
     PlayerCommand::Order { companies, intent: Intent::to(Task::March, at), queued: false }
 }
+
+/// An empty meadow of two sides, without the people a match begins with.
+pub fn meadow(size: usize) -> App {
+    let mut rows = vec![vec!['.'; size]; size];
+    rows[2][2] = '1';
+    rows[size - 3][size - 3] = '2';
+    let art: Vec<String> = rows.into_iter().map(|r| r.into_iter().collect()).collect();
+    let mut app = drawn(&art.join("\n"));
+    let w = app.world_mut();
+    let mut q = w.query_filtered::<&GameId, Or<(With<Soldier>, With<Company>, With<Settler>)>>();
+    let all: Vec<u64> = q.iter(w).map(|id| id.0).collect();
+    all.into_iter().for_each(|id| despawn(w, id));
+    app
+}
+
+/// A full company standing with its front rank at a tile, facing a compass point.
+pub fn raise(app: &mut App, player: u64, kind: CompanyKind, at: (i32, i32), facing: u8) -> u64 {
+    let men = usize::from(company_def(kind).men);
+    setup::raise_company(app.world_mut(), player, kind, men, Tile::new(at.0, at.1).centre(), facing)
+}
+
+pub fn build(app: &mut App, player: u64, kind: BuildingKind, at: (i32, i32), facing: u8) -> u64 {
+    setup::raise_piece(app.world_mut(), player, kind, Tile::new(at.0, at.1), facing, 1)
+}
+
+pub fn send(app: &mut App, player: u64, companies: &[u64], task: Task, at: (i32, i32)) {
+    let intent = Intent::to(task, Tile::new(at.0, at.1).centre());
+    give(app, player, PlayerCommand::Order { companies: companies.to_vec(), intent, queued: false });
+}
+
+pub fn part<T: Component + Clone>(app: &App, id: u64) -> T {
+    get::<T>(app.world(), id).unwrap().clone()
+}
+
+/// How many of a company are left, nobody when it is gone.
+pub fn strength(app: &App, company: u64) -> usize {
+    men(app, company).len()
+}

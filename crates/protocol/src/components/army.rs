@@ -3,7 +3,7 @@ use bevy_ecs::lifecycle::HookContext;
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::DeferredWorld;
 use saladin_sim::orders::ORDER_QUEUE;
-use saladin_sim::{CompanyKind, Drill, Fx, Order, Standard, Trait, V2};
+use saladin_sim::{CompanyKind, Drill, Fx, Layer, Order, Spot, Standard, Trait, V2};
 use serde::{Deserialize, Serialize};
 
 pub(super) fn rows(r: &mut Rows) {
@@ -12,6 +12,7 @@ pub(super) fn rows(r: &mut Rows) {
     r.component::<Route>();
     r.component::<DrillState>();
     r.component::<Nerve>();
+    r.component::<Contact>();
     r.component::<Supply>();
     r.component::<Member>();
     r.component::<Soldier>();
@@ -20,7 +21,7 @@ pub(super) fn rows(r: &mut Rows) {
 
 /// The unit of command: one kind of man, 2 to 24 strong.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[require(Nerve, Supply, DrillState, Route)]
+#[require(Nerve, Supply, DrillState, Route, Contact)]
 pub struct Company {
     pub kind: CompanyKind,
     /// Its place in the realm's roll, from which the client makes a name.
@@ -84,17 +85,23 @@ pub struct Route {
     pub order: Option<Order>,
     /// Where the standard is now.
     pub anchor: V2,
+    pub layer: Layer,
     pub heading: u8,
-    pub points: Vec<V2>,
+    /// The way from where it set out, corner by corner; `next` is the corner ahead.
+    pub points: Vec<Spot>,
     pub next: u16,
     pub arrived: bool,
-    /// No way was found; try again at this tick.
-    pub retry_at: u64,
+    /// It ends before the goal because no way leads there; one is looked for
+    /// again now and then.
+    pub short: bool,
+    /// Men abreast at present, fewer than ordered where the way is narrow.
+    pub files: u8,
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrillState {
     pub drill: Drill,
+    /// When it wears off. After a brace: when the men are free to move.
     pub until: u64,
     pub ready_at: u64,
 }
@@ -104,13 +111,42 @@ pub struct Nerve {
     pub now: Fx,
     pub broken: bool,
     pub breaks: u8,
+    pub broke_at: u64,
     pub last_blow: u64,
+    /// When it was last struck from the side, and last ridden down.
+    pub flanked_at: u64,
+    pub ridden_at: u64,
+    /// Friends seen running since `dread_at`.
+    pub dread: u8,
+    pub dread_at: u64,
 }
 
 impl Default for Nerve {
     fn default() -> Nerve {
-        Nerve { now: saladin_sim::nerve::NERVE_MAX, broken: false, breaks: 0, last_blow: 0 }
+        Nerve {
+            now: saladin_sim::nerve::NERVE_MAX,
+            broken: false,
+            breaks: 0,
+            broke_at: 0,
+            last_blow: 0,
+            flanked_at: 0,
+            ridden_at: 0,
+            dread: 0,
+            dread_at: 0,
+        }
     }
+}
+
+/// The enemy company this one has turned to, if any.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contact {
+    pub foe: u64,
+    /// Where the foe was when last seen.
+    pub at: V2,
+    /// Where this company left its own business to meet him.
+    pub post: V2,
+    /// Enough men have an enemy within reach: the standard halts.
+    pub locked: bool,
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +196,14 @@ pub struct Soldier {
     /// Fight ticks until the next blow.
     pub cooldown: u8,
     pub target: u64,
+    /// Tiles covered at a charge without a check.
+    pub run: Fx,
+}
+
+impl Soldier {
+    pub fn new(kind: CompanyKind, slot: u8) -> Soldier {
+        Soldier { kind, slot, cooldown: 0, target: 0, run: Fx::ZERO }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
