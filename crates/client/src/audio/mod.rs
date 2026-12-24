@@ -26,6 +26,8 @@ pub fn register(app: &mut App) {
             sfx::crowd_sfx,
             sfx::ambience,
         )
+            .after(crate::render::actors::ActorSystems::Describe)
+            .before(crate::render::actors::ActorSystems::Draw)
             .run_if(in_state(GameState::Playing)),
     );
     app.add_systems(OnExit(GameState::Playing), sfx::stop_ambience);

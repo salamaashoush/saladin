@@ -1,25 +1,20 @@
-//! Render layer: procedural model meshes, instanced drawing of sim entities,
-//! LOD, and visual effects. Pure render — never writes sim state.
+//! Everything on screen but the interface. Reads the simulation, never writes
+//! it.
 
+pub mod actors;
+pub mod effects;
 pub mod ghost;
+pub mod growth;
 pub mod core;
 pub mod post;
 pub mod shaders;
 pub mod sky;
-pub mod animal_render;
-pub mod humanoid;
-pub mod launch;
-pub mod deform;
-pub mod mounted;
-pub mod picking;
 pub mod groundcover;
 pub mod groundcover_material;
 pub mod readiness;
-pub mod models;
 pub mod inspect;
 pub mod sync;
 pub mod terrain_material;
-pub mod surface_material;
 pub mod trails;
 pub mod terrain_chunks;
 pub mod substrate;
@@ -39,10 +34,10 @@ impl PluginGroup for SaladinRenderPlugins {
             .add(post::PostPlugin)
             .add(terrain_material::TerrainMaterialPlugin)
             .add(water_material::WaterMaterialPlugin)
-            .add(surface_material::SurfaceMaterialPlugin)
             .add(groundcover_material::GroundCoverMaterialPlugin)
+            .add(actors::ActorsPlugin)
+            .add(effects::EffectsPlugin)
             .add(trails::TrailPlugin)
-            .add(deform::DeformationPlugin)
             .add(readiness::RenderReadinessPlugin)
     }
 }

@@ -12,7 +12,6 @@ mod config;
 mod dev;
 mod devctl_client;
 mod environment;
-mod fx;
 mod input;
 mod minimap;
 mod perf;
@@ -142,16 +141,6 @@ pub struct Multiplayer(pub bool);
 #[derive(Component)]
 pub struct MatchScoped;
 
-/// Scatter props by tile so a building can clear the ground it is founded on.
-#[derive(Resource, Default)]
-pub struct PropGrid(pub std::collections::HashMap<i32, Vec<Entity>>);
-
-/// HSV ladder applied to each prop mesh: lush at 0, parched at the end. The
-/// placement's aridity picks its rung, so the dry flank of a ridge comes out
-/// browner than the gully.
-const PROP_TINTS: [(f32, f32, f32); vegetation::TINTS] =
-    [(8.0, 1.12, 0.90), (0.0, 1.0, 1.0), (-10.0, 0.88, 1.07), (-21.0, 0.74, 1.14)];
-
 fn build_net(_connect: Option<String>) -> (Net, u64, bool) {
     let relay = shared_relay(vec![1]);
     (
@@ -176,8 +165,9 @@ pub fn asset_root() -> &'static std::path::Path {
         }
         if let Ok(cwd) = std::env::current_dir() { candidates.push(cwd.join("assets")); }
         candidates.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
-        candidates.into_iter().find(|p| p.join("models").is_dir() || p.join("fonts/FiraSans-Bold.ttf").is_file())
-            .unwrap_or_else(|| "assets".into())
+        let found = candidates.iter().find(|p| p.join("models").is_dir())
+            .or_else(|| candidates.iter().find(|p| p.join("fonts/FiraSans-Bold.ttf").is_file()));
+        found.cloned().unwrap_or_else(|| "assets".into())
     }).as_path()
 }
 
@@ -234,7 +224,6 @@ fn main() {
     .init_resource::<selection::Selection>()
     .init_gizmo_group::<selection::ResourceGizmos>()
     .init_resource::<selection::SelectionInfo>()
-    .init_resource::<render::animal_render::AnimalVisuals>()
     .init_resource::<selection::SelectedBuilding>()
     .init_resource::<selection::ControlGroups>()
     .init_resource::<selection::FormationPick>()
@@ -247,9 +236,9 @@ fn main() {
     .init_resource::<input::PlaceHint>()
     .init_resource::<ui::hud::HudRects>()
     .init_resource::<camera::DragPan>()
-    .init_resource::<PropGrid>()
-    .init_resource::<render::sync::RenderMap>()
     .init_resource::<render::sync::OccupiedTiles>()
+    .init_resource::<render::sync::SyncMemory>()
+    .init_resource::<render::ghost::PlanPaint>()
     .init_resource::<ui::actions::BuildTab>()
     .init_resource::<ui::hud::Toasts>()
     .init_resource::<ui::menu::MenuDigest>()
@@ -304,7 +293,7 @@ fn main() {
     // match lifecycle
     .add_systems(
         OnEnter(GameState::Playing),
-        (setup_world, setup_visuals, render::animal_render::init_assets, minimap::spawn_minimap, ui::command_center::setup).chain(),
+        (setup_world, setup_visuals, minimap::spawn_minimap, ui::command_center::setup).chain(),
     )
     .add_systems(
         OnExit(GameState::Playing),
@@ -318,9 +307,6 @@ fn main() {
         ),
     )
     .add_systems(FixedUpdate, drive_sim.run_if(in_state(GameState::Playing)))
-    .add_systems(PostUpdate, render::picking::cache_static_bounds
-        .after(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
-        .run_if(in_state(GameState::Playing)))
     .add_systems(Update, do_save.run_if(in_state(GameState::Playing)))
     // gameplay frame systems
     .add_systems(
@@ -350,38 +336,27 @@ fn main() {
     .add_systems(
         Update,
         (
-            (render::sync::rebuild_occupancy,
-            render::groundcover::update_groundcover.after(render::sync::rebuild_occupancy)),
-            render::sync::sync_render,
-            render::sync::update_wall_arms,
-            render::sync::update_building_lifecycle,
-            render::sync::interpolate,
-            render::sync::animate_units,
-            render::sync::update_tool_visibility,
-            render::animal_render::animate_animals
-                .after(render::sync::sync_render)
-                .after(render::sync::interpolate)
-                .after(render::sync::rebuild_occupancy),
-            render::sync::animate_crops,
-            (render::sync::animate_fish, render::sync::animate_wakes),
-            render::sync::animate_dying,
-            render::sync::building_damage_fx,
-            (render::sync::field_work_fx, render::sync::tick_particles),
-            render::sync::update_hp_bars,
-            render::sync::update_building_highlight,
+            render::sync::rebuild_occupancy,
+            render::sync::describe,
             render::ghost::update_ghost,
             render::ghost::update_demolish_overlay,
-            fx::spawn_arrows.after(render::sync::animate_units).after(render::sync::interpolate),
-            fx::fly_arrows.after(fx::spawn_arrows),
-            fx::melee_strike_dust,
         )
+            .chain()
+            .in_set(render::actors::ActorSystems::Describe)
+            .run_if(render::actors::showcase::off)
+            .run_if(in_state(GameState::Playing)),
+    )
+    .add_systems(
+        Update,
+        render::groundcover::update_groundcover
+            .after(render::sync::rebuild_occupancy)
+            .run_if(render::actors::showcase::off)
             .run_if(in_state(GameState::Playing)),
     )
     .add_systems(
         Update,
         (
             environment::animate_sparkle,
-            environment::animate_gulls,
             environment::spawn_shore_ripples,
             (ui::command_center::handle_client_actions.before(ui::actions::handle_actions).run_if(ui::pause::accepts_world_input),
              ui::command_center::update.after(selection::publish_selection).after(ui::actions::handle_actions),
@@ -622,7 +597,7 @@ fn setup_visuals(
     mut water_materials: ResMut<Assets<render::water_material::WaterMaterial>>,
     mut images: ResMut<Assets<Image>>,
     cfg: Res<WorldConfig>,
-    ui_assets: Res<ui::assets::UiAssets>,
+    mut wilds: ResMut<render::actors::props::Wilds>,
 ) {
     let mut terrain_mesh = terrain::build_terrain_mesh(cfg.seed);
     let water = render::channel_surface::separate_bed(cfg.seed, &mut terrain_mesh);
@@ -654,83 +629,7 @@ fn setup_visuals(
     }
     let field = terrain::build_height_field(cfg.seed);
 
-    // vegetation: TINTS pre-tinted copies of each shared prop mesh, one entity
-    // per placement. Colour variety has to ride the MESH — a per-entity
-    // material would end batching at thousands of props.
-    let mut props: Vec<Handle<Mesh>> = Vec::new();
-    for m in render::models::baked::prop_meshes() {
-        for &(hue, sat, val) in &PROP_TINTS {
-            props.push(meshes.add(render::models::bake_tint(&m, hue, sat, val)));
-        }
-    }
-    let prop_mat = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-    let placements = vegetation::vegetation_placements(cfg.seed);
-    info!("vegetation: {} props on seed {}", placements.len(), cfg.seed);
-    let mut prop_grid = PropGrid::default();
-    for p in placements {
-        use render::models::props::*;
-        let y = terrain::bed_height_at(&field, p.x, p.z);
-        // stone settles into the slope; plants only half-follow it
-        let rocky = matches!(p.mesh, PROP_ROCK | PROP_BOULDER | PROP_PEBBLES | PROP_DEADFALL);
-        let n = terrain::bed_normal_at(&field, p.x, p.z);
-        let follow = if rocky { 0.8 } else { 0.35 };
-        let tilt = Quat::from_axis_angle(
-            Vec3::new(p.lean_dir.cos(), 0.0, p.lean_dir.sin()),
-            if rocky { 0.0 } else { p.lean },
-        );
-        let rot = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(n, follow).normalize())
-            * tilt
-            * Quat::from_rotation_y(p.rot);
-        let sink = if rocky { 0.04 } else { 0.01 };
-        // props that LIE on the ground read as sawn planks under a girth/height
-        // split — the split only makes sense on something standing up
-        let scale = if matches!(p.mesh, PROP_DEADFALL | PROP_PEBBLES) {
-            Vec3::splat(p.scale)
-        } else {
-            Vec3::new(p.scale * p.width, p.scale, p.scale * p.width)
-        };
-        let mut e = commands.spawn((
-            Mesh3d(props[p.mesh * vegetation::TINTS + p.tint].clone()),
-            MeshMaterial3d(prop_mat.clone()),
-            Transform::from_xyz(p.x, y - sink, p.z).with_rotation(rot).with_scale(scale),
-            MatchScoped,
-        ));
-        // ground cover adds nothing to a silhouette and is redrawn per cascade
-        if matches!(p.mesh, PROP_FLOWERS | PROP_DUNE_GRASS | PROP_TUSSOCK | PROP_PEBBLES) {
-            e.insert(bevy::light::NotShadowCaster);
-        }
-        let key = saladin_sim::tile_key(p.x as i32, p.z as i32);
-        prop_grid.0.entry(key).or_default().push(e.id());
-    }
-    commands.insert_resource(prop_grid);
-
-    // ruin landmarks: rare deterministic monuments rewarding exploration
-    let landmarks: Vec<Handle<Mesh>> = render::models::baked::landmark_meshes()
-        .into_iter()
-        .map(|m| meshes.add(m))
-        .collect();
-    if !landmarks.is_empty() {
-        for p in vegetation::landmark_placements(cfg.seed, landmarks.len()) {
-            let y = terrain::height_at(&field, p.x, p.z);
-            let n = terrain::normal_at(&field, p.x, p.z);
-            let rot = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(n, 0.6).normalize())
-                * Quat::from_rotation_y(p.rot);
-            commands.spawn((
-                Mesh3d(landmarks[p.mesh].clone()),
-                MeshMaterial3d(prop_mat.clone()),
-                Transform::from_xyz(p.x, y - 0.05, p.z)
-                    .with_rotation(rot)
-                    .with_scale(Vec3::splat(p.scale)),
-                MatchScoped,
-            ));
-        }
-    }
-
-    // ── living world: shore anchors, glinting sea, wheeling gulls ────────────
+    // shore anchors, glinting sea, wheeling gulls
     {
         use saladin_sim::{Biome, Fx, is_passable, sample_terrain};
         let half = saladin_sim::fx!("0.5");
@@ -785,66 +684,12 @@ fn setup_visuals(
             }
         }
 
-        // gulls wheeling over the coastline
-        if !shore.is_empty() && let Some([body_mesh, left_mesh, right_mesh]) = render::models::baked::gull_meshes() {
-            let white = materials.add(StandardMaterial {
-                base_color: Color::srgb(0.96, 0.96, 0.94),
-                perceptual_roughness: 0.8,
-                ..default()
-            });
-            let body = meshes.add(body_mesh);
-            let wing_l = meshes.add(left_mesh);
-            let wing_r = meshes.add(right_mesh);
-            // wheel most of the flock over the player's home coast
-            let home = saladin_sim::start_point(cfg.seed, 0);
-            let hx = home.x.to_num::<f32>();
-            let hz = home.y.to_num::<f32>();
-            let mut near: Vec<Vec3> = shore.clone();
-            near.sort_by(|a, b| {
-                let da = (a.x - hx).powi(2) + (a.z - hz).powi(2);
-                let db = (b.x - hx).powi(2) + (b.z - hz).powi(2);
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            for i in 0..9usize {
-                let at = if i < 5 {
-                    near[(i * 13).min(near.len() - 1)]
-                } else {
-                    shore[(i * 7919) % shore.len()]
-                };
-                let g = environment::Gull {
-                    center: at + Vec3::Y * 3.2,
-                    r: 2.5 + (i % 4) as f32 * 1.1,
-                    w: (0.22 + (i % 3) as f32 * 0.08) * if i % 2 == 0 { 1.0 } else { -1.0 },
-                    phase: i as f32 * 0.81,
-                };
-                commands
-                    .spawn((g, Transform::from_translation(at), Visibility::Inherited, MatchScoped))
-                    .with_children(|p| {
-                        p.spawn((Mesh3d(body.clone()), MeshMaterial3d(white.clone())));
-                        p.spawn((
-                            environment::GullWing { left: true, phase: i as f32 * 0.81 },
-                            Mesh3d(wing_l.clone()),
-                            MeshMaterial3d(white.clone()),
-                        ));
-                        p.spawn((
-                            environment::GullWing { left: false, phase: i as f32 * 0.81 },
-                            Mesh3d(wing_r.clone()),
-                            MeshMaterial3d(white.clone()),
-                        ));
-                    });
-            }
-        }
+        commands.insert_resource(render::growth::Flock::over(&shore, cfg.seed));
         commands.insert_resource(environment::ShoreList(shore));
     }
 
+    render::growth::cover(&mut wilds, cfg.seed, &field);
     commands.insert_resource(field);
-    commands.insert_resource(render::sync::build_assets(&mut meshes));
-    commands.insert_resource(render::sync::build_materials(
-        &mut materials,
-        ui_assets.ring.clone(),
-        ui_assets.flag.clone(),
-    ));
-    commands.insert_resource(fx::build_arrow_assets(&mut meshes, &mut materials));
 }
 
 fn check_gameover(
@@ -930,13 +775,8 @@ fn teardown_match(world: &mut World) {
         let mut q = world.query_filtered::<
             Entity,
             Or<(
-                With<render::sync::RenderRoot>,
-                With<render::sync::HpBar>,
-                With<render::sync::BuildingSelRing>,
-                With<render::sync::RallyFlag>,
                 With<render::ghost::GhostCell>,
                 With<render::ghost::DemolishOverlay>,
-                With<fx::Arrow>,
                 With<MatchScoped>,
             )>,
         >();
@@ -964,10 +804,13 @@ fn teardown_match(world: &mut World) {
     *world.resource_mut::<input::MarchQueue>() = default();
     *world.resource_mut::<PendingSave>() = default();
     *world.resource_mut::<render::readiness::MatchPresentation>() = default();
-    *world.resource_mut::<render::sync::RenderMap>() = default();
-    world.remove_resource::<render::animal_render::AnimalAssets>();
-    *world.resource_mut::<render::animal_render::AnimalVisuals>() = default();
-    world.resource_mut::<PropGrid>().0.clear();
+    *world.resource_mut::<render::sync::SyncMemory>() = default();
+    world.resource_mut::<render::actors::scene::ActorScene>().clear();
+    world.resource_mut::<render::effects::particles::Particles>().clear();
+    let mut wilds = world.resource_mut::<render::actors::props::Wilds>();
+    wilds.revision += 1;
+    wilds.props.clear();
+    wilds.cleared.clear();
     *world.resource_mut::<LocalInput>() = default();
     world.resource_mut::<camera::CameraState>().framed = false;
     let c = WORLD_SIZE as f32 / 2.0;
@@ -1139,9 +982,10 @@ mod lifecycle_tests {
                 .init_resource::<input::InputMode>()
                 .init_resource::<input::MarchQueue>()
                 .init_resource::<PendingSave>()
-                .init_resource::<render::sync::RenderMap>()
-                .init_resource::<render::animal_render::AnimalVisuals>()
-                .init_resource::<PropGrid>()
+                .init_resource::<render::sync::SyncMemory>()
+                .init_resource::<render::actors::scene::ActorScene>()
+                .init_resource::<render::actors::props::Wilds>()
+                .init_resource::<render::effects::particles::Particles>()
                 .init_resource::<camera::CameraState>()
                 .add_plugins(MatchLifecyclePlugin);
             app.update();

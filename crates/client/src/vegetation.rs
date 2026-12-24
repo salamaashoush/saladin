@@ -8,7 +8,7 @@ use saladin_sim::noise::fbm;
 use saladin_sim::rng::mix_seed;
 use saladin_sim::{Biome, Fx, WORLD_SIZE, hash2, sample_terrain, seed_base, slope_at};
 
-use crate::render::models::props::*;
+use crate::render::growth::*;
 
 /// Number of pre-tinted copies the renderer keeps of every prop mesh.
 pub const TINTS: usize = 4;
