@@ -24,7 +24,8 @@ import subprocess
 import sys
 import time
 
-from playtest import ROOT, Client, Refused, own, sound, xy
+from devctl import Refused
+from playtest import ROOT, Client, own, sound, xy
 
 FOE = 2
 
@@ -275,9 +276,18 @@ def siege(war: War) -> None:
     war.report("the gate is down")
     war.look("11-gate-down", war.at(1, half + 1), 13)
 
+    ram = [c for c in war.host["Ram"] if war.men(c)]
+    if ram:
+        # It stands in the way of everybody who is to go in.
+        war.take(ram)
+        war.send(war.at(9, half + 9))
+        time.sleep(4)
+    # One after another, each to its own ground inside: a line drawn for all of
+    # them would reach past the walls on both sides.
     everybody = [c for c in fresh + worn + war.host["Mamluks"] if war.men(c)]
-    war.take(everybody)
-    war.send(war.at(1, half - 5), "z")
+    for n, company in enumerate(everybody):
+        war.take([company])
+        war.send(war.at((n % 3 - 1) * 4, half - 5 - n // 3 * 2), "z")
 
     def inside():
         rows = game.rows()

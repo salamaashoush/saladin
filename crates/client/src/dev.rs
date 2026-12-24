@@ -39,7 +39,7 @@ pub fn is_set(name: &str) -> bool {
 
 /// Whether a script started this run rather than a player.
 pub fn scripted(set: impl Fn(&str) -> bool) -> bool {
-    ["SALADIN_CAPTURE", "SALADIN_AUTO", "SALADIN_SHOT_PATH", "SALADIN_DEVCTL"].into_iter().any(set)
+    ["SALADIN_CAPTURE", "SALADIN_AUTO", "SALADIN_DEVCTL"].into_iter().any(set)
 }
 
 /// Whether the picture is drawn aside with no window on the screen. A script
