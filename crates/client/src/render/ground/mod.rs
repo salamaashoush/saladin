@@ -1,5 +1,7 @@
 //! The land itself: its mesh, its layered material and its shadow stand-in.
 
+pub mod beyond;
+pub mod blocks;
 pub mod layers;
 pub mod material;
 pub mod mesh;
@@ -44,6 +46,8 @@ pub fn spawn(
     let normals = mesh::normals(&fields.ground);
     let ground = grounds.add(ground_material());
     let shade = plain.add(StandardMaterial::default());
+    beyond::spawn_land(commands, meshes, &ground, fields, &normals);
+    blocks::spawn(commands, meshes, &ground, field);
     for cz in 0..CHUNKS {
         for cx in 0..CHUNKS {
             let levels = [1, 2].map(|step| meshes.add(mesh::chunk(fields, &normals, cx, cz, step)));

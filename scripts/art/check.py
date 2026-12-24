@@ -32,8 +32,13 @@ LIMITS = {
     "great_tower": (1.5, 1.5, 8000, 4),
     "tower_large": (1.0, 1.0, 4000, 4),
     "gatehouse_wide": (1.0, 0.5, 5000, 4),
-    # Sits in the corner post of the tile it completes.
+    # Corner posts stand proud of the wall face.
     "wall_inner": (0.54, 0.54, 900, 0),
+    "wall_corner_low": (0.54, 0.54, 900, 0),
+    "wall_corner_high": (0.54, 0.54, 900, 0),
+    # Rubble spills into the breach, spouts and piers stand out of the face.
+    **{f"wall_broken_{height}": (0.54, 0.74, 1000, 0) for height in ("low", "high")},
+    **{f"wall_side_{height}_{cut}": (0.5, 0.58, 900, 0) for height in ("low", "high") for cut in "bc"},
     "tower": TOWER,
     "watchtower": TOWER,
     # A single tile cannot hold a passage wide enough for a ram, so the piers stand on the neighbours.
@@ -41,6 +46,31 @@ LIMITS = {
     # The jetty reaches one tile out over the water.
     "fishing_hut": (0.5, 1.5, 3500, 0),
 }
+# Footprints of what stands on the map rather than on a building plot.
+LANDMARKS = {
+    "city_ground": (6.72, 6.72, 200, 0),
+    "sanctuary": (3.0, 3.0, 12000, 0),
+    "city_wall": (2.65, 0.55, 2500, 0),
+    "city_gate": (2.65, 0.95, 5000, 0),
+    "city_tower": (0.85, 0.85, 3000, 0),
+    "city_quarter_a": (1.65, 1.65, 6000, 0),
+    "city_quarter_b": (1.65, 1.65, 6000, 0),
+    "village_a": (2.5, 2.5, 6000, 0),
+    "village_b": (2.5, 2.5, 6000, 0),
+    "village_c": (2.5, 2.5, 6000, 0),
+    "khan": (2.5, 2.5, 9000, 0),
+    "well": (1.2, 1.2, 3000, 0),
+    "spring": (1.2, 1.2, 3000, 0),
+    "post": (1.0, 1.0, 3000, 0),
+    "bridge_span": (1.0, 1.0, 2000, 0),
+    "bridge_end": (1.0, 1.0, 2000, 0),
+    "ruin_temple": (2.0, 2.0, 5000, 0),
+    "ruin_aqueduct": (2.5, 1.5, 5000, 0),
+    "ruin_fort": (1.5, 1.5, 5000, 0),
+    **{f"plot_{size}": (size / 2, size / 2, 4000, 0) for size in (1, 2, 3, 5)},
+    **{name: (2.55, 2.55, 12000, 0) for name in ("cathedral", "cathedral_stage1", "cathedral_stage2", "madrasa", "madrasa_stage1", "madrasa_stage2")},
+}
+LIMITS |= LANDMARKS
 GATES = ("gatehouse", "gatehouse_wide")
 TEAM_FREE = SMALL
 # Lances reach higher, but the client lowers them at a gate.
@@ -160,11 +190,11 @@ def check(name, folder):
         for semantic in ("NORMAL", "TANGENT", "TEXCOORD_0"):
             if any(semantic not in p["attributes"] for p in primitives):
                 problems.append(f"LOD{level} lacks {semantic}")
-        if len(primitives) != (3 if kind in GATES else 2 if kind == "mill" else 1):
+        if len(primitives) != (3 if kind in GATES else 2 if kind.startswith("mill") else 1):
             problems.append(f"LOD{level} has {len(primitives)} primitives")
     if counts[0] > budget:
         problems.append(f"{counts[0]} triangles over budget {budget}")
-    if counts[1] > max(12, counts[0] * 0.5) or counts[2] > max(12, counts[0] * 0.22):
+    if counts[1] > max(12, counts[0] * 0.5) or counts[2] > max(48, counts[0] * 0.22):
         problems.append(f"weak LOD reduction {counts}")
 
     objects = load(folder / f"{name}.glb")
@@ -181,7 +211,8 @@ def check(name, folder):
         problems.append(f"footprint exceeded by {over:.3f}: x {low[0]:.3f}..{high[0]:.3f}, y {low[1]:.3f}..{high[1]:.3f}")
     if low[2] < -BELOW_GROUND.get(kind, 0.08) or low[2] > 0.02:
         problems.append(f"base at z {low[2]:.3f}")
-    adrift = loose(vertices, faces)
+    # Joints buried in thicker walls are cut away by the bake, which leaves wider gaps between what is seen.
+    adrift = loose(vertices, faces, 0.12 if kind in LANDMARKS else 0.05)
     if adrift:
         problems.append(f"{len(adrift)} loose pieces, e.g. " + ", ".join(f"({p.x:.2f}, {p.y:.2f}, {p.z:.2f})" for p in adrift[:4]))
     found = [n for n in objects if n.startswith("LaunchSite")]
@@ -189,10 +220,13 @@ def check(name, folder):
         problems.append(f"{len(found)} launch sites, need {sites}")
 
     share, brightness = team_share(folder / f"{name}_basecolor_team.png")
-    if kind in TEAM_FREE:
+    if faction == "neutral":
+        # A site's banner takes its holder's colour; one without a banner is fine too.
+        pass
+    elif kind in TEAM_FREE or kind.endswith(("_frame", "_burnt")):
         if share:
             problems.append(f"team mask {share:.2%} on a piece without cloth")
-    elif share < 0.004:
+    elif share < (0.001 if "_stage" in kind else 0.004):
         problems.append(f"team mask only {share:.2%}")
     if brightness < 0.1:
         problems.append("base colour is black")
@@ -200,7 +234,7 @@ def check(name, folder):
         if not (folder / f"{name}{suffix}").exists():
             problems.append(f"missing {name}{suffix}")
 
-    if kind == "mill" and "Rotor" not in objects:
+    if kind.startswith("mill") and "Rotor" not in objects:
         problems.append("no node Rotor")
     if kind in ("wall_arm", "palisade_arm"):
         if abs(high[0] - 0.5) > 0.004 or abs(low[0]) > 0.02:

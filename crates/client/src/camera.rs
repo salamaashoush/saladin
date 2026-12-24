@@ -83,9 +83,16 @@ fn perspective_projection() -> Projection {
     })
 }
 
-fn clamp_center(v: Vec3) -> Vec3 {
-    let m = WORLD_SIZE as f32;
-    Vec3::new(v.x.clamp(-10.0, m + 10.0), v.y, v.z.clamp(-10.0, m + 10.0))
+/// Tiles the focus stays inside the border. A wide view shows its corner of
+/// the world from farther in, which keeps the land nobody can reach a margin
+/// of the picture while every tile stays in sight.
+fn inset(view_size: f32) -> f32 {
+    ((view_size - 14.0) * 0.74).max(-4.0)
+}
+
+fn clamp_center(v: Vec3, view_size: f32) -> Vec3 {
+    let (low, high) = (inset(view_size), WORLD_SIZE as f32 - inset(view_size));
+    Vec3::new(v.x.clamp(low, high), v.y, v.z.clamp(low, high))
 }
 
 /// Middle-mouse grab-pan: the ground point seized at press stays under the
@@ -122,11 +129,13 @@ pub fn smooth_camera(
     if dy.abs() < 1e-3 {
         state.yaw = state.target_yaw;
     }
+    state.target_center = clamp_center(state.target_center, state.target_view);
+    state.center = clamp_center(state.center, state.view_size);
     if let Ok((camera, mut tf)) = q.single_mut() {
         if let Some((cursor, anchor)) = state.zoom_anchor
             && let Some(center) = anchored_center(camera, cursor, anchor, state.center, state.view_size, state.yaw)
         {
-            state.center = clamp_center(center);
+            state.center = clamp_center(center, state.view_size);
         }
         aim(&state, &mut tf);
     }
@@ -136,7 +145,7 @@ pub fn smooth_camera(
 /// once live == target, so setting both without re-aiming leaves the transform
 /// exactly where it was — which is why devctl cannot simply assign and shoot.
 pub fn snap_to_targets(state: &mut CameraState, tf: &mut Transform, proj: &mut Projection) {
-    state.center = clamp_center(state.target_center);
+    state.center = clamp_center(state.target_center, state.target_view);
     state.target_center = state.center;
     state.view_size = state.target_view;
     state.yaw = state.target_yaw;
@@ -236,7 +245,7 @@ pub fn pan_camera(
         t.y = height_at(&field, t.x, t.z);
     }
     state.zoom_anchor = None;
-    state.target_center = clamp_center(t);
+    state.target_center = clamp_center(t, state.target_view);
 }
 
 /// Wheel zoom toward the CURSOR: the ground point under the mouse stays put
@@ -276,7 +285,7 @@ pub fn zoom_camera(
         && let Some(p) = pick_ground(camera, cam_tf, cursor, field.as_deref())
     {
         if let Some(center) = anchored_center(camera, cursor, p, state.target_center, new, state.target_yaw) {
-            state.target_center = clamp_center(center);
+            state.target_center = clamp_center(center, new);
             state.zoom_anchor = Some((cursor, p));
         }
     }
@@ -327,7 +336,7 @@ pub fn drag_pan(
     if let Some(field) = field {
         target.y = height_at(&field, target.x, target.z);
     }
-    state.target_center = clamp_center(target);
+    state.target_center = clamp_center(target, state.target_view);
 }
 
 /// Q/E rotate the view in 90-degree steps (the rig glides between them).
@@ -429,6 +438,28 @@ mod tests {
     }
 
     #[test]
+    fn every_corner_of_the_world_comes_into_view_at_every_zoom() {
+        let size = Vec2::new(1600.0, 900.0);
+        let edge = WORLD_SIZE as f32;
+        for view_size in [10.0, 18.0, 30.0, 45.0, 65.0, 85.0] {
+            for yaw in 0..4 {
+                for corner in [Vec3::ZERO, Vec3::X * edge, Vec3::Z * edge, Vec3::new(edge, 0.0, edge)] {
+                    let state = CameraState {
+                        center: clamp_center(corner, view_size),
+                        yaw: yaw as f32 * std::f32::consts::FRAC_PI_2,
+                        view_size,
+                        ..default()
+                    };
+                    let (camera, transform) = view(&state, size, 1.0);
+                    let screen = camera.world_to_viewport(&transform, corner).unwrap();
+                    assert!(Rect::from_corners(Vec2::ZERO, size).contains(screen),
+                        "{corner} lies at {screen} from view {view_size}, heading {yaw}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dolly_zoom_keeps_the_cursor_ground_anchor_through_pitch_changes() {
         for size in [Vec2::new(1600.0, 900.0), Vec2::new(900.0, 1600.0)] {
             for yaw in 0..4 {
@@ -514,7 +545,7 @@ pub fn frame_keep(
 /// Move the camera focus (minimap click navigation).
 pub fn focus_on(state: &mut CameraState, _tf: &mut Transform, x: f32, z: f32, field: Option<&HeightField>) {
     let y = field.map(|f| height_at(f, x, z)).unwrap_or(0.0);
-    state.target_center = clamp_center(Vec3::new(x, y, z));
+    state.target_center = clamp_center(Vec3::new(x, y, z), state.target_view);
     state.zoom_anchor = None;
 }
 

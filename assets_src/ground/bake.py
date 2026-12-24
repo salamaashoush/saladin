@@ -69,20 +69,24 @@ def forest_floor():
     rng = np.random.default_rng(31)
     t = Tile()
     drift = .5 + .5 * fbm(X, Y, 5, 32, 2)
-    mass = perlin(X, Y, 11, 236) + .35 * perlin(X, Y, 5, 240)
+    mass = np.full_like(X, -9.)
+    for x, y, r in scatter(rng, lambda x, y, r: r.uniform(.36, .62, len(x)), 4000):
+        if rng.random() < .62:
+            mass = np.maximum(mass, 1 - np.hypot(K.wrap(X - x), K.wrap(Y - y)) / (r * .92))
+    mass += .42 * perlin(X, Y, 13, 36) + .16 * perlin(X, Y, 29, 37)
     lump = .5 + .5 * perlin(X, Y, 15, 41)
-    dome = blur(step(.16, .60, mass), .03) * (.16 + .16 * lump)
+    dome = blur(step(.14, .62, mass), .03) * (.16 + .16 * lump)
     chip, _ = facets(rng, X, Y, 500, .16, .06)
     earth = .10 * drift + .02 * fbm(X, Y, 12, 33, 3) + .7 * chip
     h = np.where(dome > .02, np.maximum(earth, .05 + .10 * drift + dome), earth)
-    green = mix(lin(0x545A3A), lin(0x72784A), step(.06, .22, dome)) 
+    green = mix(lin(0x524F36), lin(0x686840), step(.06, .22, dome)) 
     c = np.where((dome > .02)[..., None], green, mix(lin(0x5D4B39), lin(0x4D4030), step(.3, .7, drift)) * carve(earth, .05, .08, .3, 30)[..., None])
     t.ground(h, c, .93)
     G = K.sow(rng, .048)
     G = G[sample(dome, G[:, 0], G[:, 1]) > .05]
     g = len(G)
     k = sample(lump, G[:, 0], G[:, 1])
-    t.thatch(rng, h, blur(h, .03), G, rng.uniform(.10, .16, g), rng.uniform(.035, .055, g), tint(rng, g, lin(0x737A4B), .045, .025) * (.82 + .32 * k)[:, None], stray=.7, rough=.9)
+    t.thatch(rng, h, blur(h, .03), G, rng.uniform(.10, .16, g), rng.uniform(.035, .055, g), tint(rng, g, lin(0x696942), .045, .025) * (.82 + .32 * k)[:, None], stray=.7, rough=.9)
     leaves = []
     for _ in range(10):
         a, w = np.linspace(0, 1, 6), rng.uniform(.20, .30)

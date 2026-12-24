@@ -2,10 +2,11 @@
 //! and the camera footprint, without rendering the battlefield meshes twice.
 
 use crate::camera::{CameraState, GameCamera, focus_on, ground_footprint};
+use crate::render::core::chart::chart;
 use crate::terrain::HeightField;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{RenderTarget, ScalingMode};
-use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::asset::RenderAssetUsages;
@@ -50,14 +51,23 @@ fn map_plane() -> Mesh {
 
 pub fn spawn_minimap(
     mut commands: Commands, mut images: ResMut<Assets<Image>>, mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>, config: Res<saladin_protocol::WorldConfig>,
+    mut materials: ResMut<Assets<StandardMaterial>>, field: Option<Res<HeightField>>,
 ) {
     let mut image = Image::new_target_texture(
         TEXTURE_SIZE, TEXTURE_SIZE, TextureFormat::Rgba8UnormSrgb, None,
     );
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let texture = images.add(image);
-    let map = images.add(crate::ui::preview::terrain_map(config.seed, TEXTURE_SIZE, false));
+    let map = images.add(match &field {
+        Some(field) => Image::new(
+            Extent3d { width: TEXTURE_SIZE, height: TEXTURE_SIZE, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            chart(field.fields(), TEXTURE_SIZE as usize),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ),
+        None => Image::default(),
+    });
     commands.spawn((MinimapTerrain, crate::MatchScoped, Mesh3d(meshes.add(map_plane())),
         MeshMaterial3d(materials.add(StandardMaterial { base_color_texture: Some(map), unlit: true,
             opaque_render_method: bevy::material::OpaqueRendererMethod::Forward, ..default() })),
@@ -390,7 +400,8 @@ mod tests {
             for ui_scale in [0.8, 1.0, 1.5] {
                 let mut app = App::new();
                 app.init_resource::<ButtonInput<MouseButton>>()
-                    .init_resource::<CameraState>()
+                    // Near enough that the camera may stand over the very corner.
+                    .insert_resource(CameraState { view_size: 14.0, target_view: 14.0, ..default() })
                     .insert_resource(UiScale(ui_scale))
                     .add_systems(Update, minimap_click);
                 let mut window = Window::default();

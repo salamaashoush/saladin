@@ -2,7 +2,7 @@
 // here, so a meadow and the blades standing in it cannot disagree.
 
 import package::render::shaders::lib::{
-    material::{cover_a_at, frame, map_sampler, site_at, stamps_at},
+    material::{cover_a_at, frame, map_sampler, water_at},
     noise::value_noise,
     palette::{dry, lush, luminance},
     world::world_map,
@@ -42,11 +42,20 @@ fn country(world: vec2<f32>) -> Tone {
         clamp(dry(frame) / HOME_DRY, vec3<f32>(0.78), vec3<f32>(1.22)),
         turf.y,
     );
-    var color = raw.rgb * climate * (1.0 + wander.x * 0.34);
+    // Swells and hollows of growth a few tiles across, drawn out downwind.
+    let along = vec2<f32>(dot(world, frame.wind.xy), dot(world, vec2<f32>(-frame.wind.y, frame.wind.x)));
+    let swath = value_noise(along * vec2<f32>(0.10, 0.24) + 61.0) * 0.6 + value_noise(along * vec2<f32>(0.27, 0.55) + 13.0) * 0.4;
+    let bands = (smoothstep(0.34, 0.66, swath) - 0.5) * 0.20 * (turf.x + turf.y);
+    var color = raw.rgb * climate * (1.0 + wander.x * 0.40 + bands);
     let straw = vec3<f32>(1.22, 1.02, 0.72);
     let sap = vec3<f32>(0.84, 1.03, 0.82);
     color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 1.5, 0.6) * (turf.x + turf.y));
-    return Tone(color, raw.a);
+    // Ground that drinks from a stream stays green through the dry months.
+    let l = world_map(land_map, map_sampler, world, frame.focus.w);
+    let reach = water_at(world).shore + (value_noise(world * 0.8 + 8.3) - 0.5) * 1.6;
+    let drinks = (1.0 - smoothstep(0.5, 2.6, reach)) * smoothstep(0.35, 0.65, l.z) * (1.0 - smoothstep(0.25, 0.6, l.w));
+    color = mix(color, lush(frame) * vec3<f32>(0.62, 0.80, 0.60), drinks * 0.72);
+    return Tone(color, raw.a * (1.0 - drinks));
 }
 
 struct Land {

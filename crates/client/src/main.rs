@@ -775,6 +775,7 @@ fn teardown_match(world: &mut World) {
     world.remove_resource::<render::animal_render::AnimalAssets>();
     *world.resource_mut::<render::animal_render::AnimalVisuals>() = default();
     world.resource_mut::<PropGrid>().0.clear();
+    world.remove_resource::<terrain::HeightField>();
     *world.resource_mut::<LocalInput>() = default();
     world.resource_mut::<camera::CameraState>().framed = false;
     let c = WORLD_SIZE as f32 / 2.0;

@@ -329,8 +329,9 @@ fn main_screen(p: &mut ChildSpawnerCommands, font: &UiFont, title_font: &UiFont,
                 control(p, font, MenuAction::Quit, "Quit", "", false, false, false);
             });
         });
-        p.spawn(Node { align_self: AlignSelf::FlexEnd, flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0), max_width: Val::Px(280.0), margin: UiRect::bottom(Val::Px(40.0)), ..default() }).with_children(|p| {
+        p.spawn((Node { align_self: AlignSelf::FlexEnd, flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0), max_width: Val::Px(312.0), margin: UiRect::bottom(Val::Px(40.0)),
+            padding: UiRect::all(Val::Px(16.0)), ..default() }, BackgroundColor(Color::srgba(0.02, 0.035, 0.04, 0.72)))).with_children(|p| {
             text(p, font, "BUILD YOUR DOMAIN", 12.0, SAND);
             text(p, font, "From the first harvest to the walls of a kingdom.", 20.0, TEXT);
         });

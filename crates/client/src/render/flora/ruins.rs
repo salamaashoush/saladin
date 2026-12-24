@@ -3,7 +3,8 @@
 
 use bevy::prelude::*;
 
-use super::plants::{draw, road_tiles};
+use super::plants::road_tiles;
+use crate::render::core::noise::draw;
 use crate::MatchScoped;
 use crate::render::core::sim_source::{APRON, GroundKind, PLAY, TILES};
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at, height_at};

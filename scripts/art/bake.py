@@ -29,8 +29,8 @@ from assets import ASSETS
 from kit import CLOTH, METAL, WOOD
 
 ROOT = Path(__file__).resolve().parents[2]
-RESOLUTION = {"keep": 2048, "great_tower": 2048}
-SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wall_end_low", "wall_end_high", "wall_corner_low", "wall_corner_high", "wall_inner", "stair_low", "stair_high", "breach", "palisade", "palisade_arm", "stakes")
+RESOLUTION = {name: 2048 for name in ("keep", "great_tower", "sanctuary", "cathedral", "madrasa")}
+SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wall_end_low", "wall_end_high", "wall_broken_low", "wall_broken_high", "wall_side_low_b", "wall_side_low_c", "wall_side_high_b", "wall_side_high_c", "wall_corner_low", "wall_corner_high", "wall_inner", "stair_low", "stair_high", "breach", "palisade", "palisade_arm", "stakes")
 SUPERSAMPLE = 2
 # Pieces this plain have nothing left to collapse.
 FLAT = 12
@@ -336,7 +336,7 @@ def icon(name, folder):
 
 
 def bake(name, folder, draft=False):
-    started, resolution = time.time(), (512 if kind(name) in SMALL else RESOLUTION.get(kind(name), 1024)) // (2 if draft else 1)
+    started, resolution = time.time(), (512 if kind(name) in SMALL or kind(name).endswith(("_frame", "_burnt")) or kind(name) in ("plot_1", "plot_2") else RESOLUTION.get(kind(name), 1024)) // (2 if draft else 1)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = studio.use_cycles(16)
     scene.cycles.use_denoising = False
