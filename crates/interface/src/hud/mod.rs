@@ -10,6 +10,7 @@ pub mod over;
 pub mod pointer;
 pub mod top;
 
+use crate::art::Renders;
 use crate::facts::Me;
 use crate::layout::Canvas;
 use crate::state::{Nav, Preferences};
@@ -24,6 +25,7 @@ pub struct Common<'w> {
     pub prefs: Res<'w, Preferences>,
     pub canvas: Res<'w, Canvas>,
     pub screen: Res<'w, State<Screen>>,
+    pub renders: Res<'w, Renders>,
 }
 
 impl Common<'_> {
@@ -48,8 +50,9 @@ pub fn common_changed(
     prefs: Res<Preferences>,
     canvas: Res<Canvas>,
     screen: Res<State<Screen>>,
+    renders: Res<Renders>,
 ) -> bool {
-    me.is_changed() || nav.is_changed() || prefs.is_changed() || canvas.is_changed() || screen.is_changed()
+    renders.is_changed() || me.is_changed() || nav.is_changed() || prefs.is_changed() || canvas.is_changed() || screen.is_changed()
 }
 
 pub(crate) fn plugin(app: &mut App) {

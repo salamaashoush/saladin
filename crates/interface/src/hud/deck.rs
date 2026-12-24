@@ -4,7 +4,7 @@
 use super::cards::spirit_colour;
 use super::{Common, common_changed};
 use crate::action::{Barter, Trade, UiAction};
-use crate::art::{Art, Icon, Surface};
+use crate::art::{Icon, Renders, Surface};
 use crate::el::{El, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::army::{ArmyFacts, CompanyFact};
 use crate::facts::focus::{BuildingFact, Focus, FocusFacts, Worker};
@@ -50,7 +50,7 @@ fn trade_words(t: Trade) -> (Icon, &'static str, &'static str) {
     }
 }
 
-pub fn build_picture(art: &Art, k: BuildingKind, l: &Livery, w: f32, h: f32) -> El {
+pub fn build_picture(art: &Renders, k: BuildingKind, l: &Livery, w: f32, h: f32) -> El {
     match art.building(k, l.faction) {
         Some(i) => crate::el::image(i, w, h),
         None => el().centred().size(w, h).kid(icon(words::building_icon(k), h * 0.62)),
@@ -103,7 +103,7 @@ fn build_tip(k: BuildingKind, l: &Livery, f: &TownFacts, key: &str) -> Tip {
     tip
 }
 
-fn build_menu(c: &Common, art: &Art, f: &TownFacts, mode: &Mode) -> El {
+fn build_menu(c: &Common, art: &Renders, f: &TownFacts, mode: &Mode) -> El {
     let l = &c.me.livery;
     let now = c.nav.build;
     let list = build_list(now);
@@ -131,7 +131,7 @@ fn build_menu(c: &Common, art: &Art, f: &TownFacts, mode: &Mode) -> El {
             .pin(Some(3.), None, Some(3.), Some(2.))
             .justify(JustifyContent::Center)
             .kid(icon(words::good_icon(main), 16.))
-            .kid(text(price.get(main).to_string(), Type::Strong).px(14.).tint(if poor { theme::BAD } else { theme::PEARL }).lifted());
+            .kid(text(price.get(main).to_string(), Type::Strong).px(15.).tint(if poor { theme::BAD } else { theme::PEARL }).lifted());
         el().key(k as u64)
             .centred()
             .size(w, h)
@@ -162,7 +162,7 @@ fn build_menu(c: &Common, art: &Art, f: &TownFacts, mode: &Mode) -> El {
         .kid(crate::el::flow(5.).node(|n| n.align_items = AlignItems::Stretch).kids(cells))
 }
 
-fn plan_panel(c: &Common, art: &Art, f: &TownFacts, p: &Plan) -> El {
+fn plan_panel(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
     let l = &c.me.livery;
     let def = structure_def(p.kind);
     let (line, deep) = words::building_line(p.kind);
@@ -281,7 +281,7 @@ fn gauge(l: &Livery, device: Icon, name: &str, part: f32, value: String, c: Colo
         .kid(
             col(2.)
                 .grow()
-                .kid(row(0.).kid(text(name, Type::Small).px(13.5)).kid(spacer()).kid(text(value, Type::Strong).px(14.5)))
+                .kid(row(0.).kid(text(name, Type::Small).px(14.5)).kid(spacer()).kid(text(value, Type::Strong).px(15.5)))
                 .kid(kit::bar(l, None, 6., part, c)),
         )
 }
@@ -312,7 +312,7 @@ fn one_company(c: &Common, f: &CompanyFact, town: &TownFacts) -> Vec<El> {
                         .act(UiAction::Command(PlayerCommand::Honour { company: f.id, trait_: t }))
                         .tip(Tip::new(name, line).deep("One trait, for good."))
                         .kid(icon(device, 20.))
-                        .kid(text(name, Type::Strong).px(14.5))
+                        .kid(text(name, Type::Strong).px(15.5))
                 }))),
         );
     }
@@ -370,9 +370,9 @@ fn companies(c: &Common, ids: &[u64], army: &ArmyFacts, town: &TownFacts, comman
                 col(1.)
                     .align(AlignItems::Center)
                     .kid(icon(o.icon, 25.).tint(if why.is_some() { theme::PEARL_FAINT.with_alpha(0.5) } else { theme::PEARL }))
-                    .kid(text(name, Type::Small).px(13.5).tint(if why.is_some() { theme::PEARL_FAINT.with_alpha(0.6) } else { theme::PEARL_DIM })),
+                    .kid(text(name, Type::Small).px(14.5).tint(if why.is_some() { theme::PEARL_FAINT.with_alpha(0.6) } else { theme::PEARL_DIM })),
             )
-            .kid(text(c.key(Binding::Verb(o.verb)), Type::Strong).px(11.5).tint(theme::BRASS).pin(Some(5.), Some(2.), None, None))
+            .kid(text(c.key(Binding::Verb(o.verb)), Type::Strong).px(14.5).tint(theme::BRASS).pin(Some(5.), Some(2.), None, None))
     });
     let mut body = kit::titled(l, &title, device, honours).w(WIDE);
     match held.as_slice() {
@@ -495,7 +495,7 @@ fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -
                 col(2.)
                     .align(AlignItems::Center)
                     .kid(icon(words::company_icon(k), 38.).tint(if short.is_some() || full { theme::PEARL_FAINT } else { theme::PEARL }))
-                    .kid(text(d.label, Type::Strong).px(14.5))
+                    .kid(text(d.label, Type::Strong).px(15.5))
                     .kid(kit::price(&d.price, Some(&town.goods()), 13.).node(|n| {
                         n.flex_wrap = FlexWrap::Wrap;
                         n.justify_content = JustifyContent::Center;
@@ -603,7 +603,7 @@ fn market(c: &Common, town: &TownFacts) -> El {
         )
 }
 
-fn building(c: &Common, art: &Art, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -> El {
+fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -> El {
     let l = &c.me.livery;
     let def = structure_def(b.kind);
     let part = b.hp as f32 / b.max.max(1) as f32;
@@ -618,7 +618,7 @@ fn building(c: &Common, art: &Art, b: &BuildingFact, town: &TownFacts, army: &Ar
     };
     let level = (def.levels > 1 && standing).then(|| {
         let names = if keep { ["First", "Second", "Third"][usize::from(b.level.clamp(1, 3)) - 1] } else if b.level > 1 { "High" } else { "Low" };
-        text(names, Type::Heading).px(15.).tint(theme::PEARL)
+        text(names, Type::Heading).px(15.5).tint(theme::PEARL)
     });
     let mut body = kit::titled(l, words::building_name(b.kind, l.faction), words::building_icon(b.kind), level).w(WIDE).kid(
         row(space::BASE)
@@ -630,7 +630,10 @@ fn building(c: &Common, art: &Art, b: &BuildingFact, town: &TownFacts, army: &Ar
                     .surface(Surface::well(l))
                     .act(UiAction::Pick(Pick::Next(b.kind)))
                     .tip(Tip::new("The next of these", "Look at each in turn."))
-                    .kid(build_picture(art, b.kind, l, 92., 76.)),
+                    .kid(match art.frame(b.kind, l.faction).filter(|_| b.state == BuildState::Rising) {
+                        Some(frame) => crate::el::image(frame, 92., 76.),
+                        None => build_picture(art, b.kind, l, 92., 76.),
+                    }),
             )
             .kid(
                 col(5.)
@@ -643,7 +646,7 @@ fn building(c: &Common, art: &Art, b: &BuildingFact, town: &TownFacts, army: &Ar
                     )
                     .when(!state.is_empty() || b.hot, |e| {
                         let words = if b.hot { "Under attack. Nobody can mend it yet." } else { state };
-                        e.kid(text(words, Type::Strong).px(15.).tint(if b.hot || b.burning { theme::BAD } else { theme::BRASS_LIGHT }))
+                        e.kid(text(words, Type::Strong).px(15.5).tint(if b.hot || b.burning { theme::BAD } else { theme::BRASS_LIGHT }))
                     }),
             ),
     );
@@ -821,9 +824,12 @@ fn site(c: &Common, war: &WarFacts, s: &SiteFact) -> El {
     });
     let mut body = kit::titled(l, &s.name, device, Some(text(if s.kind == SiteKind::City { "" } else { kind }, Type::Small).tint(theme::PEARL)))
         .w(WIDE)
-        .kid(who)
-        .maybe(claim)
-        .kid(prose(line, Type::Body));
+        .kid(
+            row(space::BASE)
+                .align(AlignItems::FlexStart)
+                .maybe(c.renders.site(s.kind).map(|i| el().centred().size(96., 80.).rigid().surface(Surface::well(l)).kid(crate::el::image(i, 92., 76.))))
+                .kid(col(6.).grow().kid(who).maybe(claim).kid(prose(line, Type::Body))),
+        );
     if !s.linked && owner.is_some() {
         body = body.kid(wait_row("Cut off from the Keep. It gives nothing until it is joined again.".into()));
     }
@@ -839,7 +845,7 @@ fn site(c: &Common, war: &WarFacts, s: &SiteFact) -> El {
                 .act(UiAction::Command(PlayerCommand::SetGrant { site: s.id, grant: g }))
                 .tip(Tip::new(name, line).deep("A change takes a minute to settle, and nothing is given while it does."))
                 .kid(icon(device, 28.))
-                .kid(text(name, Type::Strong).px(14.5))
+                .kid(text(name, Type::Strong).px(15.5))
         });
         body = body.kid(row(5.).kids(grants)).kid(prose(
             if s.unrest > 0 {
@@ -890,15 +896,7 @@ fn settlers(c: &Common, men: &[Worker]) -> El {
 
 fn deposit(c: &Common, kind: NodeKind, left: i32, cap: i32, regrows: bool) -> El {
     let l = &c.me.livery;
-    let (good, name, line) = match kind {
-        NodeKind::Timber => (Good::Wood, "Timber", "Cut once and gone."),
-        NodeKind::Stone => (Good::Stone, "Bare rock", "A quarry holds for a long while."),
-        NodeKind::Iron => (Good::Iron, "Iron vein", "Smithies turn it into arms."),
-        NodeKind::Gold => (Good::Gold, "Gold", "Worth a wall of its own."),
-        NodeKind::Herd => (Good::Food, "A herd", "Early meat, soon eaten."),
-        NodeKind::Fish => (Good::Food, "A school of fish", "Worked from a Fishery on the shore."),
-        NodeKind::Pitch => (Good::Pitch, "A pitch seep", "Build a Pitch works beside it."),
-    };
+    let (good, name, line) = words::deposit(kind);
     kit::titled(l, name, words::good_icon(good), None)
         .w(WIDE)
         .kid(row(space::SMALL).kid(kit::bar(l, None, 10., left as f32 / cap.max(1) as f32, theme::BRASS_LIGHT).grow()).kid(text(format!("{left} left"), Type::Strong)))
@@ -927,7 +925,6 @@ fn stranger(c: &Common, war: &WarFacts, owner: u64, name: &str, device: Icon, li
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Hand<'w> {
-    art: Res<'w, Art>,
     town: Res<'w, TownFacts>,
     army: Res<'w, ArmyFacts>,
     war: Res<'w, WarFacts>,
@@ -941,15 +938,15 @@ fn deck(c: Common, h: Hand) -> Option<El> {
         return None;
     }
     let panel = if let Mode::Build(p) = &*h.mode {
-        plan_panel(&c, &h.art, &h.town, p)
+        plan_panel(&c, &c.renders, &h.town, p)
     } else if c.nav.building {
-        build_menu(&c, &h.art, &h.town, &h.mode)
+        build_menu(&c, &c.renders, &h.town, &h.mode)
     } else {
         match &h.focus.0 {
             Focus::Nothing if c.me.watching => return None,
-            Focus::Nothing => build_menu(&c, &h.art, &h.town, &h.mode),
+            Focus::Nothing => build_menu(&c, &c.renders, &h.town, &h.mode),
             Focus::Companies(ids) => companies(&c, ids, &h.army, &h.town, h.picked.commander, &h.mode),
-            Focus::Building(b) => building(&c, &h.art, b, &h.town, &h.army),
+            Focus::Building(b) => building(&c, &c.renders, b, &h.town, &h.army),
             Focus::Site(s) => site(&c, &h.war, s),
             Focus::Settlers(men) => settlers(&c, men),
             Focus::Deposit { kind, left, cap, regrows } => deposit(&c, *kind, *left, *cap, *regrows),

@@ -6,6 +6,7 @@ use saladin_protocol::{SignalKind, Terms};
 use saladin_sim::map::GateKind;
 use saladin_sim::mind::{Goal, Method, Reason, Step};
 use saladin_sim::{
+    NodeKind,
     BuildingKind, Call, Calling, Choice, CompanyKind, Difficulty, Drill, Faction, GateStance, Good, Grant, Moment,
     Persona, Ration, Shape, SiteKind, Task, Tax, Theatre, Trait, company_def, structure_def,
 };
@@ -471,6 +472,19 @@ pub fn clock(tick: u64) -> String {
 /// "1 man", "3 men".
 pub fn count(n: i32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// What lies in the ground: its good, its name and what to know of it.
+pub fn deposit(kind: NodeKind) -> (Good, &'static str, &'static str) {
+    match kind {
+        NodeKind::Timber => (Good::Wood, "Timber", "Cut once and gone."),
+        NodeKind::Stone => (Good::Stone, "Bare rock", "A quarry holds for a long while."),
+        NodeKind::Iron => (Good::Iron, "Iron vein", "Smithies turn it into arms."),
+        NodeKind::Gold => (Good::Gold, "Gold", "Worth a wall of its own."),
+        NodeKind::Herd => (Good::Food, "A herd", "Early meat, soon eaten."),
+        NodeKind::Fish => (Good::Food, "A school of fish", "Worked from a Fishery on the shore."),
+        NodeKind::Pitch => (Good::Pitch, "A pitch seep", "Build a Pitch works beside it."),
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ pub mod settings;
 pub mod setup;
 pub mod title;
 
+use crate::art::Renders;
 use crate::facts::Me;
 use crate::ground::Survey;
 use crate::layout::Canvas;
@@ -28,6 +29,7 @@ pub struct Outside<'w> {
     pub loading: Res<'w, Loading>,
     pub link: Res<'w, Link>,
     pub library: Res<'w, Library>,
+    pub renders: Res<'w, Renders>,
     pub catching: Option<Res<'w, CatchingUp>>,
 }
 
@@ -45,6 +47,7 @@ fn changed(o: Outside) -> bool {
             || o.loading.is_changed()
             || o.link.is_changed()
             || o.library.is_changed()
+            || o.renders.is_changed()
             || o.catching.as_ref().is_some_and(|c| c.is_changed()))
         || o.screen.is_changed()
 }
