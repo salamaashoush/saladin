@@ -8,7 +8,7 @@ use saladin_protocol::systems::known;
 use saladin_protocol::Event;
 use saladin_protocol::*;
 use saladin_sim::fx;
-use saladin_sim::mind::{Goal, Method, Plan, PlannedStep, Reason, Step, Test, Thought};
+use saladin_sim::mind::{Goal, Method, Plan, PlannedStep, Reason, Spot, Step, Test, Thought, Turn};
 use saladin_sim::{
     BuildState, BuildingKind, Calling, Choice, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Goods, Grant, MapSpec,
     Moment, NodeKind, Order, Persona, Ration, Rules, Shape, SiteKind, Standard, Task, Tax, Theatre, Tile, Trait, V2, Wait,
@@ -269,19 +269,36 @@ pub fn stage(world: &mut World) {
     }
     // The ally's plan is about somewhere.
     let goal = khans.get(1).copied().unwrap_or(city);
-    let made = |step| PlannedStep { step, test: Test::Arrived, deadline: NOW + 400 };
+    let made = |step| PlannedStep { step, test: Test::Arrived, patience: 400 };
     let at = out;
     let plan = Plan {
         goal: Goal::Raid,
         method: Method::Ambush,
         subject: goal,
+        against: FOE,
+        spot: Spot::Site(SiteKind::Khan),
+        place: at,
+        doubts: Vec::new(),
+        since: NOW - 120,
+        hope: 70,
+        worth: Fx::ONE,
         reason: Reason::Undefended { subject: goal, seen: NOW - 300 },
         steps: vec![made(Step::Scout { at }), made(Step::Move { to: at }), made(Step::Hold { at }), made(Step::Withdraw)],
         at: 1,
         made: NOW - 260,
     };
     for (id, journal) in [(ALLY, &STEWARD[..]), (FOE, &BESIEGER), (FOE_TWO, &RAIDER)] {
-        let journal = journal.iter().map(|&(s, goal, method, reason)| Thought { tick: s * 20, goal, method, reason }).collect();
+        let journal = journal.iter().map(|&(s, goal, method, reason)| Thought {
+                tick: s * 20,
+                goal,
+                method,
+                reason,
+                turn: Turn::Began,
+                spot: Spot::Field,
+                place: at,
+                against: 0,
+                hope: 60,
+            }).collect();
         edit::<Mind>(world, id, |m| (m.plan, m.journal) = (Some(plan.clone()), journal));
     }
     for (id, left) in [(ME, 6_120), (ALLY, 7_840), (FOE, 5_310), (FOE_TWO, 8_260)] {

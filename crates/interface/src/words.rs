@@ -321,7 +321,7 @@ pub fn site(k: SiteKind) -> (Icon, &'static str, &'static str) {
     match k {
         SiteKind::City => (Icon::City, "The Holy City", "Whoever holds it drains the Cause of every enemy."),
         SiteKind::Village => (Icon::Village, "Village", "Gives one grant: food and gold, a larger army, or the favour of the faithful."),
-        SiteKind::Well => (Icon::Well, "Well", "Water and supply for 20 tiles around. Held by an enemy, it gives you nothing."),
+        SiteKind::Well => (Icon::Well, "Well", "Water and supply for 20 tiles around. In green country it also watches as far. Held by an enemy, it gives you nothing."),
         SiteKind::Khan => (Icon::Khan, "Khan", "Sends a caravan of 60 gold to your market every 90 seconds."),
     }
 }
@@ -490,6 +490,8 @@ pub fn method(m: Method) -> &'static str {
         Method::Flank => "around the flank",
         Method::Ring => "a ring around the whole town",
         Method::Bastion => "one strong point, no ring",
+        Method::Sap => "under the wall, by hand",
+        Method::Stand => "on ground of our choosing, and let them come",
     }
 }
 
@@ -499,6 +501,24 @@ pub fn reason(r: Reason) -> String {
         Reason::Undefended { .. } => "Nobody was guarding it.".into(),
         Reason::Outnumbered { ours, theirs } => format!("They had {theirs} companies there. We had {ours}."),
         Reason::Stronger { ours, theirs } => format!("We had {ours} companies to their {theirs}."),
+        Reason::Divided { near, far } => format!("Only {near} of their companies were near. {far} were too far off to help."),
+        Reason::Away { secs } => format!("They were {secs} seconds away and could not be back in time."),
+        Reason::WeakGate => "The gate was weak.".into(),
+        Reason::WeakWall => "The wall was weak.".into(),
+        Reason::NoWall => "There was no wall.".into(),
+        Reason::TooStrong => "It was too strong for us.".into(),
+        Reason::AllyPressed { .. } => "An ally was hard pressed.".into(),
+        Reason::HomeThreatened { theirs } => format!("{} of theirs stood near our home.", count(i32::from(theirs), "company", "companies")),
+        Reason::CityBleeds => "They held the City, and it wore us down.".into(),
+        Reason::CityOpen => "The City was free to take.".into(),
+        Reason::CityOurs => "The City was ours and needed only keeping.".into(),
+        Reason::Riches => "It would bring in more coin, bread and men.".into(),
+        Reason::WaterOnTheWay => "There was water on the way.".into(),
+        Reason::NarrowGround { width } => format!("The way was only {width} tiles wide there."),
+        Reason::Bait => "We wanted them to come out.".into(),
+        Reason::Weary { lost } => format!("We had lost {}.", count(i32::from(lost), "company", "companies")),
+        Reason::Growing => "The town was still growing.".into(),
+        Reason::Better => "Something else promised more.".into(),
         Reason::Thirsty => "The men were dry.".into(),
         Reason::Hungry => "The stores were low.".into(),
         Reason::BlindSince { tick, .. } => format!("Nobody had looked there since {}.", clock(tick)),
@@ -516,6 +536,10 @@ pub fn step_name(s: Step) -> &'static str {
         Step::Move { .. } => "The march",
         Step::Pitch { .. } => "Pitching camp",
         Step::Feint { .. } => "The feint",
+        Step::Turn { .. } => "The ride round their flank",
+        Step::Lurk { .. } => "The ambush",
+        Step::Strike { .. } => "The attack",
+        Step::Drink { .. } => "The halt at the water",
         Step::Breach { .. } => "The breach",
         Step::Storm { .. } => "The storm",
         Step::Hold { .. } => "Holding ground",
