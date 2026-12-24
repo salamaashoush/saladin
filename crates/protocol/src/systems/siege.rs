@@ -11,7 +11,7 @@ use crate::*;
 use bevy_platform::collections::HashSet;
 use saladin_sim::combat::blow;
 use saladin_sim::fortress::{
-    self, CREW, STAIR_FOOT, Tool, Vantage, bite, burn_secs, ladders_reach, sap_secs,
+    self, CREW, LADDER_SECS, STAIR_FOOT, Tool, Vantage, bite, burn_secs, ladders_reach, sap_secs,
 };
 use saladin_sim::structures::{Footing, Pen, joins_walls};
 use saladin_sim::{
@@ -36,7 +36,6 @@ const ROOF: Fx = fx!("0.9");
 /// Mantlets keep this much of what is shot down at men who stand before a wall.
 /// On the move, or against another who stands on the ground, they have none.
 const MANTLET: Fx = fx!("0.6");
-pub const LADDER_SECS: Fx = fx!("40");
 /// Men who can carry and raise one ladder.
 const RUNGS: Fx = fx!("4");
 /// Seconds of raising one man on top undoes in a beat: he holds off a whole crew,
@@ -435,10 +434,11 @@ fn slacken(world: &mut World) {
 pub fn shelter(world: &World, company: u64, from: Layer) -> Fx {
     let stands = get::<Route>(world, company).is_some_and(|r| r.arrived && r.layer == Layer::Ground);
     let foot = get::<Company>(world, company).is_some_and(|c| company_def(c.kind).role != Role::Horse);
-    let mantlet = if from == Layer::Walkway && stands && foot { MANTLET } else { Fx::ZERO };
-    let Some(o) = get::<Orders>(world, company).map(|o| o.now).filter(|o| o.task == Task::Attack) else {
-        return mantlet;
-    };
+    let now = get::<Orders>(world, company).map(|o| o.now);
+    // Hands that carry a ladder carry no mantlet.
+    let carries = now.is_some_and(|o| o.task == Task::Occupy);
+    let mantlet = if from == Layer::Walkway && stands && foot && !carries { MANTLET } else { Fx::ZERO };
+    let Some(o) = now.filter(|o| o.task == Task::Attack) else { return mantlet };
     let ours = get::<Owner>(world, company).map(|o| o.0);
     let deep = get::<Mine>(world, o.subject).is_some_and(|m| Some(m.by) == ours && m.done >= ROOFED);
     if deep { ROOF } else { mantlet }

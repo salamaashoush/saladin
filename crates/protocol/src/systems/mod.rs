@@ -16,7 +16,7 @@ mod outcome;
 mod roster;
 mod scene;
 mod siege;
-pub use siege::LADDER_SECS;
+pub use saladin_sim::fortress::LADDER_SECS;
 mod sites;
 mod supply;
 mod vision;

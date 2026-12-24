@@ -3,7 +3,7 @@
 //! hand, gives the way in, what to break and by which tool, and how long it takes.
 
 use crate::companies::{CompanyKind, company_def};
-use crate::fortress::{CREW, Tool, bite, burn_secs, ladders_reach, sap_secs};
+use crate::fortress::{CREW, LADDER_SECS, Tool, bite, burn_secs, ladders_reach, sap_secs};
 use crate::map::{GameMap, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::mind::Method;
@@ -17,10 +17,9 @@ use std::collections::BinaryHeap;
 /// Tiles from the middle of a castle that count as before it.
 const REACH: i32 = 36;
 const SIDE: i32 = REACH * 2 + 1;
-/// Tenths of a second to cross plain ground, a ditch, and seconds for a ladder.
+/// Tenths of a second to cross plain ground, and a ditch.
 const PACE: i64 = 5;
 const DITCH: u32 = 60;
-const LADDER: i64 = 35;
 /// Bows on a tower make work under it this much slower, in hundredths each.
 const SWEPT: i64 = 25;
 
@@ -74,7 +73,7 @@ pub fn fastest(m: &Memory, means: &Means) -> Option<(Method, Fx)> {
     ];
     if hands >= CREW / 2 {
         ways.push(sap_secs(m.kind, m.level).map(|s| (Method::Sap, s * CREW / hands)));
-        ways.push(ladders_reach(m.kind, m.level).then(|| (Method::Escalade, Fx::from_num(LADDER))));
+        ways.push(ladders_reach(m.kind, m.level).then(|| (Method::Escalade, LADDER_SECS)));
     }
     ways.into_iter().flatten().min_by_key(|&(how, secs)| (secs, how))
 }

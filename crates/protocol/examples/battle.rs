@@ -295,7 +295,10 @@ fn strike_the_anvil(f: &mut Field, s: usize, ids: &[Vec<u64>; 2], t: u32, brace:
                     .filter_map(|&i| Some((i, get::<Route>(f.world(), i)?.anchor)))
                     .collect();
                 let busy = get::<Contact>(f.world(), id).is_some_and(|c| c.foe != 0);
-                if let Some(&(foe, to)) = marks.iter().min_by_key(|m| dist2(m.1, at))
+                // A charge is worth most in the back of a man on foot.
+                let rides = |f: &mut Field, id: u64| kind(f, id) == Some(Role::Horse);
+                let marks: Vec<(bool, Fx, u64, V2)> = marks.iter().map(|m| (rides(f, m.0), dist2(m.1, at), m.0, m.1)).collect();
+                if let Some(&(.., foe, to)) = marks.iter().min_by_key(|m| (m.0, m.1, m.2))
                     && !busy
                 {
                     f.order(player, &[id], Intent { subject: foe, ..Intent::to(Task::Attack, to) });

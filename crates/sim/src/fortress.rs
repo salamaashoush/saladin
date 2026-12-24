@@ -55,6 +55,9 @@ pub fn height(kind: BuildingKind, level: u8) -> u8 {
     }
 }
 
+/// Seconds four men take to cut a ladder, carry it up and set it.
+pub const LADDER_SECS: Fx = crate::fx!("110");
+
 /// Ladders reach a low wall and nothing taller. Towers are all taller.
 pub fn ladders_reach(kind: BuildingKind, level: u8) -> bool {
     matches!(kind, BuildingKind::Wall) && height(kind, level) == 1
