@@ -192,3 +192,171 @@ fn a_broken_garrison_rallies_behind_its_walls() {
     assert!(rallied(true), "they cower in a sound castle");
     assert!(!rallied(false), "they rallied in the face of the enemy");
 }
+
+#[test]
+fn a_stone_that_lands_at_the_foot_of_a_wall_spares_the_men_on_it() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let bows = raise(&mut app, 1, CompanyKind::Crossbows, (33, 31), 0);
+    against(&mut app, 1, bows, Task::Occupy, (36, 31));
+    tick(&mut app, 500);
+    assert_eq!(aloft(&app, bows), 12);
+    // Friends of the engine crowd under the wall and are its only mark.
+    let engine = raise(&mut app, 1, CompanyKind::Mangonel, (27, 31), 0);
+    let foe = raise(&mut app, 2, CompanyKind::Levy, (37, 31), 8);
+    let (ours, theirs) = (hp(&app, bows), hp(&app, foe));
+    let mut shots = 0;
+    for _ in 0..600 {
+        tick(&mut app, 1);
+        let chronicle = &app.world().resource::<Chronicle>().0;
+        shots += chronicle.iter().filter(|e| matches!(e, Event::Shot { by, .. } if *by == engine)).count();
+    }
+    assert!(shots > 0 && hp(&app, foe) < theirs);
+    assert_eq!(hp(&app, bows), ours, "the engine hit its own men on the wall");
+}
+
+#[test]
+fn a_host_waiting_at_a_closed_castle_goes_in_by_the_gate_that_opens() {
+    let mut app = meadow(70);
+    let gate = castle(&mut app);
+    ask(&mut app, 1, PlayerCommand::SetGate { building: gate, stance: GateStance::Shut }).unwrap();
+    let ours = raise(&mut app, 1, CompanyKind::Knights, (12, 30), 0);
+    send(&mut app, 1, &[ours], Task::March, (30, 30));
+    tick(&mut app, 400);
+    assert_eq!(inside(&app, ours), 0);
+    // Nobody repeats the order.
+    ask(&mut app, 1, PlayerCommand::SetGate { building: gate, stance: GateStance::Open }).unwrap();
+    tick(&mut app, 400);
+    assert_eq!(inside(&app, ours), strength(&app, ours), "{:?}", part::<Route>(&app, ours));
+}
+
+fn five(app: &mut App, player: u64, x: i32) -> Vec<u64> {
+    use CompanyKind::*;
+    let kinds = [SpearGuard, SpearGuard, SpearGuard, Archers, SpearGuard];
+    kinds.iter().zip([18, 25, 32, 39, 46]).map(|(&k, y)| raise(app, player, k, (x, y), 8)).collect()
+}
+
+#[test]
+fn everybody_ordered_through_a_breach_stands_inside() {
+    for at in [(30, 30), (33, 34), (34, 32)] {
+        let mut app = meadow(70);
+        castle(&mut app);
+        for y in [31, 32, 33] {
+            let id = piece(&app, (36, y));
+            get_mut::<Building>(app.world_mut(), id).unwrap().state = BuildState::Rubble;
+        }
+        tick(&mut app, 1);
+        let host = five(&mut app, 2, 46);
+        let intent = Intent::to(Task::March, Tile::new(at.0, at.1).centre());
+        let ghost = commands::stations(app.world(), 2, host.clone(), &intent).unwrap();
+        send(&mut app, 2, &host, Task::March, at);
+        tick(&mut app, 900);
+        for &id in &host {
+            let place = ghost.iter().find(|(m, _)| m.id == id).unwrap().1.at;
+            assert_eq!(part::<Orders>(&app, id).now.at, place, "the ghost showed another place");
+            let out: Vec<V2> = bodies(&app, id).iter().map(|b| b.pos).filter(|p| p.x >= fx!("36") || p.x <= fx!("25") || p.y >= fx!("36") || p.y <= fx!("25")).collect();
+            assert!(out.is_empty(), "ordered to {at:?}, {:?} at {:?}, outside {out:?}", part::<Company>(&app, id).kind, part::<Route>(&app, id));
+        }
+    }
+}
+
+/// Men on the ground who stand in one another.
+fn crowded(app: &App, host: &[u64]) -> usize {
+    let all: Vec<V2> =
+        host.iter().flat_map(|&id| bodies(app, id)).filter(|b| b.layer == Layer::Ground).map(|b| b.pos).collect();
+    let near = |a: usize| (0..all.len()).any(|b| b != a && dist(all[a], all[b]) < fx!("0.4"));
+    (0..all.len()).filter(|&a| near(a)).count()
+}
+
+#[test]
+fn companies_sent_at_one_wall_each_take_a_stretch_of_it() {
+    for together in [true, false] {
+        let mut app = meadow(70);
+        castle(&mut app);
+        let host: Vec<u64> =
+            [22, 30, 38].iter().map(|&y| raise(&mut app, 2, CompanyKind::SpearGuard, (46, y), 8)).collect();
+        if together {
+            let intent = Intent { subject: piece(&app, (36, 30)), ..Intent::to(Task::Occupy, Tile::new(36, 30).centre()) };
+            give(&mut app, 2, PlayerCommand::Order { companies: host.clone(), intent, queued: false });
+        } else {
+            for &id in &host {
+                against(&mut app, 2, id, Task::Occupy, (36, 30));
+                tick(&mut app, 3);
+            }
+        }
+        for t in 0..1500 {
+            tick(&mut app, 1);
+            // From when they have come up until the last is over the wall.
+            if t > 200 && t % 50 == 0 {
+                let n = crowded(&app, &host);
+                assert!(n <= 5, "{n} of 36 stand in each other at {t}, together {together}");
+            }
+        }
+        for &id in &host {
+            assert!(aloft(&app, id) + inside(&app, id) >= 10, "{:?}", part::<Orders>(&app, id).now);
+        }
+    }
+}
+
+#[test]
+fn companies_that_dig_at_one_wall_stand_beside_each_other() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let host: Vec<u64> =
+        [26, 32, 38].iter().map(|&y| raise(&mut app, 2, CompanyKind::SpearGuard, (46, y), 8)).collect();
+    for &id in &host {
+        against(&mut app, 2, id, Task::Attack, (36, 32));
+    }
+    tick(&mut app, 400);
+    let n = crowded(&app, &host);
+    assert!(n <= 3, "{n} of 36 stand in each other");
+}
+
+#[test]
+fn bows_sent_at_a_wall_from_a_column_form_up_before_they_shoot() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let guard = raise(&mut app, 1, CompanyKind::Crossbows, (33, 31), 0);
+    against(&mut app, 1, guard, Task::Occupy, (36, 31));
+    tick(&mut app, 500);
+    let bows = raise(&mut app, 2, CompanyKind::Archers, (56, 31), 8);
+    let column = Intent { shape: Shape::Column, ..Intent::to(Task::March, Tile::new(50, 31).centre()) };
+    give(&mut app, 2, PlayerCommand::Order { companies: vec![bows], intent: column, queued: false });
+    tick(&mut app, 100);
+    against(&mut app, 2, bows, Task::Attack, (36, 31));
+    let mut shots = 0;
+    for _ in 0..500 {
+        tick(&mut app, 1);
+        let ours = |e: &&Event| matches!(e, Event::Shot { by, .. } if *by == bows);
+        let now = app.world().resource::<Chronicle>().0.iter().filter(ours).count();
+        shots += now;
+        if now > 0 {
+            let y: Vec<Fx> = bodies(&app, bows).iter().map(|b| b.pos.y).collect();
+            let front = *y.iter().max().unwrap() - *y.iter().min().unwrap();
+            assert!(front > fx!("2"), "they shoot in a column {front} wide");
+        }
+    }
+    assert!(shots > 20, "{shots} shots");
+}
+
+#[test]
+fn one_ram_left_alone_opens_a_gate_in_two_minutes_or_so() {
+    let mut app = meadow(70);
+    let gate = castle(&mut app);
+    let ram = raise(&mut app, 2, CompanyKind::Ram, (20, 30), 0);
+    against(&mut app, 2, ram, Task::Attack, (24, 30));
+    let mut first = None;
+    for t in 0..6000 {
+        tick(&mut app, 1);
+        let hp = part::<Health>(&app, gate);
+        if hp.hp < hp.max {
+            first = first.or(Some(t));
+        }
+        if part::<Building>(&app, gate).state == BuildState::Rubble {
+            let secs = (t - first.unwrap()) / 20;
+            assert!((90..=180).contains(&secs), "{secs} s");
+            return;
+        }
+    }
+    panic!("the gate still stands: {:?}", part::<Health>(&app, gate));
+}

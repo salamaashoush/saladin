@@ -28,7 +28,7 @@ pub(crate) use u8_enum;
 
 u8_enum!(Faction { Ayyubid = 0, Crusader = 1 } default Ayyubid);
 
-u8_enum!(DamageType { Slash = 0, Pierce = 1, Blunt = 2, Siege = 3 } default Slash);
+u8_enum!(DamageType { Slash = 0, Pierce = 1, Blunt = 2, Siege = 3, Bolt = 4 } default Slash);
 
 u8_enum!(ArmorClass { Unarmored = 0, Leather = 1, Mail = 2, Stone = 3 } default Unarmored);
 

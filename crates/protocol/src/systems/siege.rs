@@ -36,7 +36,7 @@ const ROOF: Fx = fx!("0.9");
 /// Mantlets keep this much of what is shot down at men who stand before a wall.
 /// On the move, or against another who stands on the ground, they have none.
 const MANTLET: Fx = fx!("0.6");
-pub const LADDER_SECS: Fx = fx!("25");
+pub const LADDER_SECS: Fx = fx!("40");
 /// Men who can carry and raise one ladder.
 const RUNGS: Fx = fx!("4");
 /// Seconds of raising one man on top undoes in a beat: he holds off a whole crew,
@@ -171,6 +171,11 @@ fn engine(world: &mut World, field: &Field, band: &Band, tick: u64) {
         let reach = def.range + if ram { Fx::ZERO } else { lift.range + longer };
         let Some((id, b)) = mark(world, field, band, m, from, reach, ram) else { continue };
         if ram {
+            // There is room for one at a gate. A second takes over when it is lost.
+            let other = |o: &&Man| o.kind == CompanyKind::Ram && o.team == band.team && o.host == 0;
+            if field.near(b.centre(), def.range + fx!("2")).filter(other).any(|o| o.id < m.id && within(&b, o.pos, def.range)) {
+                continue;
+            }
             let hit = blow(def.attack, def.damage, ArmorClass::Stone, bite(Tool::Ram, b.kind));
             shot(world, m.id, from, b.centre());
             if batter(world, id, hit) {

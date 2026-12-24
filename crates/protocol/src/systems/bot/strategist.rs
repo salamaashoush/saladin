@@ -212,7 +212,7 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             worth += TOGETHER_WORTH;
         }
         let hope = (l.chance * 100).to_num::<i32>().clamp(0, 99) as u8;
-        if worth < STIR || hope < h.ch.nerve || best.as_ref().is_some_and(|b| b.worth >= worth) {
+        if worth < STIR || hope < h.ch.nerve + h.skill.care || best.as_ref().is_some_and(|b| b.worth >= worth) {
             continue;
         }
         if let Some(mut p) = devise(desk, h, mind, &f, (a, hope), goal, place) {
@@ -755,7 +755,9 @@ fn hosts(h: &Hand, mind: &Mind) -> Vec<Cluster> {
     all.sort_by_key(|s| (std::cmp::Reverse(s.tick), s.id));
     for s in all {
         let Some(b) = weigh(h, s) else { continue };
-        let sure = s.confidence(h.tick);
+        // Whoever holds a place is taken to be there still.
+        let holds = mind.wits.holdings.iter().any(|p| p.owner == s.owner && p.kind == SiteKind::City && dist2(p.at.centre(), s.at) < 400);
+        let sure = s.confidence(h.tick).max(if holds { fx!("0.85") } else { Fx::ZERO });
         if s.owner == 0 || sure < fx!("0.12") {
             continue;
         }

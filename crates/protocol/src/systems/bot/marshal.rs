@@ -398,7 +398,11 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             let away: Vec<u64> = f.ids.iter().copied().filter(|&id| h.band(id).is_some_and(|b| dist(b.at, home) > 14)).collect();
             send_round(desk, h, mind, &away, Bid { post: Post::Host, task: Task::March, at: home, subject: 0 }, f.at);
             let sound = h.bands.iter().filter(|b| b.nerve > 60 && b.thirst < 20).count() * 3 >= h.bands.len() * 2;
-            if away.is_empty() && sound || late { How::Done } else { How::Going }
+            // Half a host sent out again is beaten again: the ranks fill first while
+            // there is bread for it.
+            let (men, size) = h.bands.iter().fold((0, 0), |n, b| (n.0 + b.men, n.1 + b.size));
+            let filled = men * 5 >= size * 4 || h.skill.arts == 0 || h.has(saladin_sim::Good::Food) < 60;
+            if away.is_empty() && sound && filled || late { How::Done } else { How::Going }
         }
         Step::Pitch { .. } | Step::Raise { .. } | Step::Draw { .. } => How::Done,
     };

@@ -101,7 +101,7 @@ fn waver(world: &mut World, mut roster: Local<Roster>) {
         n.now = n.now.clamp(Fx::ZERO, nerve_ceiling(supply.thirst, supply.fed));
 
         let men = (band.to - band.from) as i32;
-        if !n.broken && n.now < NERVE_BREAK {
+        if !n.broken && n.now < breaks_at(saladin_sim::hash2_u32(band.id as i32, i32::from(n.breaks), world.resource::<Map>().digest() as u32) % 21) {
             let again = n.breaks > 0 && tick < n.broke_at + SHATTER_WITHIN;
             n.breaks = n.breaks.saturating_add(1);
             (n.broken, n.broke_at) = (true, tick);

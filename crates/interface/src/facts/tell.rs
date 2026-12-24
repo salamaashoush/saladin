@@ -166,7 +166,7 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
     let side = |id: u64| war.banner(id).map_or(Side::Nobody, |b| b.side);
     let mine = |company: u64| army.get(company).map(|c| (c.name(), Some(c.at)));
     Some(match e {
-        Event::Shot { .. } | Event::Fell { .. } | Event::Raised { .. } => return None,
+        Event::Shot { .. } | Event::Fell { .. } | Event::Thrown { .. } | Event::Raised { .. } => return None,
         Event::Broke { company } => {
             let (n, at) = mine(company)?;
             (Icon::Broken, format!("{n} broke and ran."), Warning, at)

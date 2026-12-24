@@ -78,6 +78,9 @@ pub struct Skill {
     /// How much of running a town it has learned: bread and yards; wells,
     /// shrines and roomier houses too; or feasts, mail and great works as well.
     pub arts: u8,
+    /// Out of a hundred: how much better than its nerve asks for the odds must be
+    /// before it goes and attacks.
+    pub care: u8,
     /// Whether it keeps its army together where the war is decided.
     pub gathers: bool,
 }
@@ -85,13 +88,13 @@ pub struct Skill {
 pub fn skill(level: Difficulty) -> &'static Skill {
     match level {
         Difficulty::Easy => {
-            &Skill { look: 80, think: 200, act: 48, blur: 40, depth: 1, hands: 1, mercy: 900, town: 20, foresight: -120, craft: 25, arts: 0, gathers: false }
+            &Skill { look: 80, think: 200, act: 48, blur: 40, depth: 1, hands: 1, mercy: 900, town: 20, foresight: -120, craft: 25, arts: 0, care: 0, gathers: false }
         }
         Difficulty::Normal => {
-            &Skill { look: 40, think: 140, act: 24, blur: 20, depth: 2, hands: 2, mercy: 500, town: 8, foresight: 0, craft: 65, arts: 1, gathers: false }
+            &Skill { look: 40, think: 140, act: 24, blur: 20, depth: 2, hands: 2, mercy: 500, town: 8, foresight: 0, craft: 65, arts: 1, care: 6, gathers: false }
         }
         Difficulty::Hard => {
-            &Skill { look: 10, think: 100, act: 8, blur: 5, depth: 3, hands: 3, mercy: 0, town: 3, foresight: 75, craft: 100, arts: 2, gathers: true }
+            &Skill { look: 10, think: 100, act: 8, blur: 5, depth: 3, hands: 3, mercy: 0, town: 3, foresight: 75, craft: 100, arts: 2, care: 14, gathers: true }
         }
     }
 }

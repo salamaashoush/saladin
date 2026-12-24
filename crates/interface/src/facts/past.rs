@@ -177,7 +177,7 @@ fn listen(tick: Res<Tick>, w: Witness, mut news: MessageReader<Happened>, mut pa
     }
     for h in news.read() {
         let (what, (at, seen)) = match h.event {
-            Event::Shot { .. } | Event::Fell { .. } | Event::Raised { .. } | Event::Signal { .. } | Event::Gift { .. } => continue,
+            Event::Shot { .. } | Event::Fell { .. } | Event::Thrown { .. } | Event::Raised { .. } | Event::Signal { .. } | Event::Gift { .. } => continue,
             Event::Broke { company } | Event::Rallied { company } | Event::Shattered { company } => {
                 (What::Told(h.event), w.company(&past, company))
             }

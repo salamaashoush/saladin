@@ -292,7 +292,7 @@ fn one_company(c: &Common, f: &CompanyFact, town: &TownFacts) -> Vec<El> {
     let mut out = vec![
         row(space::BASE)
             .kid(gauge(l, Icon::Man, "Men", f.men as f32 / f.size.max(1) as f32, format!("{} of {}", f.men, f.size), theme::GOOD, Tip::new("Men", "Refill near a store. The price is for each man missing.").deep("Worn and rested in a village of yours, they mend by themselves.")))
-            .kid(gauge(l, Icon::Nerve, "Nerve", f.nerve as f32 / 100., f.spirit.word().into(), spirit_colour(f.spirit), Tip::new("Nerve", format!("{} of 100. Under 20 they run.", f.nerve)).deep("Lost to casualties, to blows from the flank or behind, to thirst and hunger, and to seeing friends flee. Regained near the commander and out of the fight.")))
+            .kid(gauge(l, Icon::Nerve, "Nerve", f.nerve as f32 / 100., f.spirit.word().into(), spirit_colour(f.spirit), Tip::new("Nerve", format!("{} of 100. Somewhere near 20 they run.", f.nerve)).deep("Lost to casualties, to blows from the flank or behind, to thirst and hunger, and to seeing friends flee. Regained near the commander and out of the fight.")))
             ,
         row(space::BASE)
             .kid(gauge(l, Icon::Thirst, "Water", water as f32 / 100., format!("{water}%"), if f.dry() { theme::BAD } else { theme::WATER }, Tip::new("Water", "Full within reach of a river, a well you hold, a Camp or a town.").deep("Dry men eat twice as much and lose heart by the second. Drink before the battle, and hold the well during it.")))
