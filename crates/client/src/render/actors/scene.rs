@@ -104,6 +104,8 @@ pub enum Activity {
     Graze,
     /// Up a ladder.
     Climb,
+    /// Ridden down, until he is on his feet again.
+    Down,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

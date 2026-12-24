@@ -12,6 +12,7 @@ use saladin_protocol::{
     Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Site, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
     Yard, systems::LADDER_SECS,
 };
+use saladin_sim::combat::THROWN;
 use saladin_sim::companies::Role;
 use saladin_sim::constants::FARM_RIPE_GRACE as RIPE_GRACE;
 use saladin_sim::formation::HEADINGS;
@@ -25,6 +26,7 @@ use saladin_sim::{
 };
 
 use super::actors::catalogue::CATALOGUE;
+use super::actors::clips::{THROWN_FLIGHT, THROWN_SECS};
 use super::actors::figures::seed;
 use super::actors::scene::*;
 use super::flora::plants::BuiltOver;
@@ -75,6 +77,7 @@ struct Man {
     hp: i32,
     cooldown: u8,
     reels_until: u64,
+    down: u8,
     at: Vec2,
     lift: f32,
     /// Where he left the ground, until he is up.
@@ -370,6 +373,9 @@ fn deck(kind: BuildingKind, level: u8, facing: u8, at: Tile, man: Vec2) -> f32 {
 }
 
 fn man_activity(soldier: &Soldier, company: Option<&(&Orders, &Route, &DrillState, &Nerve)>, still: bool, aloft: bool, tick: u64) -> Activity {
+    if soldier.down > 0 {
+        return Activity::Down;
+    }
     let drill = company.map_or(Drill::None, |(_, _, d, _)| if d.until > tick { d.drill } else { Drill::None });
     if company.is_some_and(|(.., nerve)| nerve.broken) || drill == Drill::Feign {
         return Activity::Rout;
@@ -681,6 +687,9 @@ impl Describer<'_> {
                     draw.facing = yaw_toward(*target - at);
                 }
             }
+            if draw.activity == Activity::Down {
+                draw.beat = Some(Beat { phase: 1.0 - f32::from(soldier.down) / f32::from(THROWN), seconds: THROWN_SECS });
+            }
             if let Some(from) = rungs.filter(|_| lift > 0.02) {
                 draw.activity = Activity::Climb;
                 draw.selected = false;
@@ -693,6 +702,7 @@ impl Describer<'_> {
                 hp: health.hp,
                 cooldown: soldier.cooldown,
                 reels_until: before.map_or(0, |b| b.reels_until),
+                down: soldier.down,
                 at,
                 lift,
                 from: rungs,
@@ -710,6 +720,10 @@ impl Describer<'_> {
                     self.burst(look, foot + Vec3::Y * 0.6, Vec3::Y, 0.7);
                     man.reels_until = self.tick + STAGGER_TICKS;
                 }
+                let landed = |down: u8| down > 0 && f32::from(THROWN - down) >= f32::from(THROWN) * THROWN_FLIGHT;
+                if landed(soldier.down) && !landed(before.down) {
+                    self.burst(BurstLook::Dust, foot + Vec3::Y * 0.1, Vec3::Y, 1.4);
+                }
                 if soldier.cooldown > before.cooldown && draw.activity == Activity::Fight {
                     self.blow(soldier, &draw);
                 }
@@ -725,6 +739,13 @@ impl Describer<'_> {
                 && self.memory.men.contains_key(soldier)
             {
                 self.scene.fallen.push(*soldier);
+            }
+            if let Event::Thrown { soldier, at, .. } = event
+                && men.contains_key(soldier)
+                && self.eyes.sees(*at)
+            {
+                let at = self.ground(flat(*at));
+                self.burst(BurstLook::Dust, at + Vec3::Y * 0.4, Vec3::Y, 2.4);
             }
         }
         self.memory.men = men;

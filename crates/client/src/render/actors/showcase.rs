@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 use super::ActorSystems;
 use super::catalogue::CATALOGUE;
+use super::clips::THROWN_SECS;
 use super::figures::seed;
 use super::scene::*;
 use crate::control::ghost;
@@ -27,6 +28,8 @@ enum Show {
     Town,
     Wall,
     Battle,
+    /// Men ridden down, each at another moment of it.
+    Thrown,
     Fire,
     Crowd(usize),
     /// The same companies on every kind of ground.
@@ -91,6 +94,7 @@ impl Show {
             "town" => Self::Town,
             "wall" => Self::Wall,
             "battle" => Self::Battle,
+            "thrown" => Self::Thrown,
             "fire" => Self::Fire,
             "crowd" => Self::Crowd(detail.parse().unwrap_or(2000)),
             "grounds" => Self::Grounds,
@@ -242,6 +246,7 @@ fn describe(
         Show::Town => town(&mut set),
         Show::Wall => wall(&mut set),
         Show::Battle => battle(&mut set),
+        Show::Thrown => thrown(&mut set),
         Show::Fire => fire(&mut set),
         Show::Crowd(count) => crowd(&mut set, count),
         Show::Works => works(&mut set),
@@ -747,6 +752,26 @@ fn battle(set: &mut Set) {
     }
 }
 
+fn thrown(set: &mut Set) {
+    const AGAIN: f32 = 2.4;
+    for n in 0..16u64 {
+        let moment = (set.t + n as f32 * 0.20) % AGAIN;
+        let down = moment < THROWN_SECS;
+        let stood = Vec2::new((n % 8) as f32 * 1.0 - 3.5, (n / 8) as f32 * 2.2 - 1.0);
+        let at = if down { stood + Vec2::Y * 0.8 } else { stood };
+        let look = if n < 8 { FigureLook::SpearGuard } else { FigureLook::Crossbowman };
+        let man = set.figure(look, livery(Side::Ayyubid, GREEN), at, std::f32::consts::PI);
+        if down {
+            man.activity = Activity::Down;
+            man.beat = Some(Beat { phase: moment / THROWN_SECS, seconds: THROWN_SECS });
+        }
+        let blow = set.ground(stood) + Vec3::Y * 0.4;
+        if set.strikes(AGAIN, n as f32 * 0.20) {
+            set.scene.bursts.push(BurstDraw { look: BurstLook::Dust, at: blow, toward: Vec3::Y, force: 2.4 });
+        }
+    }
+}
+
 fn fire(set: &mut Set) {
     let own = livery(Side::Crusader, BLUE);
     for (i, (x, z)) in [(-3.0, 0.0), (0.2, -0.6), (3.2, 0.4), (-1.6, 3.4), (2.0, 3.6)].into_iter().enumerate() {
@@ -814,7 +839,7 @@ mod tests {
 
     #[test]
     fn every_scene_name_the_harness_uses_is_understood() {
-        for name in ["lineup", "poses", "poses:knight", "buildings", "town", "wall", "battle", "fire", "crowd:500", "grounds", "works"] {
+        for name in ["lineup", "poses", "poses:knight", "buildings", "town", "wall", "battle", "thrown", "fire", "crowd:500", "grounds", "works"] {
             assert!(Show::parse(name).is_some(), "{name}");
         }
         assert_eq!(Show::parse("crowd:500"), Some(Show::Crowd(500)));

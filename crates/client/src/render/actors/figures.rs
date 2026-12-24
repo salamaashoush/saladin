@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 
 use super::catalogue::CATALOGUE;
-use super::clips::{Clip, ClipTable, Motion};
+use super::clips::{Clip, ClipTable, Motion, THROWN_FLIGHT, THROWN_SECS};
 use super::material::{
     ActorRow, FIGURE_MATERIAL, FIGURE_ROWS, FLAG_CRUSADER, FLAG_MOUNTED, FLAG_OWNED, FLAG_PARTS, MAX_FIGURES, Rows, Track,
     pack_colour,
@@ -25,6 +25,8 @@ const BORDERS: [f32; 3] = [150.0, 62.0, 26.0];
 /// How long the dead lie before the ground takes them.
 const LIE: f32 = 9.0;
 const SINK: f32 = 2.5;
+/// How high a horse throws a man, in tiles.
+const TOSSED: f32 = 0.42;
 
 #[derive(Component)]
 pub struct Figure {
@@ -49,6 +51,16 @@ pub struct Figure {
     before: Track,
     clip_before: Clip,
     died: Option<f32>,
+    flight: Option<Flight>,
+    /// The way a thrown man looks until he is up, back to where he fell from.
+    felled: Option<f32>,
+}
+
+/// A man in the air between where he was struck and where he comes down.
+#[derive(Clone, Copy)]
+struct Flight {
+    from: Vec3,
+    age: f32,
 }
 
 #[derive(Resource)]
@@ -206,6 +218,8 @@ impl Figure {
             before: Track::default(),
             clip_before: Clip::Idle,
             died: None,
+            flight: None,
+            felled: None,
         };
         figure.clip = figure.wanted(clock);
         figure.now = Track { phase: own, start: clock, rate: 0.0, blend: clock - 10.0 };
@@ -216,9 +230,22 @@ impl Figure {
     fn follow(&mut self, draw: &FigureDraw, step: f32, dt: f32) {
         let gone = draw.at.distance(self.draw.at);
         let span = if step > 0.0 { step } else { dt.max(1e-4) };
-        self.from = if step > 0.0 { self.shown(step) } else { draw.at };
+        let shown = self.shown(step);
+        let felled = draw.activity == Activity::Down;
+        if felled && self.draw.activity != Activity::Down {
+            let back = shown - draw.at;
+            self.flight = Some(Flight { from: shown, age: 0.0 });
+            self.felled = Some(if back.xz().length() > 0.1 { back.x.atan2(back.z) } else { self.yaw });
+        } else if !felled {
+            self.flight = None;
+            self.felled = None;
+        }
+        self.from = if step > 0.0 { shown } else { draw.at };
         // Nobody walks ten tiles in a tick: that is a landing or a load.
-        if gone > 4.0 {
+        if felled {
+            self.from = draw.at;
+            self.speed = 0.0;
+        } else if gone > 4.0 {
             self.from = draw.at;
             self.speed = 0.0;
         } else {
@@ -230,6 +257,12 @@ impl Figure {
     }
 
     fn shown(&self, step: f32) -> Vec3 {
+        if let Some(flight) = self.flight {
+            let gone = flight.age / (THROWN_FLIGHT * THROWN_SECS);
+            if gone < 1.0 {
+                return flight.from.lerp(self.draw.at, gone) + Vec3::Y * (TOSSED * 4.0 * gone * (1.0 - gone));
+            }
+        }
         if step > 0.0 { self.from.lerp(self.draw.at, (self.age / step).clamp(0.0, 1.0)) } else { self.draw.at }
     }
 
@@ -241,10 +274,15 @@ impl Figure {
 
     fn wanted(&self, clock: f32) -> Clip {
         if self.died.is_some() {
+            if matches!(self.clip, Clip::Thrown | Clip::Lie) {
+                return Clip::Lie;
+            }
             return if self.seed < 0.5 { Clip::Fall } else { Clip::Topple };
         }
-        if self.draw.activity == Activity::Climb {
-            return Clip::Climb;
+        match self.draw.activity {
+            Activity::Climb => return Clip::Climb,
+            Activity::Down => return Clip::Thrown,
+            _ => {}
         }
         let pace = self.speed / (self.unit * self.size);
         let moving = pace > if self.clip == Clip::Walk || self.clip == Clip::Run { 0.12 } else { 0.25 };
@@ -286,6 +324,7 @@ impl Figure {
             Activity::Reap => Clip::Reap,
             Activity::Graze => Clip::Graze,
             Activity::Climb => Clip::Climb,
+            Activity::Down => Clip::Thrown,
         }
     }
 
@@ -310,12 +349,14 @@ impl Figure {
             self.clip = wanted;
             self.now.blend = clock;
             self.before.blend = match wanted {
-                Clip::Stagger | Clip::Fall | Clip::Topple => 0.10,
+                Clip::Stagger | Clip::Fall | Clip::Topple | Clip::Thrown => 0.10,
                 Clip::Strike => 0.18,
                 _ if timing.stride > 0.0 => 0.22,
                 _ => 0.38,
             };
             phase = match () {
+                // One comes on a man already lying as he lies.
+                () if wanted == Clip::Thrown => self.draw.beat.map_or(0.0, |beat| beat.phase),
                 () if !timing.looping => 0.0,
                 () if both_walk => phase.fract(),
                 () => seed(self.draw.id, 5),
@@ -456,7 +497,10 @@ fn animate_figures(
             // The game has stopped talking, so nobody is going anywhere.
             figure.speed = 0.0;
         }
-        let turn = (figure.draw.facing - figure.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        if let Some(flight) = &mut figure.flight {
+            flight.age += dt;
+        }
+        let turn = (figure.felled.unwrap_or(figure.draw.facing) - figure.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
             - std::f32::consts::PI;
         figure.yaw += turn * (1.0 - (-dt * 11.0).exp());
         figure.act(clock);
@@ -545,6 +589,30 @@ mod tests {
         assert_eq!(man.clip, Clip::Strike);
         // The game's last word was 0.40, one step ago.
         assert!((man.cycle(clock).fract() - 0.45).abs() < 0.07, "{}", man.cycle(clock));
+    }
+
+    #[test]
+    fn a_man_ridden_down_flies_in_an_arc_and_faces_the_horse() {
+        let mut man = figure(FigureLook::SpearGuard, 4);
+        let mut thrown = man.draw;
+        thrown.at = Vec3::X * 0.8;
+        thrown.activity = Activity::Down;
+        man.follow(&thrown, 0.05, 0.05);
+        man.act(100.05);
+        assert_eq!((man.clip, man.speed), (Clip::Thrown, 0.0));
+        assert!((man.felled.unwrap() + std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        let mut last = man.shown(0.05).x;
+        let mut highest = 0.0f32;
+        for _ in 0..12 {
+            man.flight.as_mut().unwrap().age += 0.05;
+            let at = man.shown(0.05);
+            assert!(at.x >= last);
+            (last, highest) = (at.x, highest.max(at.y));
+        }
+        assert!(highest > 0.3 && man.shown(0.05).distance(thrown.at) < 1e-4);
+        man.died = Some(100.6);
+        man.act(100.6);
+        assert_eq!(man.clip, Clip::Lie);
     }
 
     #[test]
