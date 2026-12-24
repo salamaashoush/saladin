@@ -52,7 +52,7 @@ pub fn read(
     let share = preview.and_then(|share| Some(camera.logical_viewport_size()? * share.0));
     let window = || windows.single().ok().and_then(Window::cursor_position);
     pointer.screen = pointer.forced.or(share).or_else(window);
-    pointer.covered = focus.pointer && pointer.forced.is_none();
+    pointer.covered = focus.pointer;
     pointer.ray = pointer.screen.and_then(|at| camera.viewport_to_world(pose, at).ok());
     pointer.ground = pointer.screen.and_then(|at| pick_ground(camera, pose, at, field.as_deref()));
 }

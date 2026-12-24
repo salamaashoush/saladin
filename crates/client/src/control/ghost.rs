@@ -8,7 +8,7 @@ use saladin_protocol::{Building, Owner, Realm};
 use saladin_sim::battle_line::{Muster, Station, pitch, slot_at};
 use saladin_sim::companies::company_def;
 use saladin_sim::formation::heading_dir;
-use saladin_sim::placement::centre;
+use saladin_sim::placement::{centre, covered};
 use saladin_sim::structures::{Pen as PenKind, structure_def};
 use saladin_sim::{BuildState, BuildingKind, Shape, Tile};
 
@@ -18,6 +18,7 @@ use super::pointer::Hand;
 use super::{me, orders, row, team_of};
 use crate::render::actors::scene::{ActorScene, LineDraw, Livery, RingDraw, Stage, StructureDraw};
 use crate::render::core::sim_source::flat;
+use crate::render::flora::plants::PlannedOver;
 use crate::render::sync::{drawn_centre, links, livery_of, structure_look, structure_yaw};
 use crate::terrain::{HeightField, height_at};
 
@@ -160,6 +161,14 @@ pub fn draw(world: &mut World) {
         }
     }
 
+    let planned: std::collections::HashSet<(i32, i32)> = match world.resource::<Mode>() {
+        Mode::Build(plan) => {
+            let tiles = world.resource::<Pen>().tiles.iter();
+            tiles.flat_map(|(tile, _)| covered(plan.kind, *tile, plan.facing)).map(|t| (t.tx, t.ty)).collect()
+        }
+        _ => Default::default(),
+    };
+
     let echo = world.resource::<Echo>();
     for laid in &echo.laid {
         sketch.piece(field, laid.plan, laid.at, side, 0);
@@ -189,6 +198,7 @@ pub fn draw(world: &mut World) {
         sketch.line(field, line, *shape, FRONT, fade);
     }
 
+    world.resource_mut::<PlannedOver>().set_if_neq(PlannedOver(planned));
     let mut scene = world.resource_mut::<ActorScene>();
     if scene.plans != sketch.plans {
         scene.plans = sketch.plans;

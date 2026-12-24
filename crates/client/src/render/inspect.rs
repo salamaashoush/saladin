@@ -40,6 +40,10 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
                 Err(why) => ask.err(why),
             }
         }
+        "panels" => {
+            let v = crate::control::script::panels(world);
+            ask.ok(v);
+        }
         "client" => {
             let v = client(world);
             ask.ok(v);
@@ -48,7 +52,7 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             Ok(v) => ask.ok(v),
             Err(why) => ask.err(why),
         },
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, hand, act)")),
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, panels, hand, act)")),
     }
 }
 

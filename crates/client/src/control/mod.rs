@@ -30,7 +30,7 @@ impl Plugin for ControlPlugin {
             .init_resource::<script::Script>()
             .init_resource::<keys::Alert>()
             .init_resource::<keys::Kept>()
-            .add_systems(PreUpdate, script::play.after(bevy::input::InputSystems))
+            .add_systems(First, script::play.before(bevy::picking::PickingSystems::Input))
             .add_systems(Startup, select::spawn_box)
             .add_systems(
                 Update,

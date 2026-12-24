@@ -236,7 +236,7 @@ pub struct Placed {
 }
 
 /// Open ground kept around every home, so a town is never founded in a thicket.
-const CLEARING: f32 = 6.5;
+const CLEARING: f32 = 11.0;
 
 /// Every plant of a world. `taken` answers whether something the match owns
 /// already stands on a tile.
@@ -263,7 +263,9 @@ pub fn placed(field: &HeightField, taken: impl Fn(i32, i32) -> bool) -> Vec<Plac
                 return;
             }
             let tree = plant.growth().habit == Habit::Tree;
-            if tree && fields.seats.iter().any(|seat| seat.distance(at) < CLEARING) {
+            // The clearing has a ragged edge, not a compass-drawn one.
+            let clear = CLEARING * (0.78 + 0.44 * noise(at * 0.35, salt ^ 0xc1));
+            if tree && fields.seats.iter().any(|seat| seat.distance(at) < clear) {
                 return;
             }
             out.push(Placed { plant, at, scale, turn: draw(x, z, salt ^ (k * 97 + 5)) * std::f32::consts::TAU });
@@ -433,18 +435,62 @@ pub fn shadow_of(plant: &PlantLevels, material: &Handle<PlantMaterial>, transfor
 
 /// What grows, by tile, so that it can be cleared from under a building.
 #[derive(Resource, Default)]
-pub struct Growth(HashMap<(i32, i32), Vec<Entity>>);
+pub struct Growth(HashMap<(i32, i32), Grown>);
+
+#[derive(Default)]
+struct Grown {
+    trees: Vec<Entity>,
+    low: Vec<Entity>,
+}
+
+/// Tiles around a building where no tree is left to hide it.
+const FELLED: i32 = 2;
 
 /// Tiles somebody has built on. What grew there is gone for good.
 #[derive(Resource, Default, PartialEq, Eq)]
 pub struct BuiltOver(pub HashSet<(i32, i32)>);
 
+/// Tiles a plan in the hand covers. Trees step aside while it is held there.
+#[derive(Resource, Default, PartialEq, Eq)]
+pub struct PlannedOver(pub HashSet<(i32, i32)>);
+
+pub fn around(tiles: &HashSet<(i32, i32)>) -> HashSet<(i32, i32)> {
+    let near = |(x, z): &(i32, i32)| {
+        let (x, z) = (*x, *z);
+        (-FELLED..=FELLED).flat_map(move |dx| (-FELLED..=FELLED).map(move |dz| (x + dx, z + dz)))
+    };
+    tiles.iter().flat_map(near).collect()
+}
+
 fn grub_out(mut commands: Commands, built: Res<BuiltOver>, mut growth: ResMut<Growth>) {
     for tile in &built.0 {
-        for plant in growth.0.remove(tile).into_iter().flatten() {
+        for plant in growth.0.get_mut(tile).map(|grown| std::mem::take(&mut grown.low)).unwrap_or_default() {
             commands.entity(plant).despawn();
         }
     }
+    for tile in around(&built.0) {
+        for tree in growth.0.get_mut(&tile).map(|grown| std::mem::take(&mut grown.trees)).unwrap_or_default() {
+            commands.entity(tree).despawn();
+        }
+    }
+}
+
+fn step_aside(
+    planned: Res<PlannedOver>,
+    growth: Res<Growth>,
+    mut aside: Local<HashSet<(i32, i32)>>,
+    mut trees: Query<&mut Visibility>,
+) {
+    let now = around(&planned.0);
+    for tile in now.symmetric_difference(&aside) {
+        let shown = if now.contains(tile) { Visibility::Hidden } else { Visibility::Inherited };
+        for tree in growth.0.get(tile).into_iter().flat_map(|grown| &grown.trees) {
+            if let Ok(mut visibility) = trees.get_mut(*tree) {
+                visibility.set_if_neq(shown);
+            }
+        }
+    }
+    *aside = now;
 }
 
 /// Leaves that sway in the wind and let the sun through.
@@ -473,10 +519,11 @@ impl Plugin for PlantPlugin {
         bevy::asset::embedded_asset!(app, "plant.wesl");
         app.init_resource::<Growth>()
             .init_resource::<BuiltOver>()
+            .init_resource::<PlannedOver>()
             .add_plugins(MaterialPlugin::<PlantMaterial>::default())
             .add_systems(
                 Update,
-                (super::timber::grow, choose_level, grub_out.run_if(resource_changed::<BuiltOver>))
+                (super::timber::grow, choose_level, grub_out.run_if(resource_changed::<BuiltOver>), step_aside.run_if(resource_changed::<PlannedOver>))
                     .chain()
                     .in_set(crate::render::actors::ActorSystems::Draw),
             );
@@ -548,7 +595,8 @@ pub fn spawn(
         }
         let (x, z) = (p.at.x.floor() as i32, p.at.y.floor() as i32);
         if (0..PLAY as i32).contains(&x) && (0..PLAY as i32).contains(&z) {
-            grid.0.entry((x, z)).or_default().extend(standing);
+            let grown = grid.0.entry((x, z)).or_default();
+            if growth.habit == Habit::Tree { &mut grown.trees } else { &mut grown.low }.extend(standing);
         }
     }
     grid

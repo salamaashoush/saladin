@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use saladin_bridge::{LocalPlayer, Notice};
+use saladin_bridge::{Act, LocalPlayer, Notice};
 use saladin_interface::action::PlaybackAsk;
 use saladin_interface::state::{Happened, Playback, PlaybackRequest};
 use saladin_protocol::save::Loaded;
-use saladin_protocol::{Chronicle, GameId, Map, Realm, Refusals, Replay, TICKS_PER_SECOND, Tick};
-use saladin_sim::GameMap;
+use saladin_protocol::{Building, Chronicle, GameId, Map, Owner, Realm, Refusals, Replay, TICKS_PER_SECOND, Tick};
+use saladin_sim::{BuildingKind, GameMap};
 
 use super::session::TICK;
 use super::{Happenings, Pace, shell};
@@ -127,6 +127,11 @@ pub fn hear(world: &mut World, mut read: Local<bevy::ecs::message::MessageCursor
                 let mut realms = world.query::<(&GameId, &Realm)>();
                 let team = realms.iter(world).find(|(id, _)| Some(id.0) == player).map_or(0, |(_, realm)| realm.team);
                 world.resource_mut::<LocalPlayer>().team = team;
+                let mut keeps = world.query::<(&GameId, &Owner, &Building)>();
+                let own = |(_, owner, b): &(&GameId, &Owner, &Building)| Some(owner.0) == player && b.kind == BuildingKind::Keep;
+                if let Some(keep) = keeps.iter(world).find(own).map(|(id, ..)| id.0) {
+                    world.write_message(Act::LookAt(keep));
+                }
             }
             PlaybackAsk::Seek(to) => {
                 if let Some(mut reel) = world.remove_resource::<Reel>() {

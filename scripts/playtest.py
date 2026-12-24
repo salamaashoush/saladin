@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Plays the opening of a skirmish in the real client and photographs each step.
+"""Plays a skirmish in the real client, from the title and back to it, and
+photographs each step.
 
     cargo build -p saladin-client
     python3 scripts/playtest.py --out /tmp/play
 
 The client runs without a window. Orders are given with its own pointer and
-keys, held by the script, so this takes the road a player's hand takes: a town
-is laid out, a wall is drawn, a company is raised, boxed, and marched to a front
-drawn on the ground. Every step is checked against the simulation's rows; the
+keys, held by the script, so this takes the road a player's hand takes: a match
+is set up, a town is laid out from the build menu, a wall is drawn, a company is
+raised, clicked, and marched to a front drawn on the ground, and the match is
+saved, played to its end and left. Every step is checked against the simulation's rows; the
 script exits nonzero at the first that fails.
 """
 
@@ -82,6 +84,15 @@ class Client:
             time.sleep(0.01)
         time.sleep(0.1)
 
+    def button(self, does: str) -> dict | None:
+        """The open button whose action starts like this."""
+        found = [b for b in self.query("panels")["buttons"] if not b["shut"] and (b["does"] or "").startswith(does)]
+        return found[0] if found else None
+
+    def click(self, does: str, seconds: float = 10.0) -> None:
+        at = self.until(f"a button for {does}", lambda: self.button(does), seconds)["at"]
+        self.hand({"screen": at}, {"wait": 2}, {"down": "left"}, {"wait": 1}, {"up": "left"}, {"wait": 3})
+
     def shot(self, name: str, **camera) -> None:
         request = {"screenshot": str(self.out / f"{name}.png")}
         if camera:
@@ -146,10 +157,18 @@ def site(game: Client, kind: str, near: tuple[float, float], taken: set, reach: 
     raise Refused(f"no room for a {kind}")
 
 
+TABS = {"House": "Hearth", "Farm": "Food", "Barracks": "War", "Palisade": "Castle"}
+
+
+def pick_up(game: Client, kind: str) -> None:
+    game.click(f"BuildTab({TABS[kind]})")
+    game.click(f"Mode(Build(Plan {{ kind: {kind},")
+
+
 def lay_out(game: Client, kind: str, corner: tuple[int, int], shot: str | None = None) -> None:
     wide, deep = SIZES[kind]
     middle = [corner[0] + wide / 2, corner[1] + deep / 2]
-    game.act("build", kind=kind)
+    pick_up(game, kind)
     game.hand({"at": middle}, {"wait": 3})
     hint = game.query("client")["hint"]
     if hint["fault"]:
@@ -180,11 +199,32 @@ def sound(game: Client) -> None:
         raise Refused(f"the picture is wrong: {drawn['problems'][:3]}")
 
 
+THEATRES = ["Outremer", "Orontes", "Taurus", "Isles"]
+
+
+def set_up(game: Client, seed: int, theatre: int) -> None:
+    game.until("the title", lambda: game.button("Page(Skirmish)"), 60)
+    time.sleep(1.0)
+    game.shot("0-title")
+    game.click("Page(Skirmish)")
+    game.click(f"Draft(Theatre({THEATRES[theatre]}))")
+    roll = game.until("the map number", lambda: game.button("Draft(Roll)"), 10)
+    field = [roll["at"][0] - roll["size"][0] * 1.6, roll["at"][1]]
+    game.hand({"screen": field}, {"wait": 2}, {"down": "left"}, {"up": "left"}, {"wait": 2})
+    game.hand({"hold": "ctrl"}, {"key": "a"}, {"release": "ctrl"}, {"type": str(seed)}, {"key": "enter"}, {"wait": 3})
+    time.sleep(4.0)
+    game.shot("0-setup")
+    game.click("BeginSkirmish")
+
+
 def play(game: Client, seed: int, theatre: int) -> None:
     print("skirmish")
-    game.act("skirmish", seed=seed, theatre=theatre)
+    set_up(game, seed, theatre)
     game.until("a match on the screen", lambda: (c := game.query("client"))["screen"] == "Playing" and c["ready"], 120)
     time.sleep(1.0)
+    here = game.query("tick")["map"]
+    if (here["seed"], here["theatre"]) != (seed, THEATRES[theatre]):
+        raise Refused(f"asked for map {seed} of {THEATRES[theatre]} and got {here}")
     rows = game.rows()
     keep = next(iter(buildings(rows, "Keep").values()))["at"]
     home = keep["tx"] + 1.5, keep["ty"] + 1.5
@@ -212,7 +252,7 @@ def play(game: Client, seed: int, theatre: int) -> None:
     game.shot("5-town")
 
     print("wall")
-    game.act("build", kind="Palisade")
+    pick_up(game, "Palisade")
     y = home[1] + 11
     game.hand({"at": [home[0] - 5, y]}, {"down": "left"}, {"at": [home[0] + 6, y]}, {"wait": 3})
     print("  ", game.query("client")["hint"])
@@ -224,7 +264,7 @@ def play(game: Client, seed: int, theatre: int) -> None:
     print("company")
     before = set(own(game.rows(), "Company"))
     middle = barracks[0] + 1.5, barracks[1] + 1.5
-    game.hand({"at": middle}, {"down": "left"}, {"up": "left"})
+    game.hand({"at": middle}, {"wait": 3}, {"down": "left"}, {"up": "left"})
     held = game.query("client")["selection"]["building"]
     if held != hall:
         raise Refused(f"a click on the barracks took {held}, not {hall}")
@@ -235,7 +275,8 @@ def play(game: Client, seed: int, theatre: int) -> None:
         return wood >= 40 and food >= 100 and gold >= 20
 
     game.until("the price of a company", can_pay, 180)
-    game.ask(cmd={"Raise": {"at": hall, "kind": "SpearGuard", "count": 1}})
+    game.shot("7-yard")
+    game.click(f"Command(Raise {{ at: {hall}, kind: SpearGuard")
     fresh = game.until("a new company", lambda: set(own(game.rows(), "Company")) - before, 120).pop()
     print(f"  company {fresh} begins to form at tick {game.query('tick')['tick']}")
 
@@ -253,10 +294,16 @@ def play(game: Client, seed: int, theatre: int) -> None:
     print(f"  {len(ranks)} men formed at tick {game.query('tick')['tick']}")
     first = ranks[0]
     game.shot("7-raised", pos=list(first), zoom=12)
-    game.hand({"at": first}, {"down": "left"}, {"up": "left"})
+    game.hand({"at": first}, {"wait": 3}, {"down": "left"}, {"up": "left"})
     held = game.query("client")["selection"]["companies"]
     if held != [fresh]:
         raise Refused(f"a click on one of its men took {held}, not [{fresh}]")
+
+    behind = game.button("LookAt")["at"]
+    game.hand({"screen": [behind[0], behind[1] + 24]}, {"wait": 2}, {"down": "left"}, {"wait": 1}, {"up": "left"})
+    held = game.query("client")["selection"]["companies"]
+    if held != [fresh]:
+        raise Refused(f"a click on a panel fell through to the field and took {held}")
 
     print("march")
     rows = game.rows()
@@ -284,7 +331,36 @@ def play(game: Client, seed: int, theatre: int) -> None:
     time.sleep(1.5)
     game.shot("11-arrived")
     sound(game)
-    print(f"done at tick {game.query('tick')['tick']}")
+
+    print("save and take up again")
+    game.hand({"key": "escape"}, {"wait": 3}, {"key": "escape"}, {"wait": 3})
+    game.click("Save")
+    was = game.query("tick")
+    game.click("Load")
+    game.until("the saved match", lambda: (c := game.query("client"))["screen"] == "Playing" and c["ready"], 120)
+    now = game.query("tick")
+    if was["phase"] == "Paused" and now["tick"] < was["tick"] - 1:
+        raise Refused(f"the save goes back from tick {was['tick']} to {now['tick']}")
+    game.shot("12-taken-up")
+    print(f"  taken up at tick {now['tick']}")
+
+
+def finish(game: Client, minutes: float) -> None:
+    print("to the end")
+    game.speed(16)
+    game.until("the end of the match", lambda: game.query("tick")["winner"] is not None, minutes * 60)
+    game.speed(1)
+    time.sleep(1.5)
+    print(f"  over at tick {game.query('tick')['tick']}")
+    game.shot("13-results")
+    game.click("Leave")
+    game.until("the title", lambda: game.button("Page(Replays)"), 30)
+    time.sleep(1.5)
+    game.click("Page(Replays)")
+    time.sleep(1.0)
+    game.shot("14-chronicles")
+    game.click("Back")
+    game.until("the title", lambda: game.button("Page(Skirmish)"), 10)
 
 
 def open_ground(game: Client, start: tuple[float, float], far: float) -> list[float]:
@@ -306,11 +382,15 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=7790)
     parser.add_argument("--seed", type=int, default=3)
     parser.add_argument("--theatre", type=int, default=0)
+    parser.add_argument("--finish", type=float, default=0, metavar="MINUTES", help="also play to the end, this long at most")
     parser.add_argument("--size", default="1600x900")
     args = parser.parse_args()
     game = Client(args.out, args.binary, args.port, args.size)
     try:
         play(game, args.seed, args.theatre)
+        if args.finish:
+            finish(game, args.finish)
+        print("done")
     except Refused as why:
         print(f"FAILED: {why}")
         return 1
