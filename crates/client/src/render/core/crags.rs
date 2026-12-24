@@ -45,10 +45,10 @@ fn ridged(p: Vec2, salt: u32) -> f32 {
 }
 
 /// Height of one ledge.
-const LEDGE: f32 = 1.05;
+const LEDGE: f32 = 1.3;
 
 pub fn broken(ground: &[f32], cliff: &[f32], edge: &[f32], salt: u32) -> Vec<f32> {
-    (0..LATTICE * LATTICE)
+    let mut out: Vec<f32> = (0..LATTICE * LATTICE)
         .map(|i| {
             let here = ground[i];
             let much = ramp(0.12, 0.75, cliff[i]) * ramp(0.6, 2.0, edge[i]);
@@ -58,24 +58,85 @@ pub fn broken(ground: &[f32], cliff: &[f32], edge: &[f32], salt: u32) -> Vec<f32
             let (x, z) = (i % LATTICE, i / LATTICE);
             let p = Vec2::new(lattice_at(x), lattice_at(z));
             // The face is pushed out where rock is sound and cut back where
-            // water has found a crack, by moving the whole profile.
+            // water has found a crack, by moving the whole profile. Both are
+            // broad: what is finer than the lattice belongs to the material.
             let around = |dx: isize, dz: isize| {
                 let hold = |v: usize, d: isize| (v as isize + d).clamp(0, LATTICE as isize - 1) as usize;
                 ground[hold(z, dz) * LATTICE + hold(x, dx)]
             };
-            let uphill = Vec2::new(around(4, 0) - around(-4, 0), around(0, 4) - around(0, -4)).normalize_or_zero();
-            let along = p + Vec2::splat(noise(p * 0.31, salt ^ 1) * 2.0);
-            let buttress = noise(along * 0.19, salt ^ 2) - 0.5;
-            let gully = ramp(0.80, 0.97, ridged(along * 0.27, salt ^ 3));
-            let chip = noise(p * 0.85, salt ^ 4) - 0.5;
-            let push = buttress * 3.6 + chip * 1.3 - gully * 1.9;
+            let rise = Vec2::new(around(4, 0) - around(-4, 0), around(0, 4) - around(0, -4)) / 4.0;
+            let uphill = rise.normalize_or_zero();
+            let buttress = noise(p * 0.17, salt ^ 2) - 0.5;
+            let gully = ramp(0.86, 0.99, ridged(p * 0.13, salt ^ 3));
+            let push = buttress * 2.4 - gully * 1.3;
             let moved = read(ground, Vec2::new(x as f32, z as f32) + uphill * push * 2.0 * much);
-            // Beds of unlike hardness: some hold a ledge, some just slope.
-            let bed = moved / LEDGE + noise(p * 0.10, salt ^ 5) * 2.2;
-            let hard = noise(Vec2::new(bed.floor() * 7.3, p.dot(Vec2::splat(0.045))), salt ^ 6);
-            let within = bed - bed.floor();
-            let stepped = (bed.floor() + ramp(0.42, 0.95, within)) - bed;
-            here + (moved - here) + stepped * LEDGE * ramp(0.35, 0.65, hard) * 0.9 * much
+            // Hard beds stand out as ledges wherever the face leans back far
+            // enough to carry one.
+            let bed = moved / LEDGE + noise(p * 0.05, salt ^ 5) * 1.2;
+            let hard = noise(Vec2::new(bed.floor() * 7.3, p.dot(Vec2::splat(0.03))), salt ^ 6);
+            let stepped = bed.floor() + ramp(0.35, 0.95, bed - bed.floor()) - bed;
+            let leans = 1.0 - ramp(0.55, 1.0, rise.length());
+            moved + stepped * LEDGE * ramp(0.35, 0.65, hard) * 0.55 * leans * much
+        })
+        .collect();
+    // A corner sharper than the lattice shows as a crease between triangles.
+    for _ in 0..2 {
+        let sharp = out.clone();
+        for z in 1..LATTICE - 1 {
+            for x in 1..LATTICE - 1 {
+                let i = z * LATTICE + x;
+                let much = ramp(0.12, 0.75, cliff[i]) * ramp(0.6, 2.0, edge[i]);
+                if much > 0.0 {
+                    let beside = sharp[i - 1] + sharp[i + 1] + sharp[i - LATTICE] + sharp[i + LATTICE];
+                    let corners = sharp[i - LATTICE - 1] + sharp[i - LATTICE + 1] + sharp[i + LATTICE - 1] + sharp[i + LATTICE + 1];
+                    out[i] += (sharp[i] * 0.25 + beside * 0.125 + corners * 0.0625 - sharp[i]) * much;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Tiles from a cliff at which its brim and its foot are forgotten.
+pub const VERGE: f32 = 3.5;
+
+/// 1 on level ground at the brim of a cliff, -1 at its foot, fading to 0 over
+/// `VERGE` tiles and on the face itself. Read on the half-tile lattice.
+pub fn verge(kind: &[GroundKind], ground: &[f32]) -> Vec<f32> {
+    let reach = VERGE.ceil() as isize;
+    let cliff = |i: usize| kind[i] == GroundKind::Cliff;
+    let mut near = vec![(f32::MAX, 0.0); TILES * TILES];
+    for i in (0..TILES * TILES).filter(|i| cliff(*i)) {
+        let (x, z) = ((i % TILES) as isize, (i / TILES) as isize);
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let (nx, nz) = (x + dx, z + dz);
+                if nx < 0 || nz < 0 || nx >= TILES as isize || nz >= TILES as isize {
+                    continue;
+                }
+                let away = Vec2::new(dx as f32, dz as f32).length();
+                let there = &mut near[nz as usize * TILES + nx as usize];
+                if away < there.0 {
+                    *there = (away, ground[i]);
+                }
+            }
+        }
+    }
+    let side: Vec<f32> = (0..TILES * TILES)
+        .map(|i| {
+            let (away, level) = near[i];
+            let near = (1.0 - (away - 1.0) / VERGE).clamp(0.0, 1.0);
+            if cliff(i) { 0.0 } else { near * ((ground[i] - level) / 0.3).clamp(-1.0, 1.0) }
+        })
+        .collect();
+    (0..LATTICE * LATTICE)
+        .map(|i| {
+            let at = |v: usize| ((v as f32 * 0.5 - 0.5).clamp(0.0, (TILES - 1) as f32 - 1e-3), TILES);
+            let ((x, n), (z, _)) = (at(i % LATTICE), at(i / LATTICE));
+            let (cx, cz) = (x as usize, z as usize);
+            let (tx, tz) = (x - cx as f32, z - cz as f32);
+            let row = |z: usize| side[z * n + cx] * (1.0 - tx) + side[z * n + cx + 1] * tx;
+            row(cz) * (1.0 - tz) + row(cz + 1) * tz
         })
         .collect()
 }
@@ -126,8 +187,34 @@ mod tests {
         let broken = broken(&ground, &cliff, &edge, 5);
         let heights: Vec<f32> = (100..700).map(|z| broken[z * LATTICE + 404]).collect();
         let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(a, b), h| (a.min(*h), b.max(*h)));
-        assert!(high - low > 2.5, "the face only wanders between {low} and {high}");
+        assert!(high - low > 1.5, "the face only wanders between {low} and {high}");
         assert!((0..ground.len()).all(|i| cliff[i] > 0.0 || broken[i] == ground[i]));
+    }
+
+    /// Heights along a face may not zigzag, or its beds read as shards.
+    #[test]
+    fn a_broken_face_still_climbs_all_the_way() {
+        let (ground, cliff) = scarp();
+        let broken = broken(&ground, &cliff, &vec![9.0; ground.len()], 5);
+        let falls = (100..700)
+            .flat_map(|z| (380..430).map(move |x| z * LATTICE + x))
+            .filter(|i| broken[i + 1] < broken[*i] - 0.12)
+            .count();
+        assert!(falls < 600 * 50 / 200, "the face falls back at {falls} places");
+    }
+
+    #[test]
+    fn a_cliff_has_a_brim_above_and_a_foot_below() {
+        let x = |i: usize| i % TILES;
+        let kind: Vec<_> = (0..TILES * TILES)
+            .map(|i| if (200..203).contains(&x(i)) { GroundKind::Cliff } else { GroundKind::Meadow })
+            .collect();
+        let ground: Vec<f32> = (0..TILES * TILES).map(|i| (x(i) as f32 - 199.0).clamp(0.0, 4.0) * 2.0).collect();
+        let verge = verge(&kind, &ground);
+        let at = |tile: usize| verge[600 * LATTICE + tile * 2 + 1];
+        assert!(at(199) < -0.9 && at(203) > 0.9, "{} {}", at(199), at(203));
+        assert_eq!(at(201), 0.0);
+        assert_eq!((at(190), at(215)), (0.0, 0.0));
     }
 
     #[test]

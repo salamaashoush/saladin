@@ -1,12 +1,12 @@
 //! Everything the renderer knows about the land comes through `read_world`.
 
 use bevy::prelude::*;
-use saladin_sim::worldgen::Cover;
+use saladin_sim::worldgen::{ChannelKind, Cover, Reach, ReachEnd};
 use saladin_sim::{Fx, GameMap, V2, WORLD_SIZE};
 
 pub use super::ground_kind::GroundKind;
 use super::composition;
-use super::streams::Stream;
+use super::streams::{Course, CoursePoint, Stream};
 use super::tile_world::TileWorld;
 
 /// Edge of the playable square.
@@ -20,11 +20,7 @@ pub const LATTICE: usize = TILES * 2 + 1;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Site {
     pub moisture: f32,
-    /// 0 is the coldest country, 1 the hottest.
     pub fertility: f32,
-    /// World-space drop across one tile.
-    pub slope: f32,
-    pub ore: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -68,6 +64,13 @@ pub struct WorldFields {
     pub roads: Vec<Road>,
     /// Where each player's keep is founded.
     pub seats: Vec<Vec2>,
+    /// `LATTICE`^2, 1 at the brim of a cliff, -1 at its foot, fading to 0 over
+    /// `crags::VERGE` tiles.
+    pub verge: Vec<f32>,
+    /// `TILES`^2, one more than the number of the plot, zero off the farmland.
+    pub plot: Vec<u16>,
+    /// `TILES`^2 direction the furrows run, in turns of half a circle.
+    pub furrow: Vec<f32>,
     pub climate: &'static str,
     /// Unit direction the wind blows toward.
     pub wind: Vec2,
@@ -87,8 +90,8 @@ fn lie(ground: &[f32], tile: usize) -> (f32, f32) {
     (ground[i], slope.length())
 }
 
-/// Gathers the generator's stands into broad country and lays the snow.
-pub fn dress(kind: &[GroundKind], water: &[GroundKind], ground: &[f32], seats: &[Vec2], salt: u32) -> Dressed {
+/// Smooths the generator's stands and lays the snow.
+pub fn dress(kind: &[GroundKind], ground: &[f32], salt: u32) -> Dressed {
     let heights: Vec<f32> = (0..TILES * TILES).map(|i| lie(ground, i).0).collect();
     let snow_line = composition::snow_line(kind, &heights);
     let bare: Vec<GroundKind> =
@@ -107,7 +110,7 @@ pub fn dress(kind: &[GroundKind], water: &[GroundKind], ground: &[f32], seats: &
             })
             .collect(),
     };
-    Dressed { kind: composition::compose(&bare, water, seats, salt), snow, snow_line }
+    Dressed { kind: composition::compose(&bare, salt), snow, snow_line }
 }
 
 pub struct Dressed {
@@ -180,6 +183,13 @@ pub fn flat(at: V2) -> Vec2 {
 pub fn read_world(map: &GameMap) -> WorldFields {
     let land = map.landscape().expect("only laid worlds are drawn");
     assert_eq!((land.side, land.apron), (TILES, APRON));
+    // A brook that goes on as a dry bed gives out just as one that ends does.
+    let dries = |reach: &Reach| {
+        let mouth = |r: &Reach| r.points.last().map(|p| flat(p.at));
+        let beds = land.reaches.iter().filter(|r| r.kind == ChannelKind::Wadi);
+        let mut heads = beds.filter_map(|r| r.points.first()).map(|p| flat(p.at));
+        reach.to == ReachEnd::Reach && mouth(reach).is_some_and(|at| heads.any(|head| head.distance(at) < 1.6))
+    };
     let floats = |field: &[Fx]| field.iter().map(|v| v.to_num()).collect::<Vec<f32>>();
     TileWorld {
         digest: map.digest(),
@@ -192,8 +202,6 @@ pub fn read_world(map: &GameMap) -> WorldFields {
             .map(|i| Site {
                 moisture: land.moisture[i].to_num(),
                 fertility: land.fertility[i].to_num(),
-                slope: land.slope[i].to_num(),
-                ore: land.ore[i].to_num(),
             })
             .collect(),
         roads: land
@@ -203,6 +211,27 @@ pub fn read_world(map: &GameMap) -> WorldFields {
             .collect(),
         seats: map.seats().iter().map(|seat| flat(seat.keep.centre())).collect(),
         climate: land.climate,
+        courses: land
+            .reaches
+            .iter()
+            .filter(|reach| reach.kind != ChannelKind::Wadi)
+            .map(|reach| Course {
+                river: reach.kind == ChannelKind::Trunk,
+                rises: reach.from == ReachEnd::Ground,
+                sinks: reach.to == ReachEnd::Ground || dries(reach),
+                points: reach
+                    .points
+                    .iter()
+                    .map(|p| CoursePoint { at: flat(p.at), width: p.width.to_num(), level: p.level.to_num(), bar: p.bar.to_num() })
+                    .collect(),
+            })
+            .collect(),
+        plot: land.parcel.clone(),
+        bearing: land
+            .parcels
+            .iter()
+            .map(|parcel| (flat(parcel.along).to_angle() / std::f32::consts::PI).rem_euclid(1.0))
+            .collect(),
         wind: flat(land.wind).try_normalize().unwrap_or(Vec2::X),
     }
     .into_fields()
