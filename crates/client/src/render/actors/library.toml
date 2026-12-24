@@ -327,6 +327,89 @@ file = "{great}"
 size = 5.0
 height = 4.2
 
+# Landmarks. The Holy City is put together by its own plan.
+
+[structures.village_a]
+file = "village_a"
+size = 3.6
+height = 1.5
+smoke = 0.35
+
+[structures.village_b]
+file = "village_b"
+size = 3.6
+height = 1.7
+smoke = 0.35
+
+[structures.village_c]
+file = "village_c"
+size = 3.6
+height = 1.5
+smoke = 0.35
+
+[structures.waterhole]
+file = "well"
+size = 2.0
+height = 1.5
+
+[structures.spring]
+file = "spring"
+size = 2.0
+height = 1.3
+
+[structures.khan]
+file = "khan"
+size = 4.0
+height = 2.3
+smoke = 0.3
+
+[structures.post]
+file = "post"
+size = 1.6
+height = 1.8
+smoke = 0.3
+
+[structures.city_ground]
+file = "city_ground"
+size = 12.4
+height = 0.1
+
+[structures.sanctuary]
+file = "sanctuary"
+size = 5.8
+height = 4.2
+
+[structures.city_gate]
+file = "city_gate"
+size = 4.2
+depth = 1.0
+height = 2.5
+
+[structures.city_tower]
+file = "city_tower"
+size = 1.2
+height = 2.6
+
+[structures.city_wall]
+file = "city_wall"
+size = 4.2
+depth = 0.7
+height = 1.7
+
+[structures.city_quarter_a]
+file = "city_quarter_a"
+size = 2.8
+depth = 2.3
+height = 1.4
+smoke = 0.3
+
+[structures.city_quarter_b]
+file = "city_quarter_b"
+size = 2.8
+depth = 2.3
+height = 1.4
+smoke = 0.3
+
 # Scenery. `sway` is how far the tip moves in a full gust; `tall` and `wide`
 # are the drum a pointer has to hit. All in tiles.
 

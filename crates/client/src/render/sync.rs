@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use saladin_bridge::Selection;
 use saladin_protocol::{
     Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map,
-    Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
+    Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Site, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
     Yard, systems::LADDER_SECS,
 };
 use saladin_sim::companies::Role;
@@ -28,6 +28,7 @@ use super::actors::catalogue::CATALOGUE;
 use super::actors::figures::seed;
 use super::actors::scene::*;
 use super::flora::plants::BuiltOver;
+use super::landmarks;
 use crate::environment::{self, Flock};
 use crate::game::sight::Eyes;
 use crate::game::{Happenings, Pace};
@@ -168,6 +169,7 @@ pub struct SimRows<'w, 's> {
     buildings: Query<'w, 's, Piece>,
     ladders: Query<'w, 's, (&'static GameId, &'static Building, &'static Ladder)>,
     nodes: Query<'w, 's, (&'static GameId, &'static Node)>,
+    sites: Query<'w, 's, (&'static GameId, &'static Owner, &'static Site)>,
 }
 
 fn tile(at: Vec2) -> Tile {
@@ -861,6 +863,27 @@ impl Describer<'_> {
         self.built = built.into_iter().map(|t| (t.tx, t.ty)).collect();
     }
 
+    /// Places everybody knows of from the start; the marches name them.
+    fn sites(&mut self, rows: &SimRows) {
+        for (id, owner, site) in &rows.sites {
+            let middle = flat(site.at.centre());
+            let (livery, _) = self.livery(owner.0);
+            for (n, part) in (0u64..).zip(landmarks::parts(site.kind, id.0, owner.0 != 0)) {
+                let foot = self.ground(middle + part.at);
+                let mut draw = StructureDraw::new(id.0 | n << EXTRA, part.look, livery, foot, part.yaw);
+                draw.busy = true;
+                draw.selected = self.selection.other == Some(id.0);
+                self.scene.structures.push(draw);
+            }
+            let clear = landmarks::clearing(site.kind);
+            for (x, z) in (-clear..=clear).flat_map(|x| (-clear..=clear).map(move |z| (x, z))) {
+                if x * x + z * z <= clear * clear {
+                    self.built.insert((site.at.tx + x, site.at.ty + z));
+                }
+            }
+        }
+    }
+
     fn crops(&mut self, rows: &SimRows) {
         for (id, owner, b, .., field, _, _, _) in &rows.buildings {
             let Some(field) = field.filter(|_| b.standing()) else { continue };
@@ -1120,6 +1143,7 @@ pub fn describe(
     describer.leaders(&rows);
     describer.settlers(&rows);
     describer.structures(&rows);
+    describer.sites(&rows);
     describer.crops(&rows);
     describer.deposits(&rows);
     describer.marks(&rows);

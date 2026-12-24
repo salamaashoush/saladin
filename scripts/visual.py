@@ -25,10 +25,15 @@ TICK = 160
 # The last bit of a blend is not a promise, even on one card.
 TOLERANCE = 0.002
 
-# How much ground each shows. "start" is the first look at a real match; the
-# rest are the renderer's own scenes.
+# How much ground each shows. The first few look at a real match, "start" at the
+# Keep and the others at a place of that kind; the rest are the renderer's own.
+PLACES = {"city": "City", "village": "Village", "well": "Well", "khan": "Khan"}
 SCENES: dict[str, float | None] = {
     "start": 16,
+    "city": 14,
+    "village": 9,
+    "well": 9,
+    "khan": 9,
     "lineup": None,
     "poses": None,
     "buildings": None,
@@ -41,7 +46,7 @@ SCENES: dict[str, float | None] = {
 
 
 def shoot(scene: str, zoom: float | None, args: argparse.Namespace) -> pathlib.Path:
-    show = {} if scene == "start" else {"SALADIN_SHOW": scene}
+    show = {"SALADIN_OPEN": "1"} if scene in PLACES else {} if scene == "start" else {"SALADIN_SHOW": scene}
     folder = args.out / f".{scene}"
     game = Client(folder, args.binary, args.port, args.size, SALADIN_AUTO="1", SALADIN_FIXED_DT="0.05", **show)
     try:
@@ -49,10 +54,12 @@ def shoot(scene: str, zoom: float | None, args: argparse.Namespace) -> pathlib.P
         game.until("a match on the screen", lambda: game.query("client")["ready"], 120)
         game.until(f"tick {TICK}", lambda: game.query("clock")["frozen"], 60)
         camera = {}
-        if scene == "start":
+        if "SALADIN_SHOW" not in show:
             sound(game)
-            keep = next(iter(buildings(game.rows(), "Keep").values()))["at"]
-            camera = {"pos": [keep["tx"] + 1.5, keep["ty"] + 1.5]}
+            rows = game.rows()
+            places = [s["at"] for s in rows["Site"].values() if s["kind"] == PLACES.get(scene)]
+            at = places[0] if places else next(iter(buildings(rows, "Keep").values()))["at"]
+            camera = {"pos": [at["tx"] + 0.5, at["ty"] + 0.5]}
         if args.zoom or zoom:
             camera["zoom"] = args.zoom or zoom
         picture = args.out / f"{scene}.png"

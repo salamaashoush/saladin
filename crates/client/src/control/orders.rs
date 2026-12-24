@@ -5,7 +5,7 @@ use saladin_bridge::act::Pick;
 use saladin_bridge::{Mode, Notice, OrderGiven, Selection, Verb};
 use saladin_protocol::commands::{men_of, stations};
 use saladin_protocol::{
-    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Raising, Route, Why, Works,
+    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Raising, Route, Site, Why, Works,
 };
 use saladin_sim::companies::Role;
 use saladin_sim::formation::heading_of;
@@ -79,7 +79,9 @@ fn meaning(world: &World, front: &Front, companies: &[u64]) -> Intent {
         return Intent { facing: Some(facing), width, ..plain(task, at) };
     }
     let about = |task, subject| Intent { subject, ..plain(task, to_sim(front.from)) };
-    let target = front.target.map(|id| super::company_of(world, id).unwrap_or(id)).filter(|id| owner(world, *id) != 0);
+    // A place is taken by standing in it, so a click on one is a click on its ground.
+    let place = |id: u64| owner(world, id) == 0 || row::<Site>(world, id).is_some();
+    let target = front.target.map(|id| super::company_of(world, id).unwrap_or(id)).filter(|id| !place(*id));
     match (front.verb, target) {
         (Some(Verb::Guard), Some(id)) if friendly(world, id) && !companies.contains(&id) => {
             return about(Task::Guard, id);

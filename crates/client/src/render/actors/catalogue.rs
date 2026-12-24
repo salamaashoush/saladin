@@ -187,6 +187,6 @@ mod tests {
             assert!(root.join(format!("models/props/{name}.glb")).is_file(), "no {name}");
         }
         assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
-        assert_eq!(CATALOGUE.structures.len(), 29);
+        assert_eq!(CATALOGUE.structures.len(), 43);
     }
 }

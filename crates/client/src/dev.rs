@@ -82,7 +82,11 @@ pub fn skirmish(seed: u64, theatre: Theatre, faction: Faction) -> MatchSetup {
 pub fn from_env() -> MatchSetup {
     let theatre = read("SALADIN_THEATRE").and_then(Theatre::from_u8).unwrap_or_default();
     let faction = read("SALADIN_FACTION").and_then(Faction::from_u8).unwrap_or(Faction::Ayyubid);
-    skirmish(read("SALADIN_SEED").unwrap_or(1), theatre, faction)
+    let mut setup = skirmish(read("SALADIN_SEED").unwrap_or(1), theatre, faction);
+    if is_set("SALADIN_OPEN") {
+        setup.rules = setup.rules.without(Rules::FOG);
+    }
+    setup
 }
 
 pub fn setup(app: &mut App) {
