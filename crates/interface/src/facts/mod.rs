@@ -76,9 +76,68 @@ fn who(local: Res<LocalPlayer>, realms: Query<(&GameId, &Realm)>, mut me: ResMut
     });
 }
 
-/// The match has moved on since the last look.
-pub fn moved(tick: Option<Res<Tick>>) -> bool {
-    tick.is_some_and(|t| t.is_changed())
+/// Books that are read again after a tick. There are three frames or so to a
+/// tick, and each of them takes its part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Book {
+    Army,
+    Town,
+    War,
+    Focus,
+    /// The walk through the whole town, a few times a second.
+    Ledger,
+    Alarms,
+    Past,
+    Counsel,
+    Sight,
+    Marks,
+}
+
+const BOOKS: u8 = Book::Marks as u8 + 1;
+/// Frames longer than this leave no room for sharing.
+const LONG: f32 = 0.026;
+const A_FRAME: usize = 4;
+
+#[derive(Resource, Default)]
+pub struct Turns {
+    due: u16,
+    now: u16,
+}
+
+fn deal(tick: Option<Res<Tick>>, time: Res<Time<Real>>, mut turns: ResMut<Turns>, mut opened: Local<bool>) {
+    let Some(tick) = tick else { return };
+    let t = turns.bypass_change_detection();
+    t.now = 0;
+    if tick.is_changed() {
+        // Whatever the last tick left is out of date and goes first.
+        t.now = t.due;
+        t.due = (1 << BOOKS) - 1;
+        for (book, every) in [(Book::Ledger, 5), (Book::Counsel, 20), (Book::Sight, 5), (Book::Marks, 5)] {
+            // Not all on the same tick either.
+            if *opened && !(tick.0 + book as u64).is_multiple_of(every) {
+                t.due &= !(1 << book as u8);
+            }
+        }
+        t.due &= !t.now;
+    }
+    let share = if *opened && time.delta_secs() < LONG { A_FRAME } else { usize::from(BOOKS) };
+    *opened = true;
+    for book in 0..BOOKS {
+        if t.due & 1 << book != 0 && (t.now.count_ones() as usize) < share {
+            t.due &= !(1 << book);
+            t.now |= 1 << book;
+        }
+    }
+}
+
+/// It is this book's turn.
+pub fn turn(book: Book) -> impl Fn(Res<Turns>) -> bool + Clone {
+    move |turns: Res<Turns>| turns.now & 1 << book as u8 != 0
+}
+
+fn shut_books(mut turns: ResMut<Turns>) {
+    *turns = Turns::default();
 }
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,7 +146,9 @@ pub struct Gather;
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<Me>()
         .configure_sets(Update, Gather.run_if(in_state(Screen::Playing)))
-        .add_systems(Update, who.in_set(Gather).before(town::TownSet));
+        .init_resource::<Turns>()
+        .add_systems(OnEnter(Screen::Loading), shut_books)
+        .add_systems(Update, (deal, who).chain().in_set(Gather).before(town::TownSet));
     town::plugin(app);
     army::plugin(app);
     war::plugin(app);

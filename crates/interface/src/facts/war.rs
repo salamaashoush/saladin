@@ -1,4 +1,4 @@
-use super::{Gather, Me, moved};
+use super::{Book, Gather, Me, turn};
 use crate::places::{self, Place};
 use crate::theme::Side;
 use bevy::prelude::*;
@@ -250,6 +250,6 @@ fn gather(
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<WarFacts>().init_resource::<Places>().add_systems(
         Update,
-        (name_places, gather.run_if(moved.or_else(resource_changed::<Match>))).chain().in_set(Gather).after(super::town::TownSet),
+        (name_places, gather.run_if(turn(Book::War).or_else(resource_changed::<Match>))).chain().in_set(Gather).after(super::town::TownSet),
     );
 }

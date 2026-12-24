@@ -3,7 +3,7 @@
 use super::army::{ArmyFacts, Spirit};
 use super::town::TownFacts;
 use super::war::WarFacts;
-use super::{Gather, Me, moved, v2};
+use super::{Book, Gather, Me, turn, v2};
 use crate::art::Icon;
 use crate::state::{Cue, Happened};
 use crate::theme::Side;
@@ -411,11 +411,6 @@ fn advise(known: Known, mut counsel: ResMut<Counsel>) {
     counsel.set_if_neq(Counsel(out.into_iter().take(3).map(|(_, a)| a).collect()));
 }
 
-fn each_second(tick: Res<Tick>, mut last: Local<u64>) -> bool {
-    let beat = tick.0 / TICKS_PER_SECOND;
-    std::mem::replace(&mut *last, beat) != beat
-}
-
 fn forget(mut told: ResMut<Tidings>, mut counsel: ResMut<Counsel>) {
     *told = Tidings::default();
     *counsel = Counsel::default();
@@ -428,7 +423,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(OnEnter(saladin_bridge::Screen::Loading), forget)
         .add_systems(
             Update,
-            (look_out.run_if(moved), hear, advise.run_if(moved).run_if(each_second))
+            (look_out.run_if(turn(Book::Alarms)), hear, advise.run_if(turn(Book::Counsel)))
                 .chain()
                 .in_set(Gather)
                 .after(super::town::TownSet),

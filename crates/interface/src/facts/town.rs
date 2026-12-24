@@ -1,4 +1,4 @@
-use super::{Gather, Me, moved};
+use super::{Book, Gather, Me, turn};
 use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::commands::strength_led;
@@ -140,11 +140,6 @@ fn read_books(world: &mut World) {
     world.resource_mut::<Books>().set_if_neq(books);
 }
 
-fn every_second_beat(tick: Res<Tick>, mut last: Local<u64>) -> bool {
-    let beat = tick.0 / 5;
-    std::mem::replace(&mut *last, beat) != beat
-}
-
 fn gather(
     me: Res<Me>,
     tick: Res<Tick>,
@@ -284,7 +279,7 @@ pub fn why_short(good: Good, f: &TownFacts) -> Option<String> {
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<TownFacts>().init_resource::<Meter>().init_resource::<Books>().add_systems(
         Update,
-        (read_books.run_if(every_second_beat), gather).chain().in_set(TownSet).in_set(Gather).run_if(moved),
+        (read_books.run_if(turn(Book::Ledger)), gather.run_if(turn(Book::Town))).chain().in_set(TownSet).in_set(Gather),
     );
 }
 

@@ -2,12 +2,13 @@
 
 use crate::{mock, scenes};
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use bevy::ui::UiSystems;
 use saladin_bridge::{FrameSet, Selection};
 use saladin_interface::mount::Stage;
 use saladin_protocol::{Tick, Treasury};
 use saladin_sim::Good;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Microseconds of the systems of the interface, and of Bevy laying it out.
 #[derive(Resource, Default)]
@@ -60,6 +61,7 @@ fn told(name: &str, app: &mut App, mut each: impl FnMut(&mut World, u64)) {
 }
 
 pub fn tell(app: &mut App) {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(16_667)));
     app.init_resource::<Clock>()
         .add_systems(Update, (begin.before(FrameSet::Interface), ours.after(FrameSet::Interface)))
         .add_systems(PostUpdate, (begin.before(UiSystems::Prepare), after.after(UiSystems::Stack).after(UiSystems::PostLayout)));

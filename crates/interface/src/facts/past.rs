@@ -1,6 +1,6 @@
 //! What the match looked like as it went, for the story told afterwards.
 
-use super::{Gather, moved};
+use super::{Book, Gather, turn};
 use crate::state::Happened;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -129,7 +129,7 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Past>()
         .add_message::<Happened>()
         .add_systems(OnEnter(saladin_bridge::Screen::Loading), forget)
-        .add_systems(Update, record.in_set(Gather).run_if(moved));
+        .add_systems(Update, record.in_set(Gather).run_if(turn(Book::Past)));
 }
 
 #[cfg(test)]

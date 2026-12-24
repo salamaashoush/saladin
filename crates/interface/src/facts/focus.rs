@@ -4,7 +4,7 @@
 use super::army::ArmyFacts;
 use super::town::TownFacts;
 use super::war::{SiteFact, WarFacts};
-use super::{Gather, Me, moved, v2};
+use super::{Book, Gather, Me, turn, v2};
 use bevy::prelude::*;
 use saladin_bridge::{Selection, Sighted};
 use saladin_protocol::{
@@ -257,6 +257,6 @@ pub(super) fn plugin(app: &mut App) {
         gather
             .in_set(Gather)
             .after(super::town::TownSet)
-            .run_if(moved.or_else(resource_changed::<Selection>).or_else(resource_changed::<ArmyFacts>)),
+            .run_if(turn(Book::Focus).or_else(resource_changed::<Selection>)),
     );
 }

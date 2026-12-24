@@ -4,7 +4,7 @@
 use crate::action::UiAction;
 use crate::facts::tell::{PING_SECS, Tidings, Weight};
 use crate::facts::war::WarFacts;
-use crate::facts::{Gather, Me, v2};
+use crate::facts::{Book, Gather, Me, turn, v2};
 use crate::mount::Locates;
 use crate::places::{self, Place};
 use crate::raster::{self, Sheet};
@@ -18,11 +18,13 @@ use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::ui_render::prelude::{UiMaterial, UiMaterialPlugin};
 use saladin_bridge::{Act, CameraView, LandPicture, Mode, Room, Screen, Selection, Sighted};
-use saladin_protocol::{Body, Building, Map, Member, Owner, PlayerCommand, Settler, Soldier, Tick, Vision};
+use saladin_protocol::{Body, Building, Map, Member, Owner, PlayerCommand, Settler, Soldier, Vision};
+use saladin_sim::sight::{SIGHT_CELL, SIGHT_SIDE};
 use saladin_sim::{Fx, GameMap, MapSpec, Tile, V2, structure_def};
 use std::sync::Arc;
 
 const SHEET: u32 = 768;
+const PINGS: usize = 4;
 
 /// The map of a match being set up.
 #[derive(Resource, Default)]
@@ -134,6 +136,10 @@ pub struct Ground {
 pub struct ChartMaterial {
     #[uniform(0)]
     look: Vec4,
+    #[uniform(0)]
+    frame: [Vec4; 2],
+    #[uniform(0)]
+    pings: [Vec4; PINGS],
     #[texture(1)]
     #[sampler(2)]
     land: Handle<Image>,
@@ -173,7 +179,7 @@ fn paint_ground(
         let vellum = images.add(vellum);
         let field = land.0.clone().or_else(|| field.map(|f| images.add(f))).unwrap_or_else(|| vellum.clone());
         let mut chart = |land: Handle<Image>, kept: f32| {
-            charts.add(ChartMaterial { look: Vec4::new(kept, g.size, 0., 0.), land, vellum: vellum.clone(), sight: g.sight.clone() })
+            charts.add(ChartMaterial { look: Vec4::new(kept, g.size, PING_SECS, 0.), frame: default(), pings: default(), land, vellum: vellum.clone(), sight: g.sight.clone() })
         };
         (g.field, g.vellum) = (chart(field, 0.6), chart(vellum.clone(), 0.86));
         ground.set_changed();
@@ -187,7 +193,7 @@ fn paint_ground(
     g.size = map.size() as f32;
     let n = map.size() as u32;
     g.over = images.add(raster::blank(n, n));
-    g.sight = images.add(raster::bytes(n, n));
+    g.sight = images.add(raster::bytes(SIGHT_SIDE as u32, SIGHT_SIDE as u32));
     let map: Arc<GameMap> = map.0.clone();
     let painted = land.0.is_some();
     g.task = Some(AsyncComputeTaskPool::get().spawn(async move {
@@ -200,23 +206,15 @@ fn paint_ground(
 /// material goes on holding the texture it was made with.
 fn know(
     ground: Res<Ground>,
-    tick: Res<Tick>,
     me: Res<Me>,
     vision: Option<Res<Vision>>,
     mut images: ResMut<Assets<Image>>,
     mut charts: ResMut<Assets<ChartMaterial>>,
-    mut last: Local<(u64, Handle<Image>)>,
 ) {
-    let beat = tick.0 / 5 + 1;
-    if last.0 == beat && last.1 == ground.sight {
-        return;
-    }
     let Some(image) = images.get(&ground.sight) else { return };
-    *last = (beat, ground.sight.clone());
-    let n = image.size().x as usize;
     let sight = vision.as_ref().and_then(|v| v.0.get(usize::from(me.team))).filter(|_| !me.watching);
-    let of = |i: usize| {
-        let at = Tile::new((i % n) as i32, (i / n) as i32).centre();
+    let of = |i: i32| {
+        let at = Tile::new(i % SIGHT_SIDE * SIGHT_CELL, i / SIGHT_SIDE * SIGHT_CELL).centre();
         match sight {
             Some(s) if s.sees(at) => 255,
             Some(s) if s.knows(at) => 128,
@@ -224,7 +222,7 @@ fn know(
             None => 255,
         }
     };
-    let now: Vec<u8> = (0..n * n).map(of).collect();
+    let now: Vec<u8> = (0..SIGHT_SIDE * SIGHT_SIDE).map(of).collect();
     if image.data.as_ref() == Some(&now) {
         return;
     }
@@ -238,11 +236,6 @@ fn know(
     }
 }
 
-/// Everything but the camera's frame, kept so that moving the camera does not
-/// draw the armies again.
-#[derive(Default)]
-struct Under(Vec<u8>, u64);
-
 #[derive(bevy::ecs::system::SystemParam)]
 struct Seen<'w, 's> {
     me: Res<'w, Me>,
@@ -250,68 +243,50 @@ struct Seen<'w, 's> {
     prefs: Res<'w, Preferences>,
     picked: Res<'w, Selection>,
     sighted: Res<'w, Sighted>,
-    told: Res<'w, Tidings>,
     pieces: Query<'w, 's, (&'static Owner, &'static Building)>,
     men: Query<'w, 's, (&'static Owner, &'static Member, &'static Body), With<Soldier>>,
     settlers: Query<'w, 's, (&'static Owner, &'static Body), With<Settler>>,
 }
 
-fn mark_ground(
-    ground: Res<Ground>,
-    tick: Res<Tick>,
-    seen: Seen,
-    view: Res<CameraView>,
-    time: Res<Time<Real>>,
-    mut images: ResMut<Assets<Image>>,
-    mut under: Local<Under>,
-) {
-    // Four times a second is as often as a dot this small seems to move.
-    let beat = tick.0 / 5 + 1;
-    let due = under.1 != beat;
-    let pinging = !seen.told.pings.is_empty();
-    if !due && !view.is_changed() && !pinging {
-        return;
-    }
+/// A few times a second is as often as a dot this small seems to move.
+fn mark_ground(ground: Res<Ground>, seen: Seen, mut images: ResMut<Assets<Image>>) {
     let Some(mut image) = images.get_mut(&ground.over) else { return };
-    if due {
-        under.1 = beat;
-        let mut sheet = Sheet::on(&mut image);
-        sheet.clear();
-        draw_seen(&mut sheet, &seen);
-        under.0.clear();
-        under.0.extend_from_slice(sheet.px);
-    }
     let mut sheet = Sheet::on(&mut image);
-    if !due {
-        sheet.px.copy_from_slice(&under.0);
-    }
-    let now = time.elapsed_secs();
-    for &(at, since, weight) in &seen.told.pings {
-        let t = (now - since) / PING_SECS;
-        let wave = (now - since).fract();
-        let c = match weight {
-            Weight::Word | Weight::Good => theme::BRASS_LIGHT,
-            Weight::Warning => theme::WARN,
-            Weight::Grave => theme::BAD,
-        };
-        ring(&mut sheet, at, 4. + wave * 16., 1.6, c.with_alpha((1. - t) * (1. - wave)));
-        sheet.dot(at, 2.6, c);
-    }
-    let g = view.ground;
-    if g != [Vec2::ZERO; 4] {
-        for i in 0..4 {
-            sheet.line(g[i], g[(i + 1) % 4], 1.6, theme::NIGHT.with_alpha(0.7));
-        }
-        for i in 0..4 {
-            sheet.line(g[i], g[(i + 1) % 4], 0.8, theme::PEARL);
-        }
-    }
+    sheet.clear();
+    draw_seen(&mut sheet, &seen);
 }
 
-fn ring(s: &mut Sheet, at: Vec2, r: f32, half: f32, c: Color) {
-    let spot = |i: i32| at + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 20.) * r;
-    for i in 0..20 {
-        s.line(spot(i), spot(i + 1), half, c);
+/// The camera's frame and the pings change with every frame, and are drawn by
+/// the card.
+fn frame_charts(
+    ground: Res<Ground>,
+    view: Res<CameraView>,
+    told: Res<Tidings>,
+    time: Res<Time<Real>>,
+    mut charts: ResMut<Assets<ChartMaterial>>,
+    mut rang: Local<bool>,
+) {
+    let ringing = !told.pings.is_empty();
+    if !(ringing || *rang || view.is_changed() || ground.is_changed()) {
+        return;
+    }
+    *rang = ringing;
+    let g = view.ground;
+    let now = time.elapsed_secs();
+    let mut pings = [Vec4::ZERO; PINGS];
+    for (slot, &(at, since, weight)) in pings.iter_mut().zip(told.pings.iter().rev()) {
+        let grave = match weight {
+            Weight::Word | Weight::Good => 0.,
+            Weight::Warning => 1.,
+            Weight::Grave => 2.,
+        };
+        *slot = Vec4::new(at.x, at.y, (now - since) / PING_SECS, 1. + grave);
+    }
+    for chart in [&ground.field, &ground.vellum] {
+        if let Some(mut chart) = charts.get_mut(chart) {
+            chart.frame = [Vec4::new(g[0].x, g[0].y, g[1].x, g[1].y), Vec4::new(g[2].x, g[2].y, g[3].x, g[3].y)];
+            chart.pings = pings;
+        }
     }
 }
 
@@ -416,5 +391,5 @@ pub(crate) fn plugin(app: &mut App) {
         .add_observer(press_map)
         .add_observer(drag_map)
         .add_systems(Update, (lay, paint_ground).before(crate::Draw))
-        .add_systems(Update, (know, mark_ground).after(Gather).run_if(in_state(Screen::Playing)));
+        .add_systems(Update, (know.run_if(turn(Book::Sight)), mark_ground.run_if(turn(Book::Marks)), frame_charts).after(Gather).run_if(in_state(Screen::Playing)));
 }

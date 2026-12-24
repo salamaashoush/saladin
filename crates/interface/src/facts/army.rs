@@ -1,4 +1,4 @@
-use super::{Gather, Me, moved, v2};
+use super::{Book, Gather, Me, turn, v2};
 use crate::words;
 use bevy::prelude::*;
 use bevy::platform::collections::HashMap;
@@ -213,5 +213,5 @@ fn gather(
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<ArmyFacts>()
-        .add_systems(Update, gather.in_set(Gather).after(super::town::TownSet).run_if(moved.or_else(resource_changed::<Groups>)));
+        .add_systems(Update, gather.in_set(Gather).after(super::town::TownSet).run_if(turn(Book::Army).or_else(resource_changed::<Groups>)));
 }
