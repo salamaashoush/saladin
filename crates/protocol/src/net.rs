@@ -58,8 +58,16 @@ pub trait Transport {
     fn active_from(&self) -> Option<u64> {
         Some(0)
     }
-    /// Ask to take the seat again, once caught up.
-    fn resume(&mut self) {}
+    /// Ask to take the seat again, once caught up. False while it is too soon.
+    fn resume(&mut self) -> bool {
+        true
+    }
+    /// The relay needs this machine's match, for somebody who missed it.
+    fn wants_snapshot(&mut self) -> bool {
+        false
+    }
+    /// The match as it stands just before `tick`.
+    fn give_snapshot(&mut self, _tick: u64, _save: Vec<u8>) {}
     fn report_state(&mut self, _completed_tick: u64, _hash: u64) {}
     fn failure(&mut self) -> Option<NetFailure> {
         None
@@ -82,6 +90,8 @@ pub(crate) struct Live {
 struct HashVerifier {
     verified: u64,
     pending: BTreeMap<u64, BTreeMap<u64, u64>>,
+    /// The hash everybody had, at each interval.
+    agreed: Vec<(u64, u64)>,
     failure: Option<SyncFailure>,
 }
 
@@ -133,7 +143,9 @@ impl HashVerifier {
                 }
                 return None;
             }
-            self.pending.remove(&due);
+            if let Some(hash) = self.pending.remove(&due).and_then(|r| r.into_values().next()) {
+                self.agreed.push((due, hash));
+            }
             self.verified = due;
         }
     }
@@ -162,6 +174,11 @@ impl Sequencer {
     /// Every batch that was not empty, in order.
     pub fn log(&self) -> &[(u64, Batch)] {
         &self.log
+    }
+
+    /// What everybody's match hashed to, at each interval so far.
+    pub fn agreed(&self) -> &[(u64, u64)] {
+        &self.sync.agreed
     }
 
     pub fn failure(&self) -> Option<&SyncFailure> {
@@ -266,12 +283,17 @@ pub struct LockstepDriver {
 
 impl LockstepDriver {
     pub fn new(local_player: u64, delay: u64) -> LockstepDriver {
+        LockstepDriver::from(local_player, delay, 0)
+    }
+
+    /// Take up a match already restored to just before `tick`.
+    pub fn from(local_player: u64, delay: u64, tick: u64) -> LockstepDriver {
         LockstepDriver {
             local_player,
-            tick: 0,
+            tick,
             delay: delay.clamp(1, MAX_INPUT_DELAY),
             adaptive: false,
-            next_submit: 0,
+            next_submit: tick,
             pending: Vec::new(),
             stalled: false,
             calm: 0,
@@ -327,6 +349,9 @@ impl LockstepDriver {
         if self.halted_by(transport) {
             return false;
         }
+        if transport.wants_snapshot() {
+            transport.give_snapshot(self.tick, crate::save::save(world));
+        }
         self.speak(transport);
         if self.halted_by(transport) {
             return false;
@@ -345,6 +370,9 @@ impl LockstepDriver {
         }
         step(world);
         self.tick += 1;
+        if let Some(r) = &mut self.recording {
+            r.length = world.resource::<crate::Tick>().0;
+        }
         if self.tick.is_multiple_of(HASH_INTERVAL) {
             let hash = world.resource::<StateHash>().0;
             if let Some(r) = &mut self.recording {
@@ -368,8 +396,7 @@ impl LockstepDriver {
     fn speak(&mut self, transport: &mut dyn Transport) {
         let Some(from) = transport.active_from() else {
             if !self.asked_back && self.behind(transport) <= DELAY_MIN {
-                self.asked_back = true;
-                transport.resume();
+                self.asked_back = transport.resume();
             }
             return;
         };
