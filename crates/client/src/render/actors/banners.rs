@@ -14,7 +14,7 @@ use super::material::{
 };
 use super::models::BLAZON;
 use super::rig::Skeleton;
-use super::scene::{ActorId, ActorScene, BannerDraw, Livery, Side, colour};
+use super::scene::{ActorId, ActorScene, BannerDraw, FigureLook, Livery, Side, colour};
 use super::view::Lens;
 use super::shape::{Shape, Vertex, class, solid};
 
@@ -78,13 +78,21 @@ fn pole_and_cloth() -> Shape {
     out
 }
 
-/// A banner is never smaller on the screen than this, in lines of the picture.
-const LEAST: f32 = 58.0;
+/// A banner is never smaller on the screen than this, in lines of a picture
+/// 1080 high: a little more from close by, where men are read one by one.
+fn least(pixels: f32) -> f32 {
+    58.0 + 24.0 * (pixels / 58.0).min(1.0)
+}
 
 /// How tall to draw a pole of a given height, and how much larger the cloth.
 fn grown(height: f32, pixels: f32) -> (f32, f32) {
-    let more = (LEAST / pixels.max(1.0)).max(1.0);
+    let more = (least(pixels) / pixels.max(1.0)).max(1.0);
     (height * more, 1.0 + 0.5 * (1.0 - 1.0 / more))
+}
+
+/// Whether a pole of so many pixels has to be drawn larger than it is.
+pub fn strained(pixels: f32) -> bool {
+    pixels < least(pixels)
 }
 
 fn row(livery: Livery, id: ActorId, height: f32, cloth: f32, chosen: bool) -> ActorRow {
@@ -117,9 +125,18 @@ fn fly(
         if !draw.standard || figure.dead() {
             continue;
         }
+        // His own banner is part of him.
+        let bearer = draw.look == FigureLook::Bearer;
+        if bearer && !figure.sign {
+            continue;
+        }
         let mounted = figure.motion.skeleton() == Skeleton::Mounted;
-        let behind = Vec3::new(0.10, if mounted { 0.55 } else { 0.05 }, if mounted { -0.16 } else { -0.12 }) * figure.unit;
-        let height = if mounted { 1.9 } else { 1.75 } * figure.unit;
+        let behind = match () {
+            () if bearer => Vec3::new(-0.24, 0.0, 0.15),
+            () if mounted => Vec3::new(0.10, 0.55, -0.16),
+            () => Vec3::new(0.10, 0.05, -0.12),
+        } * figure.unit;
+        let height = figure.pole();
         let at = place.transform_point(behind);
         wanted.insert((true, draw.id), (BannerDraw { id: draw.id, livery: draw.livery, at, height }, draw.selected));
     }
@@ -135,7 +152,7 @@ fn fly(
     });
     let eye = lens.eye();
     for (key, (draw, chosen)) in wanted {
-        let (height, cloth) = grown(draw.height, eye.map_or(LEAST, |eye| eye.pixels(draw.at, draw.height) * 1080.0 / eye.lines));
+        let (height, cloth) = grown(draw.height, eye.map_or(f32::MAX, |eye| eye.lines_of_1080(draw.at, draw.height)));
         let wanted = row(draw.livery, draw.id, height, cloth, chosen);
         if let Some(entity) = banners.0.get(&key) {
             let Ok((banner, mut transform)) = flying.get_mut(*entity) else { continue };

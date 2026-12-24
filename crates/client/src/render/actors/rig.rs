@@ -112,6 +112,9 @@ fn quadruped(name: &str) -> Option<usize> {
 }
 
 fn wheel(name: &str) -> Option<usize> {
+    if name == "Weight" {
+        return Some(2);
+    }
     let corner = name.strip_prefix("Wheel")?;
     ["FL", "FR", "BL", "BR"].iter().position(|w| *w == corner).map(|i| i + 2)
 }

@@ -269,6 +269,23 @@ fn works(set: &mut Set) {
     for (n, good) in goods.into_iter().enumerate() {
         set.figure(FigureLook::Settler, own, Vec2::new(n as f32 * 1.1 - 4.4, 10.5), 0.4).load = Some(good);
     }
+    train(set, Vec2::new(-4.0, 16.0));
+}
+
+/// Beasts, carts and the great engine, walking on the spot every other while.
+fn train(set: &mut Set, at: Vec2) {
+    let (own, foe) = (livery(Side::Ayyubid, PLAYER_COLORS[0]), livery(Side::Crusader, PLAYER_COLORS[1]));
+    let gone = (set.t * 0.6) % 6.0;
+    for n in 0..4 {
+        set.figure(FigureLook::Camel, own, at + Vec2::new(gone + n as f32 * 2.2 - 4.0, 0.0), std::f32::consts::FRAC_PI_2);
+    }
+    for (n, whose) in [own, foe].into_iter().enumerate() {
+        let lane = at + Vec2::new(gone + n as f32 * 4.0 - 2.0, 2.4);
+        set.figure(FigureLook::Ox, whose, lane + Vec2::X * 1.25, std::f32::consts::FRAC_PI_2);
+        set.figure(FigureLook::Cart, whose, lane, std::f32::consts::FRAC_PI_2);
+        set.figure(FigureLook::Commander, whose, at + Vec2::new(n as f32 * 2.4 - 3.0, 4.8), 0.4).standard = true;
+        set.figure(FigureLook::Trebuchet, whose, at + Vec2::new(n as f32 * 4.0 + 4.0, 5.6), 0.5).activity = Activity::Fight;
+    }
 }
 
 /// One company in hand, another at ease, a third of the enemy, and a front
@@ -285,6 +302,11 @@ fn company(set: &mut Set, at: Vec2) {
             let jitter = Vec2::new(seed(n, 3) - 0.5, seed(n, 4) - 0.5) * 0.12;
             let place = Vec2::new((n % 8) as f32 * 0.55, (n / 8) as f32 * -0.62);
             let place = if facing == 0.0 { place } else { place.perp() + Vec2::new(0.0, -2.0) };
+            let look = match n {
+                3 => FigureLook::Bearer,
+                4 if look != FigureLook::Archer => FigureLook::Captain,
+                _ => look,
+            };
             let man = set.figure(look, whose, at + corner + place + jitter, facing + (seed(n, 9) - 0.5) * 0.12);
             man.standard = n == 3;
             man.selected = selected;

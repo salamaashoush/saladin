@@ -75,11 +75,15 @@ pub enum Motion {
     Boar,
     Ram,
     Mangonel,
+    Trebuchet,
+    Cart,
+    Camel,
+    Ox,
     Hull,
     Gull,
 }
 
-pub const MOTIONS: [Motion; 16] = [
+pub const MOTIONS: [Motion; 20] = [
     Motion::Tool,
     Motion::Spear,
     Motion::Sword,
@@ -94,6 +98,10 @@ pub const MOTIONS: [Motion; 16] = [
     Motion::Boar,
     Motion::Ram,
     Motion::Mangonel,
+    Motion::Trebuchet,
+    Motion::Cart,
+    Motion::Camel,
+    Motion::Ox,
     Motion::Hull,
     Motion::Gull,
 ];
@@ -114,8 +122,8 @@ impl Motion {
                 Skeleton::Foot
             }
             Self::Lance | Self::Sabre | Self::HorseBow => Skeleton::Mounted,
-            Self::Deer | Self::Boar => Skeleton::Beast,
-            Self::Ram | Self::Mangonel => Skeleton::Cart,
+            Self::Deer | Self::Boar | Self::Camel | Self::Ox => Skeleton::Beast,
+            Self::Ram | Self::Mangonel | Self::Trebuchet | Self::Cart => Skeleton::Cart,
             Self::Hull => Skeleton::Hull,
             Self::Gull => Skeleton::Bird,
         }
@@ -152,6 +160,12 @@ impl Motion {
                 Clip::Watch | Clip::Shift => turning(7.0, 0.0),
                 _ => turning(5.0, 0.0),
             },
+            Skeleton::Beast if matches!(self, Self::Camel | Self::Ox) => match clip {
+                Clip::Walk | Clip::CarryWalk => turning(1.5, if self == Self::Camel { 1.7 } else { 1.05 }),
+                Clip::Run | Clip::Charge | Clip::Rout => turning(0.8, if self == Self::Camel { 2.6 } else { 1.6 }),
+                Clip::Fall | Clip::Topple => once(1.4),
+                _ => turning(6.0, 0.0),
+            },
             Skeleton::Beast => match clip {
                 Clip::Walk | Clip::CarryWalk => turning(1.0, 0.75),
                 Clip::Run | Clip::Charge | Clip::Rout => turning(0.5, 1.9),
@@ -160,9 +174,9 @@ impl Motion {
             },
             Skeleton::Cart => match clip {
                 Clip::Walk | Clip::Run | Clip::Charge | Clip::Rout | Clip::CarryWalk => {
-                    turning(1.0, TAU * self.wheel_radius())
+                    turning(1.0, TAU * self.running_gear().0)
                 }
-                Clip::Strike => turning(4.0, 0.0),
+                Clip::Strike => turning(if self == Self::Trebuchet { 6.0 } else { 4.0 }, 0.0),
                 Clip::Fall | Clip::Topple => once(1.6),
                 _ => turning(4.0, 0.0),
             },
@@ -175,8 +189,13 @@ impl Motion {
         }
     }
 
-    fn wheel_radius(self) -> f32 {
-        if self == Self::Ram { 0.185 } else { 0.17 }
+    /// Radius of its wheels, and how far out and along their hubs sit.
+    fn running_gear(self) -> (f32, f32, f32) {
+        match self {
+            Self::Ram => (0.185, 0.435, 0.418),
+            Self::Cart => (0.30, 0.40, 0.0),
+            _ => (0.17, 0.35, 0.401),
+        }
     }
 
     pub fn sample(self, clip: Clip, t: f32) -> Vec<Bone> {
@@ -184,8 +203,13 @@ impl Motion {
             Skeleton::Foot => foot(self, clip, t).bones(0.0).to_vec(),
             Skeleton::Mounted => mounted(self, clip, t),
             Skeleton::Beast => {
-                let frame = if self == Self::Deer { &DEER } else { &BOAR };
-                frame.pose(&beast(self, clip, t)).to_vec()
+                let (frame, beast) = match self {
+                    Self::Camel => (&CAMEL, burden(self, clip, t)),
+                    Self::Ox => (&OX, burden(self, clip, t)),
+                    Self::Deer => (&DEER, beast(self, clip, t)),
+                    _ => (&BOAR, beast(self, clip, t)),
+                };
+                frame.pose(&beast).to_vec()
             }
             Skeleton::Cart => cart(self, clip, t).to_vec(),
             Skeleton::Hull => vec![hull(clip, t)],
@@ -686,9 +710,29 @@ const BOAR: Quadruped = Quadruped {
     left: -1.0,
 };
 
+const CAMEL: Quadruped = Quadruped {
+    neck: Vec3::new(0.0, 1.06, 0.42),
+    head: Vec3::new(0.0, 1.60, 0.86),
+    tail: Vec3::new(0.0, 1.08, -0.55),
+    front: [Vec3::new(0.135, 0.98, 0.33), Vec3::new(0.14, 0.52, 0.33), Vec3::new(0.14, 0.03, 0.34)],
+    back: [Vec3::new(0.135, 0.98, -0.38), Vec3::new(0.14, 0.50, -0.47), Vec3::new(0.14, 0.03, -0.43)],
+    left: -1.0,
+};
+
+const OX: Quadruped = Quadruped {
+    neck: Vec3::new(0.0, 0.80, 0.42),
+    head: Vec3::new(0.0, 0.90, 0.68),
+    tail: Vec3::new(0.0, 0.86, -0.56),
+    front: [Vec3::new(0.15, 0.62, 0.32), Vec3::new(0.155, 0.30, 0.32), Vec3::new(0.155, 0.03, 0.33)],
+    back: [Vec3::new(0.15, 0.64, -0.40), Vec3::new(0.155, 0.31, -0.46), Vec3::new(0.155, 0.03, -0.42)],
+    left: -1.0,
+};
+
 /// Footfalls of a walk and of a gallop, front left first.
 const FOUR_BEAT: [f32; 4] = [0.0, 0.5, 0.75, 0.25];
 const GALLOP: [f32; 4] = [0.46, 0.62, 0.0, 0.14];
+/// A camel moves both legs of one side together, which is what rolls it.
+const PACE: [f32; 4] = [0.0, 0.5, 0.08, 0.58];
 
 fn trot(beats: &[f32; 4], t: f32, duty: f32, contact: f32, lift: f32) -> [Vec3; 4] {
     std::array::from_fn(|leg| {
@@ -896,11 +940,82 @@ fn beast(motion: Motion, clip: Clip, t: f32) -> Beast {
     out
 }
 
-fn cart(motion: Motion, clip: Clip, t: f32) -> [Bone; 6] {
+/// A camel under its load, or an ox before a cart.
+fn burden(motion: Motion, clip: Clip, t: f32) -> Beast {
+    let camel = motion == Motion::Camel;
+    let mut out = Beast { tail: v(0.04, 0.0, wave(t, 3.0, 0.0) * 0.22), ..default() };
+    match clip {
+        Clip::Walk | Clip::CarryWalk | Clip::Run | Clip::Charge | Clip::Rout => {
+            let hurry = !matches!(clip, Clip::Walk | Clip::CarryWalk);
+            let (beats, contact, lift) = if camel { (&PACE, 0.95, 0.12) } else { (&FOUR_BEAT, 0.60, 0.07) };
+            out.feet = trot(beats, t, if hurry { 0.52 } else { 0.62 }, contact, lift * if hurry { 1.5 } else { 1.0 });
+            out.body.y = -0.02 + wave(t, 2.0, 0.0) * 0.012;
+            out.body_turn.z = wave(t, 1.0, 0.1) * if camel { 0.05 } else { 0.02 };
+            out.neck.x = 0.06 + wave(t, 2.0, 0.2) * if camel { 0.09 } else { 0.05 };
+            out.head.x = -wave(t, 2.0, 0.2) * 0.06;
+        }
+        Clip::Fall | Clip::Topple => {
+            let over = ease(t);
+            out.body_turn.z = -1.4 * over;
+            out.body = v(0.15, if camel { -0.72 } else { -0.38 }, 0.0) * over;
+            out.neck.x = 0.7 * over;
+            out.feet = [v(0.55, 0.04, 0.08) * over; 4];
+        }
+        Clip::Graze | Clip::Shift => {
+            let down = ease((0.5 - (t - 0.5).abs()) * 6.0);
+            out.neck.x = if camel { 1.45 } else { 0.62 } * down;
+            out.head.x = if camel { 0.1 } else { 0.35 } * down + wave(t, 8.0, 0.0) * 0.04 * down;
+        }
+        _ => {
+            // Chewing, and now and then a look round.
+            out.head.x = wave(t, 5.0, 0.0) * 0.03;
+            out.neck = v(0.03, wave(t, 1.0, 0.0) * 0.22, 0.0);
+            out.body.y = wave(t, 1.0, 0.0) * 0.004;
+        }
+    }
+    out
+}
+
+/// The beam falls under its weight and whips the sling over; then a crew
+/// winds it down again. It looses at zero.
+fn trebuchet(clip: Clip, t: f32) -> [Bone; 6] {
     let mut out = [Bone::default(); 6];
-    let radius = motion.wheel_radius();
+    let pivot = v(0.0, 1.9, 0.0);
+    let hanger = v(0.0, 2.202, 0.470);
+    let cocked = 0.0;
+    let loosed = 2.05;
+    let angle = if clip != Clip::Strike {
+        cocked
+    } else if t < 0.10 {
+        loosed + 0.35 * wave(t, 5.0, 0.0)
+    } else if t < 0.24 {
+        loosed + 0.12 * wave(t - 0.10, 14.0, 0.0) * (1.0 - (t - 0.10) / 0.14)
+    } else if t < 0.80 {
+        loosed + (cocked - loosed) * ease((t - 0.24) / 0.56)
+    } else if t < 0.85 {
+        cocked
+    } else {
+        cocked + (loosed - cocked) * ((t - 0.85) / 0.15).powi(2)
+    };
+    out[1] = Bone::about(pivot, pivot, x(angle));
+    let hangs = out[1].apply(hanger);
+    let swing = if clip == Clip::Strike && t < 0.24 { wave(t, 8.0, 0.0) * 0.22 * (1.0 - t / 0.24) } else { 0.0 };
+    out[2] = Bone::about(hanger, hangs, x(swing));
+    if matches!(clip, Clip::Fall | Clip::Topple) {
+        let down = ease(t / 0.8);
+        let slump = Bone { turn: z(0.5 * down) * x(0.25 * down), shift: v(0.25, -0.35, 0.0) * down };
+        out = out.map(|b| b.then(&slump));
+    }
+    out
+}
+
+fn cart(motion: Motion, clip: Clip, t: f32) -> [Bone; 6] {
+    if motion == Motion::Trebuchet {
+        return trebuchet(clip, t);
+    }
+    let mut out = [Bone::default(); 6];
+    let (radius, wide, long) = motion.running_gear();
     let moving = matches!(clip, Clip::Walk | Clip::Run | Clip::Charge | Clip::Rout | Clip::CarryWalk);
-    let (wide, long) = if motion == Motion::Ram { (0.435, 0.418) } else { (0.35, 0.401) };
     let spin = if moving { x(t * TAU) } else { Quat::IDENTITY };
     for (i, (sx, sz)) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
         let hub = v(sx * wide, radius, sz * long);
@@ -920,7 +1035,7 @@ fn cart(motion: Motion, clip: Clip, t: f32) -> [Bone; 6] {
             -0.30 + 0.52 * ((t - 0.8) / 0.2).powi(2)
         };
         out[1] = Bone { turn: Quat::IDENTITY, shift: v(0.0, swing * swing * 0.35 + jolt, swing) };
-    } else {
+    } else if motion == Motion::Mangonel {
         let pivot = v(0.0, 0.71, -0.02);
         // The file models the arm at rest pointing up and back.
         let angle = if clip != Clip::Strike {

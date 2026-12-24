@@ -1,100 +1,150 @@
 # Which files draw what. `{side}` becomes `ayyubid` or `crusader`. Paths are
-# relative to the asset root and leave off the extension.
+# relative to the asset root and leave off the extension. `#` counts up to
+# `variants`; which one a figure wears follows from its id.
 
 [figures.settler]
-file = "models/units/peasant_{side}"
+files = ["models_v2/units/settler_man_{side}_#", "models_v2/units/settler_woman_{side}_#"]
 motion = "tool"
-tunic = 0.45
+tunic = 0.55
 kit = "worker"
+variants = 4
 
 [figures.levy]
-file = "models/units/peasant_{side}"
-lend = "models/units/spearman_{side}"
+files = ["models_v2/units/levy_{side}_#"]
 motion = "spear"
-tunic = 0.75
+tunic = 0.85
+variants = 4
 
 [figures.sergeant]
-file = "models/units/sergeant_{side}"
+files = ["models_v2/units/sergeant_crusader_#"]
 motion = "sword"
 tunic = 0.95
+variants = 4
 
 [figures.spear_guard]
-file = "models/units/spearman_{side}"
+files = ["models_v2/units/spear_guard_ayyubid_#"]
 motion = "spear"
-tunic = 0.9
+tunic = 0.95
+variants = 4
 
 [figures.archer]
-file = "models/units/archer_{side}"
+files = ["models_v2/units/archer_ayyubid_#"]
 motion = "bow"
-tunic = 0.85
+tunic = 0.95
+variants = 4
 
 [figures.crossbowman]
-file = "models/units/crossbowman_{side}"
+files = ["models_v2/units/crossbowman_crusader_#"]
 motion = "crossbow"
-tunic = 0.85
+tunic = 0.95
+variants = 4
 
 [figures.naffatun]
-file = "models/units/naffatun_{side}"
+files = ["models_v2/units/naffatun_ayyubid_#"]
 motion = "pot"
-tunic = 0.8
+tunic = 0.95
+variants = 3
 
 [figures.priest]
-file = "models/units/{priest}_{side}"
+files = ["models_v2/units/{priest}_{side}_#"]
 motion = "staff"
 tunic = 0.25
+variants = 3
 
-[figures.knight]
-file = "models/units/knight_{side}"
-motion = "lance"
+[figures.captain]
+files = ["models_v2/units/captain_{side}_#"]
+motion = "sword"
+tunic = 0.95
+variants = 3
+
+[figures.bearer]
+files = ["models_v2/units/bearer_{side}_#"]
+motion = "staff"
+tunic = 0.95
+kit = "standard"
+variants = 2
+
+[figures.commander]
+files = ["models_v2/units/commander_{side}_1"]
+motion = "sabre"
 tunic = 0.95
 caparison = 0.95
 
+[figures.knight]
+files = ["models_v2/units/knight_crusader_#"]
+motion = "lance"
+tunic = 0.95
+caparison = 0.95
+variants = 4
+
 [figures.turcopole]
-file = "models/units/horse_archer_crusader"
+files = ["models_v2/units/turcopole_crusader_#"]
 motion = "horse_bow"
-tunic = 0.85
-caparison = 0.6
+tunic = 0.95
+variants = 4
 
 [figures.turkmen]
-file = "models/units/horse_archer_ayyubid"
+files = ["models_v2/units/turkmen_ayyubid_#"]
 motion = "horse_bow"
-tunic = 0.85
-caparison = 0.6
+tunic = 0.95
+variants = 4
 
 [figures.mamluk]
-file = "models/units/mamluk_{side}"
+files = ["models_v2/units/mamluk_ayyubid_#"]
 motion = "sabre"
 tunic = 0.95
-caparison = 0.9
+caparison = 0.95
+variants = 4
 
 [figures.ram]
-file = "models/units/ram"
+files = ["models_v2/units/ram_{side}"]
 motion = "ram"
+tunic = 0.9
 
 [figures.mangonel]
-file = "models/units/mangonel"
+files = ["models_v2/units/mangonel_{side}"]
 motion = "mangonel"
+tunic = 0.9
+
+[figures.trebuchet]
+files = ["models_v2/units/trebuchet_{side}"]
+motion = "trebuchet"
+tunic = 0.9
 
 [figures.barge]
-file = "models/units/barge"
+files = ["models_v2/units/barge_{side}"]
 motion = "hull"
-tunic = 0.7
+tunic = 0.8
 
 [figures.skiff]
-file = "models/units/fishing_skiff"
+files = ["models_v2/units/skiff_{side}"]
 motion = "hull"
-tunic = 0.5
+tunic = 0.8
+
+[figures.camel]
+files = ["models_v2/units/camel_bales", "models_v2/units/camel_chests", "models_v2/units/camel_jars"]
+motion = "camel"
+
+[figures.ox]
+files = ["models_v2/units/ox_#"]
+motion = "ox"
+variants = 3
+
+[figures.cart]
+files = ["models_v2/units/cart_grain_{side}", "models_v2/units/cart_stone_{side}", "models_v2/units/cart_timber_{side}"]
+motion = "cart"
+tunic = 0.8
 
 [figures.deer]
-file = "models/props/animal_deer"
+files = ["models/props/animal_deer"]
 motion = "deer"
 
 [figures.boar]
-file = "models/props/animal_boar"
+files = ["models/props/animal_boar"]
 motion = "boar"
 
 [figures.gull]
-file = "models/props/gull_body"
+files = ["models/props/gull_body"]
 join = ["models/props/gull_wing_left", "models/props/gull_wing_right"]
 motion = "gull"
 

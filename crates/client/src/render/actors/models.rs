@@ -12,18 +12,18 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use super::catalogue::{CATALOGUE, FigureSpec, Kit};
 use super::clips::Motion;
 use super::rig::{self, Part, Skeleton, bone, man};
-use super::scene::{FigureLook, Good, Side};
+use super::scene::{FigureDraw, FigureLook, Good, Side};
 use super::shape::{Shape, Vertex, class, solid};
 use super::simplify::simplify;
 
 pub const LEVELS: usize = 4;
 const FIGURE_TRIANGLES: [usize; LEVELS] = [7000, 1700, 560, 190];
 /// For every tool and load together; at most two of them show at once.
-const KIT_TRIANGLES: [usize; LEVELS] = [2600, 1100, 520, 260];
+const KIT_TRIANGLES: [usize; LEVELS] = [4400, 1500, 620, 280];
 const PROP_TRIANGLES: [usize; LEVELS] = [9000, 2600, 800, 240];
-/// Class of a shield's painted face; its detail coordinates are the device's.
 /// Class of ring mail.
 const MAIL: f32 = 6.0;
+/// Class of a shield's painted face; its detail coordinates are the device's.
 pub const BLAZON: f32 = 8.0;
 
 /// Bits of `FLAG_PARTS`, one-based like `Vertex::part`.
@@ -33,6 +33,11 @@ pub mod kit {
     pub const PICK: u8 = 2;
     pub const SICKLE: u8 = 3;
     pub const HAMMER: u8 = 4;
+    pub const TOOLS: [&str; 4] = ["axe", "pick", "sickle", "hammer"];
+    /// In the order of `Good`.
+    pub const LOADS: [&str; 9] = ["timber", "stone", "iron", "gold", "grain", "flour", "bread", "arms", "pitch"];
+    /// A bearer's own banner.
+    pub const STANDARD: u8 = 14;
     pub fn good(good: Good) -> u8 {
         5 + good as u8
     }
@@ -40,7 +45,7 @@ pub mod kit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Key {
-    Figure(FigureLook, Side),
+    Figure(FigureLook, Side, u8),
     Prop(&'static str),
 }
 
@@ -82,8 +87,10 @@ impl Models {
     }
 
     /// The model, or `None` until it has loaded. Asking starts the load.
-    pub fn figure(&mut self, look: FigureLook, side: Side) -> Option<&Model> {
-        self.get(Key::Figure(look, side))
+    pub fn figure(&mut self, draw: &FigureDraw) -> Option<&Model> {
+        let many = CATALOGUE.figure(draw.look).many();
+        let which = (super::figures::seed(draw.id, 3) * f32::from(many)) as u8;
+        self.get(Key::Figure(draw.look, draw.livery.side, which.min(many - 1)))
     }
 
     pub fn prop(&mut self, name: &'static str) -> Option<&Model> {
@@ -181,13 +188,13 @@ fn start_loads(mut models: ResMut<Models>, server: Res<AssetServer>) {
     let models = &mut *models;
     for key in models.wanted.drain(..) {
         let files = match key {
-            Key::Figure(look, side) => {
+            Key::Figure(look, side, which) => {
                 let spec = CATALOGUE.figure(look);
-                let mut files = vec![spec.file(side)];
+                let mut files = vec![spec.file(side, which)];
                 files.extend(spec.join.iter().cloned());
-                files.extend(spec.lend(side));
                 if spec.kit == Kit::Worker {
-                    files.extend(["tool_axe", "tool_pick", "tool_sickle"].map(|t| format!("models/props/{t}")));
+                    files.extend(kit::TOOLS.map(|t| format!("models_v2/props/tool_{t}")));
+                    files.extend(kit::LOADS.map(|l| format!("models_v2/props/load_{l}")));
                 }
                 files
             }
@@ -219,7 +226,7 @@ fn bake_loaded(mut models: ResMut<Models>, server: Res<AssetServer>, geometry: G
         let key = *key;
         *entry = Entry::Baking(AsyncComputeTaskPool::get().spawn(async move {
             match key {
-                Key::Figure(look, _) => bake_figure(CATALOGUE.figure(look), files),
+                Key::Figure(look, ..) => bake_figure(CATALOGUE.figure(look), files),
                 Key::Prop(_) => Ok(bake_prop(files)),
             }
         }));
@@ -370,22 +377,20 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
     for _ in &spec.join {
         own.extend(files.next().into_iter().flatten());
     }
-    let mut lent = Shape::default();
-    let lender = if spec.lend(Side::Ayyubid).is_some() { files.next() } else { None };
     let mut bound = rig::assemble(skeleton, own)?;
-    if let Some(lender) = lender {
-        let weapons = rig::assemble(skeleton, lender)?;
-        lent = held_only(weapons.shape).transformed(Transform::from_scale(Vec3::splat(bound.unit / weapons.unit)));
-    }
-    bound.shape.append(&lent);
     if matches!(skeleton, Skeleton::Foot | Skeleton::Mounted) && spec.tunic > 0.0 {
         surcoat(&mut bound.shape, skeleton, bound.unit);
     }
     dress(&mut bound.shape, spec, skeleton, bound.unit);
+    if spec.kit == Kit::Standard {
+        for v in bound.shape.vertices.iter_mut().filter(|v| usize::from(v.bones[0]) == bone::HELD[1]) {
+            v.part = kit::STANDARD;
+        }
+    }
     let mut levels = levels(bound.shape, FIGURE_TRIANGLES);
     if spec.kit == Kit::Worker {
-        let tools: Vec<_> = files.map(|parts| bake_prop(vec![parts]).levels[0].clone()).collect();
-        let kits = self::levels(worker_kit(tools, bound.unit), KIT_TRIANGLES);
+        let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts]).levels[0].clone()).collect();
+        let kits = self::levels(worker_kit(gear, bound.unit), KIT_TRIANGLES);
         for (level, kit) in levels.iter_mut().zip(&kits) {
             level.append(kit);
         }
@@ -420,12 +425,6 @@ fn surcoat(shape: &mut Shape, skeleton: Skeleton, unit: f32) {
             });
         }
     }
-}
-
-fn held_only(shape: Shape) -> Shape {
-    let held = |i: &u32| bone::HELD.contains(&usize::from(shape.vertices[*i as usize].bones[0]));
-    let indices = shape.indices.chunks_exact(3).filter(|t| t.iter().all(held)).flatten().copied().collect();
-    Shape { indices, vertices: shape.vertices }
 }
 
 /// How far cloth stands off what it covers, in rig units.
@@ -491,102 +490,20 @@ fn dress(shape: &mut Shape, spec: &FigureSpec, skeleton: Skeleton, unit: f32) {
     }
 }
 
-fn worker_kit(tools: Vec<Shape>, unit: f32) -> Shape {
+fn worker_kit(gear: Vec<Shape>, unit: f32) -> Shape {
     let mut out = Shape::default();
     let palm = Vec3::new(-man::PALM.x, man::PALM.y, man::PALM.z) * unit;
-    let mut hold = |tool: Shape, part: u8| {
-        out.append(&tool.transformed(Transform::from_translation(palm)).map(|v| {
-            v.bones = [bone::HELD[1] as u8; 2];
+    for (i, shape) in gear.into_iter().enumerate() {
+        let part = i as u8 + 1;
+        let tool = i < kit::TOOLS.len();
+        let at = if tool { palm } else { Vec3::ZERO };
+        out.append(&shape.transformed(Transform::from_translation(at)).map(|v| {
+            v.bones = [if tool { bone::HELD[1] } else { bone::LOAD } as u8; 2];
             v.part = part;
-            v.detail = v.position / unit;
-        }));
-    };
-    let ids = [kit::AXE, kit::PICK, kit::SICKLE];
-    for (tool, part) in tools.into_iter().zip(ids) {
-        hold(tool, part);
-    }
-    let wood = Vec3::new(0.24, 0.13, 0.06);
-    let mut hammer = solid::rod(Vec3::NEG_Y * 0.05, Vec3::Y * 0.17, 0.011, 6, wood, class::TIMBER);
-    hammer.append(&solid::block(Vec3::new(-0.022, 0.15, -0.05), Vec3::new(0.022, 0.20, 0.055), Vec3::splat(0.1), class::METAL));
-    hold(hammer, kit::HAMMER);
-    for (good, load) in loads() {
-        out.append(&load.map(|v| {
-            v.bones = [bone::LOAD as u8; 2];
-            v.part = kit::good(good);
-            v.detail = v.position / unit + Vec3::Y;
+            v.detail = v.position / unit + if tool { Vec3::ZERO } else { Vec3::Y };
         }));
     }
     out
-}
-
-/// What a porter has on his shoulder, around the point where it rests.
-fn loads() -> Vec<(Good, Shape)> {
-    let v = Vec3::new;
-    let bark = v(0.17, 0.10, 0.055);
-    let cut = v(0.55, 0.38, 0.20);
-    let iron = v(0.16, 0.17, 0.19);
-    let logs = {
-        let mut out = Shape::default();
-        for (x, y, r) in [(-0.035, 0.035, 0.034), (0.035, 0.036, 0.031), (0.0, 0.092, 0.032)] {
-            out.append(&solid::rod(v(x, y, -0.28), v(x, y, 0.30), r, 9, bark, class::TIMBER));
-            for (end, face) in [(-0.281, -1.0), (0.301, 1.0)] {
-                let turn = Quat::from_rotation_x(face * std::f32::consts::FRAC_PI_2);
-                let disc = solid::turned(&[(r * 0.92, 0.0), (0.0, 0.001)], 9, cut, class::TIMBER);
-                out.append(&disc.transformed(Transform::from_xyz(x, y, end).with_rotation(turn)));
-            }
-        }
-        out
-    };
-    let sack = |colour: Vec3| {
-        let profile = [(0.0, 0.0), (0.085, 0.015), (0.105, 0.07), (0.09, 0.14), (0.045, 0.185), (0.03, 0.20), (0.05, 0.225), (0.0, 0.225)];
-        solid::turned(&profile, 12, colour, class::CLOTH).transformed(
-            Transform::from_xyz(0.0, 0.065, -0.10)
-                .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
-                .with_scale(v(1.0, 1.0, 0.72)),
-        )
-    };
-    let basket = |heap: Vec3| {
-        let weave = v(0.36, 0.22, 0.09);
-        let mut out = solid::turned(&[(0.0, 0.0), (0.075, 0.0), (0.11, 0.11), (0.10, 0.11), (0.095, 0.09)], 12, weave, class::TIMBER);
-        out.append(&solid::turned(&[(0.10, 0.085), (0.07, 0.135), (0.0, 0.155)], 10, heap, 0.0));
-        out
-    };
-    let ingots = {
-        let mut out = Shape::default();
-        for (y, x) in [(0.0, -0.035), (0.0, 0.035), (0.045, 0.0)] {
-            out.append(&solid::block(v(x - 0.03, y, -0.13), v(x + 0.03, y + 0.042, 0.13), iron, class::METAL));
-        }
-        out
-    };
-    let bundle = {
-        let mut out = Shape::default();
-        for (i, x) in [-0.03f32, -0.01, 0.01, 0.03].into_iter().enumerate() {
-            let y = 0.03 + 0.012 * (i % 2) as f32;
-            out.append(&solid::rod(v(x, y, -0.45), v(x * 0.7, y, 0.42), 0.009, 5, v(0.30, 0.18, 0.08), class::TIMBER));
-            let head = solid::turned(&[(0.018, 0.0), (0.0, 0.09)], 4, Vec3::splat(0.35), class::METAL);
-            let turn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-            out.append(&head.transformed(Transform::from_xyz(x * 0.7, y, 0.42).with_rotation(turn)));
-        }
-        out
-    };
-    let jar = solid::turned(
-        &[(0.0, 0.0), (0.05, 0.0), (0.088, 0.07), (0.08, 0.14), (0.035, 0.175), (0.042, 0.20), (0.0, 0.20)],
-        12,
-        v(0.10, 0.045, 0.025),
-        0.0,
-    );
-    let block = solid::block(v(-0.075, 0.0, -0.11), v(0.075, 0.125, 0.11), v(0.42, 0.37, 0.29), 0.0);
-    vec![
-        (Good::Wood, logs),
-        (Good::Stone, block),
-        (Good::Iron, ingots),
-        (Good::Gold, basket(v(0.80, 0.48, 0.10))),
-        (Good::Grain, basket(v(0.66, 0.45, 0.13))),
-        (Good::Flour, sack(v(0.62, 0.55, 0.42))),
-        (Good::Food, basket(v(0.45, 0.20, 0.08))),
-        (Good::Arms, bundle),
-        (Good::Pitch, jar),
-    ]
 }
 
 #[cfg(test)]
@@ -618,12 +535,16 @@ pub mod tests {
             FigureLook::Settler, FigureLook::Levy, FigureLook::Sergeant, FigureLook::SpearGuard, FigureLook::Archer,
             FigureLook::Crossbowman, FigureLook::Naffatun, FigureLook::Priest, FigureLook::Knight,
             FigureLook::Turcopole, FigureLook::Turkmen, FigureLook::Mamluk, FigureLook::Ram, FigureLook::Mangonel,
+            FigureLook::Trebuchet, FigureLook::Captain, FigureLook::Bearer, FigureLook::Commander, FigureLook::Camel,
+            FigureLook::Ox, FigureLook::Cart,
             FigureLook::Barge, FigureLook::Skiff, FigureLook::Deer, FigureLook::Boar, FigureLook::Gull,
         ];
         let mut models = app.world_mut().resource_mut::<Models>();
         for look in figures {
             for side in [Side::Ayyubid, Side::Crusader] {
-                models.figure(look, side);
+                for which in 0..CATALOGUE.figure(look).many() {
+                    models.get(Key::Figure(look, side, which));
+                }
             }
         }
         for name in CATALOGUE.props.keys() {
@@ -643,7 +564,7 @@ pub mod tests {
             let triangles = model.levels.each_ref().map(count);
             assert!(triangles[0] > 0, "{key:?} is empty");
             assert!(triangles.windows(2).all(|t| t[1] <= t[0]), "{key:?} {triangles:?}");
-            if let Key::Figure(look, _) = key {
+            if let Key::Figure(look, ..) = key {
                 assert!(triangles[3] < 1600, "{key:?} {triangles:?}");
                 if CATALOGUE.figure(*look).motion.skeleton() == Skeleton::Foot {
                     assert!((0.6..1.0).contains(&model.unit), "{key:?} {}", model.unit);

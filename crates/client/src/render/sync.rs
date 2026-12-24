@@ -580,15 +580,21 @@ impl Describer<'_> {
                 foot.y = water_height_at(self.field, at.x, at.y);
             }
             foot.y += lift;
+            let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
+            let look = match soldier.kind {
+                _ if bearer => FigureLook::Bearer,
+                CompanyKind::Sergeants | CompanyKind::SpearGuard if soldier.slot == 1 => FigureLook::Captain,
+                kind => figure_look(kind),
+            };
             let mut draw =
-                FigureDraw::new(id.0, figure_look(soldier.kind), self.livery(owner.0).0, foot, heading_yaw(body.heading));
+                FigureDraw::new(id.0, look, self.livery(owner.0).0, foot, heading_yaw(body.heading));
             if lift < 0.05 {
                 draw.up = normal_at(self.field, at.x, at.y);
             }
             draw.activity = man_activity(soldier, companies.get(&member.0), still, lift > 0.5, self.tick);
             draw.health = (health.hp as f32 / health.max.max(1) as f32).clamp(0.0, 1.0);
             draw.selected = self.selection.companies.contains(&member.0) || self.selection.other == Some(member.0);
-            draw.standard = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile | Role::Horse);
+            draw.standard = bearer || soldier.slot == 0 && def.role == Role::Horse;
             if draw.activity == Activity::Fight {
                 draw.beat = beat(soldier.kind, soldier.cooldown, self.tick);
                 if let Some(target) = self.places.get(&soldier.target)
@@ -654,10 +660,9 @@ impl Describer<'_> {
                 continue;
             }
             let (livery, _) = self.livery(owner.0);
-            let look = if livery.side == Side::Crusader { FigureLook::Knight } else { FigureLook::Mamluk };
             let at = flat(body.pos);
             let mut draw =
-                FigureDraw::new(id.0, look, livery, self.ground(at) + Vec3::Y * self.lift(body), heading_yaw(body.heading));
+                FigureDraw::new(id.0, FigureLook::Commander, livery, self.ground(at) + Vec3::Y * self.lift(body), heading_yaw(body.heading));
             draw.up = normal_at(self.field, at.x, at.y);
             draw.health = (health.hp as f32 / health.max.max(1) as f32).clamp(0.0, 1.0);
             draw.standard = true;

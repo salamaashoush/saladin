@@ -42,6 +42,8 @@ pub struct Figure {
     size: f32,
     /// How much larger than life the present view shows it.
     swell: f32,
+    /// So far off that the banner overhead has become a sign.
+    pub sign: bool,
     clip: Clip,
     now: Track,
     before: Track,
@@ -135,7 +137,7 @@ fn match_figures(
             // Spawned this frame; its components arrive with the next flush.
             continue;
         }
-        let Some(model) = models.figure(draw.look, draw.livery.side) else { continue };
+        let Some(model) = models.figure(draw) else { continue };
         let Some(row) = cast.rows.take(ActorRow::default()) else {
             warn_once!("more than {MAX_FIGURES} figures at once; the rest are not drawn");
             break;
@@ -198,6 +200,7 @@ impl Figure {
             seed: own,
             size: if man { 0.955 + 0.09 * seed(draw.id, 2) } else { 1.0 },
             swell: 1.0,
+            sign: false,
             clip: Clip::Idle,
             now: Track::default(),
             before: Track::default(),
@@ -342,7 +345,8 @@ impl Figure {
         };
         let load = self.draw.load.map_or(0, kit::good);
         let bit = |part: u8| if part == 0 { 0 } else { FLAG_PARTS << (part - 1) };
-        bit(tool) | bit(load)
+        let banner = if self.draw.look == FigureLook::Bearer && !self.sign { kit::STANDARD } else { 0 };
+        bit(tool) | bit(load) | bit(banner)
     }
 
     fn row(&self) -> ActorRow {
@@ -389,6 +393,16 @@ impl Figure {
             Skeleton::Beast => 0.9,
             _ => 1.12 * self.unit,
         }
+    }
+
+    /// Height of the banner it carries.
+    pub fn pole(&self) -> f32 {
+        let units = match self.motion.skeleton() {
+            Skeleton::Mounted => 1.9,
+            _ if self.draw.look == FigureLook::Bearer => 1.89,
+            _ => 1.75,
+        };
+        units * self.unit * self.size * self.swell
     }
 
     pub fn dead(&self) -> bool {
@@ -459,8 +473,9 @@ fn animate_figures(
             *transform = place;
         }
         if let Some(eye) = eye {
+            figure.sign = figure.draw.standard && super::banners::strained(eye.lines_of_1080(at, figure.pole()));
             let finest = level(eye.pixels(at, figure.height()), BORDERS, figure.level);
-            if finest != figure.level && let Some(model) = models.figure(figure.draw.look, figure.draw.livery.side) {
+            if finest != figure.level && let Some(model) = models.figure(&figure.draw) {
                 figure.level = finest;
                 mesh.0 = model.levels[finest].clone();
             }

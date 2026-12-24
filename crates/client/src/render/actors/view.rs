@@ -38,6 +38,11 @@ impl Eye {
     pub fn pixels(&self, at: Vec3, size: f32) -> f32 {
         size * self.focal / (at - self.at).dot(self.toward).max(0.5)
     }
+
+    /// The same, as if the picture were 1080 lines high.
+    pub fn lines_of_1080(&self, at: Vec3, size: f32) -> f32 {
+        self.pixels(at, size) * 1080.0 / self.lines
+    }
 }
 
 /// The level for an apparent size, leaving the present one only once the size

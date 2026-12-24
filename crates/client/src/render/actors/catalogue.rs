@@ -16,14 +16,20 @@ pub enum Kit {
     None,
     /// Tools in the hand and goods on the shoulder.
     Worker,
+    /// What the right hand holds is the company's banner.
+    Standard,
+}
+
+fn one() -> u8 {
+    1
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FigureSpec {
-    file: String,
-    /// Whose weapons it borrows.
-    lend: Option<String>,
+    files: Vec<String>,
+    #[serde(default = "one")]
+    variants: u8,
     #[serde(default)]
     pub join: Vec<String>,
     pub motion: Motion,
@@ -122,12 +128,14 @@ impl StructureSpec {
 }
 
 impl FigureSpec {
-    pub fn file(&self, side: Side) -> String {
-        sided(&self.file, side)
+    /// How many different people wear this look.
+    pub fn many(&self) -> u8 {
+        self.files.len() as u8 * self.variants
     }
 
-    pub fn lend(&self, side: Side) -> Option<String> {
-        self.lend.as_ref().map(|path| sided(path, side))
+    pub fn file(&self, side: Side, which: u8) -> String {
+        let path = &self.files[usize::from(which / self.variants)];
+        sided(path, side).replace('#', &(which % self.variants + 1).to_string())
     }
 }
 
@@ -137,7 +145,7 @@ pub const TILE_PIECES: [&str; 4] = ["wall_top", "wall_side", "wall_corner", "wal
 mod tests {
     use super::*;
 
-    const FIGURES: [FigureLook; 19] = [
+    const FIGURES: [FigureLook; 26] = [
         FigureLook::Settler,
         FigureLook::Levy,
         FigureLook::Sergeant,
@@ -146,12 +154,19 @@ mod tests {
         FigureLook::Crossbowman,
         FigureLook::Naffatun,
         FigureLook::Priest,
+        FigureLook::Captain,
+        FigureLook::Bearer,
+        FigureLook::Commander,
         FigureLook::Knight,
         FigureLook::Turcopole,
         FigureLook::Turkmen,
         FigureLook::Mamluk,
         FigureLook::Ram,
         FigureLook::Mangonel,
+        FigureLook::Trebuchet,
+        FigureLook::Camel,
+        FigureLook::Ox,
+        FigureLook::Cart,
         FigureLook::Barge,
         FigureLook::Skiff,
         FigureLook::Deer,
@@ -165,7 +180,7 @@ mod tests {
         for look in FIGURES {
             let spec = CATALOGUE.figure(look);
             for side in [Side::Ayyubid, Side::Crusader] {
-                let files = [Some(spec.file(side)), spec.lend(side)].into_iter().flatten().chain(spec.join.clone());
+                let files = (0..spec.many()).map(|which| spec.file(side, which)).chain(spec.join.clone());
                 for file in files {
                     assert!(root.join(format!("{file}.glb")).is_file(), "{look:?} has no {file}");
                 }

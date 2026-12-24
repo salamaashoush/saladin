@@ -41,12 +41,21 @@ pub enum FigureLook {
     Crossbowman,
     Naffatun,
     Priest,
+    /// Leads from the front rank.
+    Captain,
+    /// Carries the company's banner.
+    Bearer,
+    Commander,
     Knight,
     Turcopole,
     Turkmen,
     Mamluk,
     Ram,
     Mangonel,
+    Trebuchet,
+    Camel,
+    Ox,
+    Cart,
     Barge,
     Skiff,
     Deer,
@@ -59,7 +68,14 @@ impl FigureLook {
     pub fn strikes(self) -> bool {
         matches!(
             self,
-            Self::Settler | Self::Levy | Self::Sergeant | Self::SpearGuard | Self::Knight | Self::Mamluk
+            Self::Settler
+                | Self::Levy
+                | Self::Sergeant
+                | Self::SpearGuard
+                | Self::Captain
+                | Self::Commander
+                | Self::Knight
+                | Self::Mamluk
         )
     }
 }
