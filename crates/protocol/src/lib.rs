@@ -186,6 +186,7 @@ pub fn clear(world: &mut World) {
     for e in rows {
         world.despawn(e);
     }
+    systems::forget(world);
     Works::rebuild(world);
     world.remove_resource::<Map>();
     world.insert_resource(Tick::default());

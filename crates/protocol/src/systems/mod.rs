@@ -101,3 +101,12 @@ pub(crate) fn running(m: Res<Match>) -> bool {
 pub(crate) fn every(n: u64) -> impl FnMut(Res<Tick>) -> bool + Clone {
     move |tick: Res<Tick>| tick.0.is_multiple_of(n)
 }
+
+/// Drop what the town keeps between ticks. Its ways are filed by row id, and
+/// another match gives the same ids to other things.
+pub(crate) fn forget(world: &mut World) {
+    world.remove_resource::<work::Town>();
+    world.remove_resource::<work::Shelf>();
+    world.insert_resource(Wounds::default());
+    world.insert_resource(Shocks::default());
+}

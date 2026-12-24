@@ -245,7 +245,7 @@ pub(super) struct Town {
 /// The other quarters of the realms as they were left. Each realm has its turn
 /// every fourth tick, so that no tick bears them all.
 #[derive(Resource, Default)]
-struct Shelf([Town; QUARTERS]);
+pub(super) struct Shelf([Town; QUARTERS]);
 
 /// The town whose turn it is, with the ways everybody shares.
 fn turn(world: &mut World, tick: u64) -> Town {

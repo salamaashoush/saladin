@@ -94,6 +94,7 @@ impl Loaded {
         for e in old {
             world.despawn(e);
         }
+        crate::systems::forget(world);
         world.insert_resource(Map(map));
         for id in self.0.ids {
             world.spawn(GameId(id));

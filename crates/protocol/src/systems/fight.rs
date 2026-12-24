@@ -639,7 +639,8 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     let (mut friends, mut foes) = (0, 0);
     let mut friend = None;
     for b in standing {
-        for j in b.men().filter(|j| near(j, fx!("1"))) {
+        // A shot at the foot of a wall does not find the men on top of it.
+        for j in b.men().filter(|j| near(j, fx!("1")) && mark.is_none_or(|f| f.body.layer == s.roster.men[*j].body.layer)) {
             if s.roster.men[j].team == m.team {
                 friends += 1;
                 friend = friend.min(Some(j)).or(Some(j));
