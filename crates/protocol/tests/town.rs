@@ -777,6 +777,24 @@ fn a_greater_smithy_goes_on_working_as_it_is_raised_and_sends_men_out_in_mail() 
 }
 
 #[test]
+fn the_last_strokes_on_a_smithy_are_done_while_its_smiths_work_on() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &EVERYTHING);
+    grant(&mut app, &EVERYTHING);
+    raise(&mut app, BuildingKind::Barracks, 0, 6);
+    let smithy = raise(&mut app, BuildingKind::Smithy, 5, 0);
+    grant(&mut app, &EVERYTHING);
+    ask(&mut app, C::SetLabour { shares: [1, 1, 0, 2, 1] }).unwrap();
+    let smiths = |w: &mut World| w.query::<&Settler>().iter(w).filter(|s| s.work == smithy && s.calling == Calling::Craft).count();
+    until(&mut app, 60, "two smiths have come", |w| smiths(w) == 2);
+    ask(&mut app, C::Upgrade { building: smithy }).unwrap();
+    let (goods, labour) = saladin_sim::labour::work_to_raise(BuildingKind::Smithy, 2);
+    let mut raising = get_mut::<Raising>(app.world_mut(), smithy).unwrap();
+    (raising.paid, raising.done) = (goods, labour - Fx::from_num(4));
+    until(&mut app, 60, "the smithy is greater", |w| get::<Building>(w, smithy).unwrap().level == 2);
+}
+
+#[test]
 fn a_hall_of_arms_leads_one_more_company_and_a_fourth_adds_nothing() {
     let mut app = meadow(&[]);
     let cap = |app: &mut App| commands::strength_led(app.world_mut(), 1).1.to_num::<i32>();

@@ -143,8 +143,10 @@ pub(super) struct Place {
     pub shop: Option<Workshop>,
     pub field: Option<Field>,
     pub yard: bool,
-    /// People whose work is here, and those building here at this moment.
+    /// People whose trade is here.
     pub hands: u8,
+    /// People sent to raise or mend it, and those at it this moment.
+    builders: u8,
     pub crew: i32,
     /// Hundredths added to its pace by where it stands.
     lie: i32,
@@ -192,11 +194,7 @@ impl Place {
     }
 
     fn elbow_room(&self) -> u8 {
-        match self.b.kind {
-            BuildingKind::GreatWork => GREAT_HANDS,
-            _ if self.b.def().pen == Pen::Line => PIECE_HANDS,
-            _ => SITE_HANDS,
-        }
+        saladin_sim::labour::elbow_room(self.b.kind)
     }
 
     pub fn damaged(&self) -> bool {
@@ -491,6 +489,7 @@ impl Town {
                 field: field.copied(),
                 yard,
                 hands: 0,
+                builders: 0,
                 crew: 0,
                 lie: 0,
                 dry: false,
@@ -608,6 +607,7 @@ impl Town {
         }
         let add = |n: &mut u8| *n = (i32::from(*n) + by).max(0) as u8;
         match self.place(h.s.work) {
+            Some(p) if h.s.calling == Calling::Building => add(&mut self.places[p].builders),
             Some(p) => add(&mut self.places[p].hands),
             None => add(self.at_node.entry(h.s.work).or_default()),
         }
@@ -744,20 +744,21 @@ impl Town {
     /// Whether another builder would find something to do there now.
     fn site_calls(&self, n: usize) -> bool {
         let p = &self.places[n];
-        if p.hands >= p.elbow_room() {
+        if p.builders >= p.elbow_room() {
             return false;
         }
         if p.damaged() {
-            return p.hands < 2 && p.calm && !p.feared && !self.in_danger(p);
+            return p.builders < 2 && p.calm && !p.feared && !self.in_danger(p);
         }
         if !p.open || p.feared {
             return false;
         }
-        // One pair of hands for every ten seconds of labour lying ready.
+        // One pair of hands for every ten seconds of labour lying ready. Whoever
+        // works on inside while it is raised is not one of them.
         let ready = p.labour_ready();
         let goods = &self.lords[p.lord].goods;
         let carry = p.missing().0.iter().zip(goods.0).any(|(m, have)| *m > 0 && have > 0);
-        ready > Fx::from_num(10 * i32::from(p.hands)) || (carry && p.hands < p.elbow_room())
+        ready > Fx::from_num(10 * i32::from(p.builders)) || (carry && p.builders < p.elbow_room())
     }
 
     fn in_danger(&self, p: &Place) -> bool {
@@ -870,7 +871,7 @@ impl Town {
             } else if p.shop.is_some() {
                 room[calling_at(p.b.kind) as usize] += self.shop_calls(n);
             }
-            if self.site_calls(n) || p.hands > 0 && (p.open || p.damaged()) {
+            if self.site_calls(n) || p.builders > 0 && (p.open || p.damaged()) {
                 let ready = (p.labour_ready() / 10).ceil().to_num::<i32>() + p.missing().0.iter().sum::<i32>() / CART;
                 room[Calling::Building as usize] += ready.clamp(1, i32::from(p.elbow_room()));
             }
@@ -1434,7 +1435,7 @@ impl Town {
                 let p = &self.places[n];
                 p.lord == h.lord
                     && match with {
-                        Some(g) => p.open && !p.feared && p.hands < p.elbow_room() && p.missing().get(g) > 0,
+                        Some(g) => p.open && !p.feared && p.builders < p.elbow_room() && p.missing().get(g) > 0,
                         None => self.site_calls(n),
                     }
             })
@@ -1452,7 +1453,7 @@ impl Town {
         let missing = place.missing();
         let goods = self.lords[h.lord].goods;
         let good = Good::ALL.iter().copied().filter(|&g| missing.get(g) > 0 && goods.get(g) > 0).max_by_key(|&g| (missing.get(g), std::cmp::Reverse(g)));
-        let others = i32::from(place.hands) - 1;
+        let others = i32::from(place.builders) - 1;
         let Some(good) = good.filter(|_| place.open && place.labour_ready() <= Fx::from_num(6 * others.max(0) + 3)) else {
             return false;
         };

@@ -196,7 +196,8 @@ pub struct Labour {
     pub heads: i32,
     pub farms: i32,
     pub shops: i32,
-    pub sites: i32,
+    /// Builders its sites can use.
+    pub builders: i32,
     /// What the next things it wants are short of, and what lies in store.
     pub short: [i32; crate::goods::GOODS],
     pub stock: Goods,
@@ -205,7 +206,7 @@ pub struct Labour {
 
 pub fn labour(l: &Labour) -> [u8; CALLINGS] {
     let heads = l.heads.max(1);
-    let build = if l.sites == 0 { 0 } else { (l.sites * 2).min(heads / 3).max(1) };
+    let build = if l.builders == 0 { 0 } else { l.builders.min(heads / 3).max(1) };
     let farm = (l.farms * 3).min(if l.hungry { heads * 2 / 3 } else { heads / 2 });
     let craft = (l.shops * 2).min(heads / 5);
     let rest = (heads - build - farm - craft).max(2);
@@ -584,7 +585,7 @@ mod tests {
 
     #[test]
     fn hands_go_where_something_is_short() {
-        let mut l = Labour { heads: 20, farms: 2, shops: 0, sites: 1, ..Labour::default() };
+        let mut l = Labour { heads: 20, farms: 2, shops: 0, builders: 2, ..Labour::default() };
         let even = labour(&l);
         l.short[Good::Stone as usize] = 200;
         let stone = labour(&l);

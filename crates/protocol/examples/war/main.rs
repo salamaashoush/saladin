@@ -173,6 +173,12 @@ fn row(w: &mut World, p: u64) -> String {
         .iter(w)
         .filter(|(o, b)| o.0 == p && b.standing())
         .for_each(|(_, b)| *town.entry(b.kind).or_default() += 1);
+    let raised: Vec<String> = w
+        .query::<(&Owner, &Building, Option<&Raising>)>()
+        .iter(w)
+        .filter(|(o, b, r)| o.0 == p && (r.is_some() || b.level > 1) && b.kind != BuildingKind::Wall)
+        .map(|(_, b, r)| format!("{:?}{}{}", b.kind, b.level, r.map(|r| format!("+{:.0}s", r.done)).unwrap_or_default()))
+        .collect();
     let keep = w.query::<(&Owner, &Building)>().iter(w).filter(|(o, b)| o.0 == p && b.kind == BuildingKind::Keep).map(|(_, b)| b.level).max().unwrap_or(0);
     town.remove(&BuildingKind::Keep);
     let stock: Vec<String> = [Good::Wood, Good::Stone, Good::Grain, Good::Flour, Good::Food, Good::Gold, Good::Iron, Good::Arms].iter().map(|&g| stock.get(g).to_string()).collect();
@@ -184,7 +190,7 @@ fn row(w: &mut World, p: u64) -> String {
         .map(|m| m.wits.town.refused.iter().map(|r| format!("{:?}", BuildingKind::from_u8(r.0).unwrap())).collect())
         .unwrap_or_default();
     format!(
-        "  {} {:?}: {settlers} people ({hands}) mood {mood} {:?} {:?} keep {keep} | led {led:.1}/{cap} {} | cause {} | wood/stone/grain/flour/food/gold/iron/arms {} | {:?} | {} | slain {} lost {}\n      \"{}\"",
+        "  {} {:?}: {settlers} people ({hands}) mood {mood} {:?} {:?} keep {keep} | led {led:.1}/{cap} {} | cause {} | wood/stone/grain/flour/food/gold/iron/arms {} | {:?} | {} | {} | slain {} lost {}\n      \"{}\"",
         p,
         realm.faction,
         policy.ration,
@@ -194,6 +200,7 @@ fn row(w: &mut World, p: u64) -> String {
         stock.join("/"),
         sites,
         town.iter().filter(|t| *t.1 > 0).map(|(k, n)| format!("{n}{k:?}")).collect::<Vec<_>>().join(" ") + &if sore.is_empty() { String::new() } else { format!(" no room for {}", sore.join(" ")) },
+        raised.join(" "),
         tally.slain,
         tally.lost,
         bot::says(w, p).unwrap_or_default(),

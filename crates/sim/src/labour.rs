@@ -22,13 +22,12 @@ pub const CART: i32 = 20;
 pub const FARM_HANDS: u8 = 3;
 pub const NODE_HANDS: u8 = 2;
 pub const SHOP_HANDS: u8 = 2;
-/// Builders who find elbow room at one building, and at one tile of wall.
-pub const SITE_HANDS: u8 = 4;
-/// A great work has room for the whole town.
-pub const GREAT_HANDS: u8 = 12;
+/// Builders who find elbow room at a house, a hall, and a work for the whole town.
+const SITE_HANDS: u8 = 4;
+const HALL_HANDS: u8 = 8;
+const GREAT_HANDS: u8 = 12;
 /// Merchants and porters at one market.
 pub const MARKET_HANDS: u8 = 4;
-pub const PIECE_HANDS: u8 = 1;
 /// Turns of work a workshop keeps material for, and finished loads it may stack.
 pub const SHOP_TURNS: i32 = 3;
 pub const SHOP_STACK: i32 = 40;
@@ -133,6 +132,19 @@ pub fn beds(kind: BuildingKind, level: u8) -> i32 {
 pub fn work_of(kind: BuildingKind, level: u8) -> (Goods, Fx) {
     let level_up = Fx::from_num(1 + 3 * i32::from(level.max(1))) / 4;
     (price_at(kind, level), structure_def(kind).labour * level_up)
+}
+
+/// Builders who can work at one site together.
+pub fn elbow_room(kind: BuildingKind) -> u8 {
+    let def = structure_def(kind);
+    match kind {
+        BuildingKind::GreatWork => GREAT_HANDS,
+        // A plot is wide and the byre on it small.
+        BuildingKind::Farm => SITE_HANDS,
+        _ if def.pen == crate::structures::Pen::Line => 1,
+        _ if def.size.0 > 2 => HALL_HANDS,
+        _ => SITE_HANDS,
+    }
 }
 
 /// Goods and labour for lifting a standing piece to `level`.

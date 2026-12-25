@@ -79,16 +79,31 @@ impl Plot for Ours<'_> {
 pub fn promised(world: &World, h: &Hand) -> Goods {
     let mut out = Goods::NONE;
     for p in h.buildings.iter().filter(|p| p.rising) {
-        let paid = get::<Raising>(world, p.id).map_or(Goods::NONE, |r| r.paid);
-        let price = match p.b.state {
-            BuildState::Standing => saladin_sim::labour::work_to_raise(p.b.kind, p.b.level + 1).0,
-            _ => saladin_sim::structures::price_at(p.b.kind, p.b.level),
-        };
-        for &g in Good::ALL {
-            out.add(g, (price.get(g) - paid.get(g)).max(0));
-        }
+        let owed = left(world, p).0;
+        Good::ALL.iter().for_each(|&g| out.add(g, owed.get(g)));
     }
     out
+}
+
+/// Goods still to be carried to a site, and the labour it still takes.
+fn left(world: &World, p: &Piece) -> (Goods, Fx) {
+    let (mut goods, labour) = match p.b.state {
+        BuildState::Standing => saladin_sim::labour::work_to_raise(p.b.kind, p.b.level + 1),
+        _ => saladin_sim::labour::work_of(p.b.kind, p.b.level),
+    };
+    let Some(r) = get::<Raising>(world, p.id) else { return (goods, labour) };
+    for &g in Good::ALL {
+        goods.0[g as usize] = (goods.get(g) - r.paid.get(g)).max(0);
+    }
+    (goods, (labour - r.done).max(Fx::ZERO))
+}
+
+/// Builders a site is worth: enough to see it done in a minute or two, as far as
+/// they do not stand in each other's way.
+fn crew(world: &World, p: &Piece) -> i32 {
+    let (goods, labour) = left(world, p);
+    let carried: i32 = Good::ALL.iter().map(|&g| goods.get(g)).sum();
+    ((carried * 2 + labour.to_num::<i32>()) / 90).clamp(2, i32::from(saladin_sim::labour::elbow_room(p.b.kind)))
 }
 
 fn less(a: &Goods, b: &Goods) -> Goods {
@@ -235,13 +250,20 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
             desk.orders.push(PlayerCommand::Prioritise { building: p.id, first: true });
         }
     }
-    // A great work is worth the hands of four common buildings.
-    let grand = if h.buildings.iter().any(|p| p.rising && p.b.kind == BuildingKind::GreatWork) { 4 } else { 0 };
+    // It takes a dozen men for a quarter of an hour, and nothing small should
+    // stand waiting until it is done.
+    if h.buildings.iter().any(|p| p.rising && p.b.kind == BuildingKind::GreatWork) {
+        let small = h.buildings.iter().filter(plain).filter(|p| p.rising && p.b.kind != BuildingKind::GreatWork);
+        for p in small.filter(|p| get::<Raising>(world, p.id).is_some_and(|r| r.turn > 0)) {
+            desk.orders.push(PlayerCommand::Prioritise { building: p.id, first: true });
+        }
+    }
+    let crews: i32 = h.buildings.iter().filter(plain).filter(|p| p.rising).map(|p| crew(world, p)).sum();
     let mut shares = town::labour(&Labour {
         heads: h.heads,
         farms: i32::from(standing[BuildingKind::Farm as usize]),
         shops,
-        sites: sites + trek + grand + ((walls + 11) / 12).min(4),
+        builders: crews + trek * 2 + ((walls + 11) / 12).min(4) * 2,
         short,
         stock: free,
         hungry: bread < 40 + h.heads * 3,
@@ -347,7 +369,8 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
 /// Better instead of more: mail from the smithy, a hall of arms for one more
 /// company, the next stage of the great work, and room for more people within the same wall.
 fn improve(desk: &mut Desk, h: &Hand, free: &mut Goods, short: &mut [i32; saladin_sim::goods::GOODS]) {
-    if h.skill.arts == 0 || h.buildings.iter().any(|p| p.rising && p.b.standing()) {
+    let under_way = h.buildings.iter().filter(|p| p.rising && p.b.standing()).count() as i32;
+    if h.skill.arts == 0 || under_way > h.heads / 50 {
         return;
     }
     let led: Fx = h.bands.iter().map(Own::points).sum();
@@ -466,7 +489,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     }
     // A full chest is worth nothing after the war: a lord who can pay a larger
     // host for ten minutes leads one, and stakes everything when he is losing.
-    let (spare, minutes) = if losing(world, h, mind) { (free.get(Good::Gold) - 100, 3) } else { (free.get(Good::Gold) - 300, 6) };
+    let (spare, minutes) = if losing(world, h, mind) { (free.get(Good::Gold) - 100, 3) } else { (free.get(Good::Gold) - 300, 4) };
     let hired = (1..=7).map(Fx::from_num).rfind(|&over| h.skill.arts > 0 && cap + over <= hire_cap(cap) && hire_pay(over) * minutes <= spare);
     let cap = cap + hired.unwrap_or(Fx::ZERO);
     if led + fx!("0.6") > cap {
