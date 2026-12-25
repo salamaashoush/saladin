@@ -197,6 +197,7 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         (p.goal, p.place.centre(), worth, firm, p.goal == Goal::Learn)
     });
     see_the_castle(desk, h, mind, &f, &table);
+    let tied = city_is_eyed(h, mind);
     let mut best: Option<Plan> = None;
     let mut look: Option<Plan> = None;
     for l in &lines {
@@ -216,6 +217,9 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         let mut worth = l.worth - stay;
         let goal = goal_at(a);
+        if goal == Goal::Besiege && tied {
+            continue;
+        }
         let place = Tile::under(a.at);
         let sore = mind.wits.lessons.iter().filter(|k| k.goal == goal && dist2(k.place.centre(), a.at) < 200).count();
         worth -= Fx::from_num(sore as i32 * 3);
@@ -484,13 +488,24 @@ fn at_post(h: &Hand, mind: &Mind, post: Post) -> Vec<Band> {
 const ALARM: Fx = fx!("24");
 pub const SAVED: Fx = fx!("30");
 
+/// How far from the City a host is still waiting for ours to leave it.
+const LURKING: Fx = fx!("75");
+
+/// The City is ours, and somebody is near who would take it from the garrison as
+/// soon as the host had turned its back.
+fn city_is_eyed(h: &Hand, mind: &Mind) -> bool {
+    let Some(city) = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player) else { return false };
+    let foes = foes_near(h, mind, city.at.centre(), LURKING, FRESH * 6);
+    points(&foes) >= Fx::ONE && pct(&at_post(h, mind, Post::Wall), &foes) <= 70
+}
+
 /// Our own men in the City cannot hold it alone, and the host can still help.
 fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Plan> {
     let city = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player)?;
     let at = city.at.centre();
-    // A host before his Keep helps the City more there than by running back, and
+    // A host nearer his Keep than the City helps it more there than by running back, and
     // one that has just failed to save it is not sent again as it is.
-    let storming = mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Besiege && dist(f.at, p.place.centre()) < 70);
+    let storming = mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Besiege && dist(f.at, p.place.centre()) < dist(f.at, at).max(fx!("70")));
     let beaten = mind.wits.lessons.iter().any(|l| {
         l.goal == Goal::Relieve && h.tick - l.tick < 90 * SECOND && dist2(l.place.centre(), at) < 400
     });
