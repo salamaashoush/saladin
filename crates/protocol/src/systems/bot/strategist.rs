@@ -287,9 +287,18 @@ fn wonder(h: &Hand, mind: &mut Mind) {
 /// once the walls are before it.
 fn see_the_castle(desk: &mut Desk, h: &Hand, mind: &mut Mind, f: &Force, table: &Table) {
     let blind = |p: &Plan| {
-        p.goal == Goal::Besiege && !p.steps.iter().any(|s| matches!(s.step, Step::Breach { .. } | Step::Storm { .. } | Step::Offer { .. }))
+        !p.steps.iter().any(|s| matches!(s.step, Step::Breach { .. } | Step::Storm { .. } | Step::Offer { .. }))
     };
-    let Some(old) = mind.plan.as_ref().filter(|p| blind(p)) else { return };
+    let ahead = |p: &Plan| p.steps.iter().skip(usize::from(p.at)).copied().collect::<Vec<_>>();
+    // It set out for an open town, and finds a wall where he remembers none.
+    let misled = |p: &Plan| {
+        let left = ahead(p);
+        let walled = table.about.iter().any(|a| {
+            a.spot == Spot::Seat && a.owner == p.against && a.keep != 0 && a.way.as_ref().is_none_or(|w| !w.blows.is_empty())
+        });
+        walled && left.iter().any(|s| matches!(s.step, Step::Storm { .. })) && !left.iter().any(|s| matches!(s.step, Step::Breach { .. }))
+    };
+    let Some(old) = mind.plan.as_ref().filter(|p| p.goal == Goal::Besiege && (blind(p) || misled(p))) else { return };
     let (against, hope) = (old.against, old.hope);
     let Some(a) = table.about.iter().find(|a| a.spot == Spot::Seat && a.owner == against && a.keep != 0) else { return };
     if let Some(p) = devise(desk, h, mind, f, (a, hope.max(75)), Goal::Besiege, Tile::under(a.at)).filter(|p| p.goal == Goal::Besiege) {

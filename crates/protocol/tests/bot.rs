@@ -440,6 +440,25 @@ fn finish(app: &mut App) {
 }
 
 #[test]
+fn it_hears_of_a_lord_who_fell_and_so_does_a_match_taken_up_at_that_moment() {
+    let mut app = field(meadow(&[]), &[(hard(Persona::Raider), 0), (Control::Human, 1), (Control::Human, 2)]);
+    run(&mut app, 200);
+    let rivals = |app: &App| mind(app, 1).wits.rivals.iter().map(|r| r.player).collect::<Vec<_>>();
+    assert_eq!(rivals(&app), [2, 3]);
+    get_mut::<Cause>(app.world_mut(), 3).unwrap().left = 0;
+    while get::<Realm>(app.world(), 3).unwrap().fallen_at.is_none() {
+        run(&mut app, 1);
+    }
+    let mut again = reloaded(&mut app);
+    for app in [&mut app, &mut again] {
+        run(app, 1);
+        assert_eq!(rivals(app), [2]);
+        run(app, 300);
+    }
+    assert_eq!(app.world().resource::<StateHash>().0, again.world().resource::<StateHash>().0);
+}
+
+#[test]
 fn two_machines_and_a_loaded_save_think_the_same() {
     let who = [(hard(Persona::Raider), 0), (hard(Persona::Zealot), 1), (Control::Bot { difficulty: Difficulty::Easy, persona: Persona::Steward }, 0)];
     let mut both = [0, 1].map(|_| field(meadow(&[(50, 50, 8, 4, '=')]), &who));

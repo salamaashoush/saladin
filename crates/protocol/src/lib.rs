@@ -123,6 +123,12 @@ impl Vision {
 #[derive(Resource, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BotOrders(pub Vec<(u64, PlayerCommand)>);
 
+/// What the bots have yet to hear of last tick, whose events are gone when they
+/// come to think. State like their orders, or a match taken up again would go
+/// another way.
+#[derive(Resource, Clone, Debug, Default, Serialize, Deserialize)]
+pub struct News(pub Vec<Event>);
+
 /// The whole match folded into one number, refreshed at the end of every tick.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StateHash(pub u64);
@@ -132,7 +138,7 @@ pub struct StateHash(pub u64);
 #[derive(Resource, Default)]
 pub struct Chronicle(pub Vec<Event>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     Shot { by: u64, from: V2, to: V2, engine: bool },
     Fell { soldier: u64, company: u64, at: V2 },
@@ -144,9 +150,9 @@ pub enum Event {
     CommanderDown { player: u64, by: u64 },
     Raised { company: u64 },
     Finished { building: u64 },
-    /// A great work has reached this stage. Everybody hears of it.
     /// A host has shut this lord up in his castle, or is gone again.
     Beset { player: u64, on: bool },
+    /// A great work has reached this stage. Everybody hears of it.
     Hallowed { building: u64, owner: u64, stage: u8 },
     Razed { building: u64, owner: u64 },
     /// Men have begun to force the doors of a Keep.
@@ -198,6 +204,7 @@ impl Plugin for SimPlugin {
             .init_resource::<Match>()
             .init_resource::<Vision>()
             .init_resource::<BotOrders>()
+            .init_resource::<News>()
             .init_resource::<GameIndex>()
             .init_resource::<Works>()
             .init_resource::<StateHash>()
@@ -227,6 +234,7 @@ pub fn clear(world: &mut World) {
     world.insert_resource(Match::default());
     world.insert_resource(Vision::default());
     world.insert_resource(BotOrders::default());
+    world.insert_resource(News::default());
     world.insert_resource(StateHash::default());
     world.insert_resource(Chronicle::default());
     world.insert_resource(Refusals::default());

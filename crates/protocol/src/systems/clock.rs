@@ -11,7 +11,7 @@ fn turn(m: Res<Match>, mut tick: ResMut<Tick>) {
     }
 }
 
-fn hash(world: &mut World) {
+pub fn hash(world: &mut World) {
     let digests = rows::digests(world);
     world.insert_resource(StateHash(rows::fold(&digests)));
 }

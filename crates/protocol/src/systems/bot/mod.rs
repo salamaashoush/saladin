@@ -39,6 +39,7 @@ const BREATH: u64 = 60;
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(think.in_set(SimSet::Think).run_if(super::running));
+    schedule.add_systems(eyes::gather.in_set(SimSet::Close).after(super::outcome::judge).before(super::clock::hash));
 }
 
 fn think(world: &mut World) {
@@ -55,7 +56,7 @@ fn think(world: &mut World) {
     let map = world.resource::<Map>().clone();
     let mut study = world.remove_resource::<Study>().unwrap_or_default();
     study.keep_up(&map);
-    let heard = eyes::news(world);
+    let heard = std::mem::take(&mut world.resource_mut::<News>().0);
     for (n, &(player, e)) in minded.iter().enumerate() {
         let Some(mut mind) = world.get_mut::<Mind>(e).map(|mut m| std::mem::take(&mut *m)) else { continue };
         let now = world.resource::<Tick>().0 + n as u64 * STAGGER;

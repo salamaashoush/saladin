@@ -36,6 +36,7 @@ impl Rows {
         r.resource::<Match>();
         r.resource::<Vision>();
         r.resource::<BotOrders>();
+        r.resource::<crate::News>();
         crate::components::rows(&mut r);
         r
     }

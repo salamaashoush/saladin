@@ -30,8 +30,8 @@ pub const CONTACT: Fx = fx!("16");
 /// Men who are only out to look, or all that is left of a company.
 const PATROL: i32 = 3;
 
-/// Everything told this tick that a bot listens to.
-pub fn news(world: &World) -> Vec<Event> {
+/// Keeps what bots listen to until they think again, on the next tick.
+pub fn gather(told: Res<Chronicle>, mut news: ResMut<News>) {
     let wanted = |e: &&Event| {
         matches!(
             e,
@@ -44,7 +44,8 @@ pub fn news(world: &World) -> Vec<Event> {
                 | Event::CommanderDown { .. }
         )
     };
-    world.resource::<Chronicle>().0.iter().filter(wanted).copied().collect()
+    news.0.clear();
+    news.0.extend(told.0.iter().filter(wanted));
 }
 
 /// First look round: who is in the match, which seat each of them took, and the
