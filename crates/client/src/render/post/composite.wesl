@@ -71,12 +71,18 @@ fn stroke(away: f32, width: f32, soft: f32) -> f32 {
     return 1.0 - smoothstep(width - soft, width + soft, abs(away));
 }
 
+// Lines are drawn with one pen, so they stay thin however close the reader
+// bends over the sheet. Sizes are in the units of the glyph.
+fn nib(width: f32, soft: f32) -> f32 {
+    return min(width, soft * 1.1);
+}
+
 // A crown on a stem, shaded on the side away from the light.
 fn drawn_tree(on: vec2<f32>, soft: f32) -> f32 {
     let crown = length((on - vec2<f32>(0.0, 0.18)) * vec2<f32>(1.0, 1.15)) - 0.52 + (value_noise(on * 4.0) - 0.5) * 0.18;
-    let stem = stroke(on.x, 0.07, soft) * step(-0.85, on.y) * step(on.y, -0.30);
+    let stem = stroke(on.x, nib(0.07, soft), soft) * step(-0.85, on.y) * step(on.y, -0.30);
     let shade = step(crown, 0.0) * smoothstep(-0.05, 0.45, on.x - on.y * 0.35) * 0.55;
-    return max(max(stroke(crown, 0.075, soft), stem), max(shade, step(crown, 0.0) * 0.16));
+    return max(max(stroke(crown, nib(0.075, soft), soft), stem), max(shade, step(crown, 0.0) * 0.16));
 }
 
 // Two flanks and a peak, hatched down the far one.
@@ -85,9 +91,9 @@ fn drawn_peak(on: vec2<f32>, own: f32, soft: f32) -> f32 {
     let x = on.x - lean * 0.5;
     let brow = 0.62 - abs(x) * (1.25 + lean * sign(x)) + (value_noise(vec2<f32>(on.x * 3.0, own * 40.0)) - 0.5) * 0.24;
     let foot = step(-0.62, on.y) * step(abs(on.x), 0.98);
-    let line = stroke((on.y - brow) * 0.62, 0.065, soft) * foot;
+    let line = stroke((on.y - brow) * 0.62, nib(0.065, soft), soft) * foot;
     let inside = step(on.y, brow) * foot * step(0.02, x);
-    let hatch = stroke(fract((on.x * 1.0 + on.y * 0.45) * 5.0) - 0.5, 0.14, soft * 5.0) * smoothstep(-0.62, 0.1, on.y);
+    let hatch = stroke(fract((on.x * 1.0 + on.y * 0.45) * 5.0) - 0.5, nib(0.14, soft * 4.0), soft * 5.0) * smoothstep(-0.62, 0.1, on.y);
     return max(line, inside * hatch * 0.60);
 }
 
@@ -100,8 +106,11 @@ fn drawn_map(world: vec2<f32>, water: Water, ground: f32, paper: vec3<f32>, size
     var sheet = mix(paper, paper * vec3<f32>(0.62, 0.78, 0.86) * wash, wet * 0.85);
 
     let rise = ground / 1.5;
-    let contour = 1.0 - smoothstep(0.6, 1.6, abs(fract(rise + 0.5) - 0.5) / max(fwidth(rise), 0.0001));
-    let coast = 1.0 - smoothstep(0.10, 0.30, abs(water.shore));
+    let climb = fwidth(rise);
+    // On level ground the same height runs on for tiles and would fill it all.
+    let sloping = smoothstep(0.004, 0.015, climb / max(footprint, 0.0001));
+    let contour = (1.0 - smoothstep(0.6, 1.6, abs(fract(rise + 0.5) - 0.5) / max(climb, 0.0001))) * sloping;
+    let coast = stroke(water.shore, min(0.20, footprint * 1.4), footprint);
     // Lines run along the shore on the water side, each fainter than the last.
     let lap = -water.shore;
     let ripples = stroke(lap - 1.1, 0.07, footprint) * 0.40 + stroke(lap - 2.3, 0.06, footprint) * 0.26 + stroke(lap - 3.8, 0.05, footprint) * 0.16;

@@ -23,6 +23,8 @@ pub struct Block {
     shape: f32,
     pub at: Vec3,
     pub size: f32,
+    /// Its length, height and breadth beside `size`.
+    build: Vec3,
     pub turn: Quat,
 }
 
@@ -70,11 +72,15 @@ pub fn placed(field: &HeightField) -> Vec<Block> {
             if roads[tile] || height_at(field, at.x, at.y) > ground(at) + 0.05 {
                 continue;
             }
-            let tilt = |n: u32| (roll(n) - 0.5) * 0.3;
+            // Slabs split off the beds: longer than high, and they come to rest
+            // on an edge or half buried rather than square on the ground.
+            let build = Vec3::new(0.95 + roll(12) * 0.45, 0.50 + roll(13) * 0.35, 0.70 + roll(14) * 0.35);
+            let tilt = |n: u32| (roll(n) - 0.5) * 0.9;
             out.push(Block {
                 shape: roll(11),
-                at: Vec3::new(at.x, ground(at) - size * 0.12, at.y),
+                at: Vec3::new(at.x, ground(at) - size * (0.14 + roll(15) * 0.14), at.y),
                 size,
+                build,
                 turn: Quat::from_rotation_y(roll(8) * std::f32::consts::TAU)
                     * Quat::from_rotation_x(tilt(9))
                     * Quat::from_rotation_z(tilt(10)),
@@ -95,7 +101,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, ground: &Handle
             Mesh3d(model.drawn.0[2].clone()),
             model.drawn.clone(),
             MeshMaterial3d(ground.clone()),
-            Transform::from_translation(block.at).with_rotation(block.turn).with_scale(Vec3::splat(block.size)),
+            Transform::from_translation(block.at).with_rotation(block.turn).with_scale(block.build * block.size),
             MatchScoped,
         ));
     }

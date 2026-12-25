@@ -22,6 +22,10 @@ pub enum Clip {
     Stagger,
     Fall,
     Topple,
+    /// Off his feet, on his back and up again.
+    Thrown,
+    /// Struck dead where he lay.
+    Lie,
     Rout,
     CarryIdle,
     CarryWalk,
@@ -34,7 +38,7 @@ pub enum Clip {
     Climb,
 }
 
-pub const CLIPS: [Clip; 21] = [
+pub const CLIPS: [Clip; 23] = [
     Clip::Idle,
     Clip::Shift,
     Clip::Watch,
@@ -46,6 +50,8 @@ pub const CLIPS: [Clip; 21] = [
     Clip::Stagger,
     Clip::Fall,
     Clip::Topple,
+    Clip::Thrown,
+    Clip::Lie,
     Clip::Rout,
     Clip::CarryIdle,
     Clip::CarryWalk,
@@ -108,6 +114,11 @@ pub const MOTIONS: [Motion; 20] = [
     Motion::Gull,
 ];
 
+/// How long the game keeps a thrown man down.
+pub const THROWN_SECS: f32 = saladin_sim::combat::THROWN as f32 / saladin_protocol::TICKS_PER_SECOND as f32;
+/// Share of that he spends in the air.
+pub const THROWN_FLIGHT: f32 = 0.28;
+
 /// How the player steps through a clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timing {
@@ -148,6 +159,8 @@ impl Motion {
                 Clip::Stagger => once(0.55),
                 Clip::Fall => once(1.1),
                 Clip::Topple => once(1.3),
+                Clip::Thrown => once(THROWN_SECS),
+                Clip::Lie => once(0.5),
                 Clip::Build | Clip::Hammer => turning(1.1, 0.0),
                 Clip::Chop | Clip::Dig => turning(1.5, 0.0),
                 Clip::Reap => turning(1.7, 0.0),
@@ -376,6 +389,47 @@ fn foot(motion: Motion, clip: Clip, t: f32) -> Man {
             hit.hands[1] += v(-0.12, 0.10, -0.10);
             hit.held[1] = z(0.7) * hit.held[1];
             keyed(&[(0.0, base), (0.22, hit), (0.45, hit), (1.0, base)], t)
+        }
+        Clip::Thrown | Clip::Lie => {
+            let base = on_guard(motion);
+            let mut air = base;
+            air.ground = Bone { turn: x(-0.80), shift: v(0.0, 0.10, 0.06) };
+            air.hips = v(0.0, 0.02, -0.06);
+            air.chest = v(0.42, 0.15, 0.05);
+            air.head = v(0.35, 0.1, 0.0);
+            air.feet = [v(0.15, 0.20, 0.30), v(-0.17, 0.12, 0.22)];
+            air.hands = [v(0.38, 0.72, 0.30), v(-0.40, 0.78, 0.26)];
+            air.held = [x(0.5) * z(-0.7), z(1.0) * x(0.5)];
+            let mut lie = air;
+            lie.ground = Bone { turn: y(0.12) * x(-FRAC_PI_2 - 0.02), shift: v(0.0, 0.085, 0.42) };
+            lie.hips = Vec3::ZERO;
+            lie.chest = v(0.03, 0.08, 0.0);
+            lie.head = v(0.08, 0.5, 0.0);
+            lie.feet = [v(0.15, 0.03, 0.10), v(-0.16, 0.10, 0.20)];
+            lie.hands = [v(0.42, 0.80, 0.0), v(-0.40, 0.92, 0.02)];
+            lie.held = [x(-FRAC_PI_2), z(1.5)];
+            if clip == Clip::Lie {
+                return lie;
+            }
+            // The legs come up when the back hits the ground.
+            let mut slam = lie;
+            slam.head.x = 0.35;
+            slam.feet = [v(0.14, 0.12, 0.30), v(-0.15, 0.18, 0.34)];
+            slam.hands = [v(0.42, 0.80, 0.14), v(-0.40, 0.92, 0.16)];
+            let mut sit = base;
+            sit.ground = Bone { turn: Quat::IDENTITY, shift: v(0.0, 0.0, 0.10) };
+            sit.hips = v(-0.03, -0.34, -0.16);
+            sit.hips_turn.x = -0.25;
+            sit.chest = v(0.55, -0.2, 0.0);
+            sit.head = v(0.25, 0.2, 0.0);
+            sit.feet = [v(0.14, 0.03, 0.18), v(-0.13, 0.03, 0.10)];
+            sit.hands = [v(0.20, 0.56, 0.16), v(-0.32, 0.46, -0.12)];
+            let mut kneel = base;
+            kneel.hips = v(0.0, -0.18, 0.0);
+            kneel.chest.x += 0.42;
+            kneel.head = v(-0.15, 0.0, 0.0);
+            kneel.feet = [v(0.11, 0.03, 0.16), v(-0.11, 0.05, -0.20)];
+            keyed(&[(0.0, base), (0.09, air), (THROWN_FLIGHT, slam), (0.38, lie), (0.58, lie), (0.76, sit), (0.89, kneel), (1.0, base)], t)
         }
         Clip::Fall => {
             let base = on_guard(motion);
@@ -1197,7 +1251,7 @@ mod tests {
     #[test]
     fn a_man_keeps_his_feet_on_the_ground_and_his_joints_together() {
         for motion in MOTIONS.into_iter().filter(|m| m.skeleton() == Skeleton::Foot) {
-            for clip in CLIPS.into_iter().filter(|c| !matches!(c, Clip::Fall | Clip::Topple)) {
+            for clip in CLIPS.into_iter().filter(|c| !matches!(c, Clip::Fall | Clip::Topple | Clip::Thrown | Clip::Lie)) {
                 for i in 0..60 {
                     let bones = foot(motion, clip, i as f32 / 60.0).bones(0.0);
                     let mut lowest = f32::MAX;
@@ -1224,6 +1278,18 @@ mod tests {
                     assert!(lowest < limit, "{motion:?} {clip:?} floats at {lowest}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_thrown_man_lies_flat_and_ends_on_his_feet() {
+        for motion in MOTIONS.into_iter().filter(|m| m.skeleton() == Skeleton::Foot) {
+            let head = |t: f32| foot(motion, Clip::Thrown, t).bones(0.0)[bone::HEAD].apply(man::NECK).y;
+            assert!(head(0.0) > 0.7 && head(1.0) > 0.7, "{motion:?}");
+            assert!(head(0.45) < 0.25, "{motion:?} props himself up at {}", head(0.45));
+            let lying = foot(motion, Clip::Thrown, 0.45).bones(0.0);
+            let dead = foot(motion, Clip::Lie, 0.0).bones(0.0);
+            assert!(lying.iter().zip(&dead).all(|(a, b)| a.shift.distance(b.shift) < 1e-4), "{motion:?} moves when he dies");
         }
     }
 

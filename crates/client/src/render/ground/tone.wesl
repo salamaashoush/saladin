@@ -2,7 +2,7 @@
 // here, so a meadow and the blades standing in it cannot disagree.
 
 import package::render::shaders::lib::{
-    material::{cover_a_at, frame, map_sampler, water_at},
+    material::{cover_a_at, frame, heights_at, map_sampler, site_at, water_at},
     noise::value_noise,
     palette::{dry, lush, luminance},
     world::{world_map, world_map_broad},
@@ -37,6 +37,46 @@ fn drift(world: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(broad * 0.34 + middle * 0.36 + close * 0.30, broad * 0.45 + middle * 0.35 + (1.0 - close) * 0.20) - 0.5;
 }
 
+struct Herbage {
+    // 0 where the herds have cropped it, 1 where it stands long
+    long: f32,
+    // how thickly one flower has taken the place over
+    bloom: f32,
+    petal: vec3<f32>,
+}
+
+// How the turf stands from place to place. The richer the soil, the longer the
+// grass and the more flowers; each drift belongs to one kind.
+fn herbage(world: vec2<f32>) -> Herbage {
+    let rich = site_at(world).fertility - 0.42;
+    let along = vec2<f32>(dot(world, frame.wind.xy), dot(world, vec2<f32>(-frame.wind.y, frame.wind.x)));
+    let long = smoothstep(0.40, 0.58, value_noise(world / 12.0 + 7.7) * 0.70 + value_noise(world / 3.6 + 19.0) * 0.30 + rich * 0.30);
+    let drifts = value_noise(along / vec2<f32>(21.0, 12.0) + 50.0) * 0.62 + value_noise(world / 4.3 + 23.0) * 0.38;
+    let bloom = smoothstep(0.54, 0.70, drifts + rich * 0.25);
+    let kind = value_noise(world / 31.0 + 90.0);
+    var petal = vec3<f32>(0.62, 0.055, 0.035);
+    if kind > 0.44 { petal = vec3<f32>(0.80, 0.60, 0.09); }
+    if kind > 0.60 { petal = vec3<f32>(0.80, 0.77, 0.70); }
+    return Herbage(long, bloom, petal);
+}
+
+fn wander_level(world: vec2<f32>) -> f32 {
+    return value_noise(world * 0.05 + 71.0) * 5.0 + value_noise(world * 0.17 + 33.0) * 0.8 + heights_at(world).x * 0.55;
+}
+
+// Paths the sheep have trodden, 0..1. They keep to the level along a slope and
+// stray on the flat.
+fn sheep_track(world: vec2<f32>) -> f32 {
+    let used = smoothstep(0.47, 0.60, value_noise(world * 0.055 + 9.0));
+    if used <= 0.0 { return 0.0; }
+    let here = wander_level(world);
+    let e = 0.3;
+    let rise = length(vec2<f32>(wander_level(world + vec2<f32>(e, 0.0)) - here, wander_level(world + vec2<f32>(0.0, e)) - here)) / e;
+    let away = abs(fract(here) - 0.5) / max(rise, 0.04);
+    // Where the lines crowd on a steep bank only some of them are walked.
+    return (1.0 - smoothstep(0.07, 0.19, away)) * used * (1.0 - smoothstep(0.55, 1.1, rise));
+}
+
 fn country(world: vec2<f32>) -> Tone {
     let near = world_map(tone_map, map_sampler, world, frame.focus.w);
     // The higher the eye, the more a region speaks with one voice. Shores keep
@@ -60,9 +100,10 @@ fn country(world: vec2<f32>) -> Tone {
     let swath = value_noise(along * vec2<f32>(0.10, 0.24) + 61.0) * 0.6 + value_noise(along * vec2<f32>(0.27, 0.55) + 13.0) * 0.4;
     let bands = (smoothstep(0.34, 0.66, swath) - 0.5) * 0.20 * (turf.x + turf.y);
     // Herds keep some of the grass short and leave the rest to stand and dry.
-    let grazed = smoothstep(0.44, 0.60, value_noise(world / 11.0 + 7.7) * 0.72 + value_noise(world / 3.6 + 19.0) * 0.28) * (turf.x + turf.y);
+    let herbs = herbage(world);
+    let grazed = herbs.long * (turf.x + turf.y);
     var color = raw.rgb * climate * (1.0 + wander.x * 0.52 + bands);
-    color *= mix(vec3<f32>(0.90, 0.94, 0.88), vec3<f32>(1.17, 1.09, 0.98), grazed);
+    color *= mix(vec3<f32>(0.86, 0.92, 0.84), vec3<f32>(1.20, 1.11, 0.98), grazed);
     let straw = vec3<f32>(1.22, 1.02, 0.72);
     let sap = vec3<f32>(0.84, 1.03, 0.82);
     color *= mix(vec3<f32>(1.0), select(sap, straw, wander.y > 0.0), min(abs(wander.y) * 2.0, 0.75) * (turf.x + turf.y));
@@ -75,6 +116,9 @@ fn country(world: vec2<f32>) -> Tone {
     // throw, so every valley shows from above.
     let valley = (1.0 - smoothstep(2.0, 15.0, reach + wander.x * 9.0)) * smoothstep(0.35, 0.65, l.z) * turf.y;
     color = mix(color, color * vec3<f32>(0.72, 0.94, 0.70), valley * 0.8);
+    // Petals too small to draw one by one still colour the meadow.
+    let sprinkled = smoothstep(0.30, 0.80, value_noise(world * 2.3 + 5.0) * 0.45 + value_noise(world * 6.1 + 15.0) * 0.55) * smoothstep(7.0, 20.0, frame.time.w);
+    color = mix(color, herbs.petal * 0.72, herbs.bloom * sprinkled * 0.42 * smoothstep(0.35, 0.8, turf.x + turf.y * 0.7) * (1.0 - raw.a));
     return Tone(color, raw.a * (1.0 - drinks));
 }
 
@@ -101,5 +145,5 @@ fn land_at(world: vec2<f32>) -> Land {
 fn wades(world: vec2<f32>, flow: vec2<f32>) -> f32 {
     let along = flow / max(length(flow), 0.001) * 4.0;
     let beside = max(land_at(world + along).road, land_at(world - along).road);
-    return (1.0 - smoothstep(-1.1, -0.2, beside)) * step(0.02, length(flow));
+    return (1.0 - smoothstep(-2.3, -1.2, beside)) * step(0.02, length(flow));
 }
