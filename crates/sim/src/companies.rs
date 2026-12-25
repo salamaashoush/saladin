@@ -230,10 +230,10 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         weight: crate::fx!("0.7"),
         side: Some(Faction::Ayyubid),
         men: 14,
-        hp: 106,
+        hp: 101,
         attack: 12,
         braces: true,
-        price: Goods::of(&[(Good::Food, 115), (Good::Wood, 25), (Good::Gold, 42)]),
+        price: Goods::of(&[(Good::Food, 110), (Good::Wood, 25), (Good::Gold, 42)]),
         range: crate::fx!("1.5"),
         ..FOOT
     },

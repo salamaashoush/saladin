@@ -166,10 +166,12 @@ pub fn recruits_for(kind: CompanyKind, men: i32) -> i32 {
     if def.men == 1 {
         return men;
     }
-    // The rest are kin, squires and clients: the lighter a company weighs, the
-    // more of it an emir brings himself. Levies are the townsmen themselves.
-    let share = if kind == CompanyKind::Levy { Fx::ONE } else { def.weight };
-    (Fx::from_num(men) * share / i64::from(MEN_PER_RECRUIT)).ceil().to_num()
+    // The rest are kin, squires and clients. A company of many light men asks no
+    // more of the town than one of few heavy ones; levies are the townsmen.
+    let full = i32::from(def.men);
+    let counted = Fx::from_num(full).min(if kind == CompanyKind::Levy { Fx::from_num(full) } else { def.weight * 12 });
+    let whole: i32 = (counted / i64::from(MEN_PER_RECRUIT)).round().to_num();
+    (men * whole + full - 1) / full
 }
 
 /// Why a person stands still, or a building does. Everybody at rest has one.
@@ -258,6 +260,17 @@ mod tests {
         }
         for &kind in CompanyKind::ALL {
             assert!(fits(company_def(kind).price), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_strength_takes_the_same_people_from_either_town() {
+        let whole = |kind| recruits_for(kind, i32::from(company_def(kind).men));
+        assert_eq!(whole(CompanyKind::Levy), 4);
+        let foot = [(CompanyKind::Sergeants, 3), (CompanyKind::Crossbows, 3), (CompanyKind::SpearGuard, 2), (CompanyKind::Archers, 3)];
+        let horse = [(CompanyKind::Turcopoles, 2), (CompanyKind::Turkmens, 2), (CompanyKind::Knights, 2), (CompanyKind::Mamluks, 2)];
+        for (kind, people) in foot.into_iter().chain(horse) {
+            assert_eq!(whole(kind), people, "{kind:?}");
         }
     }
 }
