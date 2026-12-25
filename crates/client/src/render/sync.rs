@@ -1076,7 +1076,7 @@ impl Describer<'_> {
         let tall = 1.0 + (salt(3) - 0.5) * spread * 2.0;
         let warm = (salt(4) - 0.5) * if wood { 0.22 } else { 0.08 };
         let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.3, 1.0 - warm * 0.5);
-        let name = if let Find::Prop(name) = look { name } else { "food_deer_carcass" };
+        let name = if let Find::Prop(name) = look { name } else { "carcass_deer" };
         let draw = PropDraw { id, look: name, at: foot, turn, scale: Vec3::new(girth, tall, girth), tint };
         Deposit { look, draw, kind: node.kind, share: 1.0 }
     }
@@ -1195,7 +1195,7 @@ impl Describer<'_> {
         if felled {
             self.scene.props.push(PropDraw {
                 id: id | CARCASS,
-                look: if look == FigureLook::Boar { "food_boar_carcass" } else { "food_deer_carcass" },
+                look: if look == FigureLook::Boar { "carcass_boar" } else { "carcass_deer" },
                 at: self.ground(at),
                 turn: Quat::from_rotation_y(seed(id, 5) * std::f32::consts::TAU),
                 scale: Vec3::splat(0.7 + 0.3 * share),

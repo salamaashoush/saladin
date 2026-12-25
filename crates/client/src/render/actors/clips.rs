@@ -764,20 +764,20 @@ pub const HORSE: Quadruped = Quadruped {
 };
 
 const DEER: Quadruped = Quadruped {
-    neck: Vec3::new(0.0, 0.54, 0.27),
-    head: Vec3::new(0.0, 0.87, 0.38),
-    tail: Vec3::new(0.0, 0.56, -0.35),
-    front: [Vec3::new(0.112, 0.515, 0.215), Vec3::new(0.115, 0.285, 0.165), Vec3::new(0.115, 0.02, 0.19)],
-    back: [Vec3::new(0.112, 0.515, -0.255), Vec3::new(0.115, 0.285, -0.17), Vec3::new(0.115, 0.02, -0.24)],
+    neck: Vec3::new(0.0, 0.62, 0.225),
+    head: Vec3::new(0.0, 0.905, 0.385),
+    tail: Vec3::new(0.0, 0.64, -0.33),
+    front: [Vec3::new(0.08, 0.56, 0.18), Vec3::new(0.086, 0.29, 0.185), Vec3::new(0.086, 0.02, 0.197)],
+    back: [Vec3::new(0.08, 0.56, -0.215), Vec3::new(0.088, 0.29, -0.30), Vec3::new(0.088, 0.02, -0.245)],
     left: -1.0,
 };
 
 const BOAR: Quadruped = Quadruped {
-    neck: Vec3::new(0.0, 0.40, 0.27),
-    head: Vec3::new(0.0, 0.37, 0.40),
-    tail: Vec3::new(0.0, 0.36, -0.35),
-    front: [Vec3::new(0.14, 0.35, 0.21), Vec3::new(0.145, 0.165, 0.24), Vec3::new(0.145, 0.02, 0.24)],
-    back: [Vec3::new(0.14, 0.32, -0.27), Vec3::new(0.145, 0.165, -0.19), Vec3::new(0.145, 0.02, -0.25)],
+    neck: Vec3::new(0.0, 0.40, 0.21),
+    head: Vec3::new(0.0, 0.39, 0.33),
+    tail: Vec3::new(0.0, 0.44, -0.35),
+    front: [Vec3::new(0.098, 0.30, 0.19), Vec3::new(0.10, 0.15, 0.195), Vec3::new(0.10, 0.02, 0.207)],
+    back: [Vec3::new(0.098, 0.30, -0.225), Vec3::new(0.102, 0.155, -0.27), Vec3::new(0.102, 0.02, -0.215)],
     left: -1.0,
 };
 

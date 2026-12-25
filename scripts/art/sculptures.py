@@ -15,6 +15,7 @@ from nature import NATURE
 from people.life import LIFE
 from people.roster import KINDS
 from people.ships import SHIPS
+from people.wild import WILD
 from people.works import WORKS
 from town.life import document
 
@@ -28,7 +29,7 @@ def catalogue():
     for kind, spec in KINDS.items():
         for n in range(1, spec["variants"] + 1):
             yield f"{kind}_{n}", lambda n=n, spec=spec: spec["build"](n).finish(), {**spec, "folder": "units"}
-    for name, (folder, build) in (WORKS | SHIPS).items():
+    for name, (folder, build) in (WORKS | SHIPS | WILD).items():
         yield name, lambda build=build: build().shade(alone=MOVING), {"folder": folder}
     for name, (build, levels) in LIFE.items():
         for detail in range(levels):

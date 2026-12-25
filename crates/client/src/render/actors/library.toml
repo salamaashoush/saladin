@@ -148,16 +148,18 @@ motion = "cart"
 tunic = 0.8
 
 [figures.deer]
-files = ["models/props/animal_deer"]
+files = ["models_v2/units/deer_#"]
 motion = "deer"
+variants = 3
 
 [figures.boar]
-files = ["models/props/animal_boar"]
+files = ["models_v2/units/boar_#"]
 motion = "boar"
+variants = 2
 
 [figures.gull]
-files = ["models/props/gull_body"]
-join = ["models/props/gull_wing_left", "models/props/gull_wing_right"]
+files = ["models_v2/units/gull_body"]
+join = ["models_v2/units/gull_wing_left", "models_v2/units/gull_wing_right"]
 motion = "gull"
 
 # `size` is the footprint in tiles, `height` the wall head that construction
@@ -440,8 +442,8 @@ lode_gold_1 = { sculpted = true, tall = 0.66, wide = 0.75 }
 lode_gold_2 = { sculpted = true, tall = 0.66, wide = 0.75 }
 lode_pitch_1 = { sculpted = true, tall = 0.27, wide = 0.8 }
 lode_pitch_2 = { sculpted = true, tall = 0.27, wide = 0.8 }
-food_deer_carcass = { tall = 0.42, wide = 0.7 }
-food_boar_carcass = { tall = 0.44, wide = 0.6 }
+carcass_deer = { sculpted = true, tall = 0.42, wide = 0.7 }
+carcass_boar = { sculpted = true, tall = 0.44, wide = 0.6 }
 fish_school = { sculpted = true, tall = 0.16, wide = 0.6 }
 fish_shoal = { sculpted = true, tall = 0.18, wide = 0.9 }
 crop_stubble = { sculpted = true, tall = 0.11, wide = 0.85 }
