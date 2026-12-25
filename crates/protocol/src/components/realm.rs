@@ -32,6 +32,8 @@ pub struct Realm {
     pub control: crate::Control,
     /// A bot is minding it while its player is away.
     pub stewarded: bool,
+    /// What its player has handed to others while he is here.
+    pub deputies: Deputies,
     pub fallen_at: Option<u64>,
     /// Companies raised so far, for numbering.
     pub roll: u16,
@@ -40,7 +42,35 @@ pub struct Realm {
 impl Realm {
     /// Whether a bot should think for it.
     pub fn minded(&self) -> bool {
-        self.fallen_at.is_none() && (self.stewarded || self.control != crate::Control::Human)
+        self.fallen_at.is_none() && (self.wholly() || self.deputies.any())
+    }
+
+    /// Whether a bot decides everything, the war included.
+    pub fn wholly(&self) -> bool {
+        self.stewarded || self.control != crate::Control::Human
+    }
+
+    /// What of it a bot decides, and whether that is all of it.
+    pub fn duties(&self) -> (bool, Deputies) {
+        let whole = self.wholly();
+        (whole, if whole { Deputies { town: true, muster: true, battle: true } } else { self.deputies })
+    }
+}
+
+/// Parts of a realm that a bot runs by the orders of the player who rules it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deputies {
+    /// Labour, building, walls, rations, tax and trade.
+    pub town: bool,
+    /// What is raised, and where it is raised.
+    pub muster: bool,
+    /// Companies that are face to face with the enemy.
+    pub battle: bool,
+}
+
+impl Deputies {
+    pub fn any(self) -> bool {
+        self.town || self.muster || self.battle
     }
 }
 

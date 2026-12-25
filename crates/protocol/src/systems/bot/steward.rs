@@ -114,9 +114,12 @@ fn less(a: &Goods, b: &Goods) -> Goods {
     out
 }
 
-pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+/// `whole` when nobody else rules the realm; `given` is what he looks after.
+pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, whole: bool, given: Deputies) {
     let Some((keep_id, keep)) = h.keep else {
-        shift(world, desk, h);
+        if given.town {
+            shift(world, desk, h);
+        }
         return;
     };
     let promised = promised(world, h);
@@ -145,6 +148,13 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     let mut cities = mind.wits.holdings.iter().filter(|s| s.kind == SiteKind::City);
     let isle = h.rules.has(saladin_sim::Rules::CAMPAIGN) && cities.any(|s| h.overseas(s.at.centre(), h.seat));
     let strait = !mind.wits.rivals.is_empty() && mind.wits.rivals.iter().all(|r| h.overseas(r.seat.centre(), h.seat));
+    if !given.town {
+        if !ships(world, desk, h, mind, &free, isle || strait) {
+            muster(world, desk, h, mind, &free);
+        }
+        honours(desk, h);
+        return;
+    }
     let state = State {
         side: h.side,
         persona: h.persona,
@@ -275,13 +285,17 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     }
     policy(desk, h, bread, beds);
     alarm(desk, h, mind);
-    if !ships(world, desk, h, mind, &free, isle || strait) {
-        muster(world, desk, h, mind, &free);
+    if given.muster {
+        if !ships(world, desk, h, mind, &free, isle || strait) {
+            muster(world, desk, h, mind, &free);
+        }
+        honours(desk, h);
     }
-    honours(desk, h);
     feast(world, desk, h);
     trade(desk, h, mind, &short);
-    grants(world, desk, h, mind);
+    if whole {
+        grants(world, desk, h, mind);
+    }
 }
 
 /// For each calling, how many stand about with nothing to do in it and how many
@@ -317,7 +331,7 @@ fn ships(world: &World, desk: &mut Desk, h: &Hand, mind: &Mind, free: &Goods, wa
     queue == 0 && h.hulls.is_empty()
 }
 
-fn deposits(world: &mut World, h: &Hand) -> Vec<(NodeKind, V2)> {
+pub fn deposits(world: &mut World, h: &Hand) -> Vec<(NodeKind, V2)> {
     let reach = Fx::from_num(LAND * LAND);
     let mut out: Vec<(u64, NodeKind, V2)> = world
         .query::<(&GameId, &Node)>()

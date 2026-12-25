@@ -13,7 +13,9 @@ use bevy::prelude::*;
 use saladin_bridge::Notice;
 use saladin_protocol::{Body, Building, Event, GameIndex, Health, Member, Owner, SignalKind, Struck, TICKS_PER_SECOND, Tick};
 use saladin_sim::mood::WELCOMING;
-use saladin_sim::{BuildingKind, Good, SiteKind, company_def};
+use saladin_sim::market::worth;
+use saladin_sim::structures::price_at;
+use saladin_sim::{BuildingKind, Good, SiteKind, company_def, structure_def};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -461,6 +463,41 @@ pub struct Advice {
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct Counsel(pub Vec<Advice>);
 
+/// What the stores, the houses and the purse ask for.
+fn household(town: &TownFacts, say: &mut impl FnMut(i32, Icon, String, &'static str, Option<Vec2>)) {
+    if let Some(left) = town.stock[Good::Food as usize].lasts().filter(|&t| t < 300) {
+        say(if left < 90 { 85 } else { 60 }, Icon::Food, format!("Your bread runs out in {}.", words::clock(left as u64 * TICKS_PER_SECOND)), "A Mill and a Bakery make two loaves of every grain. Half rations stretch what is left and cost mood.", None);
+    }
+    if town.people > 0 && town.beds > 0 && town.people >= town.beds {
+        say(50, Icon::House, "No room for new settlers.".into(), "Settlers walk in by themselves while the mood is 50 or better and a bed is free. A House holds six.", None);
+    }
+    if town.people > 0 && town.mood_to < WELCOMING {
+        say(55, Icon::MoodLow, "The town grows restless.".into(), "Under 50 nobody new comes. Under 25 people leave. Rations and tax pull hardest.", None);
+    }
+    if town.people == 0 {
+        return;
+    }
+    let stock = |good: Good| town.stock[good as usize];
+    if town.hired > 0
+        && let Some(left) = stock(Good::Gold).lasts().filter(|&t| t < 120)
+    {
+        say(72, Icon::Gold, format!("The gold for their pay runs out in {}.", words::clock(left as u64 * TICKS_PER_SECOND)), "Companies beyond what your Keep can lead serve for gold. Raise the Keep, sell what lies in plenty, or send some home.", None);
+    }
+    let brims = |good: &Good| *good != Good::Gold && stock(*good).room > 0 && stock(*good).amount * 10 >= stock(*good).room * 9;
+    if let Some(good) = Good::ALL.iter().copied().filter(brims).max_by_key(|g| worth(*g) * stock(*g).amount) {
+        let heap = words::good(good).to_lowercase();
+        if town.has(BuildingKind::Market) {
+            say(48, words::good_icon(good), format!("Your stores brim with {heap}. Sell some."), "What does not fit is lost work. A Market turns it into gold, and gold raises horse, archers and pay.", None);
+        } else {
+            say(48, words::good_icon(good), format!("Your stores brim with {heap}. Build a Market."), "What does not fit is lost work. A Market turns it into gold, and gold raises horse, archers and pay.", None);
+        }
+    }
+    let next = town.keep + 1;
+    if town.led >= town.cap * 90 && next <= structure_def(BuildingKind::Keep).levels && town.goods().covers(&price_at(BuildingKind::Keep, next)) {
+        say(46, Icon::Seat, "Raise the Keep: your host is as large as it can lead.".into(), "Each level leads more companies without pay, and lets better works be built.", None);
+    }
+}
+
 fn advise(known: Known, mut counsel: ResMut<Counsel>) {
     let (war, army, town, me) = (&known.war, &known.army, &known.town, &known.me);
     let mut out: Vec<(i32, Advice)> = Vec::new();
@@ -480,15 +517,7 @@ fn advise(known: Known, mut counsel: ResMut<Counsel>) {
             say(75, Icon::Hunger, format!("{} are on short rations.", c.name()), "They draw on your stores, and more the further they are. Plant a Camp or bring food home.", Some(c.at));
         }
     }
-    if let Some(left) = town.stock[Good::Food as usize].lasts().filter(|&t| t < 300) {
-        say(if left < 90 { 85 } else { 60 }, Icon::Food, format!("Your bread runs out in {}.", words::clock(left as u64 * TICKS_PER_SECOND)), "A Mill and a Bakery make two loaves of every grain. Half rations stretch what is left and cost mood.", None);
-    }
-    if town.people > 0 && town.beds > 0 && town.people >= town.beds {
-        say(50, Icon::House, "No room for new settlers.".into(), "Settlers walk in by themselves while the mood is 50 or better and a bed is free. A House holds six.", None);
-    }
-    if town.people > 0 && town.mood_to < WELCOMING {
-        say(55, Icon::MoodLow, "The town grows restless.".into(), "Under 50 nobody new comes. Under 25 people leave. Rations and tax pull hardest.", None);
-    }
+    household(town, &mut say);
     let waiting = town.waiting();
     if waiting >= 3 {
         say(40, Icon::People, format!("{} stand idle.", words::count(waiting, "settler", "settlers")), "Press the idle key to see them. The town panel says why they wait.", None);
@@ -562,6 +591,27 @@ mod tests {
         assert_eq!(t.last_place(), Some(Vec2::new(200., 40.)));
         assert!(t.settle(100.));
         assert!(t.hanging.is_empty() && t.pings.is_empty());
+    }
+
+    #[test]
+    fn full_stores_and_an_empty_purse_are_spoken_of() {
+        let mut town = TownFacts { people: 20, beds: 30, mood: 55, mood_to: 55, keep: 1, cap: 4, standing: vec![0; BuildingKind::ALL.len()], ..default() };
+        town.stock = town.stock.map(|_| super::super::town::Stock { amount: 100, room: 700, gain: 5, loss: 0 });
+        let said = |town: &TownFacts| {
+            let mut out = Vec::new();
+            household(town, &mut |_, _, text: String, _, _| out.push(text));
+            out.join(" ")
+        };
+        assert_eq!(said(&town), "");
+        town.stock[Good::Wood as usize].amount = 690;
+        assert!(said(&town).contains("wood. Build a Market"), "{}", said(&town));
+        town.standing[BuildingKind::Market as usize] = 1;
+        assert!(said(&town).contains("wood. Sell some"));
+        town.stock[Good::Stone as usize].amount = 700;
+        town.led = 390;
+        assert!(said(&town).contains("Raise the Keep"));
+        (town.hired, town.stock[Good::Gold as usize]) = (50, super::super::town::Stock { amount: 10, room: 0, gain: 0, loss: 20 });
+        assert!(said(&town).contains("pay runs out in 0:30"), "{}", said(&town));
     }
 
     #[test]

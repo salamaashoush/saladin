@@ -170,6 +170,15 @@ fn shut_books(mut turns: ResMut<Turns>) {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Gather;
 
+/// What a player may know and nothing drawn, for one who reads it as words.
+pub struct FactsPlugin;
+
+impl Plugin for FactsPlugin {
+    fn build(&self, app: &mut App) {
+        plugin(app);
+    }
+}
+
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<Me>()
         .configure_sets(Update, Gather.run_if(in_state(Screen::Playing)))

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// Raise on every change to the wire or to the rules of the sim: peers that
 /// agree on the bytes and not on what a tick does would drift apart unseen.
-pub const PROTOCOL_VERSION: u16 = 35;
+pub const PROTOCOL_VERSION: u16 = 36;
 
 pub const ROOM_CODE_LEN: usize = 6;
 /// No 0/O or 1/I/L, which people misread.

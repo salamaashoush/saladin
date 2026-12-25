@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sim", "crates/protocol", "crates/server", "crates/bridge", "crates/interface", "crates/client"]
+members = ["crates/sim", "crates/protocol", "crates/server", "crates/bridge", "crates/interface", "crates/client", "crates/mcp"]
 
 [workspace.package]
 edition = "2024"

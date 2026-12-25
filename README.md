@@ -160,6 +160,34 @@ roads end at its gates, and the level field round it is where it is won.
 `cargo run --release -p saladin-sim --example mapsheet -- taurus 1 6 4 out.ppm`
 draws six such worlds on one sheet.
 
+## Language models at the table
+
+`saladin-mcp` seats a language model in a match, over the Model Context
+Protocol. It plays as a person does: it sees what its side sees, its orders
+travel the same way, and each one is answered with what came of it. It can play
+against bots, against people, against another model, or as anybody's ally.
+
+```bash
+cargo build --release -p saladin-mcp -p saladin-server
+claude mcp add saladin -- $PWD/target/release/saladin-mcp
+```
+
+Then ask: "play Saladin against an easy bot", or "join the match at
+192.168.1.20 as my ally". For a match with people, host one from the game's
+menu and give the model the address. Time then runs on while it thinks, and
+`delegate` leaves the town, the muster or the battle to a deputy so that it can
+keep to the rest. Alone with bots the match stands still between its turns.
+
+`scripts/arena.py` lets models play each other or the bots:
+
+```bash
+python3 scripts/arena.py sonnet haiku --seeds 1,2 --minutes 20
+python3 scripts/arena.py haiku bot:normal
+```
+
+It uses the `claude` command and the quota behind it, stops each player at
+`--budget` dollars, and keeps the replays, which the game can show.
+
 ## devctl — driving the game from outside
 
 `SALADIN_DEVCTL=<port>` opens a line-delimited JSON socket on

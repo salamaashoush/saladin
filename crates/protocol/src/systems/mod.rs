@@ -23,6 +23,7 @@ mod supply;
 mod vision;
 mod work;
 
+pub use bot::Siting;
 pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
 pub(crate) use council::enlist;
 pub use council::{may_raise, price_now};

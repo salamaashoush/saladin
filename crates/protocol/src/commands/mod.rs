@@ -84,6 +84,8 @@ pub enum PlayerCommand {
     Capitulate,
     Tribute { to: u64, good: Good, amount: i32 },
     Signal { at: V2, kind: SignalKind },
+    /// Hand parts of the realm to deputies, or take them back.
+    Delegate(Deputies),
 }
 
 impl PlayerCommand {
@@ -162,6 +164,8 @@ pub struct CommandQueue(pub Vec<(u64, PlayerCommand)>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub player: u64,
+    /// Its place among this player's orders of the tick; none for a bot's.
+    pub nth: Option<u16>,
     pub why: Why,
     pub at: Option<V2>,
 }
@@ -174,12 +178,18 @@ pub struct Refusals(pub Vec<Refusal>);
 pub(crate) fn apply(world: &mut World) {
     world.resource_mut::<Refusals>().0.clear();
     world.resource_mut::<Chronicle>().0.clear();
-    let mut batch = std::mem::take(&mut world.resource_mut::<BotOrders>().0);
-    batch.append(&mut world.resource_mut::<CommandQueue>().0);
-    for (sender, command) in batch {
+    let bots = std::mem::take(&mut world.resource_mut::<BotOrders>().0);
+    let given = std::mem::take(&mut world.resource_mut::<CommandQueue>().0);
+    let mut last = (RELAY, 0);
+    // A sender's orders lie side by side in a batch.
+    let given = given.into_iter().map(|(sender, command)| {
+        last = if last.0 == sender { (sender, last.1 + 1) } else { (sender, 0) };
+        (sender, Some(last.1), command)
+    });
+    for (sender, nth, command) in bots.into_iter().map(|(sender, c)| (sender, None, c)).chain(given) {
         let at = place_of(&command);
         if let Err(why) = carry_out(world, sender, command) {
-            world.resource_mut::<Refusals>().0.push(Refusal { player: sender, why, at });
+            world.resource_mut::<Refusals>().0.push(Refusal { player: sender, nth, why, at });
         }
     }
 }
@@ -225,7 +235,24 @@ fn carry_out(world: &mut World, sender: u64, command: PlayerCommand) -> Result<(
         }
         SetGrant { .. } | Choose { .. } | Answer { .. } | OfferTerms { .. } | AnswerTerms { .. }
         | Capitulate | Tribute { .. } | Signal { .. } => campaign::carry_out(world, sender, command),
+        Delegate(deputies) => delegate(world, sender, deputies),
     }
+}
+
+fn delegate(world: &mut World, player: u64, deputies: Deputies) -> Result<(), Why> {
+    let mut realm = get_mut::<Realm>(world, player).ok_or(Why::Gone)?;
+    if realm.deputies == deputies {
+        return Err(Why::Nothing);
+    }
+    realm.deputies = deputies;
+    let minded = realm.minded();
+    let e = entity(world, player).ok_or(Why::Gone)?;
+    if minded {
+        world.entity_mut(e).insert_if_new(Mind::default());
+    } else {
+        world.entity_mut(e).remove::<Mind>();
+    }
+    Ok(())
 }
 
 fn control(world: &mut World, command: PlayerCommand) -> Result<(), Why> {
@@ -239,9 +266,15 @@ fn control(world: &mut World, command: PlayerCommand) -> Result<(), Why> {
             Ok(())
         }
         PlayerCommand::Return { player } => {
-            get_mut::<Realm>(world, player).ok_or(Why::Gone)?.stewarded = false;
+            let mut realm = get_mut::<Realm>(world, player).ok_or(Why::Gone)?;
+            realm.stewarded = false;
+            let minded = realm.minded();
             let e = entity(world, player).ok_or(Why::Gone)?;
             world.entity_mut(e).remove::<Mind>();
+            if minded {
+                // His deputies begin again without the plans made in his absence.
+                world.entity_mut(e).insert(Mind::default());
+            }
             world.resource_mut::<Chronicle>().0.push(Event::Returned { player });
             Ok(())
         }

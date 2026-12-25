@@ -93,6 +93,7 @@ pub(crate) fn begin(world: &mut World, setup: &MatchSetup) -> Result<(), Why> {
             colour: slot as u8,
             control: seat.control,
             stewarded: false,
+            deputies: Deputies::default(),
             fallen_at: None,
             roll: 0,
         };

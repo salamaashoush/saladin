@@ -15,8 +15,10 @@ mod marshal;
 mod steward;
 mod strategist;
 mod story;
+mod siting;
 mod study;
 
+pub use siting::Siting;
 pub use story::{Line, bark, says, story};
 
 use crate::*;
@@ -91,11 +93,12 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
     let skill = hand::skill_of(world, player);
     let due = |every: u64, at: u64| now % every == at;
     let look = due(skill.look, 0);
-    let act = due(skill.act, 4);
-    let march = due(MARSHAL, 6);
-    let general = due(skill.think, 11);
-    let town = due(skill.town * TICKS_PER_SECOND, 17);
-    let walls = due(MASON, 29);
+    let (whole, given) = get::<Realm>(world, player).expect("a minded realm").duties();
+    let act = given.battle && due(skill.act, 4);
+    let march = whole && due(MARSHAL, 6);
+    let general = whole && due(skill.think, 11);
+    let town = (given.town || given.muster) && due(skill.town * TICKS_PER_SECOND, 17);
+    let walls = given.town && due(MASON, 29);
     if !(look || act || march || general || town || walls) && heard.is_empty() {
         return;
     }
@@ -114,7 +117,7 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
         eyes::look(world, &h, mind);
     }
     let surprised = mind.wits.surprised && h.tick >= mind.wits.thought + BREATH;
-    if general || (surprised && look) {
+    if general || (whole && surprised && look) {
         mind.wits.surprised = false;
         mind.wits.thought = h.tick;
         strategist::think(world, desk, &h, mind);
@@ -129,7 +132,7 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
         captain::lead(world, desk, &h, mind);
     }
     if town {
-        steward::keep_house(world, desk, &h, mind);
+        steward::keep_house(world, desk, &h, mind, whole, given);
     }
     if walls {
         architect::raise_walls(world, desk, &h, mind);
