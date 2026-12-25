@@ -115,9 +115,9 @@ fn describe(time: Res<Time>, field: Res<HeightField>, mut scene: ResMut<ActorSce
     let on = |x: f32, z: f32| standing(&field, seat, x, z);
     scene.begin(0.0);
     let buildings = [
-        (StructureLook::Keep, 0.0, 0.0, 0.0),
+        (StructureLook::HighKeep, 0.0, 0.0, 0.0),
         (StructureLook::House, 6.0, -3.6, -0.35),
-        (StructureLook::House, -6.1, -5.3, 0.2),
+        (StructureLook::TallHouse, -6.1, -5.3, 0.2),
         (StructureLook::House, 9.6, 1.3, -0.8),
         (StructureLook::Market, -6.2, 3.1, 0.15),
         (StructureLook::Bakery, -9.9, -1.6, 0.5),

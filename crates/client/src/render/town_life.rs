@@ -64,19 +64,19 @@ static LIFE: LazyLock<HashMap<String, Vec<Piece>>> = LazyLock::new(|| {
 /// front toward +z.
 pub fn about(look: StructureLook, side: Side, id: u64) -> &'static [Piece] {
     let name = match look {
-        StructureLook::Keep => "keep",
+        StructureLook::LowKeep | StructureLook::Keep | StructureLook::HighKeep => "keep",
         // No two neighbours keep the same yard.
-        StructureLook::House => ["house", "house_b", "house_c"][(id % 3) as usize],
+        StructureLook::House | StructureLook::TallHouse => ["house", "house_b", "house_c"][(id % 3) as usize],
         StructureLook::Market => "market",
         StructureLook::Shrine if side == Side::Ayyubid => "mosque_ayyubid",
         StructureLook::Shrine => "mosque_crusader",
         StructureLook::Farm => "farm",
         StructureLook::Bakery => "bakery",
         StructureLook::Mill => "mill",
-        StructureLook::Store => "storehouse",
+        StructureLook::Store | StructureLook::LargeStore => "storehouse",
         StructureLook::Stable => "stable",
-        StructureLook::Barracks => "barracks",
-        StructureLook::Smithy => "blacksmith",
+        StructureLook::Barracks | StructureLook::HallOfArms => "barracks",
+        StructureLook::Smithy | StructureLook::LargeSmithy => "blacksmith",
         StructureLook::Camp => "camp",
         _ => return &[],
     };

@@ -603,6 +603,7 @@ fn of_timber(look: StructureLook) -> bool {
 pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
     let spec = CATALOGUE.structure(draw.look);
     let side = draw.livery.side;
+    let shared = spec.ruin.as_ref().unwrap_or(&spec.file);
     let whole = |file: String| Piece { file, at: Transform::IDENTITY };
     if draw.stage == Stage::Rubble && falls_flat(draw.look) {
         return (if of_timber(draw.look) { Vec::new() } else { breach(draw) }, 0);
@@ -614,14 +615,14 @@ pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
         return (posts(&spec.file, arm, draw.links), 0);
     }
     if draw.stage == Stage::Rubble {
-        let burnt = format!("{}_burnt", spec.file);
+        let burnt = format!("{shared}_burnt");
         if asset(&burnt, side).is_some() {
             return (vec![whole(burnt)], 0);
         }
     }
     let mut out = vec![whole(spec.file.clone())];
     if matches!(draw.stage, Stage::Rising(_)) {
-        let frame = format!("{}_frame", spec.file);
+        let frame = format!("{shared}_frame");
         if asset(&frame, side).is_some() {
             out.push(whole(frame));
         }

@@ -141,6 +141,9 @@ pub fn work_to_raise(kind: BuildingKind, level: u8) -> (Goods, Fx) {
         (BuildingKind::House, _) => (Goods::of(&[(Good::Wood, 20), (Good::Stone, 30)]), crate::fx!("24")),
         (BuildingKind::Store, _) => (Goods::of(&[(Good::Wood, 40), (Good::Stone, 60)]), crate::fx!("40")),
         (BuildingKind::Smithy, _) => (Goods::of(&[(Good::Stone, 80), (Good::Iron, 40), (Good::Gold, 60)]), crate::fx!("60")),
+        (BuildingKind::Barracks, _) => {
+            (Goods::of(&[(Good::Wood, 250), (Good::Stone, 300), (Good::Gold, 200), (Good::Iron, 40)]), crate::fx!("180"))
+        }
         (BuildingKind::GreatWork, 2) => {
             (Goods::of(&[(Good::Wood, 200), (Good::Stone, 400), (Good::Gold, 200)]), crate::fx!("900"))
         }

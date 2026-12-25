@@ -35,14 +35,26 @@ def _target(kit, x, y):
             kit.add([v + Vector((0, 0.04, 0)) for v in ring] + ring, [tuple(reversed(range(n)))] + [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)], color, CLOTH)
 
 
-def barracks_crusader(low=False):
-    """Hall of arms with a round stair tower and a drill yard."""
-    kit = Kit("barracks_crusader", STYLES["crusader"], low, seed=101)
-    walls = p.shell(kit, -0.52, 0.02, 0.86, 0.84, 0, 1.10, course=0.14)
+def barracks_crusader(low=False, large=False):
+    """Barracks with a round stair tower and a drill yard. The large one is a hall of arms two floors high."""
+    kit = Kit(f"barracks_{'large_' if large else ''}crusader", STYLES["crusader"], low, seed=101)
+    head, top = (1.62, 2.40) if large else (1.10, 1.72)
+    walls = p.shell(kit, -0.52, 0.02, 0.86, 0.84, 0, head, course=0.14)
     p.back_windows(kit, walls, 0.72, shutters=False)
-    p.gable(kit, -0.52, 0.02, 0.86, 0.84, 1.10, 0.50, color=TILE)
+    p.gable(kit, -0.52, 0.02, 0.86, 0.84, head, 0.50, color=TILE)
+    if large:
+        p.back_windows(kit, walls, 1.22, shutters=False)
+        kit.string_course(walls[0], 1.12, reach=0.03, height=0.04)
+        kit.string_course(walls[1], 1.12, reach=0.03, height=0.04)
+        for u in (0.28, 0.56, 0.84, 1.12):
+            p.window(kit, walls[0], u, 1.26, 0.14, 0.26, shutters=False)
+        for u in (0.24, 0.58):
+            p.window(kit, walls[1], u, 1.26, 0.14, 0.26, shutters=False)
+        round_tower(kit, 0.80, 0.78, 0.190, 2.02, foot=0.05, foot_height=0.40, merlons=7, reach=0.045, launch=False)
+        kit.flag(0.80, 0.78, 2.03, height=0.50, width=0.36, drop=0.20)
+        kit.cloth((-0.30, 0.02, 1.52), (1, 0, 0), (0, -1, 0), 0.20, 0.62, cross)
     kit.string_course(walls[0], 0.62, reach=0.03, height=0.04)
-    round_tower(kit, -0.64, 0.14, 0.255, 1.72, foot=0.06, foot_height=0.40, merlons=8, reach=0.05, launch=False)
+    round_tower(kit, -0.64, 0.14, 0.255, top, foot=0.06, foot_height=0.40, merlons=8, reach=0.05, launch=False)
     p.door(kit, walls[0], 0.72, 0.34, 0.54, color=scaled(TIMBER, 1.1))
     for u in (0.40, 0.72, 1.06):
         p.window(kit, walls[0], u, 0.76, 0.13, 0.20, shutters=False)
@@ -52,7 +64,7 @@ def barracks_crusader(low=False):
         p.shield(kit, walls[0], u, 0.42, 0.17)
     kit.cloth((0.72, 0.02, 1.06), (1, 0, 0), (0, -1, 0), 0.20, 0.44, cross)
     kit.cloth((0.86, 0.43, 0.60), (0, 1, 0), (1, 0, 0), 0.30, 0.42, cross)
-    kit.flag(-0.64, 0.14, 1.73, height=0.60, width=0.42, drop=0.22)
+    kit.flag(-0.64, 0.14, top + 0.01, height=0.60, width=0.42, drop=0.22)
     p.weapon_rack(kit, 0.62, -0.20, 0.46, 6)
     _dummy(kit, -0.44, -0.50)
     _dummy(kit, 0.02, -0.62)
@@ -63,24 +75,36 @@ def barracks_crusader(low=False):
     return kit
 
 
-def barracks_ayyubid(low=False):
-    """Walled drill court with a tall striped iwan and corner towers."""
-    kit = Kit("barracks_ayyubid", STYLES["ayyubid"], low, seed=102)
+def barracks_ayyubid(low=False, large=False):
+    """Walled drill court with a tall striped iwan and a corner tower. The large one has an upper hall and a tower at both ends."""
+    kit = Kit(f"barracks_{'large_' if large else ''}ayyubid", STYLES["ayyubid"], low, seed=102)
+    gate, top = (1.76, 2.20) if large else (1.30, 1.52)
     dark = kit.style["dark"]
     walls = p.shell(kit, -0.86, 0.06, 0.86, 0.84, 0, 0.92, course=0.14)
     p.back_windows(kit, walls, 0.50, 0.11, 0.22, shutters=False)
     for a, b in edges(p.rect(-0.86, 0.06, 0.86, 0.84)):
         kit.crenellate(a, b, 0.92, depth=0.07, base=0.05, height=0.12, pitch=0.20)
     kit.floor(-0.86, 0.06, 0.86, 0.84, 0.935, color=scaled(linear(PLASTER), 0.95))
-    iwan = p.shell(kit, -0.34, -0.06, 0.34, 0.30, 0, 1.30, course=0.11, dark=dark)
-    kit.crenellate((-0.34, -0.03), (0.34, -0.03), 1.30, depth=0.07, base=0.05, height=0.13, pitch=0.17)
-    kit.floor(-0.34, -0.06, 0.34, 0.30, 1.31)
+    iwan = p.shell(kit, -0.34, -0.06, 0.34, 0.30, 0, gate, course=0.11, dark=dark)
+    kit.crenellate((-0.34, -0.03), (0.34, -0.03), gate, depth=0.07, base=0.05, height=0.13, pitch=0.17)
+    kit.floor(-0.34, -0.06, 0.34, 0.30, gate + 0.01)
+    if large:
+        p.window(kit, iwan[0], 0.34, 1.28, 0.20, 0.32, shutters=False)
+        hall = p.shell(kit, -0.60, 0.28, 0.54, 0.82, 0.94, 1.48, course=0.12)
+        p.back_windows(kit, hall, 1.18, 0.11, 0.20, shutters=False)
+        for a, b in edges(p.rect(-0.60, 0.28, 0.54, 0.82)):
+            kit.crenellate(a, b, 1.48, depth=0.06, base=0.05, height=0.11, pitch=0.18)
+        kit.floor(-0.60, 0.28, 0.54, 0.82, 1.495, color=scaled(linear(PLASTER), 0.95))
+        kit.dome(-0.02, 0.56, 0.25, 1.50, PLASTER, ribs=10)
+        square_tower(kit, -0.72, 0.70, 0.19, 0.19, 0, top, loops=(0.5, 0.82), corbels=3, pitch=0.16, reach=0.035, launch=False)
+        kit.flag(-0.72, 0.70, top + 0.01, height=0.60, width=0.26, drop=0.20)
     p.door(kit, iwan[0], 0.34, 0.36, 0.84, pointed=True, dark=dark, color=linear(0x4B3A2A))
     for u in (0.2, 0.5):
         p.window(kit, walls[1], u, 0.44, 0.11, 0.26, shutters=False)
-    square_tower(kit, 0.72, 0.70, 0.19, 0.19, 0, 1.52, loops=(0.8,), corbels=3, pitch=0.16, reach=0.035, launch=False)
-    kit.dome(-0.42, 0.50, 0.24, 0.94, PLASTER, ribs=10)
-    kit.flag(0.72, 0.70, 1.53, height=0.60, width=0.26, drop=0.20)
+    square_tower(kit, 0.72, 0.70, 0.19, 0.19, 0, top, loops=(0.8,), corbels=3, pitch=0.16, reach=0.035, launch=False)
+    if not large:
+        kit.dome(-0.42, 0.50, 0.24, 0.94, PLASTER, ribs=10)
+    kit.flag(0.72, 0.70, top + 0.01, height=0.60, width=0.26, drop=0.20)
     for x in (-0.60, 0.60):
         kit.cloth((x, 0.06, 0.86), (1, 0, 0), (0, -1, 0), 0.20, 0.34, roundel, swallow=True)
     p.weapon_rack(kit, 0.60, -0.22, 0.44, 6)
@@ -371,3 +395,5 @@ BUILDERS = {"barracks_crusader": barracks_crusader, "barracks_ayyubid": barracks
 for faction in STYLES:
     for piece in (stable, siege_workshop, camp):
         BUILDERS[f"{piece.__name__}_{faction}"] = lambda low=False, piece=piece, faction=faction: piece(faction, low)
+BUILDERS["barracks_large_crusader"] = lambda low=False: barracks_crusader(low, large=True)
+BUILDERS["barracks_large_ayyubid"] = lambda low=False: barracks_ayyubid(low, large=True)

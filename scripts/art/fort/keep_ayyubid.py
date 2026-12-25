@@ -13,17 +13,27 @@ GLACIS, WALK, COURT = 0.56, 1.50, 1.06
 SETBACK = 0.24
 
 
-def build(low=False):
-    kit = Kit("keep_ayyubid", STYLES["ayyubid"], low)
+def build(low=False, tier=2):
+    """First a gate and a low hall, then a towered citadel, at last a palace of domes over it."""
+    kit = Kit(f"keep_{('low_', '', 'high_')[tier - 1]}ayyubid", STYLES["ayyubid"], low)
     _enceinte(kit)
-    _salients(kit)
+    _salients(kit, (1.98, 2.28, 2.62)[tier - 1])
     _portal(kit)
-    _hall(kit)
-    square_tower(kit, 0.98, 0.98, 0.36, 0.36, 0.0, 2.10, foot=0.10, foot_height=0.60, loops=(0.52,), corbels=4)
-    hatch(kit, 0.98, 0.98, 2.112)
-    square_tower(kit, 1.10, 0.08, 0.24, 0.24, 0.0, 1.74, foot=0.10, foot_height=0.58, loops=(), corbels=3, reach=0.05, pitch=0.21, launch=False)
-    kit.cloth((1.34, 0.08, 1.50), (0, 1, 0), (1, 0, 0), 0.30, 0.74, roundel, swallow=True)
-    kit.flag(0.98, 0.98, 2.12, height=0.66, width=0.42, drop=0.22)
+    _hall(kit, (1.92, 2.42, 2.94)[tier - 1])
+    back = (None, 2.10, 3.10)[tier - 1]
+    if back:
+        square_tower(kit, 0.98, 0.98, 0.36, 0.36, 0.0, back, foot=0.10, foot_height=0.60, loops=(0.52,) if tier == 2 else (0.36, 0.80), corbels=4)
+        square_tower(kit, 1.10, 0.08, 0.24, 0.24, 0.0, back - 0.36 if tier == 2 else 2.06, foot=0.10, foot_height=0.58, loops=(), corbels=3, reach=0.05, pitch=0.21, launch=False)
+        kit.cloth((1.34, 0.08, 1.50), (0, 1, 0), (1, 0, 0), 0.30, 0.74, roundel, swallow=True)
+    if tier == 3:
+        kit.dome(0.98, 0.98, 0.25, back + 0.02, PLASTER, rise=1.15, finial=True)
+        for x, y in ((0.36, 0.30), (0.36, 0.72)):
+            kit.masonry(Drum(x, y, 0.19, 0.19, COURT, 1.62, segments=12), course=0.13, brick=0.18)
+            kit.dome(x, y, 0.20, 1.63, PLASTER, rise=1.10)
+        kit.flag(0.82, -1.04, 2.64, height=0.62, width=0.40, drop=0.21)
+    elif back:
+        hatch(kit, 0.98, 0.98, 2.112)
+        kit.flag(0.98, 0.98, 2.12, height=0.66, width=0.42, drop=0.22)
     scatter(kit, FOOT - 0.01, 22, gate=0.6)
     return kit
 
@@ -50,16 +60,16 @@ def _rectangle(half):
     return [(-half, SETBACK - half), (half, SETBACK - half), (half, half), (-half, half)]
 
 
-def _salients(kit):
+def _salients(kit, top):
     for x in (-0.82, 0.82):
-        walls = square_tower(kit, x, -1.04, 0.31, 0.34, 0.0, 2.28, foot=0.09, foot_height=0.62, loops=(0.42,), bands=(1.62,),
+        walls = square_tower(kit, x, -1.04, 0.31, 0.34, 0.0, top, foot=0.09, foot_height=0.62, loops=(0.42,), bands=(1.62,),
                              corbels=5, pitch=0.21, reach=0.05, course=0.16, relief=0.013)
         for u in (0.33, 0.67):
             for wall in walls[:2]:
-                kit.loop(wall, u * wall.length, 1.90, width=0.05, tall=0.20)
-        hatch(kit, x, -1.04, 2.292)
+                kit.loop(wall, u * wall.length, top - 0.38, width=0.05, tall=0.20)
+        hatch(kit, x, -1.04, top + 0.012)
         kit.cloth((x, -1.38, 1.58), (1, 0, 0), (0, -1, 0), 0.32, 0.84, roundel, swallow=True)
-    kit.flag(-0.82, -1.04, 2.30, height=0.62, width=0.40, drop=0.21)
+    kit.flag(-0.82, -1.04, top + 0.02, height=0.62, width=0.40, drop=0.21)
 
 
 def _portal(kit):
@@ -96,20 +106,23 @@ def _inscription(kit, wall, z, height):
              wall.at(u1 - 0.03, z + height * 0.28, d + 0.003), wall.at(u0 + 0.03, z + height * 0.28, d + 0.003)], [(0, 1, 2, 3)], ink)
 
 
-def _hall(kit):
-    x, y, half, top = -0.56, 0.56, 0.68, 2.42
+def _hall(kit, top):
+    x, y, half = -0.56, 0.56, 0.68
+    sill = top - 0.62
     corners = loop_corners(x, y, half, half)
     dark = kit.style["dark"]
     for a, b in edges(corners):
-        kit.masonry(Plane(a, b, 0.45, 1.80), course=0.16, brick=0.30, relief=0.013)
-        upper = Plane(a, b, 1.80, top)
+        kit.masonry(Plane(a, b, 0.45, sill), course=0.16, brick=0.30, relief=0.013)
+        upper = Plane(a, b, sill, top)
         kit.masonry(upper, course=0.155, brick=0.28)
-        kit.string_course(upper, 1.78, count=6)
+        kit.string_course(upper, sill - 0.02, count=6)
         for u in (0.24, 0.5, 0.76):
-            _window(kit, upper, u * upper.length, 1.90, dark)
+            _window(kit, upper, u * upper.length, sill + 0.10, dark)
+            if sill > 2.2:
+                _window(kit, upper, u * upper.length, sill - 0.52, dark)
         kit.crenellate(a, b, top, depth=0.10, base=0.10, height=0.16, pitch=0.25)
-        kit.launch.append(tuple((upper.at(upper.length / 2, 1.7))))
-    kit.quoins([(px, py, math.copysign(1, px - x), math.copysign(1, py - y)) for px, py in corners], 0.60, 1.76, proud=0.010)
+        kit.launch.append(tuple((upper.at(upper.length / 2, sill - 0.1))))
+    kit.quoins([(px, py, math.copysign(1, px - x), math.copysign(1, py - y)) for px, py in corners], 0.60, sill - 0.04, proud=0.010)
     kit.floor(x - half, y - half, x + half, y + half, top + 0.012, color=scaled(linear(PLASTER), 0.90))
     drum = Drum(x, y, 0.45, 0.44, top, top + 0.32, segments=16)
     kit.masonry(drum, course=0.13, brick=0.20)
@@ -117,7 +130,7 @@ def _hall(kit):
     for i in range(8):
         kit.loop(drum, (i + 0.5) / 8 * drum.length, top + 0.14, width=0.06, tall=0.14)
     kit.dome(x, y, 0.45, top + 0.33, PLASTER, rise=1.12, finial=True)
-    kit.cloth((x, y - half, 1.72), (1, 0, 0), (0, -1, 0), 0.40, 0.60, roundel)
+    kit.cloth((x, y - half, sill - 0.08), (1, 0, 0), (0, -1, 0), 0.40, 0.60, roundel)
     _windcatcher(kit, x + 0.45, y + 0.45, top)
 
 

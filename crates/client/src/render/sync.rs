@@ -251,8 +251,12 @@ pub fn figure_look(kind: CompanyKind) -> FigureLook {
 /// How a building looks, or `None` for what is dug into the ground.
 pub fn structure_look(kind: BuildingKind, level: u8) -> Option<StructureLook> {
     Some(match kind {
+        BuildingKind::Keep if level > 2 => StructureLook::HighKeep,
+        BuildingKind::Keep if level < 2 => StructureLook::LowKeep,
         BuildingKind::Keep => StructureLook::Keep,
+        BuildingKind::House if level > 1 => StructureLook::TallHouse,
         BuildingKind::House => StructureLook::House,
+        BuildingKind::Store if level > 1 => StructureLook::LargeStore,
         BuildingKind::Store => StructureLook::Store,
         BuildingKind::Market => StructureLook::Market,
         BuildingKind::Shrine => StructureLook::Shrine,
@@ -260,8 +264,10 @@ pub fn structure_look(kind: BuildingKind, level: u8) -> Option<StructureLook> {
         BuildingKind::Mill => StructureLook::Mill,
         BuildingKind::Bakery => StructureLook::Bakery,
         BuildingKind::Fishery => StructureLook::Fishery,
+        BuildingKind::Smithy if level > 1 => StructureLook::LargeSmithy,
         BuildingKind::Smithy => StructureLook::Smithy,
         BuildingKind::PitchWorks => StructureLook::PitchWorks,
+        BuildingKind::Barracks if level > 1 => StructureLook::HallOfArms,
         BuildingKind::Barracks => StructureLook::Barracks,
         BuildingKind::Stable => StructureLook::Stable,
         BuildingKind::Workshop => StructureLook::Workshop,

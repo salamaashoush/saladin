@@ -493,11 +493,15 @@ pub fn strength_led(world: &mut World, player: u64) -> (Fx, Fx) {
         .map(|(_, b)| i32::from(b.level))
         .max()
         .unwrap_or(1);
+    let halls = keeps
+        .iter(world)
+        .filter(|(o, b)| o.0 == player && b.kind == BuildingKind::Barracks && b.level > 1 && b.standing())
+        .count() as i32;
     let mut sites = world.query::<(&Owner, &Site)>();
     let fiefs = sites.iter(world).filter(|(o, s)| {
         o.0 == player && s.kind == saladin_sim::SiteKind::Village && s.grant == Grant::Fief && s.linked
     });
-    let cap = CAP_BASE + CAP_PER_TIER * (tier - 1) + fiefs.count() as i32;
+    let cap = CAP_BASE + CAP_PER_TIER * (tier - 1) + halls.min(CAP_HALLS) + fiefs.count() as i32;
     (field + raising, Fx::from_num(cap.min(CAP_MAX)))
 }
 

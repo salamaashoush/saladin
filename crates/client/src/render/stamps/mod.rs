@@ -237,7 +237,7 @@ fn skirt(draw: &StructureDraw) -> Option<f32> {
         CityGround | CityWall | CityTower | Palisade | Stakes => None,
         Wall | HighWall | Stair | HighStair => (draw.stage == Stage::Rubble).then_some(0.25),
         Farm => Some(0.35),
-        Keep => Some(3.0),
+        LowKeep | Keep | HighKeep => Some(3.0),
         _ => Some(1.7),
     }
 }

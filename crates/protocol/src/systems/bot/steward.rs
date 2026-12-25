@@ -346,8 +346,8 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
     choices.iter().map(|&(worse, t)| (Fx::from_num(value(t)) - worse, std::cmp::Reverse(t))).max().map(|c| c.1.0)
 }
 
-/// Better instead of more: mail from the smithy, the next stage of the great
-/// work, and room for more people within the same wall.
+/// Better instead of more: mail from the smithy, a hall of arms for one more
+/// company, the next stage of the great work, and room for more people within the same wall.
 fn improve(desk: &mut Desk, h: &Hand, free: &mut Goods, short: &mut [i32; saladin_sim::goods::GOODS]) {
     if h.skill.arts == 0 || h.buildings.iter().any(|p| p.rising && p.b.standing()) {
         return;
@@ -357,6 +357,7 @@ fn improve(desk: &mut Desk, h: &Hand, free: &mut Goods, short: &mut [i32; saladi
     let grand = h.skill.arts > 1 && led >= 4;
     let next = [
         (BuildingKind::Smithy, grand),
+        (BuildingKind::Barracks, grand && h.heads > 50),
         (BuildingKind::GreatWork, grand),
         (BuildingKind::House, h.has(Good::Stone) > 150 && h.heads > 30),
         (BuildingKind::Store, h.has(Good::Stone) > 250 && h.heads > 50),
@@ -474,8 +475,10 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
         return;
     }
     // Every company takes hands from the fields and bread from the store: a town
-    // carries only so many before it is a village with an army.
-    let carries = (Fx::from_num(h.heads - FIRST_HANDS) / i64::from(h.skill.hands_each)).max(fx!("0.6"));
+    // carries only so many before it is a village with an army. Full stores feed
+    // and pay some that the fields could not.
+    let stored = Fx::from_num((h.has(Good::Food) / 350).min(h.has(Good::Gold) / 250));
+    let carries = (Fx::from_num(h.heads - FIRST_HANDS) / i64::from(h.skill.hands_each) + stored).max(fx!("0.6"));
     if led >= carries && danger <= home {
         return;
     }

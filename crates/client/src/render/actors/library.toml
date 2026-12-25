@@ -165,6 +165,20 @@ motion = "gull"
 # `size` is the footprint in tiles, `height` the wall head that construction
 # climbs to.
 
+[structures.low_keep]
+file = "keep_low"
+ruin = "keep"
+size = 3.0
+height = 3.6
+smoke = 0.4
+
+[structures.high_keep]
+file = "keep_high"
+ruin = "keep"
+size = 3.0
+height = 5.0
+smoke = 0.7
+
 [structures.keep]
 file = "keep"
 size = 3.0
@@ -181,6 +195,17 @@ smoke = 0.35
 file = "storehouse"
 size = 2.0
 height = 1.7
+
+[structures.tall_house]
+file = "house_tall"
+size = 2.0
+height = 2.3
+smoke = 0.45
+
+[structures.large_store]
+file = "storehouse_large"
+size = 2.0
+height = 2.1
 
 [structures.market]
 file = "market"
@@ -223,6 +248,12 @@ size = 2.0
 height = 1.9
 smoke = 1.2
 
+[structures.large_smithy]
+file = "blacksmith_large"
+size = 2.0
+height = 2.2
+smoke = 1.6
+
 [structures.pitch_works]
 file = "pitch_works"
 size = 2.0
@@ -235,6 +266,13 @@ size = 3.0
 authored = 2.0
 height = 2.9
 smoke = 0.3
+
+[structures.hall_of_arms]
+file = "barracks_large"
+size = 3.0
+authored = 2.0
+height = 3.7
+smoke = 0.4
 
 [structures.stable]
 file = "stable"

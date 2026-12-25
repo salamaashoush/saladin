@@ -11,7 +11,7 @@ from town import parts as p
 from .common import FIELD, kit
 from .great import crane, scaffold, yard
 
-KINDS = ("house", "granary", "storehouse", "market", "mosque", "mill", "bakery", "blacksmith", "pitch_works", "barracks", "stable", "siege_workshop")
+KINDS = ("house", "granary", "storehouse", "market", "mosque", "mill", "bakery", "blacksmith", "pitch_works", "barracks", "stable", "siege_workshop", "house_tall", "storehouse_large", "blacksmith_large", "barracks_large")
 FINISHED = {**civic.BUILDERS, **food.BUILDERS, **industry.BUILDERS, **war.BUILDERS}
 
 

@@ -47,6 +47,8 @@ pub struct FigureSpec {
 #[serde(deny_unknown_fields)]
 pub struct StructureSpec {
     pub file: String,
+    /// The piece whose frame and ruin it shares, when it has none of its own.
+    pub ruin: Option<String>,
     /// Drawn from the centre toward each linked neighbour.
     pub arm: Option<String>,
     /// Suffix of the walkway tile set, for walls that have one.
@@ -200,6 +202,6 @@ mod tests {
             assert!(root.join(format!("{}.glb", CATALOGUE.prop_file(name))).is_file(), "no {name}");
         }
         assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
-        assert_eq!(CATALOGUE.structures.len(), 43);
+        assert_eq!(CATALOGUE.structures.len(), 49);
     }
 }

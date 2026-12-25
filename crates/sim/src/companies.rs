@@ -11,6 +11,8 @@ pub const COMPANY_MAX: usize = 24;
 pub const CAP_BASE: i32 = 4;
 pub const CAP_PER_TIER: i32 = 2;
 pub const CAP_MAX: i32 = 14;
+/// Halls of arms that each add a point.
+pub const CAP_HALLS: i32 = 3;
 
 /// The most a realm can lead when it pays those beyond its strength: half as
 /// many again.

@@ -254,6 +254,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         size: (3, 3),
         price: Goods::of(&[(Good::Wood, 100)]),
         hp: 900,
+        levels: 2,
         labour: crate::fx!("40"),
         raises: &[
             CompanyKind::Sergeants,

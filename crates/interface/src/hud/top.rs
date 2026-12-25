@@ -236,7 +236,7 @@ fn strength_cell(f: &TownFacts, a: &ArmyFacts) -> El {
         .hover_fill(theme::PEARL.with_alpha(0.07))
         .tip(
             Tip::new("Host", format!("Your companies weigh {}.{:02} of {} you can lead. {} men.", f.led / 100, f.led % 100, f.cap, a.men))
-                .deep("Most companies weigh one, spear guard and light horse less. Raise the Keep for two more, and settle fiefs for one each. Half as many again serve for gold, and each asks more than the last. Unpaid, they go home.")
+                .deep("Most companies weigh one, spear guard and light horse less. Raise the Keep for two more, a hall of arms for one, and settle fiefs for one each. Half as many again serve for gold, and each asks more than the last. Unpaid, they go home.")
                 .fault(if pay > 0 { format!("Those beyond your strength cost {pay} gold a minute.") } else { String::new() }),
         )
         .kid(icon(Icon::Standard, 28.))

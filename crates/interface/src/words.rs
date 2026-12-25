@@ -195,6 +195,7 @@ pub fn level(k: BuildingKind, level: u8) -> &'static str {
         BuildingKind::Keep => ["First", "Second", "Third"][n],
         BuildingKind::GreatWork => ["First stage", "Second stage", "Finished"][n],
         BuildingKind::House => ["One storey", "Two storeys", ""][n],
+        BuildingKind::Barracks => ["Drill yard", "Hall of arms", ""][n],
         BuildingKind::Store | BuildingKind::Smithy => ["Small", "Large", ""][n],
         _ => ["Low", "High", ""][n],
     }
@@ -216,6 +217,9 @@ pub fn raise(k: BuildingKind, to: u8) -> (&'static str, String) {
         BuildingKind::House => ("Add a storey", format!("Beds for {} more.", beds(k, to) - beds(k, to - 1))),
         BuildingKind::Store => ("Enlarge it", format!("Room for {} more of every good.", room_in(k, to) - room_in(k, to - 1))),
         BuildingKind::Smithy => ("Enlarge it", "Mail for every new company, which bears a fifth more.".into()),
+        BuildingKind::Barracks => {
+            ("Raise a hall of arms", format!("You lead one more company. {} such halls count.", saladin_sim::companies::CAP_HALLS))
+        }
         _ => ("Raise it higher", "Higher, and three quarters stronger.".into()),
     }
 }

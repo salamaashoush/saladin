@@ -777,6 +777,30 @@ fn a_greater_smithy_goes_on_working_as_it_is_raised_and_sends_men_out_in_mail() 
 }
 
 #[test]
+fn a_hall_of_arms_leads_one_more_company_and_a_fourth_adds_nothing() {
+    let mut app = meadow(&[]);
+    let cap = |app: &mut App| commands::strength_led(app.world_mut(), 1).1.to_num::<i32>();
+    let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
+    let halls = [(0, 6), (6, 0), (-6, 0), (0, -7)].map(|(x, y)| {
+        setup::raise_piece(app.world_mut(), 1, BuildingKind::Barracks, keep.step(x, y), 0, 1)
+    });
+    let plain = cap(&mut app);
+    grant(&mut app, &EVERYTHING);
+    ask(&mut app, C::Upgrade { building: halls[0] }).unwrap();
+    assert_eq!(cap(&mut app), plain, "work begun leads nobody");
+    until(&mut app, 300, "the hall is raised", |w| get::<Building>(w, halls[0]).unwrap().level == 2);
+    assert_eq!(cap(&mut app), plain + 1);
+    for (n, &hall) in halls.iter().enumerate().skip(1) {
+        let e = app.world().resource::<GameIndex>().get(hall).unwrap();
+        app.world_mut().get_mut::<Building>(e).unwrap().level = 2;
+        assert_eq!(cap(&mut app), plain + (n as i32 + 1).min(3));
+    }
+    let e = app.world().resource::<GameIndex>().get(halls[0]).unwrap();
+    app.world_mut().get_mut::<Building>(e).unwrap().level = 1;
+    assert_eq!(cap(&mut app), plain + 3, "the fourth stood ready");
+}
+
+#[test]
 fn the_eye_sees_what_everybody_does() {
     use systems::{Doing, Scene, scene};
     let mut app = begin(generated(5, Theatre::Outremer, 1), 1);

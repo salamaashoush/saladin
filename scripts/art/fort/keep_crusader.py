@@ -11,16 +11,30 @@ FOOT, WALL = 1.36, 1.06
 TALUS, WALK, COURT = 0.72, 1.62, 1.12
 
 
-def build(low=False):
-    kit = Kit("keep_crusader", STYLES["crusader"], low)
+TOWERS = {
+    1: ((0.98, -0.98, 0.33, 1.86, 9),),
+    2: ((0.98, -0.98, 0.37, 2.08, 10), (-0.98, -0.98, 0.37, 2.08, 10), (0.98, 0.98, 0.35, 1.94, 9)),
+    3: ((0.98, -0.98, 0.40, 2.46, 11), (-0.98, -0.98, 0.40, 2.46, 11), (0.98, 0.98, 0.38, 2.30, 10)),
+}
+
+
+def build(low=False, tier=2):
+    """First a squat donjon behind one tower, then a towered ward, at last a great tower with a turret at each corner."""
+    kit = Kit(f"keep_{('low_', '', 'high_')[tier - 1]}crusader", STYLES["crusader"], low)
     _enceinte(kit)
-    for x, y, r, top, merlons in ((0.98, -0.98, 0.37, 2.08, 10), (-0.98, -0.98, 0.37, 2.08, 10), (0.98, 0.98, 0.35, 1.94, 9)):
+    for x, y, r, top, merlons in TOWERS[tier]:
         round_tower(kit, x, y, r, top, merlons=merlons)
         hatch(kit, x, y, top + 0.012)
-    _donjon(kit, -0.68, 0.68, 0.55, 3.02)
+    donjon = (2.34, 3.02, 3.56)[tier - 1]
+    _donjon(kit, -0.68, 0.68, 0.55, donjon)
+    if tier == 3:
+        for dx in (-0.53, 0.53):
+            for dy in (-0.53, 0.53):
+                round_tower(kit, -0.68 + dx, 0.68 + dy, 0.155, donjon + 0.44, foot=0.02, foot_height=0.60, merlons=6, reach=0.04, loop=0.86, launch=False)
+        kit.flag(-0.98, -0.98, 2.48, height=0.66, width=0.42, drop=0.22)
     _hall(kit)
     _gate(kit)
-    kit.flag(0.98, -0.98, 2.10, height=0.66, width=0.42, drop=0.22)
+    kit.flag(0.98, -0.98, TOWERS[tier][0][3] + 0.02, height=0.66, width=0.42, drop=0.22)
     scatter(kit, FOOT - 0.01, 26, gate=0.55)
     return kit
 
@@ -57,15 +71,15 @@ def _donjon(kit, x, y, half, top):
     for a, b in edges(corners):
         wall = Plane(a, b, 0.5, top)
         for u in (0.40, 0.60):
-            kit.loop(wall, u * wall.length, 2.76, width=0.07, tall=0.24)
+            kit.loop(wall, u * wall.length, top - 0.26, width=0.07, tall=0.24)
     kit.quoins([(px, py, math.copysign(1, px - x), math.copysign(1, py - y)) for px, py in corners], 0.62, top - 0.05)
     eave = loop_corners(x, y, 0.40, 0.40)
     apex = (x, y, top + 0.60)
     for a, b in edges(eave):
         kit.tiles((*a, top + 0.14), (*b, top + 0.14), apex, apex, TILE, row=0.10, tile=0.10)
         kit.add([(*a, top), (*b, top), (*b, top + 0.15), (*a, top + 0.15)], [(0, 1, 2, 3)], scaled(kit.stone, 0.9))
-    kit.cloth((x, y - half, 2.60), (1, 0, 0), (0, -1, 0), 0.46, 0.88, cross)
-    kit.cloth((x + half, y, 2.60), (0, 1, 0), (1, 0, 0), 0.46, 0.88, cross)
+    kit.cloth((x, y - half, top - 0.42), (1, 0, 0), (0, -1, 0), 0.46, 0.88, cross)
+    kit.cloth((x + half, y, top - 0.42), (0, 1, 0), (1, 0, 0), 0.46, 0.88, cross)
     kit.cloth((WALL, -0.06, 1.44), (0, 1, 0), (1, 0, 0), 0.40, 0.70, cross)
     kit.flag(x, y, top + 0.55, height=0.70, width=0.62, drop=0.30)
 

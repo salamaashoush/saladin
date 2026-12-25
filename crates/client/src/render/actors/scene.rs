@@ -195,9 +195,13 @@ impl FigureDraw {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StructureLook {
+    LowKeep,
     Keep,
+    HighKeep,
     House,
+    TallHouse,
     Store,
+    LargeStore,
     Market,
     Shrine,
     Farm,
@@ -205,8 +209,10 @@ pub enum StructureLook {
     Bakery,
     Fishery,
     Smithy,
+    LargeSmithy,
     PitchWorks,
     Barracks,
+    HallOfArms,
     Stable,
     Workshop,
     Harbour,
