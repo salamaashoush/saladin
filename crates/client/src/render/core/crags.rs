@@ -8,14 +8,21 @@ use super::sim_source::{GroundKind, LATTICE, TILES, lattice_at};
 
 /// Tent-filtered share of tiles that satisfy `is`, on the half-tile lattice.
 pub fn share(kind: &[GroundKind], is: impl Fn(GroundKind) -> bool) -> Vec<f32> {
-    let on: Vec<f32> = kind.iter().map(|kind| f32::from(is(*kind))).collect();
+    softened(&kind.iter().map(|kind| is(*kind)).collect::<Vec<_>>(), TILES)
+}
+
+/// The same for any choice of tiles, out of a piece of land that many tiles wide.
+pub fn softened(on: &[bool], wide: usize) -> Vec<f32> {
+    let deep = on.len() / wide;
+    let lattice = wide * 2 + 1;
+    let on: Vec<f32> = on.iter().map(|on| f32::from(*on)).collect();
     let tile = |x: isize, z: isize| {
-        let hold = |v: isize| v.clamp(0, TILES as isize - 1) as usize;
-        on[hold(z) * TILES + hold(x)]
+        let hold = |v: isize, side: usize| v.clamp(0, side as isize - 1) as usize;
+        on[hold(z, deep) * wide + hold(x, wide)]
     };
-    (0..LATTICE * LATTICE)
+    (0..lattice * (deep * 2 + 1))
         .map(|i| {
-            let (x, z) = ((i % LATTICE) as f32 * 0.5 - 0.5, (i / LATTICE) as f32 * 0.5 - 0.5);
+            let (x, z) = ((i % lattice) as f32 * 0.5 - 0.5, (i / lattice) as f32 * 0.5 - 0.5);
             let (cx, cz) = (x.round() as isize, z.round() as isize);
             let (mut sum, mut weight) = (0.0, 0.0);
             for dz in -1..=1 {
@@ -142,7 +149,7 @@ pub fn verge(kind: &[GroundKind], ground: &[f32]) -> Vec<f32> {
 }
 
 /// Height of a terrace riser.
-pub const RISER: f32 = 0.42;
+const RISER: f32 = 0.42;
 
 pub fn farmed(kind: GroundKind) -> bool {
     use GroundKind::*;

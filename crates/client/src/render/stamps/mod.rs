@@ -49,6 +49,9 @@ pub struct Stamp {
     pub amount: Vec4,
 }
 
+/// Ground kept bare, as the shader reads the last channel; twice that is a road.
+const TRODDEN: Vec4 = Vec4::new(0.0, 0.0, 0.0, 0.5);
+
 impl Stamp {
     fn disc(at: Vec2, radius: f32, amount: Vec4) -> Self {
         let seed = (at.x * 12.9898 + at.y * 78.233).sin().abs();
@@ -68,7 +71,12 @@ impl Stamp {
     }
 
     fn yard(at: Vec2, half: f32) -> Self {
-        Self { square: 1.0, reach: Vec2::splat(half), ..Self::disc(at, half, Vec4::W) }
+        Self { square: 1.0, reach: Vec2::splat(half), ..Self::disc(at, half, TRODDEN) }
+    }
+
+    /// Stones laid edge to edge on a bed of earth.
+    fn paving(at: Vec2, half: f32) -> Self {
+        Self { amount: Vec4::W * 1.4, ..Self::yard(at, half) }
     }
 }
 
@@ -86,6 +94,11 @@ pub struct StampLog {
 impl StampLog {
     pub fn press(&mut self, stamp: Stamp) {
         self.pending.push(stamp);
+    }
+
+    /// Worked ground about a building that takes in this place.
+    pub fn yard_at(&self, at: Vec2) -> Option<&Stamp> {
+        self.yards.iter().find(|yard| (at - yard.centre).abs().cmple(yard.reach).all())
     }
 
     /// Nobody has set foot here.
@@ -247,7 +260,7 @@ fn dug_up(draw: &PropDraw) -> Option<Stamp> {
     if draw.look.starts_with("crop_") {
         return Some(Stamp::yard(draw.at.xz(), 1.45));
     }
-    draw.look.starts_with("lode_").then(|| Stamp::disc(draw.at.xz(), 1.15 * draw.scale.x, Vec4::W))
+    draw.look.starts_with("lode_").then(|| Stamp::disc(draw.at.xz(), 1.15 * draw.scale.x, TRODDEN))
 }
 
 /// Yards are stamped from what stands, so a restored match has them all.
@@ -271,9 +284,9 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
         .map(|(draw, skirt)| Stamp::yard(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + skirt))
         .chain(dug().map(|(_, stamp)| stamp))
         .chain(scene.grounds.iter().map(|dug| match dug.look {
-            GroundLook::Road => Stamp::yard(dug.at, 0.92),
-            GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 1.0, 1.0), ..Stamp::yard(dug.at, 0.80) },
-            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.9, 0.0, 0.6), ..Stamp::yard(dug.at, 0.75) },
+            GroundLook::Road => Stamp::paving(dug.at, 0.98),
+            GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 1.0, 0.5), ..Stamp::yard(dug.at, 0.80) },
+            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.9, 0.0, 0.3), ..Stamp::yard(dug.at, 0.75) },
         }))
         .collect();
     log.yards_changed = true;

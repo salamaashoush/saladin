@@ -61,7 +61,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let marks = stamps_at(foot);
     let road = land_at(foot).road;
     let clump = value_noise(foot * 0.75 + 11.0);
-    let trodden = max(smoothstep(0.04, 0.45, marks.wear), max(smoothstep(0.1, 0.5, marks.apron), smoothstep(0.05, 0.4, marks.scorch)));
+    let trodden = max(smoothstep(0.04, 0.45, marks.wear), max(smoothstep(0.05, 0.25, marks.apron), smoothstep(0.05, 0.4, marks.scorch)));
     let reeds = step(0.6, sward.y);
     var thick = sward.x * mix(0.55 + clump * 0.75, 1.0, grain);
     thick *= 1.0 - trodden;

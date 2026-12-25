@@ -9,7 +9,9 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 
 use super::models::{Model, UpTo, choose_level};
-use super::{bounds, terraces};
+use super::bounds;
+use crate::render::actors::catalogue::drawn;
+use crate::render::actors::scene::ActorId;
 use crate::render::core::crags;
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::noise::{draw, noise, ramp};
@@ -77,8 +79,6 @@ pub enum Plant {
     Hedge,
     PricklyPear,
     DryWall,
-    TumbledWall,
-    Terrace,
 }
 
 use Plant::*;
@@ -86,7 +86,9 @@ use Plant::*;
 struct Habitus {
     /// Baked models it is drawn with, one picked for each place.
     models: &'static [&'static str],
-    scale: f32,
+    /// Real height when grown. What is laid along the ground keeps the size it
+    /// was made in, for that has to fit the ground.
+    metres: Option<f32>,
     habit: Habit,
 }
 
@@ -98,38 +100,41 @@ enum Habit {
 }
 
 impl Plant {
-    pub const ALL: [Self; 23] = [
+    /// Real height when grown, for what has one of its own.
+    pub fn metres(self) -> Option<f32> {
+        self.growth().metres
+    }
+
+    pub const ALL: [Self; 21] = [
         Oak, Plane, Cedar, Pine, Cypress, Olive, DatePalm, Acacia, Sapling, KermesOak, Sage, Broom, Oleander, Reeds, Rock,
-        Boulder, Pebbles, GravelBar, Hedge, PricklyPear, DryWall, TumbledWall, Terrace,
+        Boulder, Pebbles, GravelBar, Hedge, PricklyPear, DryWall,
     ];
 
     fn growth(self) -> Habitus {
-        let (habit, scale, models): (_, _, &'static [&'static str]) = match self {
-            Oak => (Habit::Tree, 0.95, &["tree_broadleaf_1", "tree_broadleaf_2", "tree_broadleaf_3"]),
-            Plane => (Habit::Tree, 0.92, &["tree_broadleaf_tall_1", "tree_broadleaf_tall_2", "tree_broadleaf_tall_3"]),
-            Cedar => (Habit::Tree, 1.0, &["tree_cedar_1", "tree_cedar_2", "tree_cedar_3"]),
-            Pine => (Habit::Tree, 1.05, &["tree_pine_1", "tree_pine_2", "tree_pine_3"]),
-            Cypress => (Habit::Tree, 0.92, &["tree_cypress_1", "tree_cypress_2", "tree_cypress_3"]),
-            Olive => (Habit::Tree, 0.92, &["tree_olive_1", "tree_olive_2", "tree_olive_3"]),
-            DatePalm => (Habit::Tree, 0.98, &["tree_palm_1", "tree_palm_2", "tree_palm_3"]),
-            Acacia => (Habit::Tree, 1.05, &["tree_acacia_1", "tree_acacia_2", "tree_acacia_3"]),
-            Sapling => (Habit::Brush, 1.0, &["prop_sapling_1", "prop_sapling_2"]),
-            KermesOak => (Habit::Brush, 1.1, &["prop_shrub_1"]),
-            Sage => (Habit::Brush, 1.0, &["prop_shrub_2"]),
-            Broom => (Habit::Brush, 1.0, &["prop_shrub_3"]),
-            Oleander => (Habit::Brush, 1.1, &["prop_shrub_4"]),
-            Reeds => (Habit::Brush, 0.85, &["prop_reeds_1", "prop_reeds_2", "prop_reeds_3"]),
-            Rock => (Habit::Stone, 1.0, &["prop_rock_1", "prop_rock_2", "prop_rock_3"]),
-            Boulder => (Habit::Stone, 0.85, &["prop_boulder_1", "prop_boulder_2", "prop_boulder_3"]),
-            Pebbles => (Habit::Stone, 1.0, &["prop_pebbles_1", "prop_pebbles_2"]),
-            GravelBar => (Habit::Stone, 0.9, &["gravel_bar_1", "gravel_bar_2", "gravel_bar_3"]),
-            Hedge => (Habit::Brush, 1.0, &["hedge_1", "hedge_2"]),
-            PricklyPear => (Habit::Brush, 1.0, &["hedge_3"]),
-            DryWall => (Habit::Stone, 1.0, &["drywall_1", "drywall_2"]),
-            TumbledWall => (Habit::Stone, 1.0, &["drywall_3"]),
-            Terrace => (Habit::Stone, 1.0, &["terrace_1"]),
+        let (habit, metres, models): (_, _, &'static [&'static str]) = match self {
+            Oak => (Habit::Tree, Some(7.0), &["tree_broadleaf_1", "tree_broadleaf_2", "tree_broadleaf_3"]),
+            Plane => (Habit::Tree, Some(11.0), &["tree_broadleaf_tall_1", "tree_broadleaf_tall_2", "tree_broadleaf_tall_3"]),
+            Cedar => (Habit::Tree, Some(12.0), &["tree_cedar_1", "tree_cedar_2", "tree_cedar_3"]),
+            Pine => (Habit::Tree, Some(11.0), &["tree_pine_1", "tree_pine_2", "tree_pine_3"]),
+            Cypress => (Habit::Tree, Some(12.0), &["tree_cypress_1", "tree_cypress_2", "tree_cypress_3"]),
+            Olive => (Habit::Tree, Some(4.5), &["tree_olive_1", "tree_olive_2", "tree_olive_3"]),
+            DatePalm => (Habit::Tree, Some(10.0), &["tree_palm_1", "tree_palm_2", "tree_palm_3"]),
+            Acacia => (Habit::Tree, Some(5.0), &["tree_acacia_1", "tree_acacia_2", "tree_acacia_3"]),
+            Sapling => (Habit::Brush, Some(2.0), &["prop_sapling_1", "prop_sapling_2"]),
+            KermesOak => (Habit::Brush, Some(1.2), &["prop_shrub_1"]),
+            Sage => (Habit::Brush, Some(0.7), &["prop_shrub_2"]),
+            Broom => (Habit::Brush, Some(1.3), &["prop_shrub_3"]),
+            Oleander => (Habit::Brush, Some(2.2), &["prop_shrub_4"]),
+            Reeds => (Habit::Brush, Some(2.6), &["prop_reeds_1", "prop_reeds_2", "prop_reeds_3"]),
+            Rock => (Habit::Stone, Some(0.4), &["prop_rock_1", "prop_rock_2", "prop_rock_3"]),
+            Boulder => (Habit::Stone, Some(1.1), &["prop_boulder_1", "prop_boulder_2", "prop_boulder_3"]),
+            Pebbles => (Habit::Stone, None, &["prop_pebbles_1", "prop_pebbles_2"]),
+            GravelBar => (Habit::Stone, None, &["gravel_bar_1", "gravel_bar_2", "gravel_bar_3"]),
+            Hedge => (Habit::Brush, None, &["hedge_1", "hedge_2"]),
+            PricklyPear => (Habit::Brush, None, &["hedge_3"]),
+            DryWall => (Habit::Stone, None, &["drywall_1", "drywall_2"]),
         };
-        Habitus { models, scale, habit }
+        Habitus { models, metres, habit }
     }
 
     /// Whether its leaves close into one mass, which then throws one shadow.
@@ -141,7 +146,7 @@ impl Plant {
     /// of its own, which spares some of the bushes.
     fn speck(self, lot: f32) -> bool {
         match self {
-            Hedge | PricklyPear | DryWall | TumbledWall | Terrace | Pebbles | GravelBar => true,
+            Hedge | PricklyPear | DryWall | Pebbles | GravelBar => true,
             KermesOak | Sage | Broom | Oleander => (lot * 7.0).fract().abs() < 0.65,
             _ => false,
         }
@@ -153,7 +158,7 @@ impl Plant {
 
     /// Set along a line or in the lie of a slope, so its height is its own.
     fn built(self) -> bool {
-        matches!(self, Hedge | PricklyPear | DryWall | TumbledWall | Terrace)
+        matches!(self, Hedge | PricklyPear | DryWall)
     }
 }
 
@@ -220,6 +225,26 @@ pub struct Placed {
     pub at: Vec2,
     pub scale: f32,
     pub turn: f32,
+}
+
+/// What a drawn plant is, for whoever points at it later.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Sown {
+    pub plant: Plant,
+    pub model: &'static str,
+    /// Which of the plants of its tile it is.
+    pub nth: usize,
+    pub seat: Seat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    /// Grows wild on this tile.
+    Wild(IVec2),
+    /// The same tree over again beyond the border.
+    Beyond,
+    /// Timber somebody can fell.
+    Timber(ActorId),
 }
 
 /// Open ground kept around every home, so a town is never founded in a thicket.
@@ -309,10 +334,20 @@ pub fn placed(field: &HeightField, taken: impl Fn(i32, i32) -> bool) -> Vec<Plac
         let depth = || crate::terrain::height_at(field, at.x, at.y) - bed_height_at(field, at.x, at.y);
         inside(x) && inside(z) && !roads[tile_of(x, z)] && !taken(x, z) && depth() <= 0.25
     };
-    out.extend(bounds::placed(fields, &roads).into_iter().filter(|placed| open(placed.at)));
-    out.extend(terraces::placed(field).into_iter().filter(|placed| open(placed.at)));
     out.extend(waterside(field, salt).into_iter().filter(|placed| open(placed.at)));
     out
+}
+
+/// What closes the precious plots. `taken` as for `placed`.
+fn fences(field: &HeightField, taken: impl Fn(i32, i32) -> bool) -> (Vec<bounds::Fence>, Vec<(usize, u16)>) {
+    let fields = field.fields();
+    let free = |at: Vec2| {
+        let (x, z) = (at.x.floor() as i32, at.y.floor() as i32);
+        let inside = |v: i32| (0..TILES as i32).contains(&(v + APRON as i32));
+        inside(x) && inside(z) && !taken(x, z) && fields.kind[tile_of(x, z)] != GroundKind::Cliff
+    };
+    let wet = |at: Vec2| crate::terrain::height_at(field, at.x, at.y) - bed_height_at(field, at.x, at.y) > 0.05;
+    bounds::placed(fields, free, wet)
 }
 
 fn tile_of(x: i32, z: i32) -> usize {
@@ -396,7 +431,12 @@ pub fn road_tiles(fields: &WorldFields) -> Vec<bool> {
 
 /// What grows, by tile, so that it can be cleared from under a building.
 #[derive(Resource, Default)]
-pub struct Growth(HashMap<(i32, i32), Grown>);
+pub struct Growth {
+    tiles: HashMap<(i32, i32), Grown>,
+    /// Fences by the ground they close, and which that is for each closed tile.
+    fences: Vec<(u16, Vec<Entity>)>,
+    closed: HashMap<(i32, i32), u16>,
+}
 
 #[derive(Default)]
 struct Grown {
@@ -424,13 +464,22 @@ pub fn around(tiles: &HashSet<(i32, i32)>) -> HashSet<(i32, i32)> {
 }
 
 fn grub_out(mut commands: Commands, built: Res<BuiltOver>, mut growth: ResMut<Growth>) {
+    // A plot somebody builds in is a yard now, and a fence with a hole in it is none.
+    let opened: HashSet<u16> = built.0.iter().filter_map(|tile| growth.closed.get(tile).copied()).collect();
+    growth.fences.retain_mut(|(closes, pieces)| {
+        let needed = !opened.contains(closes);
+        if !needed {
+            pieces.drain(..).for_each(|piece| commands.entity(piece).despawn());
+        }
+        needed
+    });
     for tile in &built.0 {
-        for plant in growth.0.get_mut(tile).map(|grown| std::mem::take(&mut grown.low)).unwrap_or_default() {
+        for plant in growth.tiles.get_mut(tile).map(|grown| std::mem::take(&mut grown.low)).unwrap_or_default() {
             commands.entity(plant).despawn();
         }
     }
     for tile in around(&built.0) {
-        for tree in growth.0.get_mut(&tile).map(|grown| std::mem::take(&mut grown.trees)).unwrap_or_default() {
+        for tree in growth.tiles.get_mut(&tile).map(|grown| std::mem::take(&mut grown.trees)).unwrap_or_default() {
             commands.entity(tree).despawn();
         }
     }
@@ -445,7 +494,7 @@ fn step_aside(
     let now = around(&planned.0);
     for tile in now.symmetric_difference(&aside) {
         let shown = if now.contains(tile) { Visibility::Hidden } else { Visibility::Inherited };
-        for tree in growth.0.get(tile).into_iter().flat_map(|grown| &grown.trees) {
+        for tree in growth.tiles.get(tile).into_iter().flat_map(|grown| &grown.trees) {
             if let Ok(mut visibility) = trees.get_mut(*tree) {
                 visibility.set_if_neq(shown);
             }
@@ -465,9 +514,13 @@ impl Foliage {
     fn load(meshes: &mut Assets<Mesh>, leaves: Handle<PlantMaterial>) -> Self {
         let models = Plant::ALL.map(|plant| {
             let growth = plant.growth();
-            let found: Vec<Model> = growth.models.iter().filter_map(|name| Model::load(name, plant.massive(), meshes)).collect();
+            let mut found: Vec<Model> = growth.models.iter().filter_map(|name| Model::load(name, plant.massive(), meshes)).collect();
             if found.len() < growth.models.len() {
                 warn!("{plant:?} has only {} of its {} models", found.len(), growth.models.len());
+            }
+            if let Some(metres) = growth.metres.filter(|_| !found.is_empty()) {
+                let usual = found.iter().map(|model| model.tall).sum::<f32>() / found.len() as f32;
+                found.iter_mut().for_each(|model| model.grown = drawn(metres) / usual);
             }
             found
         });
@@ -521,12 +574,16 @@ pub fn spawn(
     let basalt = material(Color::srgb(0.42, 0.42, 0.45), Vec4::new(0.0, 0.16, 1.0, 0.0));
     let foliage = Foliage::load(meshes, tree.clone());
     let mut grid = Growth::default();
+    let (fences, closed) = fences(field, &taken);
+    let mut counted: HashMap<(i32, i32), usize> = HashMap::new();
     let fields = field.fields();
-    for p in placed(field, taken) {
+    grid.closed = closed.into_iter().map(|(i, ground)| (((i % TILES) as i32 - APRON as i32, (i / TILES) as i32 - APRON as i32), ground)).collect();
+    let wild = placed(field, taken).into_iter().map(|p| (p, None));
+    for (p, closes) in wild.chain(fences.into_iter().map(|fence| (fence.placed, Some(fence.closes)))) {
         let growth = p.plant.growth();
         let (x, z) = (p.at.x.floor() as i32, p.at.y.floor() as i32);
         let Some(model) = foliage.model(p.plant, draw((p.at.x * 8.0) as i32, (p.at.y * 8.0) as i32, 0x5a9e)) else { continue };
-        let scale = p.scale * growth.scale;
+        let scale = p.scale * model.grown;
         let dark = matches!(fields.kind[tile_of(x, z)], GroundKind::Basalt | GroundKind::BasaltTurf);
         let (settle, sink, material) = match growth.habit {
             Habit::Tree => (0.1, 0.03, &tree),
@@ -534,16 +591,17 @@ pub fn spawn(
             Habit::Stone => (0.85, 0.05, if dark { &basalt } else { &stone }),
         };
         let normal = bed_normal_at(field, p.at.x, p.at.y);
-        let (settle, height) = match p.plant {
-            Terrace => (0.0, terraces::base(field, &p)),
-            plant => (if plant.built() { 0.9 } else { settle }, bed_height_at(field, p.at.x, p.at.y) - sink * scale),
-        };
+        let settle = if p.plant.built() { 0.9 } else { settle };
+        let height = bed_height_at(field, p.at.x, p.at.y) - sink * scale;
         let transform = Transform::from_xyz(p.at.x, height, p.at.y)
             .with_rotation(
                 Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(normal, settle).normalize()) * Quat::from_rotation_y(p.turn),
             )
             .with_scale(Vec3::splat(scale));
-        let drawn = commands.spawn((model.body(material, transform), MatchScoped)).id();
+        let nth = counted.entry((x, z)).or_default();
+        let sown = Sown { plant: p.plant, model: model.name, nth: *nth, seat: Seat::Wild(IVec2::new(x, z)) };
+        *nth += 1;
+        let drawn = commands.spawn((model.body(material, transform), sown, MatchScoped)).id();
         if p.plant.speck(p.turn) {
             commands.entity(drawn).insert(UpTo(2));
         }
@@ -558,11 +616,13 @@ pub fn spawn(
         if growth.habit == Habit::Tree {
             for (at, lift) in beyond::double(fields, p.at).into_iter().filter(|(at, _)| (at - PLAY as f32 * 0.5).abs().max_element() < FARTHEST) {
                 let far = transform.with_translation(Vec3::new(at.x, transform.translation.y + lift, at.y));
-                commands.spawn((model.body(material, far), MatchScoped));
+                commands.spawn((model.body(material, far), Sown { seat: Seat::Beyond, ..sown }, MatchScoped));
             }
         }
-        if (0..PLAY as i32).contains(&x) && (0..PLAY as i32).contains(&z) {
-            let grown = grid.0.entry((x, z)).or_default();
+        if let Some(closes) = closes {
+            grid.fences.push((closes, standing));
+        } else if (0..PLAY as i32).contains(&x) && (0..PLAY as i32).contains(&z) {
+            let grown = grid.tiles.entry((x, z)).or_default();
             if growth.habit == Habit::Tree { &mut grown.trees } else { &mut grown.low }.extend(standing);
         }
     }

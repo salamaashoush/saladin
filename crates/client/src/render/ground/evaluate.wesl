@@ -253,18 +253,22 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     let turf = clamp(weight[LUSH] + weight[DRY], 0.0, 1.0);
     var trail = 0.0;
     if turf > 0.3 && frame.time.w < 70.0 { trail = sheep_track(p + ragged * 0.35) * smoothstep(0.3, 0.7, turf) * (1.0 - smoothstep(50.0, 70.0, frame.time.w)); }
-    let tread = max(max(road, trail * 0.62), max(smoothstep(0.10, 0.55, marks.wear), smoothstep(0.15, 0.6, marks.apron)));
+    // Half the mark is ground kept bare by work, the whole of it a laid road.
+    let bare = min(marks.apron * 2.0, 1.0);
+    let laid_road = smoothstep(0.62, 0.86, marks.apron);
+    let tread = max(max(road, trail * 0.62), max(smoothstep(0.10, 0.55, marks.wear), smoothstep(0.15, 0.6, bare)));
     for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - tread; }
     let paved = max(
         road * smoothstep(0.15, 0.55, verge + grit * 0.6),
-        smoothstep(0.35, 0.8, marks.apron * 0.6 + marks.wear * 0.7 + grit * 0.3),
+        smoothstep(0.35, 0.8, bare * 0.6 + marks.wear * 0.7 + grit * 0.3),
     );
     // Where the way comes down to fresh water the earth is washed off it and
     // clean gravel lies across the bed and up both banks.
     let washed = smoothstep(-1.7, -0.6, land.road + grit * 0.5) * (1.0 - smoothstep(0.7, 2.3, water.shore + grit * 0.9)) * wades(p, water.flow);
     let ford = max(washed, smoothstep(0.30, 0.70, land.ford + grit * 0.5)) * smoothstep(0.35, 0.65, land.fresh) * (1.0 - crag);
-    weight[SOIL] += tread * (1.0 - paved * 0.5);
-    weight[COBBLES] += tread * paved * 0.5;
+    let stones = max(paved * 0.5, laid_road * (0.90 - 0.25 * smoothstep(0.62, 0.80, value_noise(p * 0.9 + 21.0))));
+    weight[SOIL] += tread * (1.0 - stones);
+    weight[COBBLES] += tread * stones;
     for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - ford; }
     weight[GRAVEL] += ford * 0.65;
     weight[COBBLES] += ford * 0.35;
