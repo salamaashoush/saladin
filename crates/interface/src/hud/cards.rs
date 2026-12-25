@@ -26,8 +26,36 @@ fn mark(device: Icon, c: Color) -> El {
 
 /// Width of the card of the only company in hand.
 const ALONE: f32 = 92.;
+/// Least width of a card, and of one in a host so large that it stands in two rows.
+const NARROW: f32 = 47.;
+const SMALL: f32 = 40.;
+const GAP: f32 = 5.;
 
-fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    Alone,
+    Full(f32),
+    Small(f32),
+}
+
+impl Cut {
+    fn pick(self, alone: f32, full: f32, small: f32) -> f32 {
+        match self {
+            Cut::Alone => alone,
+            Cut::Full(_) => full,
+            Cut::Small(_) => small,
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            Cut::Alone => ALONE,
+            Cut::Full(w) | Cut::Small(w) => w,
+        }
+    }
+}
+
+fn card(c: &Common, f: &CompanyFact, held: bool, cut: Cut) -> El {
     let l = &c.me.livery;
     let dye = c.prefs.dyes.of(c.me.seat, crate::theme::Side::Mine);
     let (task_icon, task) = words::task(f.task);
@@ -66,9 +94,9 @@ fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
     let picture = el()
         .centred()
         .wide()
-        .h(if alone { 78. } else { 60. })
+        .h(cut.pick(78., 60., 42.))
         .surface(Surface::shield(l, dye, c.me.seat).lit(held).dimmed(f.spirit == Spirit::Broken))
-        .kid(icon(words::company_icon(f.kind), if alone { 52. } else { 41. }).tint(theme::PEARL).margin(0., 0., 0., 6.));
+        .kid(icon(words::company_icon(f.kind), cut.pick(52., 41., 30.)).tint(theme::PEARL).margin(0., 0., 0., cut.pick(6., 6., 4.)));
     let part = f.men as f32 / f.size.max(1) as f32;
     let select = |add| UiAction::Select { what: Selection { companies: vec![f.id], ..default() }, add };
     let nerve = spirit_colour(f.spirit);
@@ -81,13 +109,13 @@ fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
     ];
     let marks = col(1.)
         .pin(None, Some(-4.), Some(-4.), None)
-        .kids(alarms.into_iter().filter(|(on, ..)| *on).take(3).map(|(_, i, t)| mark(i, t)));
+        .kids(alarms.into_iter().filter(|(on, ..)| *on).take(cut.pick(3., 3., 1.) as usize).map(|(_, i, t)| mark(i, t)));
     let e = col(3.)
         .key(f.id)
-        .w(if alone { ALONE } else { w })
+        .w(cut.width())
         .rigid()
         .surface(Surface::quiet(l).chosen(held))
-        .pad(5., 5.)
+        .pad(cut.pick(5., 5., 4.), cut.pick(5., 5., 4.))
         .act(select(false))
         .act_right(select(true))
         .tip(tip)
@@ -95,11 +123,11 @@ fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
         .kid(
             row(3.)
                 .justify(JustifyContent::Center)
-                .kid(text(f.men.to_string(), Type::Figure).px(if alone { 24. } else { 20. }).tint(if part < 0.5 { theme::WARN } else { theme::PEARL }))
-                .kid(icon(state.0, if alone { 24. } else { 19. }).tint(theme::PEARL_DIM)),
+                .kid(text(f.men.to_string(), Type::Figure).px(cut.pick(24., 20., 16.)).tint(if part < 0.5 { theme::WARN } else { theme::PEARL }))
+                .kid(icon(state.0, cut.pick(24., 19., 14.)).tint(theme::PEARL_DIM)),
         )
-        .kid(kit::bar(l, None, if alone { 9. } else { 7. }, part, theme::GOOD))
-        .kid(kit::bar(l, None, if alone { 9. } else { 7. }, f.nerve as f32 / 100., nerve))
+        .kid(kit::bar(l, None, cut.pick(9., 7., 5.), part, theme::GOOD))
+        .kid(kit::bar(l, None, cut.pick(9., 7., 5.), f.nerve as f32 / 100., nerve))
         .kid(marks);
     let e = e.when(f.group.is_some(), |e| {
         e.kid(row(0.).pin(Some(-4.), Some(-6.), None, None).kid(kit::cap(&f.group.unwrap_or(0).to_string())))
@@ -154,11 +182,18 @@ fn cards(c: Common, army: Res<ArmyFacts>, picked: Res<Selection>, groups: Res<Gr
     }
     let l = &c.me.livery;
     let room = c.canvas.span() - super::map::SIDE - super::deck::WIDE - 72. - 78.;
-    let n = army.companies.len().max(1) as f32;
+    let count = army.companies.len();
+    let n = count.max(1) as f32;
+    let two = room / n - GAP < NARROW;
     // The one in hand stands out from its fellows.
-    let alone = picked.companies.len() == 1;
-    let w = if alone && n > 1. { (room - ALONE - 5.) / (n - 1.) } else { room / n } - 5.;
-    let w = w.clamp(47., 72.);
+    let alone = picked.companies.len() == 1 && !two;
+    let w = if alone && n > 1. { (room - ALONE - GAP) / (n - 1.) } else { room / n } - GAP;
+    let across = if two { count.div_ceil(2) } else { count.max(1) };
+    let cut = |f: &CompanyFact| match two {
+        true => Cut::Small((room / across as f32 - GAP).clamp(SMALL, NARROW)),
+        false if alone && picked.companies.contains(&f.id) => Cut::Alone,
+        false => Cut::Full(w.clamp(NARROW, 72.)),
+    };
     let tabs = (1..=10).map(|g| g % 10).filter(|&g| !groups.0[g].is_empty()).map(|g| {
         let on = !picked.companies.is_empty() && groups.0[g].iter().all(|id| picked.companies.contains(id));
         row(5.)
@@ -177,7 +212,9 @@ fn cards(c: Common, army: Res<ArmyFacts>, picked: Res<Selection>, groups: Res<Gr
         .mark("cards")
         .solid()
         .maybe(army.lord.map(|f| lord_card(&c, &f, picked.commander, army.get(f.with))))
-        .kids(army.companies.iter().map(|f| card(&c, f, picked.companies.contains(&f.id), alone && picked.companies.contains(&f.id), w)));
+        .kid(col(GAP).kids(army.companies.chunks(across).enumerate().map(|(n, rank)| {
+            row(GAP).key(n as u64).align(AlignItems::FlexEnd).kids(rank.iter().map(|f| card(&c, f, picked.companies.contains(&f.id), cut(f))))
+        })));
     Some(
         col(8.)
             .align(AlignItems::Center)
