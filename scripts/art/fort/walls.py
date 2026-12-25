@@ -7,14 +7,15 @@ share walk height and parapet lines so any junction closes.
 """
 
 
+import scale
 from kit import Drum, Kit, Plane, mixed, scaled
 
 from .style import STYLES, edges, loop_corners
 
-WALK = 0.98
+WALK = scale.deck("wall")
 BODY, FOOT = 0.165, 0.235
 PIER, PIER_FOOT = 0.215, 0.275
-RAIL_DEPTH, RAIL, MERLON = 0.075, 0.09, 0.17
+RAIL_DEPTH, RAIL, MERLON = 0.075, scale.SILL, scale.MERLON
 
 
 def wall(faction, low=False):

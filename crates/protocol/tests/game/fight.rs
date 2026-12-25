@@ -424,7 +424,7 @@ fn a_charge_throws_men_down_and_horses_keep_their_own_room() {
         for (n, a) in horse.iter().enumerate() {
             for b in &horse[n + 1..] {
                 looked += 1;
-                tight += usize::from(dist(*a, *b) < fx!("0.6"));
+                tight += usize::from(dist(*a, *b) < company_def(CompanyKind::Knights).radius * fx!("1.4"));
             }
         }
     }

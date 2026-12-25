@@ -291,7 +291,14 @@ pub struct LockstepDriver {
     calm: u64,
     asked_back: bool,
     failure: Option<NetFailure>,
-    recording: Option<Replay>,
+    recording: Option<Recorder>,
+}
+
+/// A recording that somebody besides the driver may read while it grows.
+pub type Recorder = Arc<Mutex<Replay>>;
+
+fn held(recorder: &Recorder) -> std::sync::MutexGuard<'_, Replay> {
+    recorder.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl LockstepDriver {
@@ -318,11 +325,17 @@ impl LockstepDriver {
 
     /// Keep a replay of everything this driver applies from here on.
     pub fn record(&mut self, replay: Replay) {
-        self.recording = Some(replay);
+        self.recording = Some(Arc::new(Mutex::new(replay)));
     }
 
-    pub fn recording(&self) -> Option<&Replay> {
-        self.recording.as_ref()
+    pub fn recording(&self) -> Option<Replay> {
+        self.recording.as_ref().map(|replay| held(replay).clone())
+    }
+
+    /// The recording itself, which goes on growing. It holds each batch before
+    /// the batch is played, so it outlives a tick that never ends.
+    pub fn recorder(&self) -> Option<Recorder> {
+        self.recording.clone()
     }
 
     pub fn delay(&self) -> u64 {
@@ -374,8 +387,8 @@ impl LockstepDriver {
             return false;
         };
         self.govern(transport);
-        if let Some(r) = &mut self.recording {
-            r.note(self.tick, &batch);
+        if let Some(r) = &self.recording {
+            held(r).note(self.tick, &batch);
         }
         let queue = &mut world.resource_mut::<CommandQueue>().0;
         for (sender, commands) in batch {
@@ -383,13 +396,13 @@ impl LockstepDriver {
         }
         step(world);
         self.tick += 1;
-        if let Some(r) = &mut self.recording {
-            r.length = world.resource::<crate::Tick>().0;
+        if let Some(r) = &self.recording {
+            held(r).length = world.resource::<crate::Tick>().0;
         }
         if self.tick.is_multiple_of(HASH_INTERVAL) {
             let hash = world.resource::<StateHash>().0;
-            if let Some(r) = &mut self.recording {
-                r.seal(self.tick, hash);
+            if let Some(r) = &self.recording {
+                held(r).seal(self.tick, hash);
             }
             transport.report_state(self.tick, hash);
             self.halted_by(transport);

@@ -4,7 +4,7 @@ use crate::math::{Fx, V2};
 use serde::{Deserialize, Serialize};
 
 /// Side of the Keep's square footprint, which every seat is validated for.
-pub const KEEP_FOOTPRINT: i32 = 3;
+pub const KEEP_FOOTPRINT: i32 = crate::scale::ground("keep").0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Tile {

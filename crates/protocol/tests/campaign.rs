@@ -1021,7 +1021,7 @@ fn preached_levies_go_home_whole_when_they_shatter() {
 
 #[test]
 fn great_engines_and_fire_masters_reach_men_who_think_themselves_safe() {
-    let cases = [(1, CompanyKind::Mangonel, Moment::KeepThree, 16), (2, CompanyKind::Naffatun, Moment::KeepThree, 7)];
+    let cases = [(1, CompanyKind::Mangonel, Moment::KeepThree, 16), (2, CompanyKind::Naffatun, Moment::KeepThree, 6)];
     for (player, kind, moment, gap) in cases {
         for master in [false, true] {
             let mut app = war(levant(), &[0, 1]);

@@ -18,6 +18,7 @@ import bpy
 from mathutils import Vector
 
 import figures
+import scale
 import scenes
 import studio
 from assets import ASSETS
@@ -36,6 +37,7 @@ def place(name, at, yaw=0.0, z=0.0, source=False):
     if not source:
         root = studio.load(BAKED / f"{name}.glb", at, yaw, team, BAKED / name)
         root.location.z = z
+        root.scale = [scale.grown(name)] * 3
         return
     mesh = bpy.data.meshes.get(name)
     if mesh:
@@ -45,6 +47,7 @@ def place(name, at, yaw=0.0, z=0.0, source=False):
         obj = ASSETS[name](False).build()
         obj.data.materials.append(studio.vertex_color_material(team, "Col"))
     obj.location, obj.rotation_euler = (at[0], at[1], z), (0, 0, yaw)
+    obj.scale = [scale.grown(name)] * 3
 
 
 def unit(name, at, yaw=0.0, z=0.0, holder="crusader"):
@@ -54,7 +57,9 @@ def unit(name, at, yaw=0.0, z=0.0, holder="crusader"):
     if name in MODELS:
         build, spec = MODELS[name]
         team = studio.TEAM_COLORS.get(faction if faction in studio.TEAM_COLORS else holder)
-        figures.show(build(), at, yaw, studio.srgb(team), spec.get("tunic", 0.0), z, spec["folder"] == "units")
+        shown = figures.show(build(), at, yaw, studio.srgb(team), spec.get("tunic", 0.0), z, spec["folder"] == "units")
+        if spec["folder"] == "units":
+            shown.scale = [scale.MAN / scale.LIBRARY["filed_man"]] * 3
     elif path.exists():
         studio.load(path, at, yaw, studio.TEAM_COLORS[faction]).location.z = z
 
@@ -87,7 +92,7 @@ def main():
         place(name, origin, source=args.source)
         front = origin - up * args.spacing * 0.42 + right * args.spacing * 0.2
         if faction != "neutral":
-            unit(f"spearman_{faction}", front)
+            unit("settler_man_crusader_1", front)
     studio.camera(Vector((0, 0, 0.7)), args.view, yaw)
     studio.render(args.out.resolve())
 

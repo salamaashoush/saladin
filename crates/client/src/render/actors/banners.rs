@@ -24,8 +24,19 @@ const FLY: f32 = 0.46;
 const HOIST: f32 = 0.34;
 
 #[derive(Component)]
-struct Banner {
+pub struct Banner {
     row: u32,
+    pub of: ActorId,
+    /// By somebody in a company, rather than planted in the ground.
+    pub carried: bool,
+}
+
+impl Banner {
+    /// Height of the pole as it is drawn, and how long and how deep the cloth.
+    pub fn size(&self, cast: &Cast) -> Option<(f32, Vec2)> {
+        let row = cast.row(self.row)?;
+        Some((row.unit, Vec2::new(FLY, HOIST) * row.unit * row.cloth))
+    }
 }
 
 #[derive(Resource, Default)]
@@ -163,7 +174,7 @@ fn fly(
         let Some(index) = cast.take(wanted) else { continue };
         let entity = commands
             .spawn((
-                Banner { row: index },
+                Banner { row: index, of: draw.id, carried: key.0 },
                 Mesh3d(CLOTH),
                 MeshMaterial3d(FIGURE_MATERIAL),
                 MeshTag::new(index),

@@ -4,6 +4,7 @@ import math
 
 from mathutils import Vector, noise
 
+import scale
 from kit import CLOTH, CREAM, IRON, METAL, TEAM, TIMBER, UP, VOID, WOOD, Arch, Plane, circumscribed, linear, mixed, scaled
 
 from fort.style import PLASTER, TILE, edges
@@ -16,6 +17,8 @@ GLOW = linear(0xFF9A3C)
 TURQUOISE = linear(0x3E8C8A)
 WHITEWASH = linear(PLASTER)
 CLOTH_PALE = scaled(CREAM, 0.82)
+# Goods are given at the size they have beside each other, and drawn to a man's measure.
+GOODS = scale.touch("barrel") / 0.21
 
 
 def rect(x0, y0, x1, y1):
@@ -133,9 +136,18 @@ def patch(kit, wall, u0, u1, z0, z1, d, color, surface=WOOD):
     kit.add([wall.at(u0, z0, d), wall.at(u1, z0, d), wall.at(u1, z1, d), wall.at(u0, z1, d)], [(0, 1, 2, 3)], color, surface)
 
 
-def door(kit, wall, u, width=0.30, height=0.62, arched=True, pointed=False, color=TIMBER, dark=None, open_=False):
-    """Plank door in a dressed frame; the frame is real geometry, the planks are surface."""
-    z, height = wall.z0, min(height * 1.18, (wall.z1 - wall.z0) - 0.09)
+def door(kit, wall, u, wide=1.0, tall=1.0, arched=True, pointed=False, color=TIMBER, dark=None, open_=False):
+    """Plank door in a dressed frame; the frame is real geometry, the planks are surface.
+
+    It fits a man, whatever the building: `wide` and `tall` count from there."""
+    hatch(kit, wall, u, scale.DOOR_WIDTH * wide * kit.man, scale.DOOR * tall * kit.man, arched, pointed, color, dark, open_)
+
+
+def hatch(kit, wall, u, width, height, arched=True, pointed=False, color=TIMBER, dark=None, open_=False):
+    """An opening of a given size, for what no man walks through."""
+    z = wall.z0
+    if z + height > wall.z1 - 0.03 or not width / 2 <= u <= wall.length - width / 2:
+        raise ValueError(f"{kit.name}: an opening {width:.2f} x {height:.2f} at {u:.2f} does not fit a wall {wall.length:.2f} x {wall.z1 - z:.2f}")
     arch = Arch(u, width, z, z + height, pointed) if arched else None
     if not kit.low:
         count = max(3, round(width / 0.06))
@@ -248,6 +260,7 @@ def lathe(kit, x, y, z, profile, color, surface=0, sides=10, smooth=True, squash
 
 
 def barrel(kit, x, y, z=0.0, r=0.085, h=0.21):
+    r, h = r * GOODS * kit.man, h * GOODS * kit.man
     wood = scaled(linear(0x7B5733), kit.placement.uniform(0.85, 1.15))
     if kit.low:
         lathe(kit, x, y, z, [(r * 0.86, 0), (r, h / 2), (r * 0.86, h)], wood, WOOD)
@@ -259,6 +272,7 @@ def barrel(kit, x, y, z=0.0, r=0.085, h=0.21):
 
 def sack(kit, x, y, z=0.0, r=0.085, color=SACKING, open_=None):
     """Slumped sack with a tied neck, or rolled open to show what it holds."""
+    r = r * GOODS * kit.man
     k, turn = kit.placement.uniform(0.85, 1.1), kit.placement.uniform(0.72, 0.86)
     tones = (0.62, 0.95, 1.0, 0.95, 0.55, 1.05)
     profile = [(0.86, 0), (1.08, 0.35), (1.0, 1.1), (0.72, 1.75), (0.22, 2.05), (0.42, 2.45)]
@@ -272,6 +286,7 @@ def sack(kit, x, y, z=0.0, r=0.085, color=SACKING, open_=None):
 
 def flour(kit, x, y, z=0.0, r=0.08, yaw=0.0, open_=False):
     """Pillow of pale sailcloth, tied at the neck and marked with a miller's stripe."""
+    r = r * GOODS * kit.man
     pale, stripe = scaled(CREAM, 0.92), linear(0x9C4A34)
     if kit.state:
         return
@@ -286,11 +301,13 @@ def flour(kit, x, y, z=0.0, r=0.08, yaw=0.0, open_=False):
 
 
 def jar(kit, x, y, z=0.0, r=0.07, h=0.22, color=CLAY):
+    r, h = r * GOODS * kit.man, h * GOODS * kit.man
     profile = [(r * 0.5, 0), (r, h * 0.45), (r * 0.85, h * 0.75), (r * 0.42, h * 0.9), (r * 0.55, h)]
     lathe(kit, x, y, z, profile, [scaled(color, k) for k in (0.75, 1, 1.05, 0.95, 1.1)], sides=9)
 
 
 def crate(kit, x, y, z=0.0, size=0.18, yaw=0.0):
+    size = size * GOODS * kit.man
     c = scaled(linear(0x86623C), kit.placement.uniform(0.85, 1.15))
     kit.block((x, y, z + size / 2), (size, size, size), color=c, yaw=yaw, surface=WOOD, chamfer=0.004)
     if kit.low:
@@ -300,7 +317,8 @@ def crate(kit, x, y, z=0.0, size=0.18, yaw=0.0):
 
 
 def basket(kit, x, y, z, color, r=0.075):
-    lathe(kit, x, y, z, [(r * 0.75, 0), (r, 0.08), (r * 0.92, 0.09), (r * 0.5, 0.125)], [scaled(STRAW, 0.6), scaled(STRAW, 0.8), color, scaled(color, 1.15)], CLOTH, sides=8)
+    r = r * GOODS * kit.man
+    lathe(kit, x, y, z, [(r * 0.75, 0), (r, r * 1.07), (r * 0.92, r * 1.2), (r * 0.5, r * 1.67)], [scaled(STRAW, 0.6), scaled(STRAW, 0.8), color, scaled(color, 1.15)], CLOTH, sides=8)
 
 
 def logs(kit, x, y, length=0.5, rows=3, r=0.045, axis="y", z=0.0):
@@ -339,7 +357,8 @@ def haystack(kit, x, y, r=0.24, h=0.40, z=0.0):
         kit.beam(q, q + down * 0.05, 0.007, scaled(STRAW, kit.random.uniform(0.75, 1.2)), CLOTH)
 
 
-def fence(kit, points, height=0.26, rails=2, step=0.28):
+def fence(kit, points, height=None, rails=2, step=0.28):
+    height = height or scale.touch("fence") * kit.man
     for a, b in zip(points, points[1:]):
         a, b = Vector((*a, 0)), Vector((*b, 0))
         count = max(1, round((b - a).length / step))

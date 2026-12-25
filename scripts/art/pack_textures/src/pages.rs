@@ -7,7 +7,7 @@
 pub const PAGE: usize = 2048;
 
 const WALLS: [&str; 4] = ["wall", "stair", "breach", "palisade"];
-const CASTLE: [&str; 4] = ["tower", "watchtower", "gatehouse", "stakes"];
+const CASTLE: [&str; 3] = ["tower", "gatehouse", "stakes"];
 const CITY: [&str; 5] = ["city", "cathedral", "madrasa", "sanctuary", "khan"];
 
 /// `name` is `<kind>_<faction>`.

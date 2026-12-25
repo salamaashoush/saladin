@@ -375,7 +375,7 @@ pub fn links(at: Tile, posts: bool, joined: impl Fn(Tile) -> bool) -> u8 {
 /// How high a man on top of this piece stands. A stair climbs from its foot.
 fn deck(kind: BuildingKind, level: u8, facing: u8, at: Tile, man: Vec2) -> f32 {
     let Some(look) = structure_look(kind, level) else { return 0.0 };
-    let deck = CATALOGUE.structure(look).deck;
+    let deck = CATALOGUE.structure(look).deck();
     if kind != BuildingKind::Stair {
         return deck;
     }
@@ -1298,7 +1298,7 @@ impl Describer<'_> {
                     (Some(CompanyKind::FireGalley), _) => reach(1.7, 0.8 + self.draught(ends[0])),
                     (None, Some(tower)) => {
                         let spec = CATALOGUE.structure(tower.look);
-                        reach(spec.size * 0.45, spec.deck.max(spec.height * 0.5) + 0.6)
+                        reach(spec.size * 0.45, spec.deck().max(spec.height() * 0.5) + 0.6)
                     }
                     _ => reach(0.25, 0.72 + lift),
                 };

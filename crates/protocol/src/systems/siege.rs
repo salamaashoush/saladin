@@ -28,11 +28,11 @@ const GALLERY: Fx = fx!("2.5");
 /// Enemies on foot this near a gallery stop the digging where they can get at the
 /// diggers. From behind the wall they dig to meet it: each of them undoes the
 /// work of so much of a man.
-const COUNTERMINE: Fx = fx!("3");
+const COUNTERMINE: Fx = fx!("2.5");
 const COUNTERMINER: Fx = fx!("0.08");
 /// Defenders this near a Keep, or inside it, each hold off one of those who
 /// storm it.
-const HALL: Fx = fx!("9");
+const HALL: Fx = fx!("7.5");
 /// Seconds of work at its doors after which the whole castle has heard it.
 const LOUD: Fx = fx!("3");
 /// Riders have no axes with them and leave men with the horses.
@@ -179,7 +179,7 @@ fn engine(world: &mut World, field: &Field, band: &Band, tick: u64) {
         if ram {
             // There is room for one at a gate. A second takes over when it is lost.
             let other = |o: &&Man| o.kind == CompanyKind::Ram && o.team == band.team && o.host == 0;
-            if field.near(b.centre(), def.range + fx!("2")).filter(other).any(|o| o.id < m.id && within(&b, o.pos, def.range)) {
+            if field.near(b.centre(), def.range + b.girth()).filter(other).any(|o| o.id < m.id && within(&b, o.pos, def.range)) {
                 continue;
             }
             let hit = blow(def.attack, def.damage, ArmorClass::Stone, bite(Tool::Ram, b.kind));
@@ -370,7 +370,7 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     let Some(secs) = sap_secs(b.kind, b.level).filter(|_| def.role == Role::Foot) else { return };
     let crew: Fx = near(GALLERY).map(|m| effort(world, m)).sum::<Fx>();
     let foes = || {
-        let near = field.near(b.centre(), COUNTERMINE);
+        let near = field.near(b.centre(), COUNTERMINE + b.girth()).filter(|m| within(&b, m.pos, COUNTERMINE));
         near.filter(|m| m.team != band.team && m.company != 0 && m.host == 0 && m.layer == Layer::Ground)
     };
     let met = foes().any(|m| !walled_off(world, m.team, m.pos, band.anchor));
@@ -418,7 +418,7 @@ fn storm(world: &mut World, field: &Field, band: &Band, b: &Building, gangs: &mu
     let hands = gangs.join(id, hands, room);
     let held = || {
         let team = field.team(owner);
-        let stands = |m: &&Man| m.host == id || m.host == 0 && dist2(m.pos, b.centre()) <= HALL * HALL;
+        let stands = |m: &&Man| m.host == id || m.host == 0 && within(b, m.pos, HALL);
         let fit = field.bands.iter().filter(move |d| d.team == team && !d.broken);
         Fx::from_num(fit.flat_map(|d| field.of(d)).filter(stands).count() as i64)
     };

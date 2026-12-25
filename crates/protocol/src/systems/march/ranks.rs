@@ -22,14 +22,12 @@ const ASTRAY: Fx = fx!("3");
 const ALONE_BUDGET: usize = 3_000;
 const ALONE_TICK: usize = 5_000;
 /// Friends press each other aside by no more than this a tick, horses harder.
-const SHOVE: Fx = fx!("0.07");
-const HORSE_SHOVE: Fx = fx!("0.14");
+const SHOVE: Fx = places(1, 12);
+const HORSE_SHOVE: Fx = places(1, 6);
 /// Two companies this near each other may be told to stand in the same place.
 const NEIGHBOURS: Fx = fx!("8");
 /// Tiles within which two ships may touch.
 const HULLS: i32 = 4;
-/// Men closer than this stand in one another.
-const ELBOWS: Fx = fx!("0.48");
 
 /// How a company moves at present.
 #[derive(Clone, Copy, Debug)]
@@ -242,12 +240,12 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
         {
             let alongside = def.role == Role::Hull && gait.charges && get::<Member>(world, m.soldier.target).is_some_and(|t| t.0 == order.subject);
             let closes = alongside || get::<Soldier>(world, m.soldier.target).is_some_and(|f| def.rides_down(f.kind));
-            let range = if closes && !alongside { fx!("1.2") } else if alongside { Fx::ZERO } else { range };
-            let reach = range + fx!("0.3");
+            let range = if closes && !alongside { saladin_sim::scale::span("sabre") } else if alongside { Fx::ZERO } else { range };
+            let reach = range + places(1, 3);
             let gap = dist(foe.pos, m.body.pos);
             let near = gap <= reach;
             // Bows that have come up make their line before they stand and shoot.
-            let forms = def.role == Role::Missile && route.arrived && gap > fx!("1.6");
+            let forms = def.role == Role::Missile && route.arrived && gap > places(2, 1);
             if near && !forms || def.role != Role::Missile && range < super::super::fight::THROW {
                 // Stop a hand short of him, and stand there while he is in reach.
                 let hold = gap - range * fx!("0.8");
@@ -255,7 +253,7 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
                 let through = gait.charges && def.role == Role::Horse && m.soldier.run > Fx::ZERO;
                 let at = if through {
                     foe.pos.add(unit(foe.pos.sub(m.body.pos)).scale(fx!("2")))
-                } else if near && hold <= fx!("0.1") { m.body.pos } else { step_toward(m.body.pos, foe.pos, hold, Fx::ZERO).pos };
+                } else if near && hold <= places(1, 9) { m.body.pos } else { step_toward(m.body.pos, foe.pos, hold, Fx::ZERO).pos };
                 goal.place = Spot { at, layer: m.body.layer };
                 goal.face = heading_of(foe.pos.sub(m.body.pos));
                 goal.squared = true;
@@ -270,7 +268,7 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             let at = slot_at(route.anchor, route.heading, order.shape, slot, men, route.files, spread);
             let anchor = Spot { at: route.anchor, layer: route.layer };
             let held = &s.ranks.held;
-            let room = ELBOWS.max(m.radius * fx!("1.8"));
+            let room = m.radius * fx!("1.8");
             let fits = |lie: &Lie, anchor: Spot, at: V2| {
                 fits(lie, anchor, at) && (held.is_empty() || held.iter().all(|&h| dist2(h, at) >= room * room) && reaches(at))
             };
@@ -311,9 +309,9 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             let lean = (half - to_left).max(Fx::ZERO) - (half - to_right).max(Fx::ZERO);
             Spot { at: base.at.add(right.scale((file + lean).clamp(-to_left, to_right))), layer: base.layer }
         };
-        goal.squared &= gait.halted || dist2(goal.place.at, m.body.pos) < fx!("0.6");
+        goal.squared &= gait.halted || dist2(goal.place.at, m.body.pos) < places(1, 1) * places(1, 1);
         if gait.routs && goal.place.layer == Layer::Ground {
-            let astray = goal.place.at.add(heading_dir((m.id % HEADINGS as u64) as u8).scale(fx!("0.8")));
+            let astray = goal.place.at.add(heading_dir((m.id % HEADINGS as u64) as u8).scale(places(1, 1)));
             if lie.holds(Spot::ground(astray)) {
                 goal.place.at = astray;
             }
@@ -424,9 +422,9 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
             let go = |to: Spot| -> Spot {
                 let way = to.at.sub(here.at);
                 let gap = way.len();
-                let hurry = if goal.squared || gap < fx!("0.3") {
+                let hurry = if goal.squared || gap < places(1, 3) {
                     Fx::ONE
-                } else if gap < fx!("1.5") {
+                } else if gap < places(2, 1) {
                     HURRY
                 } else {
                     RUN
@@ -595,7 +593,7 @@ fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
                 }
             }
         } else if !goal.flees && !rides_through {
-            let bar = room + fx!("0.15");
+            let bar = room + places(1, 6);
             if gap < bar * bar && block.is_none_or(|b| gap < b.0) {
                 block = Some((gap, unit(m.body.pos.sub(o.body.pos))));
             }

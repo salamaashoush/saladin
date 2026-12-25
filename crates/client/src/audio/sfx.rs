@@ -49,7 +49,7 @@ pub fn reap(rng: &mut Rng32) -> Vec<f32> {
 /// From high up single things are fainter.
 pub fn earshot(cam: &CameraState, at: Vec3) -> Option<f32> {
     let d = at.xz().distance(cam.center.xz());
-    let high = ((cam.view_size - 20.0) / 80.0).clamp(0.0, 1.0);
+    let high = ((cam.view_size - 14.0) / 71.0).clamp(0.0, 1.0);
     (d <= EARSHOT).then(|| (1.0 - d / EARSHOT).powi(2) * (1.0 - 0.6 * high))
 }
 

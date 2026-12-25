@@ -37,33 +37,24 @@ fn a_march_ends_with_every_man_in_his_place() {
 
 #[test]
 fn a_new_order_replaces_a_hopeless_one_at_once() {
-    let mut app = drawn(
-        "................
-         ................
-         ..1...........#.
-         .............###
-         ................
-         ................
-         ................
-         ................
-         ................
-         ................
-         ................
-         ............####
-         ............#...
-         ............#.2.
-         ............#...
-         ................",
-    );
+    // Rock on two sides of the second seat, the map's edge on the third, and a wall
+    // built by hand across the way in from the south.
+    let (size, rock) = (32, 18);
+    let mut rows = vec![vec!['.'; size]; size];
+    rows[rock][rock..].fill('#');
+    rows[rock..size - 1].iter_mut().for_each(|row| row[rock] = '#');
+    rows[5][5] = '1';
+    rows[25][25] = '2';
+    let art: Vec<String> = rows.into_iter().map(|r| r.into_iter().collect()).collect();
+    let mut app = drawn(&art.join("\n"));
     let id = companies(&mut app, 1)[0];
-    // The second seat has a way in from the south, so wall it off by hand.
-    for x in 12..16 {
-        saladin_protocol::setup::raise_piece(app.world_mut(), 2, BuildingKind::Wall, Tile::new(x, 15), 0, 1);
+    for x in rock..size {
+        saladin_protocol::setup::raise_piece(app.world_mut(), 2, BuildingKind::Wall, Tile::new(x as i32, size as i32 - 1), 0, 1);
     }
-    ask(&mut app, 1, march(vec![id], 14, 12)).unwrap();
+    ask(&mut app, 1, march(vec![id], 20, 20)).unwrap();
     tick(&mut app, 5);
     let before = men(&app, id);
-    ask(&mut app, 1, march(vec![id], 5, 13)).unwrap();
+    ask(&mut app, 1, march(vec![id], 5, 22)).unwrap();
     assert_ne!(before, men(&app, id), "the company waited out the failed search");
 }
 
@@ -92,10 +83,11 @@ fn a_wall_turns_a_march_and_nobody_walks_through_it() {
 fn a_friendly_gate_lets_its_own_through_and_nobody_else() {
     for (owner, passes) in [(1, true), (2, false)] {
         let mut app = field();
-        for y in 0..60 {
-            let (kind, facing) = if y == 20 { (BuildingKind::Gatehouse, 1) } else { (BuildingKind::Wall, 0) };
-            if y != 21 {
-                saladin_protocol::setup::raise_piece(app.world_mut(), owner, kind, Tile::new(25, y), facing, 1);
+        let gate = placement::astride(BuildingKind::Gatehouse, Tile::new(25, 20), 1);
+        saladin_protocol::setup::raise_piece(app.world_mut(), owner, BuildingKind::Gatehouse, gate, 1, 1);
+        for at in (0..60).map(|y| Tile::new(25, y)) {
+            if app.world().resource::<Works>().cell(at).is_none() {
+                saladin_protocol::setup::raise_piece(app.world_mut(), owner, BuildingKind::Wall, at, 0, 1);
             }
         }
         let e = app.world_mut().query_filtered::<bevy_ecs::entity::Entity, bevy_ecs::query::With<Gate>>().single(app.world()).unwrap();

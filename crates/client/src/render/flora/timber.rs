@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 use super::models::Levels;
-use super::plants::{Foliage, PlannedOver, around, timber_of};
+use super::plants::{Foliage, PlannedOver, Seat, Sown, around, timber_of};
 use crate::render::actors::props::is_tree;
 use crate::render::actors::scene::{ActorId, ActorScene, PropDraw};
 use crate::render::core::noise::draw;
@@ -19,7 +19,8 @@ const BOWED: f32 = 0.32;
 #[derive(Default)]
 pub struct Stand {
     revision: u64,
-    trees: HashMap<ActorId, (PropDraw, Entity)>,
+    /// With each, how much larger than its file its kind stands.
+    trees: HashMap<ActorId, (PropDraw, Entity, f32)>,
     bowed: HashSet<(i32, i32)>,
     /// Told of, but no tree of their kind has come from the disk yet.
     waiting: HashSet<ActorId>,
@@ -52,11 +53,14 @@ pub fn grow(
     for tree in told.into_iter().filter(|draw| is_tree(draw.look)) {
         let (x, z) = tile(tree.at);
         let bows = bowed.contains(&(x, z));
-        let scale = if bows { tree.scale * BOWED } else { tree.scale };
-        let place = Transform { translation: tree.at, rotation: tree.turn, scale };
-        if let Some((known, entity)) = stand.trees.get_mut(&tree.id) {
+        let place = |grown: f32| Transform {
+            translation: tree.at,
+            rotation: tree.turn,
+            scale: tree.scale * grown * if bows { BOWED } else { 1.0 },
+        };
+        if let Some((known, entity, grown)) = stand.trees.get_mut(&tree.id) {
             if (known != tree || bows != stand.bowed.contains(&(x, z))) && let Ok(mut transform) = places.get_mut(*entity) {
-                *transform = place;
+                *transform = place(*grown);
                 *known = *tree;
             }
             continue;
@@ -64,18 +68,19 @@ pub fn grow(
         let at = |v: i32| (v + APRON as i32).clamp(0, TILES as i32 - 1) as usize;
         let kind = fields.kind[at(z) * TILES + at(x)];
         let roll = |salt: u32| draw(x, z, fields.identity as u32 ^ salt);
-        let Some(model) = foliage.model(timber_of(kind, roll(0x7b1)), roll(0x7b2)) else {
+        let plant = timber_of(kind, roll(0x7b1));
+        let Some(model) = foliage.model(plant, roll(0x7b2)) else {
             stand.waiting.insert(tree.id);
             continue;
         };
         let entity = commands
-            .spawn(model.body(&foliage.leaves, place))
+            .spawn((model.body(&foliage.leaves, place(model.grown)), Sown { plant, model: model.name, nth: 0, seat: Seat::Timber(tree.id) }))
             .with_child(model.shadow(&foliage.leaves, Transform::IDENTITY))
             .id();
-        stand.trees.insert(tree.id, (*tree, entity));
+        stand.trees.insert(tree.id, (*tree, entity, model.grown));
     }
     stand.bowed = bowed;
-    stand.trees.retain(|id, (_, entity)| {
+    stand.trees.retain(|id, (_, entity, _)| {
         let stays = scene.standing.get(*id).is_some();
         if !stays {
             commands.entity(*entity).despawn();

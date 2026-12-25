@@ -2,10 +2,11 @@
 
 import math
 
+import scale
 from landmarks.city import layout
 from town.life import around
 
-HEIGHT = {"low": 1.05, "high": 1.70}
+HEIGHT = {"low": scale.deck("wall"), "high": scale.deck("high_wall")}
 TURNS = ((0, -1), (1, 0), (0, 1), (-1, 0))
 
 
@@ -40,17 +41,17 @@ def thick_wall(tiles, height, faction, origin, place, joins=(), fallen=(), hit=(
 
 
 def castle(faction, origin, place, unit):
-    line = {(x, 0) for x in (-3, -2, 1, 2, 3, 4)} | {(5, y) for y in range(0, 5)} | {(4, 1), (4, 2), (4, 3), (4, 4)}
-    thick_wall(line, "high", faction, origin, place, joins={(-1, 0), (0, 0), (5, -1), (6, 0)}, fallen={(-4, 0)})
+    line = {(x, 0) for x in (-3, -2, 2, 3, 4)} | {(5, y) for y in range(0, 5)} | {(4, 1), (4, 2), (4, 3), (4, 4)}
+    thick_wall(line, "high", faction, origin, place, joins={(-1, 0), (0, 0), (1, 0), (5, -1), (6, 0)}, fallen={(-4, 0)})
     thick_wall({(-6, 0), (-7, 0)}, "low", faction, origin, place, fallen={(-5, 0)})
-    place(f"gatehouse_wide_{faction}", (origin.x - 0.5, origin.y))
-    place(f"tower_large_{faction}", (origin.x + 5.5, origin.y - 0.5))
+    place(f"gatehouse_wide_{faction}", (origin.x, origin.y))
+    place(f"tower_large_{faction}", (origin.x + 6, origin.y))
     place(f"breach_{faction}", (origin.x - 4, origin.y))
     place(f"breach_{faction}", (origin.x - 5, origin.y), 1.2)
     place(f"stair_high_{faction}", (origin.x - 2, origin.y + 1), math.pi)
     place(f"stakes_{faction}", (origin.x - 5, origin.y - 1.6))
     place(f"stakes_{faction}", (origin.x - 4, origin.y - 1.6))
-    place(f"keep_{faction}", (origin.x + 0.5, origin.y + 4.0))
+    place(f"keep_{faction}", (origin.x - 1, origin.y + 6.5))
     for i, (x, y) in enumerate(((2.6, 0.0), (3.6, 0.1), (4.5, 1.2), (4.6, 2.4))):
         unit(f"crossbowman_{faction}" if faction == "crusader" else f"archer_{faction}", (origin.x + x, origin.y + y), 0, HEIGHT["high"])
     unit(f"knight_{faction}", (origin.x - 0.5, origin.y - 1.6))
@@ -63,9 +64,7 @@ def siege(faction, origin, place, unit):
     thick_wall(line, "high", faction, origin, place, joins={(-4, 0), (3, 0)}, hit={(-2, 0): 0, (1, 0): 0})
     place(f"tower_large_burnt_{faction}", (origin.x - 4.5, origin.y - 0.5))
     place(f"tower_large_frame_{faction}", (origin.x + 4.0, origin.y - 0.5))
-    place(f"gatehouse_burnt_{faction}", (origin.x + 0.4, origin.y - 2.6))
-    place(f"tower_burnt_{faction}", (origin.x - 1.6, origin.y - 2.6))
-    place(f"watchtower_burnt_{faction}", (origin.x + 2.2, origin.y - 2.6))
+    place(f"gatehouse_wide_burnt_{faction}", (origin.x, origin.y - 4))
 
 
 def town(faction, origin, place, unit):

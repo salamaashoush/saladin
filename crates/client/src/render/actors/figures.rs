@@ -85,6 +85,10 @@ impl Cast {
         self.rows.set(index, row);
     }
 
+    pub fn row(&self, index: u32) -> Option<&ActorRow> {
+        self.rows.rows.get(index as usize)
+    }
+
     pub fn give_back(&mut self, index: u32) {
         self.rows.give_back(index);
     }
@@ -476,6 +480,26 @@ impl Figure {
     /// Tiles per second, as drawn.
     pub fn speed(&self) -> f32 {
         self.speed
+    }
+
+    pub fn level(&self) -> usize {
+        self.level
+    }
+
+    /// Its place in the table the shader reads.
+    pub fn table_row(&self) -> u32 {
+        self.row
+    }
+
+    /// His own size beside his fellows', and how much larger than life the
+    /// present view shows him.
+    pub fn grown(&self) -> (f32, f32) {
+        (self.size, self.swell)
+    }
+
+    /// The way he is turned as drawn, while `draw.facing` is where he will be.
+    pub fn yaw(&self) -> f32 {
+        self.yaw
     }
 
     pub fn clip(&self) -> Clip {

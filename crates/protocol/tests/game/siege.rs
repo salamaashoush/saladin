@@ -264,7 +264,7 @@ fn everybody_ordered_through_a_breach_stands_inside() {
 fn crowded(app: &App, host: &[u64]) -> usize {
     let all: Vec<V2> =
         host.iter().flat_map(|&id| bodies(app, id)).filter(|b| b.layer == Layer::Ground).map(|b| b.pos).collect();
-    let near = |a: usize| (0..all.len()).any(|b| b != a && dist(all[a], all[b]) < fx!("0.4"));
+    let near = |a: usize| (0..all.len()).any(|b| b != a && dist(all[a], all[b]) < company_def(CompanyKind::SpearGuard).radius * fx!("1.5"));
     (0..all.len()).filter(|&a| near(a)).count()
 }
 

@@ -62,6 +62,9 @@ pub mod man {
     use bevy::prelude::Vec3;
     pub const HIPS: Vec3 = Vec3::new(0.0, 0.46, 0.0);
     pub const WAIST: Vec3 = Vec3::new(0.0, 0.60, 0.0);
+    /// Top of the head.
+    #[cfg(test)]
+    pub const CROWN: f32 = 1.12;
     pub const NECK: Vec3 = Vec3::new(0.0, 0.88, 0.0);
     pub const SHOULDER: Vec3 = Vec3::new(0.186, 0.85, 0.0);
     pub const ELBOW: Vec3 = Vec3::new(0.186, 0.68, 0.0);

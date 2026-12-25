@@ -24,6 +24,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+import measure
 import studio
 from assets import ASSETS
 from kit import CLOTH, METAL, WOOD
@@ -376,6 +377,8 @@ def main():
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     folder = args.out.resolve() / "buildings"
     folder.mkdir(parents=True, exist_ok=True)
+    if not measure.main():
+        raise SystemExit(1)
     for name in args.only.split(","):
         bake(name, folder, args.draft)
 

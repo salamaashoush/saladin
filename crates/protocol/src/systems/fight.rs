@@ -6,7 +6,7 @@ use crate::commands::HONOURS_AT;
 use crate::*;
 use bevy_platform::collections::HashMap;
 use saladin_sim::combat::{self, blow};
-use saladin_sim::formation::{facing_multiplier, is_frontal, is_rear};
+use saladin_sim::formation::{facing_multiplier, is_frontal, is_rear, places};
 use saladin_sim::pathfinding::clear_straight_line;
 use saladin_sim::structures::Footing;
 use saladin_sim::{
@@ -114,12 +114,12 @@ impl Temper {
         let on_the_way = !route.arrived && contact.foe == 0;
         let (seek, pursue, lunge) = match order.task {
             _ if flees || idle_hands => (Fx::ZERO, Fx::ZERO, Fx::ZERO),
-            Task::Hold => (fx!("4") + far, Fx::MAX, fx!("1.6")),
+            Task::Hold => (fx!("4") + far, Fx::MAX, places(2, 1)),
             _ if drill.drill == Drill::Brace => (fx!("4") + far, Fx::MAX, Fx::ZERO),
-            _ if route.layer == Layer::Walkway => (fx!("1") + far, fx!("8"), fx!("3")),
+            _ if route.layer == Layer::Walkway => (fx!("1") + far, fx!("8"), places(3, 1)),
             Task::March | Task::Occupy | Task::Fill if on_the_way => (Fx::ZERO, Fx::ZERO, Fx::ZERO),
-            Task::Advance | Task::Patrol | Task::Attack => (fx!("8") + far, fx!("16"), fx!("3.5")),
-            _ => (fx!("5") + far, fx!("8"), fx!("3")),
+            Task::Advance | Task::Patrol | Task::Attack => (fx!("8") + far, fx!("16"), places(4, 1)),
+            _ => (fx!("5") + far, fx!("8"), places(3, 1)),
         };
         Some(Temper {
             seek,
@@ -157,7 +157,7 @@ const LEADER: Arms = Arms {
     damage: DamageType::Slash,
     armor: ArmorClass::Mail,
     beat: 5,
-    range: fx!("1.2"),
+    range: saladin_sim::scale::span("sabre"),
     missile: false,
     flat: false,
     mounted: true,
@@ -404,7 +404,7 @@ fn pick_targets(world: &mut World, map: &Map, s: &mut Scratch) {
             s.contacts[n].locked = false;
             continue;
         };
-        let reach = company_def(band.kind).range + t.longer + fx!("0.9");
+        let reach = company_def(band.kind).range + t.longer + places(1, 1);
         let look = t.lunge.max(reach) + if reach > fx!("4") { fx!("5") } else { Fx::ZERO };
         s.foes.clear();
         s.foes.extend((0..s.roster.bands.len()).filter(|&f| {
@@ -432,12 +432,12 @@ fn pick_targets(world: &mut World, map: &Map, s: &mut Scratch) {
         s.foes.clear();
         s.foes.extend((0..s.roster.bands.len()).filter(|&f| {
             let foe = &s.roster.bands[f];
-            foe.team != m.team && dist(foe.middle, m.body.pos) - foe.spread < fx!("3")
+            foe.team != m.team && dist(foe.middle, m.body.pos) - foe.spread < places(3, 1)
         }));
         let t = Temper {
             seek: Fx::ZERO,
             pursue: Fx::ZERO,
-            lunge: fx!("1.5"),
+            lunge: places(5, 3),
             longer: Fx::ZERO,
             strikes: true,
             steady: true,
@@ -464,7 +464,7 @@ fn pick(world: &World, map: &Map, s: &Scratch, i: usize, t: &Temper, foe: u64) -
     let m = &s.roster.men[i];
     let mut arms = arms_of(m);
     arms.range += t.longer;
-    let most = if arms.missile { arms.range + fx!("4") } else { t.lunge.max(arms.range + fx!("0.4")) };
+    let most = if arms.missile { arms.range + fx!("4") } else { t.lunge.max(arms.range + places(1, 2)) };
     let mut best: Option<(Fx, u64, bool)> = None;
     let mut consider = |id: u64, at: V2, layer: Layer, radius: Fx, handicap: Fx| {
         let d2 = dist2(at, m.body.pos);
@@ -472,7 +472,7 @@ fn pick(world: &World, map: &Map, s: &Scratch, i: usize, t: &Temper, foe: u64) -
             return;
         }
         let gap = saladin_sim::fx_sqrt(d2);
-        let score = gap + handicap - if id == m.soldier.target { fx!("0.7") } else { Fx::ZERO };
+        let score = gap + handicap - if id == m.soldier.target { places(4, 5) } else { Fx::ZERO };
         if best.is_some_and(|b| (b.0, b.1) <= (score, id)) {
             return;
         }
@@ -491,23 +491,23 @@ fn pick(world: &World, map: &Map, s: &Scratch, i: usize, t: &Temper, foe: u64) -
     };
     for &f in &s.foes {
         let band = &s.roster.bands[f];
-        let wanted = if band.id == foe { Fx::ZERO } else { Fx::ONE };
+        let wanted = if band.id == foe { Fx::ZERO } else { places(1, 1) };
         for j in band.men() {
             let o = &s.roster.men[j];
             let own = u8::from(o.id == m.soldier.target);
             let crowd = Fx::from_num(s.pressed[j].saturating_sub(own));
             // Swordsmen share out their enemies, volleys fall together.
-            let spread = if arms.missile { Fx::ZERO } else { crowd * 3 / 5 };
+            let spread = if arms.missile { Fx::ZERO } else { crowd * places(2, 3) };
             consider(o.id, o.body.pos, o.body.layer, o.radius, wanted + spread);
         }
     }
     for o in s.roster.men[s.roster.leaders..].iter().filter(|o| o.team != m.team) {
-        let wanted = if o.id == foe { Fx::ZERO } else { Fx::ONE };
+        let wanted = if o.id == foe { Fx::ZERO } else { places(1, 1) };
         consider(o.id, o.body.pos, o.body.layer, o.radius, wanted);
     }
     if s.foes.is_empty() && t.order.task != Task::Hold {
         for p in s.prey.iter().filter(|p| p.team != m.team) {
-            consider(p.id, p.at, Layer::Ground, fx!("0.3"), fx!("2"));
+            consider(p.id, p.at, Layer::Ground, saladin_sim::scale::span("elbows"), places(2, 1));
         }
     }
     best.map_or((0, false), |b| (b.1, b.2))
@@ -529,7 +529,7 @@ fn strike(world: &mut World, map: &Map, s: &mut Scratch, wounds: &mut Vec<Wound>
         let t = s.tempers.get(m.band).copied().flatten();
         let steady = t.is_none_or(|t| t.steady);
         let hull = m.company != 0 && company_def(m.soldier.kind).role == Role::Hull;
-        let close = arms.missile && !hull && within && distance_to(s, target, m.body.pos).is_some_and(|d| d < fx!("1.4"));
+        let close = arms.missile && !hull && within && distance_to(s, target, m.body.pos).is_some_and(|d| d < places(3, 2));
         let looses = arms.missile && !close;
         if new && looses && m.soldier.cooldown == 0 {
             // Bowmen who find a mark together do not all loose together.
@@ -651,7 +651,7 @@ fn hit(world: &mut World, map: &Map, s: &Scratch, m: &mut Man, arms: &Arms, knif
         let beyond = foe.body.pos.add(saladin_sim::steer::unit(foe.body.pos.sub(m.body.pos)));
         let next = s.roster.bands[foe.band].men().filter(|&k| k != j);
         if let Some(k) = next.min_by_key(|&k| (dist2(s.roster.men[k].body.pos, beyond), k))
-            && dist2(s.roster.men[k].body.pos, beyond) < fx!("1")
+            && dist2(s.roster.men[k].body.pos, beyond) < places(1, 1) * places(1, 1)
         {
             wounds.push(Wound { to: s.roster.men[k].id, by, hurt });
         }
@@ -720,8 +720,8 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     };
     let engine = m.soldier.kind == CompanyKind::Mangonel;
     let burst = match m.soldier.kind {
-        CompanyKind::Mangonel => fx!("1.3"),
-        CompanyKind::Naffatun | CompanyKind::FireGalley => fx!("0.9"),
+        CompanyKind::Mangonel => places(3, 2),
+        CompanyKind::Naffatun | CompanyKind::FireGalley => places(1, 1),
         _ => Fx::ZERO,
     };
     let by = m.company;
@@ -744,7 +744,7 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
         for b in standing {
             for j in b.men().filter(|j| near(j, burst) && s.roster.men[*j].body.layer == level) {
                 let foe = &s.roster.men[j];
-                let much = if near(&j, fx!("0.5")) { Fx::ONE } else { fx!("0.6") };
+                let much = if near(&j, places(1, 2)) { Fx::ONE } else { fx!("0.6") };
                 wounds.push(Wound { to: foe.id, by, hurt: blow(arms.attack, if engine { DamageType::Blunt } else { arms.damage }, arms_of(foe).armor, much) });
                 // Fire shakes men as a charge does.
                 felt(world, s, m.band, foe, !engine);
@@ -756,7 +756,7 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     let (mut friends, mut foes) = (0, 0);
     let mut friend = None;
     for b in standing {
-        for j in b.men().filter(|j| near(j, fx!("1")) && s.roster.men[*j].body.layer == level) {
+        for j in b.men().filter(|j| near(j, places(1, 1)) && s.roster.men[*j].body.layer == level) {
             if s.roster.men[j].team == m.team {
                 friends += 1;
                 friend = friend.min(Some(j)).or(Some(j));
@@ -809,7 +809,7 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
 
 /// Bows a ship's deck looses at once, and how far round the mark they fall.
 const DECK: u32 = 6;
-const SPREAD: Fx = fx!("2.2");
+const SPREAD: Fx = places(5, 2);
 
 /// A deck full of bowmen shoots at everybody round the mark. Against another ship
 /// they do little to her timbers and more to whoever she carries.
@@ -882,7 +882,7 @@ fn over_friends(s: &Scratch, m: &Man, at: V2) -> bool {
         b.men().any(|j| {
             let off = s.roster.men[j].body.pos.sub(m.body.pos);
             let (ahead, aside) = (off.x * dir.x + off.y * dir.y, (off.x * dir.y - off.y * dir.x).abs());
-            ahead > fx!("0.5") && ahead < len - fx!("0.7") && aside < fx!("0.4")
+            ahead > places(1, 2) && ahead < len - places(4, 5) && aside < places(1, 2)
         })
     })
 }

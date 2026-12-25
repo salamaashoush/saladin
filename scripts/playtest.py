@@ -22,6 +22,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import tomllib
 
 from devctl import Line, Refused, stop
 
@@ -113,7 +114,15 @@ def buildings(rows: dict, kind: str) -> dict[int, dict]:
     return {k: b for k, b in own(rows, "Building").items() if b["kind"] == kind}
 
 
-SIZES = {"House": (2, 2), "Store": (2, 2), "Farm": (4, 4), "Barracks": (3, 3)}
+SCALE = tomllib.loads((ROOT / "crates" / "sim" / "src" / "scale.toml").read_text())
+
+
+def tiles(ground: str) -> tuple[int, int]:
+    wide, deep = SCALE["ground"][ground]
+    return round(wide / SCALE["world"]["tile"]), round(deep / SCALE["world"]["tile"])
+
+
+SIZES = {"House": tiles("house"), "Store": tiles("house"), "Farm": tiles("field"), "Barracks": tiles("barracks")}
 
 
 def site(game: Client, kind: str, near: tuple[float, float], taken: set, reach: int = 14) -> tuple[int, int]:

@@ -20,6 +20,8 @@ pub struct Row {
     pub load: fn(&[u8]) -> Option<Apply>,
     /// Rows by id; a resource is under zero.
     pub dump: fn(&World) -> Vec<(u64, Value)>,
+    /// The row of one id. Nothing for a resource.
+    pub one: fn(&World, u64) -> Option<Value>,
     /// `None` until the type is first used, and for resources.
     pub component: fn(&World) -> Option<ComponentId>,
 }
@@ -70,6 +72,7 @@ impl Rows {
                 rows.sort_unstable_by_key(|r| r.0);
                 rows
             },
+            one: |world, id| serde_json::to_value(crate::get::<T>(world, id)?).ok(),
             component: |world| world.component_id::<T>(),
         });
     }
@@ -86,6 +89,7 @@ impl Rows {
             dump: |world| {
                 vec![(0, serde_json::to_value(world.resource::<T>()).expect("sim state serializes"))]
             },
+            one: |_, _| None,
             component: |_| None,
         });
     }

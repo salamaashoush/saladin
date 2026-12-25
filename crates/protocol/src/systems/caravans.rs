@@ -17,7 +17,8 @@ const RAID_REACH: Fx = fx!("4");
 const GUARD_REACH: Fx = fx!("8");
 /// Guards hold off up to this many times their own strength.
 const GUARD_WORTH: i64 = 2;
-const HOME_REACH: Fx = fx!("3.5");
+/// A caravan has arrived this far from the walls it makes for.
+const HOME_REACH: Fx = fx!("2");
 const ROUTE_BUDGET: usize = 24_000;
 const ROAD: Fx = fx!("1.7");
 
@@ -53,8 +54,10 @@ pub(super) fn trade(world: &mut World) {
             continue;
         }
         let goal = place(world, &lay, owner, caravan.to);
-        let door = goal.map(|g| world.resource::<Map>().halt(at, g));
-        let home = door.is_some_and(|g| dist2(g, at) <= HOME_REACH * HOME_REACH);
+        let home = goal.is_some_and(|g| {
+            let reach = arrival(&lay, caravan.to);
+            dist2(world.resource::<Map>().halt(at, g), at) <= reach * reach
+        });
         if home {
             if let Some(mut t) = get_mut::<Treasury>(world, owner) {
                 t.0.add_all(&caravan.load);
@@ -67,7 +70,7 @@ pub(super) fn trade(world: &mut World) {
         // The market burned, or somebody built across the road.
         let lost = goal.is_none() || usize::from(caravan.next) >= caravan.route.len();
         if lost || blocked(world, lay.team(owner), &caravan, at) {
-            match destination(&lay, owner).and_then(|(to, goal, _)| Some((to, road(world, lay.team(owner), at, goal)?))) {
+            match destination(&lay, owner).and_then(|(to, goal, _)| Some((to, road(world, lay.team(owner), at, goal, arrival(&lay, to))?))) {
                 Some((to, route)) => {
                     let mut c = get_mut::<Caravan>(world, id).expect("listed above");
                     (c.to, c.route, c.next) = (to, route, 0);
@@ -95,7 +98,7 @@ fn send(world: &mut World, lay: &Lay, khan: u64, owner: u64, from: V2) {
     if compact {
         gold = gold * 3 / 2;
     }
-    let Some(route) = road(world, lay.team(owner), from, goal) else { return };
+    let Some(route) = road(world, lay.team(owner), from, goal, arrival(lay, to)) else { return };
     let heading = route.first().map_or(0, |p| heading_of(p.sub(from)));
     let load = Goods::of(&[(Good::Gold, gold)]);
     let caravan = spawn(world, (Owner(owner), Caravan { from: khan, to, load, route, next: 0 }, Body::at(from, heading)));
@@ -128,11 +131,17 @@ fn place(world: &World, lay: &Lay, owner: u64, to: u64) -> Option<V2> {
         .filter(|_| entity(world, to).is_some())
 }
 
+/// How near the middle of the place a caravan makes for it has arrived.
+fn arrival(lay: &Lay, to: u64) -> Fx {
+    let walls = lay.posts.iter().find(|p| p.id == to).map_or(Fx::ZERO, |p| saladin_sim::placement::half(p.kind));
+    HOME_REACH + walls
+}
+
 /// Camels need a gap or a friendly gate.
 fn passes(works: &Works, team: u8, t: Tile) -> bool {
     works.may_stand(team, t, Layer::Ground, false)
         || works.cell(t).is_some_and(|c| {
-            c.team == team && matches!(saladin_sim::structure_def(c.kind).footing, Footing::Gate(_))
+            c.team == team && matches!(c.footing(), Footing::Gate(_))
         })
 }
 
@@ -189,16 +198,17 @@ impl Ground for Country<'_> {
 
 /// The way drivers take: along roads wherever one goes roughly the right way.
 /// The last point is on open ground beside the goal.
-fn road(world: &mut World, team: u8, from: V2, goal: V2) -> Option<Vec<V2>> {
+fn road(world: &mut World, team: u8, from: V2, goal: V2, reach: Fx) -> Option<Vec<V2>> {
     let map = world.resource::<Map>().clone();
     let goal = map.halt(from, goal);
     let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
     let joints = world.resource::<Joints>();
     let country = Country { joints, map: &map, works: world.resource::<Works>(), team, from: Tile::under(from) };
-    let to = (-3..=3)
-        .flat_map(|dy| (-3..=3).map(move |dx| Tile::under(goal).step(dx, dy)))
+    let span = reach.to_num::<i32>();
+    let to = (-span..=span)
+        .flat_map(|dy| (-span..=span).map(move |dx| Tile::under(goal).step(dx, dy)))
         .filter(|&t| country.open(t, Layer::Ground) && map.point_clear(Domain::Land, t.centre()))
-        .filter(|t| map.connected(Domain::Land, from, t.centre()) && dist2(t.centre(), goal) <= HOME_REACH * HOME_REACH)
+        .filter(|t| map.connected(Domain::Land, from, t.centre()) && dist2(t.centre(), goal) <= reach * reach)
         .min_by_key(|t| (dist2(t.centre(), from), *t));
     let way = to.map(|t| paths.over(joints, &country, Domain::Land, Spot::ground(from), Spot::ground(t.centre()), ROUTE_BUDGET));
     world.insert_resource(paths);

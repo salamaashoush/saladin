@@ -38,25 +38,23 @@ def house_crusader(low=False, tall=False):
     p.back_windows(kit, walls, 0.74)
     if tall:
         _jetty(kit, -0.78, -0.30, 0.56, 0.78, 1.12, 1.66)
-    kit.string_course(walls[0], 0.60, reach=0.03, height=0.04)
     kit.string_course(walls[1], 0.60, reach=0.03, height=0.04)
     if tall:
         p.gable(kit, -0.78, -0.30, 0.56, 0.78, 1.66, 0.52, finish="plaster")
     else:
         p.gable(kit, -0.72, -0.20, 0.50, 0.72, 1.12, 0.50)
-    p.door(kit, walls[0], 0.98, 0.24, 0.50)
-    for u in (0.22, 0.62):
+    p.door(kit, walls[0], 0.94)
+    for u in (0.18, 0.50):
         p.window(kit, walls[0], u, 0.78)
-    p.window(kit, walls[0], 0.98, 0.78)
     for u in (0.28, 0.64):
         p.window(kit, walls[1], u, 0.78)
     side = p.shell(kit, 0.50, -0.02, 0.88, 0.66, 0, 0.60)
     kit.tiles((0.95, -0.08, 0.58), (0.95, 0.72, 0.58), (0.50, -0.08, 0.86), (0.50, 0.72, 0.86), TILE)
-    p.door(kit, side[1], 0.34, 0.24, 0.42, arched=False)
+    p.hatch(kit, side[1], 0.34, 0.24, 0.40, arched=False)
     p.awning(kit, walls[0], 0.06, 0.70, 0.58, reach=0.34)
     kit.block((-0.36, -0.42, 0.15), (0.50, 0.16, 0.30), color=scaled(TIMBER, 1.5), surface=WOOD)
     for i, color in enumerate((0xB9472F, 0xC98A2E, 0x6E8B3D)):
-        p.basket(kit, -0.52 + i * 0.16, -0.42, 0.30, linear(color), 0.065)
+        p.basket(kit, -0.52 + i * 0.16, -0.42, 0.30, linear(color), 0.055)
     p.chimney(kit, -0.48, 0.48, 1.7 if tall else 1.2, 2.34 if tall else 1.80)
     p.logs(kit, -0.80, 0.30, 0.55, 3, 0.036)
     p.barrel(kit, 0.62, -0.18)
@@ -78,34 +76,34 @@ def _garden(kit, x0, y0, x1, y1):
 def house_ayyubid(low=False, tall=False):
     """Courtyard house: two flat-roofed volumes, a lattice bay and a shaded terrace. The tall one stacks a third above them."""
     kit = _kit("house_tall" if tall else "house", "ayyubid", low, 62)
-    ground = p.shell(kit, -0.80, -0.22, 0.78, 0.78, 0, 0.74, "plaster")
-    p.flat_roof(kit, -0.80, -0.22, 0.78, 0.78, 0.74)
-    upper = p.shell(kit, -0.80, 0.02, 0.08, 0.78, 0.74, 1.42, "plaster", footing=0)
-    p.back_windows(kit, upper, 1.02, shutters=False)
-    p.flat_roof(kit, -0.80, 0.02, 0.08, 0.78, 1.42, color=0xD9C8A2)
-    p.door(kit, ground[0], 0.98, 0.26, 0.52, pointed=True, dark=kit.style["dark"], color=p.TURQUOISE)
+    ground = p.shell(kit, -0.80, -0.22, 0.78, 0.78, 0, 1.14, "plaster")
+    p.flat_roof(kit, -0.80, -0.22, 0.78, 0.78, 1.14)
+    upper = p.shell(kit, -0.80, 0.02, 0.08, 0.78, 1.14, 1.82, "plaster", footing=0)
+    p.back_windows(kit, upper, 1.42, shutters=False)
+    p.flat_roof(kit, -0.80, 0.02, 0.08, 0.78, 1.82, color=0xD9C8A2)
+    p.door(kit, ground[0], 0.98, pointed=True, dark=kit.style["dark"], color=p.TURQUOISE)
     for u in (0.22, 0.55):
-        p.window(kit, ground[0], u, 0.34, 0.13, 0.20, shutters=False)
-    p.window(kit, ground[1], 0.35, 0.34, shutters=False)
-    p.window(kit, ground[1], 0.70, 0.34, shutters=False)
-    p.lattice_bay(kit, upper[0], 0.44, 0.92)
-    p.window(kit, upper[1], 0.40, 1.02, 0.16, 0.22, color=p.TURQUOISE)
+        p.window(kit, ground[0], u, 0.58, 0.13, 0.20, shutters=False)
+    p.window(kit, ground[1], 0.35, 0.58, shutters=False)
+    p.window(kit, ground[1], 0.70, 0.58, shutters=False)
+    p.lattice_bay(kit, upper[0], 0.44, 1.32)
+    p.window(kit, upper[1], 0.40, 1.42, 0.16, 0.22, color=p.TURQUOISE)
     if tall:
-        top = p.shell(kit, -0.80, 0.24, -0.16, 0.78, 1.42, 1.96, "plaster", color=0xE2D3B0, footing=0)
-        p.flat_roof(kit, -0.80, 0.24, -0.16, 0.78, 1.96)
-        p.lattice_bay(kit, top[0], 0.32, 1.54, width=0.30, height=0.28, reach=0.11)
-        p.window(kit, top[1], 0.28, 1.62, 0.13, 0.20, color=p.TURQUOISE)
-        kit.dome(-0.48, 0.52, 0.19, 1.98, PLASTER, ribs=8)
-        side = p.shell(kit, 0.30, 0.34, 0.78, 0.78, 0.74, 1.24, "plaster", footing=0)
-        p.flat_roof(kit, 0.30, 0.34, 0.78, 0.78, 1.24, color=0xD9C8A2)
-        p.window(kit, side[0], 0.24, 0.94, 0.13, 0.20, color=p.TURQUOISE)
-        p.window(kit, side[1], 0.22, 0.94, 0.13, 0.20, shutters=False)
+        top = p.shell(kit, -0.80, 0.24, -0.16, 0.78, 1.82, 2.36, "plaster", color=0xE2D3B0, footing=0)
+        p.flat_roof(kit, -0.80, 0.24, -0.16, 0.78, 2.36)
+        p.lattice_bay(kit, top[0], 0.32, 1.94, width=0.30, height=0.28, reach=0.11)
+        p.window(kit, top[1], 0.28, 2.02, 0.13, 0.20, color=p.TURQUOISE)
+        kit.dome(-0.48, 0.52, 0.19, 2.38, PLASTER, ribs=8)
+        side = p.shell(kit, 0.30, 0.34, 0.78, 0.78, 1.14, 1.64, "plaster", footing=0)
+        p.flat_roof(kit, 0.30, 0.34, 0.78, 0.78, 1.64, color=0xD9C8A2)
+        p.window(kit, side[0], 0.24, 1.34, 0.13, 0.20, color=p.TURQUOISE)
+        p.window(kit, side[1], 0.22, 1.34, 0.13, 0.20, shutters=False)
     else:
-        kit.dome(-0.50, 0.50, 0.20, 1.44, PLASTER, ribs=8)
-    p.awning(kit, upper[1], 0.06, 0.70, 1.30, reach=0.44, drop=0.13, ground=0.76)
+        kit.dome(-0.50, 0.50, 0.20, 1.84, PLASTER, ribs=8)
+    p.awning(kit, upper[1], 0.06, 0.70, 1.7, reach=0.44, drop=0.13, ground=1.16)
     p.side_stair(kit, -0.22, -0.78, -0.30, 0.44, count=5)
-    p.awning(kit, ground[0], 0.72, 1.24, 0.66, reach=0.26, drop=0.10, posts=False, stripes=5)
-    for x, y, z in ((0.66, 0.10, 0.76) if tall else (0.60, 0.62, 0.76), (0.66, -0.04, 0.76) if tall else (0.46, 0.66, 0.76), (0.62, -0.34, 0), (0.50, -0.40, 0)):
+    p.awning(kit, ground[0], 0.72, 1.24, 1.06, reach=0.26, drop=0.10, posts=False, stripes=5)
+    for x, y, z in ((0.66, 0.10, 1.16) if tall else (0.60, 0.62, 1.16), (0.66, -0.04, 1.16) if tall else (0.46, 0.66, 1.16), (0.62, -0.34, 0), (0.50, -0.40, 0)):
         p.jar(kit, x, y, z, r=0.055, h=0.19)
     p.crate(kit, 0.86, 0.10, size=0.15)
     p.sack(kit, 0.88, 0.32)
@@ -115,6 +113,7 @@ def house_ayyubid(low=False, tall=False):
 
 def _palm(kit, x, y, height=1.25):
     """Date palm: slim ringed trunk under a crown of arched fronds."""
+    first = len(kit.vertices)
     lean, rings = 0.10, 6
     for i in range(rings):
         a, b = i / rings, (i + 1) / rings
@@ -132,6 +131,7 @@ def _palm(kit, x, y, height=1.25):
         colors = [scaled(green, k) for k in (0.8, 1.15, 0.8)] * 4
         faces = [f for j in range(3) for f in ((3 * j, 3 * j + 1, 3 * j + 4, 3 * j + 3), (3 * j + 1, 3 * j + 2, 3 * j + 5, 3 * j + 4))]
         kit.add(points, faces, colors, 3)
+    kit.stand_aside(first)
 
 
 def granary_crusader(low=False):
@@ -143,30 +143,30 @@ def granary_crusader(low=False):
     kit.block((0, 0.12, 0.215), (1.52, 1.26, 0.07), color=scaled(TIMBER, 0.95), surface=WOOD)
     walls = []
     for a, b in edges(p.rect(-0.72, -0.46, 0.72, 0.70)):
-        wall = Plane(a, b, 0.25, 0.98)
+        wall = Plane(a, b, 0.25, 1.34)
         kit.boards(wall, scaled(TIMBER, 1.35), 0.09)
         walls.append(wall)
     for x, y in p.rect(-0.72, -0.46, 0.72, 0.70):
-        kit.beam((x, y, 0.24), (x, y, 1.0), 0.075, scaled(TIMBER, 0.8))
+        kit.beam((x, y, 0.24), (x, y, 1.36), 0.075, scaled(TIMBER, 0.8))
     for wall in walls[:2]:
         for z in (0.29, 0.94):
             p.bar(kit, wall, wall.length / 2, z, wall.length, 0.055, 0.035, scaled(TIMBER, 0.8))
-    p.gable(kit, -0.72, -0.46, 0.72, 0.70, 0.98, 0.62, over=0.13, finish="wood", color=0x6F5B44)
-    kit.block((0, -0.50, 1.16), (0.44, 0.40, 0.42), color=scaled(TIMBER, 1.3), surface=WOOD)
-    p.gable(kit, -0.22, -0.70, 0.22, 0.0, 1.36, 0.20, axis="y", over=0.05, ends=(True, False), finish="wood", color=0x6F5B44)
+    p.gable(kit, -0.72, -0.46, 0.72, 0.70, 1.34, 0.62, over=0.13, finish="wood", color=0x6F5B44)
+    kit.block((0, -0.50, 1.52), (0.44, 0.40, 0.42), color=scaled(TIMBER, 1.3), surface=WOOD)
+    p.gable(kit, -0.22, -0.70, 0.22, 0.0, 1.72, 0.20, axis="y", over=0.05, ends=(True, False), finish="wood", color=0x6F5B44)
     if not low:
-        face = Plane((-0.22, -0.70), (0.22, -0.70), 0.95, 1.37)
-        p.patch(kit, face, 0.11, 0.33, 1.02, 1.30, 0.012, VOID)
-    kit.beam((0, -0.66, 1.42), (0, -0.92, 1.42), 0.045)
-    kit.beam((0, -0.89, 1.42), (0, -0.89, 0.72), 0.014, p.SACKING)
-    p.sack(kit, 0, -0.89, 0.56, 0.075)
-    p.door(kit, walls[0], 0.36, 0.30, 0.50, arched=False)
+        face = Plane((-0.22, -0.70), (0.22, -0.70), 1.31, 1.73)
+        p.patch(kit, face, 0.11, 0.33, 1.38, 1.66, 0.012, VOID)
+    kit.beam((0, -0.66, 1.78), (0, -0.92, 1.78), 0.045)
+    kit.beam((0, -0.89, 1.78), (0, -0.89, 1.08), 0.014, p.SACKING)
+    p.sack(kit, 0, -0.89, 0.92, 0.075)
+    p.door(kit, walls[0], 0.36, arched=False)
     p.steps(kit, -0.54, -0.18, -0.50, 3, 0.08, 0.10)
     for x, y in ((0.30, -0.66), (0.47, -0.62), (0.40, -0.78), (0.62, -0.70)):
         p.sack(kit, x, y, open_=scaled(p.STRAW, 1.05) if x == 0.40 else None)
-    p.sack(kit, 0.38, -0.66, 0.15)
+    p.sack(kit, 0.38, -0.66, 0.15 * p.GOODS)
     p.barrel(kit, 0.86, -0.36)
-    kit.cloth((0.46, -0.505, 0.90), (1, 0, 0), (0, -1, 0), 0.24, 0.46, cross)
+    kit.cloth((0.46, -0.505, 1.26), (1, 0, 0), (0, -1, 0), 0.24, 0.46, cross)
     return kit
 
 
@@ -215,35 +215,35 @@ def _silo(kit, x, y, r, h):
 def storehouse_crusader(low=False, large=False):
     """Long stone warehouse with a wagon door. The large one has a loft above and a crane to fill it."""
     kit = _kit("storehouse_large" if large else "storehouse", "crusader", low, 65)
-    head = 1.46 if large else 0.92
+    head = 1.68 if large else 1.14
     walls = p.shell(kit, -0.86, -0.18, 0.62, 0.80, 0, head)
-    p.back_windows(kit, walls, 0.60, 0.11, 0.14, shutters=False)
+    p.back_windows(kit, walls, 0.82, 0.11, 0.14, shutters=False)
     p.gable(kit, -0.86, -0.18, 0.62, 0.80, head, 0.52, color=0x7D4A36)
     if large:
-        p.back_windows(kit, walls, 1.14, 0.11, 0.14, shutters=False)
-        kit.string_course(walls[0], 0.94, reach=0.03, height=0.04)
-        kit.string_course(walls[1], 0.94, reach=0.03, height=0.04)
+        p.back_windows(kit, walls, 1.36, 0.11, 0.14, shutters=False)
+        kit.string_course(walls[0], 1.16, reach=0.03, height=0.04)
+        kit.string_course(walls[1], 1.16, reach=0.03, height=0.04)
         for u in (0.16, 1.22):
-            p.window(kit, walls[0], u, 1.12, 0.12, 0.18)
-        p.window(kit, walls[1], 0.49, 1.12, 0.13, 0.20)
+            p.window(kit, walls[0], u, 1.34, 0.12, 0.18)
+        p.window(kit, walls[1], 0.49, 1.34, 0.13, 0.20)
         loft = walls[0]
-        p.patch(kit, loft, 0.52, 0.86, 1.00, 1.34, 0.020, scaled(TIMBER, 0.45))
-        p.bar(kit, loft, 0.69, 0.98, 0.44, 0.045, 0.10)
-        p.bar(kit, loft, 0.69, 1.36, 0.42, 0.045, 0.05)
-        kit.beam((-0.17, -0.10, 1.52), (-0.17, -0.62, 1.52), 0.055, scaled(TIMBER, 1.2))
-        kit.beam((-0.17, -0.18, 1.26), (-0.17, -0.46, 1.50), 0.040, scaled(TIMBER, 1.1))
-        kit.beam((-0.17, -0.58, 1.50), (-0.17, -0.58, 1.02), 0.014, linear(0x8B7650))
-        p.crate(kit, -0.17, -0.58, 0.86, 0.17, yaw=0.4)
+        p.patch(kit, loft, 0.52, 0.86, 1.22, 1.56, 0.020, scaled(TIMBER, 0.45))
+        p.bar(kit, loft, 0.69, 1.2, 0.44, 0.045, 0.10)
+        p.bar(kit, loft, 0.69, 1.58, 0.42, 0.045, 0.05)
+        kit.beam((-0.17, -0.10, 1.74), (-0.17, -0.62, 1.74), 0.055, scaled(TIMBER, 1.2))
+        kit.beam((-0.17, -0.18, 1.48), (-0.17, -0.46, 1.72), 0.040, scaled(TIMBER, 1.1))
+        kit.beam((-0.17, -0.58, 1.72), (-0.17, -0.58, 1.24), 0.014, linear(0x8B7650))
+        p.crate(kit, -0.17, -0.58, 1.08, 0.17, yaw=0.4)
     for u in (0.02, 0.98, 1.46):
         kit.block((-0.86 + u, -0.21, 0.36), (0.12, 0.12, 0.72), taper=0.012)
-    p.door(kit, walls[0], 0.50, 0.50, 0.70)
-    p.door(kit, walls[0], 1.22, 0.24, 0.50, arched=False)
-    p.door(kit, walls[1], 0.49, 0.42, 0.62)
+    p.door(kit, walls[0], 0.50, wide=1.9)
+    p.door(kit, walls[0], 1.22, arched=False)
+    p.door(kit, walls[1], 0.49, wide=1.6)
     for u in (0.24, 0.74):
-        p.window(kit, walls[1], u, 0.72, 0.10, 0.12, shutters=False)
-    p.awning(kit, walls[0], 0.86, 1.46, 0.80, reach=0.42)
-    for x, y, z, s in ((0.10, -0.42, 0, 0.19), (0.31, -0.40, 0, 0.17), (0.20, -0.42, 0.19, 0.16), (0.76, 0.62, 0, 0.2), (0.75, 0.40, 0, 0.17)):
-        p.crate(kit, x, y, z, s, yaw=x * 0.7)
+        p.window(kit, walls[1], u, 0.94, 0.10, 0.12, shutters=False)
+    p.awning(kit, walls[0], 0.86, 1.46, 1.02, reach=0.42)
+    for x, y, z, s in ((0.04, -0.44, 0, 0.19), (0.32, -0.41, 0, 0.17), (0.16, -0.43, 0.19, 0.15), (0.76, 0.62, 0, 0.2), (0.75, 0.40, 0, 0.17)):
+        p.crate(kit, x, y, z * p.GOODS, s, yaw=x * 0.7)
     for x, y in ((-0.76, -0.42), (-0.60, -0.48), (0.55, -0.34)):
         p.barrel(kit, x, y)
     p.barrel(kit, -0.68, -0.60)
@@ -262,46 +262,46 @@ def storehouse_ayyubid(low=False, large=False):
     """Khan: vaulted bays opening on an arcade. The large one has rooms for merchants above."""
     kit = _kit("storehouse_large" if large else "storehouse", "ayyubid", low, 66)
     dark = kit.style["dark"]
-    walls = p.shell(kit, -0.86, -0.08, 0.86, 0.82, 0, 0.80, course=0.14)
-    p.back_windows(kit, walls, 0.50, 0.11, 0.14, shutters=False)
+    walls = p.shell(kit, -0.86, -0.08, 0.86, 0.82, 0, 1.16, course=0.14)
+    p.back_windows(kit, walls, 0.86, 0.11, 0.14, shutters=False)
     front = walls[0]
     for i in range(3):
         u = front.length * (i + 0.5) / 3
-        arch = Arch(u, 0.36, 0, 0.62)
+        arch = Arch(u, 0.46, 0, 1.00)
         if not low:
             count = 10
             for k in range(count):
-                u0, u1 = u - 0.18 + k * 0.036, u - 0.18 + (k + 1) * 0.036
+                u0, u1 = u - 0.23 + k * 0.046, u - 0.23 + (k + 1) * 0.046
                 p.patch(kit, front, u0, u1, 0, min(arch.height(u0), arch.height(u1)) + 0.01, 0.018, VOID if i != 1 else scaled(TIMBER, kit.random.uniform(1, 1.4)))
         kit.arch_ring(front, arch, width=0.06, proud=0.032, dark=dark, count=5)
         x = -0.86 + u
         if not large:
-            _vault(kit, x, -0.08, 0.82, 0.27, 0.86)
-    kit.block((0, -0.08, 0.84), (1.80, 0.10, 0.10))
-    kit.block((0, 0.82, 0.84), (1.80, 0.10, 0.10))
+            _vault(kit, x, -0.08, 0.82, 0.27, 1.22)
+    kit.block((0, -0.08, 1.2), (1.80, 0.10, 0.10))
+    kit.block((0, 0.82, 1.2), (1.80, 0.10, 0.10))
     for x in (-0.86, 0.86):
-        kit.block((x, 0.37, 0.84), (0.10, 1.0, 0.10))
+        kit.block((x, 0.37, 1.2), (0.10, 1.0, 0.10))
     if large:
-        kit.floor(-0.88, -0.10, 0.88, 0.84, 0.885, color=scaled(linear(PLASTER), 0.90))
-        upper = p.shell(kit, -0.82, 0.10, 0.82, 0.80, 0.86, 1.42, "plaster", footing=0)
-        p.back_windows(kit, upper, 1.08, 0.11, 0.16, shutters=False)
-        p.flat_roof(kit, -0.82, 0.10, 0.82, 0.80, 1.42)
+        kit.floor(-0.88, -0.10, 0.88, 0.84, 1.245, color=scaled(linear(PLASTER), 0.90))
+        upper = p.shell(kit, -0.82, 0.10, 0.82, 0.80, 1.22, 1.78, "plaster", footing=0)
+        p.back_windows(kit, upper, 1.44, 0.11, 0.16, shutters=False)
+        p.flat_roof(kit, -0.82, 0.10, 0.82, 0.80, 1.78)
         for i in range(4):
-            p.window(kit, upper[0], upper[0].length * (i + 0.5) / 4, 1.04, 0.15, 0.24, color=p.TURQUOISE)
+            p.window(kit, upper[0], upper[0].length * (i + 0.5) / 4, 1.4, 0.15, 0.24, color=p.TURQUOISE)
         for x in (-0.42, 0.42):
-            kit.dome(x, 0.46, 0.23, 1.44, PLASTER, ribs=8)
-        p.lattice_bay(kit, upper[1], 0.35, 0.96, width=0.32, height=0.30)
-    p.awning(kit, front, 0.06, 0.56, 0.74, reach=0.36, stripes=5)
-    p.awning(kit, front, 1.17, 1.66, 0.74, reach=0.36, stripes=5)
-    for x, y, z, s in ((-0.70, -0.30, 0, 0.17), (-0.52, -0.28, 0, 0.15), (-0.62, -0.29, 0.17, 0.14), (0.44, -0.62, 0, 0.18)):
-        p.crate(kit, x, y, z, s, yaw=x)
+            kit.dome(x, 0.46, 0.23, 1.8, PLASTER, ribs=8)
+        p.lattice_bay(kit, upper[1], 0.35, 1.32, width=0.32, height=0.30)
+    p.awning(kit, front, 0.06, 0.56, 1.1, reach=0.36, stripes=5)
+    p.awning(kit, front, 1.17, 1.66, 1.1, reach=0.36, stripes=5)
+    for x, y, z, s in ((-0.74, -0.31, 0, 0.17), (-0.48, -0.29, 0, 0.15), (-0.63, -0.30, 0.17, 0.14), (0.44, -0.62, 0, 0.18)):
+        p.crate(kit, x, y, z * p.GOODS, s, yaw=x)
     for x, y in ((0.50, -0.30), (0.66, -0.28), (0.60, -0.42)):
         p.sack(kit, x, y, color=scaled(p.SACKING, 0.9))
     for x, y in ((0.20, -0.56), (0.06, -0.64), (0.14, -0.74)):
         p.jar(kit, x, y, r=0.06, h=0.24)
     p.logs(kit, -0.58, -0.74, 0.55, 3, 0.045, axis="x")
     _stone_pile(kit, -0.18, -0.44)
-    kit.flag(-0.84, 0.80, 1.46 if large else 0.86, height=0.72, width=0.36, drop=0.20)
+    kit.flag(-0.84, 0.80, 1.82 if large else 1.22, height=0.72, width=0.36, drop=0.20)
     return kit
 
 
@@ -323,7 +323,7 @@ def _vault(kit, x, y0, y1, r, z, color=PLASTER):
 
 def _stall(kit, x, y, width, depth, goods, team=True, height=0.62):
     """Counter under a striped cloth, serving toward -Y."""
-    top = 0.26
+    top = 0.42 * kit.man
     kit.block((x, y, top / 2), (width, depth, top), color=scaled(TIMBER, 1.35), surface=WOOD)
     back = Plane((x - width / 2, y + depth / 2 + 0.05), (x + width / 2, y + depth / 2 + 0.05), 0, height + 0.12)
     p.awning(kit, back, -0.03, width + 0.03, height + 0.12, reach=depth * 0.80, drop=0.10, stripes=5, team=team, posts=False)
@@ -419,7 +419,7 @@ def mosque_crusader(low=False):
     apse = Drum(0, 0.62, 0.32, 0.32, 0, 0.88, segments=14)
     kit.masonry(apse, course=0.13, brick=0.2)
     kit.cone_roof(0, 0.62, 0.37, 0.87, 0.30, TILE, sides=14)
-    p.door(kit, nave[0], 0.44, 0.30, 0.60, color=linear(0x6E3426))
+    p.door(kit, nave[0], 0.44, color=linear(0x6E3426))
     _rose(kit, nave[0], 0.44, 0.92, 0.14)
     for x in (-0.13, 0.13):
         kit.block((x, -0.60, 1.74), (0.08, 0.14, 0.34))
@@ -473,7 +473,7 @@ def mosque_ayyubid(low=False):
         kit.loop(drum, (i + 0.5) / 10 * drum.length, 1.21, width=0.06, tall=0.10)
     kit.dome(x, y, 0.39, 1.31, 0x4E8E8C, ribs=16, rise=1.12, finial=True)
     porch = p.shell(kit, -0.38, -0.56, 0.10, -0.28, 0, 1.06, course=0.10, brick=0.22, dark=dark)
-    p.door(kit, porch[0], 0.24, 0.26, 0.66, pointed=True, dark=dark, color=linear(0x4B3A2A))
+    p.door(kit, porch[0], 0.24, pointed=True, dark=dark, color=linear(0x4B3A2A))
     kit.crenellate((-0.38, -0.54), (0.10, -0.54), 1.06, depth=0.07, base=0.05, height=0.12, pitch=0.16)
     kit.floor(-0.38, -0.56, 0.10, -0.28, 1.07)
     for u in (0.3, 0.6, 0.9):

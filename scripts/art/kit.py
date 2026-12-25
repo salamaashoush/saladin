@@ -15,6 +15,9 @@ import random
 import bmesh
 import bpy
 from mathutils import Vector, noise
+from mathutils.bvhtree import BVHTree
+
+import scale
 
 STONE, WOOD, METAL, CLOTH = 0, 1, 2, 3
 TEAM = (1.0, 1.0, 1.0)
@@ -144,14 +147,23 @@ class Kit:
 
     def __init__(self, name, style, low=False, seed=7):
         self.name, self.style, self.low = name, style, low
+        # What a man's measure is multiplied by, in a building the game draws larger than it is made.
+        self.man = 1 / scale.grown(name)
         self.stone, self.mortar, self.warm = (linear(style[k]) for k in ("stone", "mortar", "warm"))
         self.random, self.placement = random.Random(seed), random.Random(seed + 1)
         self.vertices, self.faces, self.colors = [], [], []
         self.classes, self.smooth, self.details, self.parts = [], [], [], []
-        self.launch, self.marks, self.pivots = [], {}, {}
+        self.launch, self.marks, self.pivots, self.aside = [], {}, {}, []
         self.wreck = random.Random(seed + 2)
         self.detail, self.part = 0, "Body"
         self.uncut = False
+
+    def height(self, look):
+        """Where the top of a thing in the library lies, in the measure this file is made in."""
+        return scale.height(look) * self.man
+
+    def deck(self, look):
+        return scale.deck(look) * self.man
 
     # -- raw geometry -----------------------------------------------------
 
@@ -173,6 +185,42 @@ class Kit:
             self.smooth.append(smooth)
             self.details.append(self.detail)
             self.parts.append(self.part)
+
+    def settle(self, reach=0.05):
+        """Lets fall whatever no longer rests on anything that stands on the ground."""
+        corner = {}
+        parent = list(range(len(self.faces)))
+
+        def find(i):
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, face in enumerate(self.faces):
+            for v in face:
+                key = tuple(round(c * 2000) for c in self.vertices[v])
+                parent[find(i)] = find(corner.setdefault(key, i))
+        groups = {}
+        for i in range(len(self.faces)):
+            groups.setdefault(find(i), []).append(i)
+        points = {g: [self.vertices[v] for i in faces for v in self.faces[i]] for g, faces in groups.items()}
+        trees = {g: BVHTree.FromPolygons(self.vertices, [self.faces[i] for i in faces]) for g, faces in groups.items()}
+        boxes = {g: ([min(p[k] for p in at) - reach for k in range(3)], [max(p[k] for p in at) + reach for k in range(3)]) for g, at in points.items()}
+        held = {g for g, (low, _) in boxes.items() if low[2] + reach < 0.03}
+        waiting, frontier = set(groups) - held, list(held)
+        while frontier:
+            a = frontier.pop()
+            (low, high), tree = boxes[a], trees[a]
+            for b in [b for b in waiting if all(low[k] <= boxes[b][1][k] and boxes[b][0][k] <= high[k] for k in range(3))]:
+                if any(tree.find_nearest(p, reach)[0] for p in points[b]) or any(trees[b].find_nearest(p, reach)[0] for p in points[a]) or tree.overlap(trees[b]):
+                    waiting.discard(b)
+                    held.add(b)
+                    frontier.append(b)
+        stays = [i for i in range(len(self.faces)) if find(i) in held]
+        for name in ("faces", "classes", "smooth", "details", "parts"):
+            kept = getattr(self, name)
+            setattr(self, name, [kept[i] for i in stays])
 
     def _above(self, vertices, slack=0.06):
         n = len(vertices)
@@ -198,6 +246,7 @@ class Kit:
 
     def masonry(self, wall, course=0.15, brick=0.28, relief=0.010, spread=0.05, shade=1.0, arch=None, dark=None):
         """Coursed stone. `dark` alternates whole courses in that colour (ablaq)."""
+        course, brick = course * self.man, brick * self.man
         if self.crown:
             self._standing(wall, course, brick, relief, spread, shade, arch, dark)
             return
@@ -372,10 +421,11 @@ class Kit:
         faces += [(0, 2 * n, 3 * n, n), (steps, n + steps, 3 * n + steps, 2 * n + steps)]
         self.add(points, faces, colors)
 
-    def loop(self, wall, u, z, width=0.035, tall=0.27):
+    def loop(self, wall, u, z, width=0.035, tall=scale.SLIT):
         """Arrow loop with a dressed sill and lintel."""
         if self.low:
             return
+        width, tall = width * self.man, tall * self.man
         w, h = width / 2, tall / 2
 
         def patch(u0, u1, z0, z1, d, color):
@@ -388,6 +438,7 @@ class Kit:
 
     def arch_ring(self, wall, arch, width=0.09, proud=0.03, dark=None, count=6):
         """Voussoirs and jambs around an opening; `dark` alternates them."""
+        width, proud = width * self.man, proud * self.man
         curve = arch.curve(count)
         for i, (p, q) in enumerate(zip(curve, curve[1:])):
             color = self._banded(wall.straight(p[0], p[1]), i, dark)
@@ -466,7 +517,10 @@ class Kit:
         self.block((x, y, z + height + 0.018), (width + 0.026, depth + 0.030, 0.045), yaw=yaw, chamfer=0.022, color=cap)
         self.detail = detail
 
-    def crenellate(self, a, b, z, depth=0.10, base=0.12, height=0.19, pitch=0.28, fill=0.58):
+    def crenellate(self, a, b, z, depth=0.12, base=None, height=None, pitch=None, fill=scale.MERLON_WIDTH / scale.PITCH):
+        """Battlements to a man's measure. A closer `pitch` is for ornament that nobody stands behind: the whole shape shrinks with it."""
+        pitch, depth = (pitch or scale.PITCH) * self.man, depth * self.man
+        base, height = base or scale.SILL * pitch / scale.PITCH, height or scale.MERLON * pitch / scale.PITCH
         a, b = Vector((*a, z)), Vector((*b, z))
         along, length = (b - a).normalized(), (b - a).length
         yaw, count = math.atan2(along.y, along.x), max(2, round(length / pitch))
@@ -480,22 +534,29 @@ class Kit:
     def parapet(self, a, b, z, reach=0.08, corbels=6, corbel_height=0.20, **rail):
         """Machicolated crown over the wall line a->b."""
         a, b = Vector((*a, 0)), Vector((*b, 0))
+        corbels, corbel_height, reach = round(corbels / self.man), corbel_height * self.man, reach * self.man
         along = (b - a).normalized()
         out = Vector((along.y, -along.x, 0))
         self.detail += 1
         for i in range(corbels):
             p = a.lerp(b, (i + 0.5) / corbels) + UP * z
-            self.corbel(p, out, 0.07, reach + 0.03, corbel_height)
+            self.corbel(p, out, 0.07 * self.man, reach + 0.03 * self.man, corbel_height)
         self.detail -= 1
         shift = out * reach
         self.crenellate((a + shift - along * reach).xy, (b + shift + along * reach).xy, z, **rail)
 
-    def ring_parapet(self, x, y, r, z, count, corbels=14, reach=0.07, depth=0.085, base=0.12, height=0.18, corbel_height=0.19):
+    def ring_parapet(self, x, y, r, z, count=None, corbels=14, reach=0.07, depth=0.12, corbel_height=0.19):
+        """`count` merlons, or as many as men can stand behind."""
+        corbels, corbel_height, reach = round(corbels / self.man), corbel_height * self.man, reach * self.man
+        round_ = math.tau * (r + reach)
+        count = count or max(4, round(round_ / scale.PITCH / self.man))
+        size = min(self.man, round_ / count / scale.PITCH)
+        base, height, depth = scale.SILL * size, scale.MERLON * size, depth * size
         self.detail += 1
         for i in range(corbels):
             a = (i + 0.5) * math.tau / corbels
             direction = Vector((math.cos(a), math.sin(a), 0))
-            self.corbel(Vector((x, y, z)) + direction * r, direction, 0.06, reach + 0.03, corbel_height)
+            self.corbel(Vector((x, y, z)) + direction * r, direction, 0.06 * self.man, reach + 0.03 * self.man, corbel_height)
         self.detail -= 1
         rail, pitch = r + reach, math.tau / count
         for i in range(count * 2):
@@ -507,6 +568,7 @@ class Kit:
 
     def string_course(self, wall, z, count=8, reach=0.045, height=0.055):
         """Projecting lit band; follows both straight and round walls."""
+        reach, height = reach * self.man, height * self.man
         self.detail += 1
         pieces = wall.segments if isinstance(wall, Drum) else (1 if self.low and not self.crown else count)
         for i in range(pieces):
@@ -519,6 +581,7 @@ class Kit:
 
     def quoins(self, corners, z0, z1, long=0.22, short=0.15, step=0.155, proud=0.012):
         """Alternating corner stones for a rectangular tower, given (x, y, sign x, sign y)."""
+        long, short, step = long * self.man, short * self.man, step * self.man
         self.detail += 1
         for x, y, sx, sy in corners:
             for i in range(int((z1 - z0) / step)):
@@ -551,6 +614,7 @@ class Kit:
 
     def tiles(self, eave0, eave1, ridge0, ridge1, color, row=0.11, tile=0.09, thick=0.022):
         """One roof slope, eave edge up to ridge edge (which may be a point)."""
+        row, tile = row * self.man, tile * self.man
         e0, e1, r0, r1 = map(Vector, (eave0, eave1, ridge0, ridge1))
         if self.crown and self.crown(*((e0 + e1) / 2).xy) < e0.z:
             return
@@ -708,9 +772,14 @@ class Kit:
                 self.add([at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)], [(0, 1, 2, 3)], color, CLOTH, True)
         self.beam(top - along * width * 0.58 + out * 0.012, top + along * width * 0.58 + out * 0.012, 0.030)
 
+    def stand_aside(self, first):
+        """What was added since vertex `first` is not part of the building's height."""
+        self.aside.append((first, len(self.vertices)))
+
     def flag(self, x, y, z, height=0.7, width=0.5, drop=0.26):
         if self.state:
             return
+        first = len(self.vertices)
         self.beam((x, y, z), (x, y, z + height), 0.028)
         self.block((x, y, z + height + 0.015), (0.05, 0.05, 0.05), color=GOLD, surface=METAL)
         steps, points = (5 if self.low else 16), []
@@ -724,6 +793,7 @@ class Kit:
         self.add(points, faces, TEAM, CLOTH, True)
         back = [(px, py + 0.004, pz) for px, py, pz in points]
         self.add(back, [tuple(reversed(face)) for face in faces], TEAM, CLOTH, True)
+        self.stand_aside(first)
 
     def rubble(self, spots, z=0.0, color=0x857A62):
         """Half-buried stones that break a straight ground line: (x, y, radius)."""

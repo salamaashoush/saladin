@@ -22,9 +22,9 @@ const STONE: Handle<Mesh> = uuid_handle!("0a7b9d11-6d53-4a5e-9a08-51c2f8c90a12")
 const POT: Handle<Mesh> = uuid_handle!("0a7b9d11-6d53-4a5e-9a08-51c2f8c90a13");
 
 #[derive(Component)]
-struct Shot {
-    draw: ShotDraw,
-    age: f32,
+pub struct Shot {
+    pub draw: ShotDraw,
+    pub age: f32,
     seed: f32,
 }
 

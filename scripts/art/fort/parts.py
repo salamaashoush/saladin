@@ -2,6 +2,7 @@
 
 import math
 
+import scale
 from kit import TIMBER, WOOD, Drum, Plane, linear, scaled
 
 from .style import edges, loop_corners
@@ -9,7 +10,7 @@ from .style import edges, loop_corners
 QUARTERS = [i * math.pi / 2 for i in range(4)]
 
 
-def square_tower(kit, x, y, w, d, z0, z1, foot=0.0, foot_height=0.5, loops=(0.45,), bands=(), reach=0.07, corbels=5, pitch=0.24, launch=True, **stone):
+def square_tower(kit, x, y, w, d, z0, z1, foot=0.0, foot_height=0.5, loops=(0.45,), bands=(), reach=0.07, corbels=5, pitch=scale.PITCH, launch=True, **stone):
     """Rectangular tower, half extents w by d. `foot` is how far the talus spreads."""
     corners = loop_corners(x, y, w, d)
     walls = []
@@ -32,7 +33,7 @@ def square_tower(kit, x, y, w, d, z0, z1, foot=0.0, foot_height=0.5, loops=(0.45
     return walls
 
 
-def round_tower(kit, x, y, r, z1, foot=0.12, foot_height=0.8, merlons=10, reach=0.07, loop=0.48, launch=True):
+def round_tower(kit, x, y, r, z1, foot=0.12, foot_height=0.8, merlons=None, reach=0.07, loop=0.48, launch=True):
     """Drum rising out of a conical talus."""
     base = Drum(x, y, r + foot, r + 0.015, 0, foot_height)
     shaft = Drum(x, y, r, r - 0.012, foot_height, z1)
@@ -57,11 +58,11 @@ def hatch(kit, x, y, z, size=0.18):
 
 def portcullis(kit, x, y, half, top, crown):
     """Grille across an opening; `crown(x)` gives the clear height."""
-    count = max(3, round(half * 2 / 0.075))
+    count = max(3, round(half * 2 / 0.075 / kit.man))
     for i in range(count):
         px = x - half + (i + 0.5) * 2 * half / count
         kit.beam((px, y, 0.0), (px, y, min(top, crown(px))), 0.020, linear(0x5A4632))
-    for z in (0.25, 0.5, 0.75):
+    for z in (top * 0.2, top * 0.4, top * 0.6):
         kit.beam((x - half, y - 0.004, z), (x + half, y - 0.004, z), 0.020, linear(0x5A4632))
 
 

@@ -6,7 +6,7 @@
 use crate::fortress::STAIR_FOOT;
 use crate::map::Tile;
 use crate::math::{Fx, V2, fx_sqrt};
-use crate::placement::line_tiles;
+use crate::placement::{TOWER, TOWER_APART, line_tiles};
 use crate::structures::BuildingKind;
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,11 @@ const QUARTER: usize = RAYS / 4;
 /// Rays in one stretch, which is one order to the masons.
 const STRETCH: usize = 6;
 /// Half the straight piece a gate sits in.
-const GATE_HALF: i32 = 3;
-const TOWER_GAP: usize = 9;
+const GATE_HALF: i32 = FLANK + TOWER / 2;
+/// From the middle of a gate to the middle of a tower beside it, with a tile of
+/// wall between them.
+const FLANK: i32 = crate::scale::ground("gatehouse").0 / 2 + 1 + TOWER / 2 + 1;
+const TOWER_GAP: usize = crate::placement::TOWER_EVERY;
 const BRICK: u32 = 10;
 const ROUGH: u32 = 14;
 /// Ground a man can cross and a mason cannot build on: a hole in any wall.
@@ -227,12 +230,12 @@ pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
         points[i] = middle;
         points[(i + RAYS - 1) % RAYS] = along(-GATE_HALF);
         points[(i + 1) % RAYS] = along(GATE_HALF);
-        let other = along(1);
-        let at = Tile::new(middle.tx.min(other.tx), middle.ty.min(other.ty));
-        out.gates.push(Piece { kind: BuildingKind::Gatehouse, at, facing: u8::from(d.0 != 0) });
-        taken.extend([middle, other]);
+        let (kind, facing) = (BuildingKind::Gatehouse, u8::from(d.0 != 0));
+        let at = crate::placement::astride(kind, middle, facing);
+        out.gates.push(Piece { kind, at, facing });
+        taken.extend(crate::placement::covered(kind, at, facing));
         // A pair of towers whose bows reach the gate's own foot.
-        for k in [-GATE_HALF, GATE_HALF + 1] {
+        for k in [-FLANK, FLANK] {
             tower(&mut out.towers, &mut taken, along(k), &plot);
         }
     }
@@ -264,9 +267,11 @@ pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
     out
 }
 
-fn tower(out: &mut Vec<Piece>, taken: &mut Vec<Tile>, at: Tile, plot: &impl Fn(Tile) -> Plot) {
-    let tiles = [at, at.step(1, 0), at.step(0, 1), at.step(1, 1)];
-    let close = |p: &Piece| (p.at.tx - at.tx).abs().max((p.at.ty - at.ty).abs()) < 5;
+/// A tower astride the wall at `on`.
+fn tower(out: &mut Vec<Piece>, taken: &mut Vec<Tile>, on: Tile, plot: &impl Fn(Tile) -> Plot) {
+    let at = crate::placement::astride(BuildingKind::Tower, on, 0);
+    let tiles: Vec<Tile> = crate::placement::covered(BuildingKind::Tower, at, 0).collect();
+    let close = |p: &Piece| (p.at.tx - at.tx).abs().max((p.at.ty - at.ty).abs()) < TOWER_APART;
     if tiles.iter().any(|t| plot(*t) != Plot::Free || taken.contains(t)) || out.iter().any(close) {
         return;
     }
@@ -289,9 +294,10 @@ pub fn holds(keep: Tile, w: &Works, plot: impl Fn(Tile) -> Plot, reach: i32) -> 
             (y as usize) * side + x as usize
         };
         let mut seen = vec![false; side * side];
-        let mut line: Vec<Tile> = (-2..=2)
-            .flat_map(|y| (-2..=2).map(move |x| (x, y)))
-            .filter(|&(x, y): &(i32, i32)| x.abs().max(y.abs()) == 2)
+        let foot = crate::map::KEEP_FOOTPRINT / 2 + 1;
+        let mut line: Vec<Tile> = (-foot..=foot)
+            .flat_map(|y| (-foot..=foot).map(move |x| (x, y)))
+            .filter(|&(x, y): &(i32, i32)| x.abs().max(y.abs()) == foot)
             .map(|(x, y)| keep.step(x, y))
             .filter(|&t| plot(t) != Plot::Shut)
             .collect();
@@ -341,7 +347,9 @@ mod tests {
             let w = drawn(front, plain);
             assert_eq!(holds(KEEP, &w, plain, 30), (true, true), "front {front}");
             assert_eq!(w.gates.len(), 2);
-            assert!((70..140).contains(&w.bricks.len()), "{} tiles", w.bricks.len());
+            // Towers and gates are part of the wall they stand in.
+            let round = w.bricks.len() as i32 + w.towers.len() as i32 * TOWER + w.gates.len() as i32 * crate::scale::ground("gatehouse").0;
+            assert!((70..140).contains(&round), "{round} tiles");
             assert!(w.towers.len() >= 6, "{} towers", w.towers.len());
         }
     }

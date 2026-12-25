@@ -140,9 +140,9 @@ def cathedral(low, stage):
         k.masonry(west, course=0.14, brick=0.24)
         k.floor(-0.50, -2.12, 0.50, -1.9, 2.20)
         for i, r in enumerate((0.0, 0.07, 0.14)):
-            k.arch_ring(west, Arch(0.5, 0.46 + 2 * r, 0, 0.92 + r), width=0.065, proud=0.12 - 0.035 * i, count=6)
-        p.door(k, west, 0.5, 0.44, 0.76, color=linear(0x6E3426))
-        _rose(k, west, 0.5, 1.54, 0.29)
+            k.arch_ring(west, Arch(0.5, 0.52 + 2 * r, 0, 1.08 + r), width=0.065, proud=0.12 - 0.035 * i, count=6)
+        p.door(k, west, 0.5, color=linear(0x6E3426))
+        _rose(k, west, 0.5, 1.66, 0.29)
     if stage == 2:
         for y in [-1.80 + 0.36 * i for i in range(10)]:
             for side in (-1, 1):
@@ -171,7 +171,7 @@ def cathedral(low, stage):
         k.block((0, 0.61, 3.99), (0.09, 0.09, 0.09), color=GOLD, surface=METAL)
         p.steps(k, -0.80, 0.80, -2.30, 3, 0.05, 0.05)
         for x, y in ((-1.9, -1.5), (1.9, -1.5), (-1.7, 1.8), (1.75, 1.85)):
-            cypress(k, x, y, 0.95)
+            cypress(k, x, y, 4.8)
     else:
         scaffold(k, -1.22, -2.10 if stage == 1 else -1.35, 1.22, -0.30, 0.55 if stage == 1 else 1.7)
         crane(k, 1.95, -0.75, 1.5 if stage == 1 else 2.5, yaw=math.pi)
@@ -232,7 +232,7 @@ def madrasa(low, stage):
                     u = 0.62 + (j - (6 - row) / 2) * 0.092
                     p.patch(k, porch[0], u - 0.034, u + 0.034, 1.00 + row * 0.10, 1.07 + row * 0.10, 0.024, scaled(linear(PLASTER), 1.05), 0)
         k.arch_ring(porch[0], arch, width=0.10, proud=0.05, dark=dark, count=8)
-        p.door(k, porch[0], 0.62, 0.36, 0.68, pointed=True, dark=dark, color=linear(0x5A4128))
+        p.door(k, porch[0], 0.62, pointed=True, dark=dark, color=linear(0x5A4128))
         k.floor(-0.62, -2.24, 0.62, -1.55, top + 0.01)
     if stage == 3:
         if not k.low:
@@ -283,9 +283,9 @@ def madrasa(low, stage):
         k.dome(x, y, 0.165, 3.64, 0x3F8E92, ribs=10, rise=1.45, finial=True)
         p.lathe(k, 0, 0.06, 0.03, [(0.30, 0), (0.32, 0.16), (0.26, 0.165), (0.25, 0.12)], [scaled(k.warm, 1.05)] * 3 + [WATER], sides=8, smooth=False)
         for tx, ty in ((-0.68, 0.70), (0.68, 0.70), (-0.68, -0.58), (0.68, -0.58)):
-            cypress(k, tx, ty, 0.72, 0.03)
+            cypress(k, tx, ty, 3.6, 0.03)
         p.steps(k, -0.40, 0.40, -2.26, 2, 0.05, 0.10)
-        palm(k, -2.02, -2.18, 1.0)
+        palm(k, -2.02, -2.18, 4.2)
     else:
         scaffold(k, -1.0, -2.06, -0.75, -1.9, 0.5) if stage == 1 else scaffold(k, x - half, y - half, x + half, y + half, 2.0)
         crane(k, 1.30, 0.10 if stage == 1 else -0.05, 1.4 if stage == 1 else 2.2, yaw=math.pi * 0.9) if stage == 1 else crane(k, 0.15, 0.05, 2.1, yaw=2.6)

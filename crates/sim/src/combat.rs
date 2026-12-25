@@ -36,7 +36,7 @@ pub fn height_reach(drop: Fx) -> Fx {
 pub const RUN_UP: Fx = crate::fx!("3");
 /// Ticks a man lies whom a charging horse has struck, and how far it throws him.
 pub const THROWN: u8 = 30;
-pub const THROWN_BACK: Fx = crate::fx!("0.8");
+pub const THROWN_BACK: Fx = crate::formation::places(4, 3);
 /// What a rider keeps of his run past the man he has ridden down.
 pub const RIDES_ON: Fx = crate::fx!("2");
 /// Foot that charge in a wedge hit this much harder.

@@ -142,6 +142,17 @@ fn asset(name: &str, side: Side) -> Option<String> {
     [side.key(), "neutral"].map(|of| format!("{name}_{of}")).into_iter().find(|key| PACK.assets.contains_key(key))
 }
 
+/// The asset a piece is drawn from, if there is one for this side.
+pub fn asset_of(file: &str, side: Side) -> Option<String> {
+    asset(file, side)
+}
+
+/// The meshes of an asset that were made, finest first.
+pub fn mesh_files(asset: &str) -> Vec<String> {
+    let all = ["", "_lod1", "_lod2"].map(|level| format!("{DIRECTORY}/meshes/{asset}{level}.glb"));
+    all.into_iter().filter(|path| crate::asset_root().join(path).is_file()).collect()
+}
+
 fn folder(tier: GraphicsQuality) -> &'static str {
     match tier {
         GraphicsQuality::Low => "low",
@@ -215,6 +226,15 @@ impl StructureModels {
         }
     }
 
+    /// The texture page an asset is drawn from and the files it is read from.
+    pub fn page(&self, asset: &str) -> Option<(&'static str, Vec<String>)> {
+        let name = PACK.assets.get(asset)?;
+        let files = self.pages.get(name).map(|page| {
+            ["basecolor_team", "normal", "orm"].map(|map| format!("{DIRECTORY}/{}/{name}_{map}.ktx2", page.tier)).into()
+        });
+        Some((name, files.unwrap_or_default()))
+    }
+
     pub fn settled(&self) -> bool {
         self.wanted.is_empty() && self.entries.values().all(|e| matches!(e, Entry::Ready(_) | Entry::Absent))
     }
@@ -246,12 +266,7 @@ impl Plugin for StructuresPlugin {
 fn start_loads(mut models: ResMut<StructureModels>, server: Res<AssetServer>) {
     let models = &mut *models;
     for key in models.wanted.drain(..) {
-        let levels = ["", "_lod1", "_lod2"]
-            .iter()
-            .map(|level| format!("{DIRECTORY}/meshes/{key}{level}.glb"))
-            .filter(|path| crate::asset_root().join(path).is_file())
-            .map(|path| load_geometry(&server, path))
-            .collect();
+        let levels = mesh_files(&key).into_iter().map(|path| load_geometry(&server, path)).collect();
         models.entries.insert(key, Entry::Loading(levels));
     }
 }
@@ -529,7 +544,7 @@ fn posts(file: &str, arm: &str, links: u8) -> Vec<Piece> {
 
 /// Height of the walk along a wall.
 fn walk(high: bool) -> f32 {
-    if high { 1.70 } else { 1.05 }
+    CATALOGUE.structure(if high { StructureLook::HighWall } else { StructureLook::Wall }).deck()
 }
 
 /// A cell of wall a tile thick with a walk on top: parapets where it faces
@@ -627,7 +642,7 @@ pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
         if asset(&frame, side).is_some() {
             out.push(whole(frame));
         }
-        let plot = format!("plot_{}", spec.size);
+        let plot = format!("plot_{}", spec.size.round());
         if spec.depth.is_none() && !falls_flat(draw.look) && asset(&plot, side).is_some() {
             // The building's foot is stretched; the plot is cut to size.
             out.push(Piece { file: plot, at: Transform::from_scale(Vec3::splat(1.0 / spec.stretch())) });
@@ -655,6 +670,43 @@ pub struct Structure {
     gate: Vec4,
     turn: Vec4,
     pub sites: Sites,
+}
+
+/// How the shader has a piece at this moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Posture {
+    /// Radians the left leaf of a gate has swung; the right one goes the other way.
+    pub leaf: f32,
+    /// Radians its rotor has turned.
+    pub rotor: f32,
+    /// Height in the file's own space above which nothing is built yet.
+    pub top: f32,
+}
+
+/// One mesh of a drawn structure.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawnPiece<'a> {
+    pub entity: Entity,
+    pub file: &'a str,
+    /// Scaffolding or cleared ground, not the building itself.
+    pub works: bool,
+}
+
+impl Structure {
+    pub fn level(&self) -> usize {
+        self.level
+    }
+
+    /// Its places in the table the shader reads: its own, and its scaffolding's.
+    pub fn table_rows(&self) -> (u32, Option<u32>) {
+        (self.row, self.works)
+    }
+
+    pub fn drawn_pieces(&self) -> impl Iterator<Item = DrawnPiece<'_>> {
+        let walls = self.files.len() - pieces(&self.draw).1.min(self.files.len());
+        let own = self.pieces.iter().zip(&self.files).enumerate();
+        own.map(move |(n, (entity, file))| DrawnPiece { entity: *entity, file, works: n >= walls })
+    }
 }
 
 #[derive(Component)]
@@ -695,6 +747,23 @@ pub struct Town {
 impl Default for Town {
     fn default() -> Self {
         Self { structures: HashMap::new(), rows: Rows::new(MAX_PIECES), seen: 0, plans: Vec::new() }
+    }
+}
+
+impl Town {
+    /// `works`: of its scaffolding rather than of the building.
+    pub fn posture(&self, structure: &Structure, works: bool, clock: f32) -> Option<Posture> {
+        let row = self.rows.rows.get(structure.works.filter(|_| works).unwrap_or(structure.row) as usize)?;
+        let since = |start: f32| if clock - start < -1800.0 { clock - start + 3600.0 } else { clock - start };
+        let along = (since(row.gate.z) / row.gate.w.max(1e-3)).clamp(0.0, 1.0);
+        let open = row.gate.x + (row.gate.y - row.gate.x) * along * along * (3.0 - 2.0 * along);
+        let turned = (row.turn.x + since(row.turn.y) * row.turn.z).fract();
+        Some(Posture {
+            leaf: std::f32::consts::FRAC_PI_2 * open,
+            rotor: turned * std::f32::consts::TAU,
+            // The working edge is ragged; this is its middle.
+            top: if row.built < 1.0 { row.built * (row.head + 0.45) - 0.19 } else { f32::INFINITY },
+        })
     }
 }
 
@@ -865,7 +934,7 @@ fn animate_structures(
                 _ => (1.0 - draw.health).clamp(0.0, 1.0),
             },
             fire: draw.fire,
-            head: spec.height / spec.stretch(),
+            head: spec.height() / spec.stretch(),
             reach: spec.size * 0.5 / spec.stretch(),
             gate: structure.gate,
             turn: structure.turn,
@@ -874,10 +943,16 @@ fn animate_structures(
         if let (Some(works), Stage::Rising(done)) = (structure.works, draw.stage) {
             town.rows.set(works, StructureRow { built: risen(done).0, ..row });
         }
-        if let (Stage::Rising(_), StructureLook::Wall | StructureLook::HighWall) = (draw.stage, draw.look) {
+        let core = match draw.stage {
             // The rubble core is filled level with the courses around it, and
             // that is where the masons stand.
-            let core = (row.built * (row.head + 0.45) - 0.24).min(walk(draw.look == StructureLook::HighWall));
+            Stage::Rising(_) => Some((row.built * (row.head + 0.45) - 0.24).min(walk(draw.look == StructureLook::HighWall))),
+            // The core has no height of its own to be veiled by, so of a wall
+            // marked out it stays under the ground.
+            Stage::Laid => Some(-0.2),
+            _ => None,
+        };
+        if let (Some(core), StructureLook::Wall | StructureLook::HighWall) = (core, draw.look) {
             for (entity, file) in structure.pieces.iter().zip(&structure.files) {
                 let y = match file.as_str() {
                     "wall_top" => core,
@@ -960,6 +1035,59 @@ mod tests {
         assert_eq!(asset("well", Side::Ayyubid).unwrap(), "well_neutral");
     }
 
+    /// Lowest and highest point of a model as it lies on disk, in its own units.
+    fn stands(asset: &str) -> (f32, f32) {
+        let path = crate::asset_root().join(&mesh_files(asset)[0]);
+        let bytes = std::fs::read(&path).unwrap();
+        let file = gltf::Gltf::from_slice(&bytes).unwrap();
+        let mut span = (f32::MAX, f32::MIN);
+        let mut open: Vec<_> = file.scenes().flat_map(|s| s.nodes()).map(|n| (n, Mat4::IDENTITY)).collect();
+        while let Some((node, above)) = open.pop() {
+            let pose = above * Mat4::from_cols_array_2d(&node.transform().matrix());
+            for part in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
+                let bounds = part.bounding_box();
+                for corner in 0..8 {
+                    let pick = |axis: usize| if corner >> axis & 1 == 0 { bounds.min[axis] } else { bounds.max[axis] };
+                    let y = pose.transform_point3(Vec3::new(pick(0), pick(1), pick(2))).y;
+                    span = (span.0.min(y), span.1.max(y));
+                }
+            }
+            open.extend(node.children().map(|child| (child, pose)));
+        }
+        span
+    }
+
+    #[test]
+    fn the_models_on_disk_were_made_to_the_sizes_in_the_library() {
+        let mut wrong = Vec::new();
+        for (look, spec) in CATALOGUE.structures.iter().filter(|(_, spec)| spec.height() > 0.0 && spec.tiles.is_none()) {
+            for side in [Side::Ayyubid, Side::Crusader] {
+                let name = asset(&spec.file, side).unwrap();
+                // Flags rise over the roof the table speaks of.
+                let ratio = stands(&name).1 * spec.stretch() / spec.crest();
+                if !(0.74..1.75).contains(&ratio) {
+                    wrong.push(format!("{look:?} {name} stands {ratio:.2} of its height"));
+                }
+            }
+        }
+        for (height, high) in [("low", false), ("high", true)] {
+            for side in [Side::Ayyubid, Side::Crusader] {
+                let of = |file: &str| stands(&asset(file, side).unwrap());
+                let (foot, crown) = of(&format!("wall_side_{height}"));
+                let look = if high { StructureLook::HighWall } else { StructureLook::Wall };
+                let tall = CATALOGUE.structure(look).height();
+                if foot > 0.01 || (crown / tall - 1.0).abs() > 0.1 {
+                    wrong.push(format!("wall_side_{height} {side:?} runs from {foot:.2} to {crown:.2}, and a wall is {tall:.2}"));
+                }
+                let (under, over) = of("wall_top");
+                if under > 0.01 || walk(high) + over > crown {
+                    wrong.push(format!("the {height} {side:?} walk lies {under:.2} to {over:.2} about its deck"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "bake the art again (scripts/art/bake.py), it is not to scale:\n{}", wrong.join("\n"));
+    }
+
     #[test]
     fn a_site_shows_its_plot_then_its_frame_then_its_walls() {
         let livery = crate::render::actors::scene::Livery { side: Side::Crusader, colour: 0 };
@@ -968,8 +1096,12 @@ mod tests {
         assert_eq!(named(StructureLook::Bakery, Stage::Rising(0.5)), ["bakery", "bakery_frame", "plot_2"]);
         assert_eq!(named(StructureLook::Bakery, Stage::Standing), ["bakery"]);
         assert_eq!(named(StructureLook::Bakery, Stage::Rubble), ["bakery_burnt"]);
-        assert_eq!(named(StructureLook::Gatehouse, Stage::Rubble), ["breach"; 3], "its heap can be crossed");
-        assert_eq!(named(StructureLook::GreatTower, Stage::Rubble).len(), 17);
+        for (look, ground) in [(StructureLook::Gatehouse, "gatehouse"), (StructureLook::GreatTower, "great_tower")] {
+            let (wide, deep) = saladin_sim::scale::ground(ground);
+            let heaps = named(look, Stage::Rubble);
+            assert!(heaps.iter().all(|f| f == "breach"), "it can be crossed");
+            assert_eq!(heaps.len() as i32, wide * deep * 2 - 1, "a heap to every tile and one between");
+        }
         let torn = StructureDraw { torn: EAST, links: WEST, ..draw(StructureLook::Wall, Stage::Standing) };
         let files: Vec<_> = pieces(&torn).0.into_iter().map(|p| p.file).collect();
         assert_eq!(files.iter().filter(|f| *f == "wall_broken_low").count(), 1);

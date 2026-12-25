@@ -48,10 +48,11 @@ pub(super) fn within_keep(world: &World, owner: u64, him: &Commander, body: &Bod
     }
     let team = get::<Realm>(world, owner)?.team;
     let works = world.resource::<Works>();
-    // A Keep is three tiles wide, so every third tile finds it.
-    [-3, 0, 3]
+    // No Keep fits between tiles half its width apart.
+    const STEP: i32 = saladin_sim::KEEP_FOOTPRINT / 2;
+    [-STEP, 0, STEP]
         .into_iter()
-        .flat_map(|y| [-3, 0, 3].map(|x| Tile::under(body.pos).step(x, y)))
+        .flat_map(|y| [-STEP, 0, STEP].map(|x| Tile::under(body.pos).step(x, y)))
         .filter_map(|t| works.cell(t))
         .find(|c| c.kind == BuildingKind::Keep && c.team == team && c.state == BuildState::Standing)
         .map(|c| c.id)
@@ -71,7 +72,7 @@ pub(super) struct Roster {
     leading: Option<QueryState<Leaders, Without<Housed>>>,
 }
 
-pub(super) const LEADER_RADIUS: Fx = saladin_sim::fx!("0.38");
+pub(super) const LEADER_RADIUS: Fx = saladin_sim::scale::span("mount");
 
 impl Roster {
     pub fn call(&mut self, world: &mut World) {

@@ -94,13 +94,16 @@ fn ranks_hold_together_on_the_way() {
     assert!(lines > 200);
 }
 
-/// A wall across the meadow with a gate two tiles wide.
+/// A wall across the meadow with a gate in it.
 fn walled() -> App {
     let mut app = meadow(70);
-    for y in (0..70).filter(|y| !(30..32).contains(y)) {
-        build(&mut app, 1, BuildingKind::Wall, (35, y), 0);
+    let gate = placement::astride(BuildingKind::Gatehouse, Tile::new(35, 30), 1);
+    build(&mut app, 1, BuildingKind::Gatehouse, (gate.tx, gate.ty), 1);
+    for y in 0..70 {
+        if app.world().resource::<Works>().cell(Tile::new(35, y)).is_none() {
+            build(&mut app, 1, BuildingKind::Wall, (35, y), 0);
+        }
     }
-    build(&mut app, 1, BuildingKind::Gatehouse, (35, 30), 1);
     app
 }
 

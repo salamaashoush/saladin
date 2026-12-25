@@ -2,6 +2,7 @@
 
 import math
 
+import scale
 from kit import TIMBER, WOOD, Kit, linear, mixed, scaled
 
 from fort.style import STYLES, edges
@@ -92,5 +93,5 @@ for name in KINDS:
         build = FINISHED[f"{name}_{side}"]
         BUILDERS[f"{name}_frame_{side}"] = lambda low=False, build=build: frame(build, low)
         BUILDERS[f"{name}_burnt_{side}"] = lambda low=False, build=build: burnt(build, low)
-for size in (1, 2, 3, 5):
+for size in scale.PLOTS:
     BUILDERS[f"plot_{size}_neutral"] = lambda low=False, size=size: plot(size, low)

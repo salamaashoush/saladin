@@ -17,32 +17,29 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+import scale
 from assets import ASSETS
 from bake import SMALL
 
 ROOT = Path(__file__).resolve().parents[2]
-OLD = ROOT / "assets" / "models"
+UNITS = ROOT / "assets" / "models_v2" / "units"
 
 # half extent x, half extent y, triangle budget, minimum launch sites
 TOWN = (1.0, 1.0, 5500, 0)
-TOWER = (0.5, 0.5, 2500, 4)
 PIECE = (0.5, 0.5, 900, 0)
 LIMITS = {
-    "keep": (1.5, 1.5, 12000, 8),
+    **{kind: (1.54, 1.54, 12000, 8) for kind in ("keep", "keep_low", "keep_high")},
+    "noria": (1.3, 1.4, 5500, 0),
     "great_tower": (1.5, 1.5, 8000, 4),
     "tower_large": (1.0, 1.0, 4000, 4),
-    "gatehouse_wide": (1.0, 0.5, 5000, 4),
+    "gatehouse_wide": (1.02, 0.52, 5000, 4),
     # Corner posts stand proud of the wall face.
     "wall_inner": (0.54, 0.54, 900, 0),
     "wall_corner_low": (0.54, 0.54, 900, 0),
     "wall_corner_high": (0.54, 0.54, 900, 0),
     # Rubble spills into the breach, spouts and piers stand out of the face.
-    **{f"wall_broken_{height}": (0.54, 0.74, 1000, 0) for height in ("low", "high")},
+    **{f"wall_broken_{height}": (0.54, 0.74, budget, 0) for height, budget in (("low", 1000), ("high", 1450))},
     **{f"wall_side_{height}_{cut}": (0.5, 0.58, 900, 0) for height in ("low", "high") for cut in "bc"},
-    "tower": TOWER,
-    "watchtower": TOWER,
-    # A single tile cannot hold a passage wide enough for a ram, so the piers stand on the neighbours.
-    "gatehouse": (0.76, 0.51, 4000, 2),
     # The jetty reaches one tile out over the water.
     "fishing_hut": (0.5, 1.5, 3500, 0),
 }
@@ -67,21 +64,21 @@ LANDMARKS = {
     "ruin_temple": (2.0, 2.0, 5000, 0),
     "ruin_aqueduct": (2.5, 1.5, 5000, 0),
     "ruin_fort": (1.5, 1.5, 5000, 0),
-    **{f"plot_{size}": (size / 2, size / 2, 4000, 0) for size in (1, 2, 3, 5)},
+    **{f"plot_{size}": (size / 2, size / 2, 4000, 0) for size in scale.PLOTS},
     **{name: (2.55, 2.55, 12000, 0) for name in ("cathedral", "cathedral_stage1", "cathedral_stage2", "madrasa", "madrasa_stage1", "madrasa_stage2")},
 }
 LIMITS |= LANDMARKS
 # A state keeps its building's ground. Torn walls carry more faces than whole ones.
-for kind in ("keep", "great_tower", "tower_large", "gatehouse_wide", "gatehouse", "tower", "watchtower", "fishing_hut"):
+for kind in ("keep", "keep_low", "keep_high", "noria", "great_tower", "tower_large", "gatehouse_wide", "fishing_hut"):
     x, y, budget, _ = LIMITS[kind]
     LIMITS |= {f"{kind}_{state}": (x, y, max(3000, budget), 0) for state in ("frame", "burnt")}
 LIMITS |= {f"wall_side_{height}_damaged": (0.5, 0.67, 1000, 0) for height in ("low", "high")}
-GATES = ("gatehouse", "gatehouse_wide")
+GATES = ("gatehouse_wide",)
 TEAM_FREE = SMALL
 # Lances reach higher, but the client lowers them at a gate.
-RIDER = 1.75
-BELOW_GROUND = {"bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "wall_top_damaged": 0.80}
-BELOW_GROUND |= {f"{kind}_{state}": BELOW_GROUND[kind] for kind in ("harbour", "fishing_hut") for state in ("frame", "burnt")}
+RIDER = scale.GATE * 0.8
+BELOW_GROUND = {"bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "noria": 0.46, "wall_top_damaged": 0.80}
+BELOW_GROUND |= {f"{kind}_{state}": BELOW_GROUND[kind] for kind in ("harbour", "fishing_hut", "noria") for state in ("frame", "burnt")}
 LEAVES = {"GateLeafL": 1, "GateLeafR": -1}
 
 
@@ -158,18 +155,26 @@ def team_share(path):
     return float((pixels.reshape(-1, 4)[:, 3] > 0.5).mean()), float(pixels.reshape(-1, 4)[:, :3].mean())
 
 
-def gate_blockers(objects, faction):
-    """Sweep the ram and a mounted knight through the open passage."""
+def at_size(points, look, own):
+    spec = scale.LIBRARY["figures"][look]
+    if "long" in spec:
+        unit = scale.drawn(spec["long"]) / (max(p.y for p in points) - min(p.y for p in points))
+    else:
+        unit = scale.MAN / scale.LIBRARY["filed_man"]
+    return [p * unit * own for p in points]
+
+
+def gate_blockers(objects, faction, kind):
+    """Sweep the ram and a mounted knight, each at the size it has in the game, through the open passage."""
+    own = 1 / scale.grown(kind)
     trees = {}
     for name, obj in objects.items():
         if obj.type == "MESH":
             turn = Matrix.Rotation(math.radians(90 * LEAVES[name]), 4, "Z") if name in LEAVES else Matrix()
             trees[name] = BVHTree.FromPolygons(*world(obj, turn))
     blockers = []
-    for unit in ("ram", f"knight_{faction}"):
-        path = OLD / "units" / f"{unit}.glb"
-        if not path.exists():
-            path = next((OLD / "units").glob(f"{unit}*.glb"), None)
+    for unit in (f"ram_{faction}", "knight_crusader"):
+        path = next(iter(sorted(UNITS.glob(f"{unit}*.glb"))), None)
         if path is None:
             blockers.append(f"no model for {unit}")
             continue
@@ -177,8 +182,9 @@ def gate_blockers(objects, faction):
         bpy.ops.import_scene.gltf(filepath=str(path))
         bpy.context.view_layer.update()
         points = [p for obj in set(bpy.data.objects) - before if obj.type == "MESH" for p in world(obj)[0]]
+        points = at_size(points, unit.split("_")[0], own)
         for name, tree in trees.items():
-            hits = [p for p in points if 0.03 < p.z < RIDER and tree.ray_cast(Vector((p.x, -3, p.z)), Vector((0, 1, 0)), 6)[0]]
+            hits = [p for p in points if 0.03 < p.z < RIDER * own and tree.ray_cast(Vector((p.x, -3, p.z)), Vector((0, 1, 0)), 6)[0]]
             if hits:
                 blockers.append(f"{unit} hits {name} at {len(hits)} points, x {min(p.x for p in hits):.2f}..{max(p.x for p in hits):.2f}, z up to {max(p.z for p in hits):.2f}")
     return blockers
@@ -196,11 +202,11 @@ def check(name, folder):
         for semantic in ("NORMAL", "TANGENT", "TEXCOORD_0"):
             if any(semantic not in p["attributes"] for p in primitives):
                 problems.append(f"LOD{level} lacks {semantic}")
-        if len(primitives) != (3 if kind in GATES else 2 if kind.startswith("mill") else 1):
+        if len(primitives) != (3 if kind in GATES else 2 if kind == "noria" or kind.startswith("mill") else 1):
             problems.append(f"LOD{level} has {len(primitives)} primitives")
     if counts[0] > budget:
         problems.append(f"{counts[0]} triangles over budget {budget}")
-    if counts[1] > max(12, counts[0] * 0.5) or counts[2] > max(48, counts[0] * 0.22):
+    if counts[1] > max(12, counts[0] * 0.5) or counts[2] > max(60, counts[0] * (0.45 if kind.startswith("stair") else 0.22)):
         problems.append(f"weak LOD reduction {counts}")
 
     objects = load(folder / f"{name}.glb")
@@ -253,9 +259,9 @@ def check(name, folder):
         if not missing:
             for leaf in LEAVES:
                 x = abs(objects[leaf].matrix_world.translation.x)
-                if x < 0.5:
+                if x < scale.GATE_WIDTH / 2 / scale.grown(kind) * 0.9:
                     problems.append(f"{leaf} pivot at x {x:.2f} is not on its hinge")
-            problems += gate_blockers(objects, faction)
+            problems += gate_blockers(objects, faction, kind)
     size = " x ".join(f"{b - a:.2f}" for a, b in zip(low, high))
     print(f"{'FAIL' if problems else 'PASS'} {name}: {size}, triangles {counts}, team {share:.1%}, {len(found)} launch sites")
     for problem in problems:

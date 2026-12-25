@@ -2,6 +2,10 @@
 # relative to the asset root and leave off the extension. `#` counts up to
 # `variants`; which one a figure wears follows from its id.
 
+# How tall a man stands in the figure files, in tiles. Women and boys are shorter
+# there, and stay so.
+filed_man = 0.97
+
 [figures.settler]
 files = ["models_v2/units/settler_man_{side}_#", "models_v2/units/settler_woman_{side}_#"]
 motion = "tool"
@@ -100,38 +104,46 @@ variants = 4
 files = ["models_v2/units/ram_{side}"]
 motion = "ram"
 tunic = 0.9
+long = 3.7
 
 [figures.mangonel]
 files = ["models_v2/units/mangonel_{side}"]
 motion = "mangonel"
 tunic = 0.9
+long = 4.2
 
 [figures.trebuchet]
 files = ["models_v2/units/trebuchet_{side}"]
 motion = "trebuchet"
 tunic = 0.9
+long = 8.0
 
 [figures.barge]
 files = ["models_v2/units/barge_{side}"]
 motion = "hull"
 tunic = 0.8
+long = 11.0
 
 [figures.galley]
 files = ["models_v2/units/galley_{side}"]
 motion = "hull"
+long = 18.0
 
 [figures.round_ship]
 files = ["models_v2/units/round_ship_{side}"]
 motion = "hull"
+long = 18.0
 
 [figures.fire_galley]
 files = ["models_v2/units/fire_galley_{side}"]
 motion = "hull"
+long = 16.0
 
 [figures.skiff]
 files = ["models_v2/units/skiff_{side}"]
 motion = "hull"
 tunic = 0.8
+long = 5.5
 
 [figures.camel]
 files = ["models_v2/units/camel_bales", "models_v2/units/camel_chests", "models_v2/units/camel_jars"]
@@ -146,6 +158,7 @@ variants = 3
 files = ["models_v2/units/cart_grain_{side}", "models_v2/units/cart_stone_{side}", "models_v2/units/cart_timber_{side}"]
 motion = "cart"
 tunic = 0.8
+long = 3.6
 
 [figures.deer]
 files = ["models_v2/units/deer_#"]
@@ -162,347 +175,363 @@ files = ["models_v2/units/gull_body"]
 join = ["models_v2/units/gull_wing_left", "models_v2/units/gull_wing_right"]
 motion = "gull"
 
-# `size` is the footprint in tiles, `height` the wall head that construction
-# climbs to.
+# `ground` names the plot in scale.toml that the simulation builds it on; `plot` is
+# the front and depth in metres of what stands on none. `metres` is how tall the
+# real thing stood, and `deck` how high its fighting floor was. `authored` is how
+# many tiles of front the file was made for, where the game draws it larger.
 
 [structures.low_keep]
 file = "keep_low"
 ruin = "keep"
-size = 3.0
-height = 3.6
+ground = "keep"
+authored = 3.0
+metres = 22.0
 smoke = 0.4
 
 [structures.high_keep]
 file = "keep_high"
 ruin = "keep"
-size = 3.0
-height = 5.0
+ground = "keep"
+authored = 3.0
+metres = 32.0
 smoke = 0.7
 
 [structures.keep]
 file = "keep"
-size = 3.0
-height = 4.3
+ground = "keep"
+authored = 3.0
+metres = 27
 smoke = 0.5
 
 [structures.house]
 file = "house"
-size = 2.0
-height = 1.7
+ground = "house"
+metres = 5.8
 smoke = 0.35
 
 [structures.store]
 file = "storehouse"
-size = 2.0
-height = 1.7
+ground = "house"
+metres = 5.4
 
 [structures.tall_house]
 file = "house_tall"
-size = 2.0
-height = 2.3
+ground = "house"
+metres = 7.6
 smoke = 0.45
 
 [structures.large_store]
 file = "storehouse_large"
-size = 2.0
-height = 2.1
+ground = "house"
+metres = 7.3
 
 [structures.market]
 file = "market"
-size = 3.0
+ground = "hall"
 authored = 2.0
-height = 2.3
+metres = 6.2
 
 [structures.shrine]
 file = "mosque"
-size = 3.0
+ground = "shrine"
 authored = 2.0
-height = 4.4
+metres = 16.0
 
 [structures.farm]
 file = "farm"
-size = 2.0
-height = 1.2
+ground = "house"
+metres = 4.7
 
 [structures.mill]
 file = "mill"
-size = 2.0
-height = 2.1
+ground = "house"
+metres = 7.9
 turn = 0.09
 
 [structures.bakery]
 file = "bakery"
-size = 2.0
-height = 1.8
+ground = "house"
+metres = 5.2
 smoke = 1.0
 
 [structures.fishery]
 file = "fishing_hut"
-size = 2.0
-height = 1.5
+ground = "house"
+metres = 4.8
 smoke = 0.4
 
 [structures.smithy]
 file = "blacksmith"
-size = 2.0
-height = 1.9
+ground = "house"
+metres = 5.8
 smoke = 1.2
 
 [structures.large_smithy]
 file = "blacksmith_large"
-size = 2.0
-height = 2.2
+ground = "house"
+metres = 6.8
 smoke = 1.6
 
 [structures.pitch_works]
 file = "pitch_works"
-size = 2.0
-height = 1.8
+ground = "house"
+metres = 4.8
 smoke = 1.6
 
 [structures.barracks]
 file = "barracks"
-size = 3.0
+ground = "barracks"
 authored = 2.0
-height = 2.9
+metres = 12.0
 smoke = 0.3
 
 [structures.hall_of_arms]
 file = "barracks_large"
-size = 3.0
+ground = "barracks"
 authored = 2.0
-height = 3.7
+metres = 16.0
 smoke = 0.4
 
 [structures.stable]
 file = "stable"
-size = 3.0
+ground = "hall"
 authored = 2.0
-height = 2.2
+metres = 6.8
 
 [structures.workshop]
 file = "siege_workshop"
-size = 3.0
+ground = "hall"
 authored = 2.0
-height = 2.3
+metres = 6.8
 smoke = 0.5
 
 [structures.harbour]
 file = "harbour"
-size = 3.0
+ground = "hall"
 authored = 2.0
-height = 2.4
+metres = 7
 
 [structures.camp]
 file = "camp"
-size = 3.0
+ground = "hall"
 authored = 2.0
-height = 1.9
+metres = 4.7
 smoke = 0.6
 
 [structures.palisade]
 file = "palisade"
 arm = "palisade_arm"
-size = 1.0
-height = 1.2
+ground = "piece"
+metres = 3.5
 
 [structures.wall]
 file = "wall"
 arm = "wall_arm"
 tiles = "low"
-size = 1.0
-height = 1.35
-deck = 1.05
+ground = "piece"
+metres = 7.5
+deck = 5.6
 
 [structures.high_wall]
 file = "wall"
 arm = "wall_arm"
 tiles = "high"
-size = 1.0
-height = 2.0
-deck = 1.7
+ground = "piece"
+metres = 11
+deck = 9.1
 
 [structures.stair]
 file = "stair_low"
-size = 1.0
-height = 1.1
-deck = 1.05
+ground = "piece"
+metres = 6.6
+deck = 5.6
 
 [structures.high_stair]
 file = "stair_high"
-size = 1.0
-height = 1.8
-deck = 1.7
+ground = "piece"
+metres = 10.1
+deck = 9.1
 
 [structures.tower]
 file = "tower_large"
-size = 2.0
-height = 3.4
-deck = 2.55
+ground = "tower"
+authored = 2.0
+metres = 18
+deck = 12
 
 [structures.great_tower]
 file = "great_tower"
-size = 3.0
-height = 4.2
-deck = 3.0
+ground = "great_tower"
+authored = 3.0
+metres = 20.5
+deck = 15
 
 [structures.gatehouse]
 file = "gatehouse_wide"
-size = 2.0
-depth = 1.0
-height = 3.4
-deck = 2.4
+ground = "gatehouse"
+authored = 2.0
+metres = 14.0
+deck = 10
 
 [structures.stakes]
 file = "stakes"
-size = 1.0
-height = 0.6
+ground = "piece"
+metres = 1.3
 
 [structures.orchard]
 file = "orchard"
-size = 2.0
-height = 1.2
+ground = "house"
+metres = 4.2
 
 [structures.noria]
 file = "noria"
-size = 2.0
-height = 2.1
+ground = "house"
+metres = 6.5
 turn = 0.07
 
 [structures.well]
 file = "well"
-size = 1.0
+ground = "piece"
 authored = 1.6
-height = 1.2
+metres = 3.5
+# Its palm.
+over = 6.3
 
 [structures.great_work_footings]
 file = "{great}_stage1"
-size = 5.0
-height = 1.6
+ground = "great_work"
+authored = 5.0
+metres = 4.0
+# The crane that lifts the stones.
+over = 8.5
 
 [structures.great_work_walls]
 file = "{great}_stage2"
-size = 5.0
-height = 3.0
+ground = "great_work"
+authored = 5.0
+metres = 11.3
 
 [structures.great_work]
 file = "{great}"
-size = 5.0
-height = 4.2
+ground = "great_work"
+authored = 5.0
+metres = 13.0
 
 # Landmarks. The Holy City is put together by its own plan.
 
 [structures.village_a]
 file = "village_a"
-size = 3.6
-height = 1.5
+plot = [10.8, 3.0]
+metres = 5.5
 smoke = 0.35
 
 [structures.village_b]
 file = "village_b"
-size = 3.6
-height = 1.7
+plot = [10.8, 3.0]
+metres = 4.6
 smoke = 0.35
 
 [structures.village_c]
 file = "village_c"
-size = 3.6
-height = 1.5
+plot = [10.8, 3.0]
+metres = 5.0
 smoke = 0.35
 
 [structures.waterhole]
 file = "well"
-size = 2.0
-height = 1.5
+plot = [6.0, 3.0]
+authored = 3.2
+metres = 3.5
+over = 6.3
 
 [structures.spring]
 file = "spring"
-size = 2.0
-height = 1.3
+plot = [6.0, 3.0]
+metres = 1.5
+# Its young palms.
+over = 4.1
 
 [structures.khan]
 file = "khan"
-size = 4.0
-height = 2.3
+plot = [12.0, 3.0]
+metres = 8.9
 smoke = 0.3
 
 [structures.post]
 file = "post"
-size = 1.6
-height = 1.8
+plot = [4.8, 3.0]
+metres = 8.0
 smoke = 0.3
 
 [structures.city_ground]
 file = "city_ground"
-size = 12.4
-height = 0.1
+plot = [37.2, 3.0]
+metres = 0.0
 
 [structures.sanctuary]
 file = "sanctuary"
-size = 5.8
-height = 4.2
+plot = [17.4, 3.0]
+metres = 16.0
 
 [structures.city_gate]
 file = "city_gate"
-size = 4.2
-depth = 1.0
-height = 2.5
+plot = [12.6, 3.0]
+metres = 11.2
 
 [structures.city_tower]
 file = "city_tower"
-size = 1.2
-height = 2.6
+plot = [3.6, 2.1]
+metres = 15.0
+deck = 9.5
 
 [structures.city_wall]
 file = "city_wall"
-size = 4.2
-depth = 0.7
-height = 1.7
+plot = [12.6, 2.1]
+metres = 9.0
+deck = 6.0
 
 [structures.city_quarter_a]
 file = "city_quarter_a"
-size = 2.8
-depth = 2.3
-height = 1.4
+plot = [8.4, 6.9]
+metres = 5.5
 smoke = 0.3
 
 [structures.city_quarter_b]
 file = "city_quarter_b"
-size = 2.8
-depth = 2.3
-height = 1.4
+plot = [8.4, 6.9]
+metres = 10.0
 smoke = 0.3
 
 # Scenery. `sway` is how far the tip moves in a full gust; `tall` and `wide`
 # are the drum a pointer has to hit. All in tiles.
 
 [props]
-tree_broadleaf = { sway = 0.07, tall = 2.2, wide = 0.9 }
-tree_broadleaf_tall = { sway = 0.08, tall = 2.8, wide = 1.0 }
-tree_conifer = { sway = 0.06, tall = 2.6, wide = 0.6 }
-tree_olive = { sway = 0.05, tall = 1.8, wide = 0.8 }
-tree_palm = { sway = 0.12, tall = 2.5, wide = 0.7 }
-lode_stone_1 = { sculpted = true, tall = 0.62, wide = 0.8 }
-lode_stone_2 = { sculpted = true, tall = 0.62, wide = 0.8 }
-lode_stone_3 = { sculpted = true, tall = 0.62, wide = 0.8 }
-lode_iron_1 = { sculpted = true, tall = 0.62, wide = 0.75 }
-lode_iron_2 = { sculpted = true, tall = 0.62, wide = 0.75 }
-lode_gold_1 = { sculpted = true, tall = 0.66, wide = 0.75 }
-lode_gold_2 = { sculpted = true, tall = 0.66, wide = 0.75 }
-lode_pitch_1 = { sculpted = true, tall = 0.27, wide = 0.8 }
-lode_pitch_2 = { sculpted = true, tall = 0.27, wide = 0.8 }
-carcass_deer = { sculpted = true, tall = 0.42, wide = 0.7 }
-carcass_boar = { sculpted = true, tall = 0.44, wide = 0.6 }
-fish_school = { sculpted = true, tall = 0.16, wide = 0.6 }
-fish_shoal = { sculpted = true, tall = 0.18, wide = 0.9 }
-crop_stubble = { sculpted = true, tall = 0.11, wide = 0.85 }
-crop_shoots = { sculpted = true, sway = 0.03, tall = 0.26, wide = 0.85 }
-crop_green = { sculpted = true, sway = 0.07, tall = 0.5, wide = 0.85 }
-crop_ripe = { sculpted = true, sway = 0.09, tall = 0.62, wide = 0.85 }
-grove_leaf = { sculpted = true, several = 3, sway = 0.035, tall = 1.25, wide = 0.95 }
-grove_blossom = { sculpted = true, several = 3, sway = 0.035, tall = 1.25, wide = 0.95 }
-grove_fruit = { sculpted = true, several = 3, sway = 0.035, tall = 1.25, wide = 0.95 }
-crop_lodged = { sculpted = true, sway = 0.02, tall = 0.14, wide = 0.9 }
+tree_broadleaf = { sway = 0.07, metres = 7.0, wide = 0.9 }
+tree_broadleaf_tall = { sway = 0.08, metres = 11.0, wide = 1.0 }
+tree_conifer = { sway = 0.06, metres = 11.0, wide = 0.6 }
+tree_olive = { sway = 0.05, metres = 4.5, wide = 0.8 }
+tree_palm = { sway = 0.12, metres = 10.0, wide = 0.7 }
+lode_stone_1 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_stone_2 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_stone_3 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_iron_1 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_iron_2 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_gold_1 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_gold_2 = { sculpted = true, metres = 1.5, wide = 1.1 }
+lode_pitch_1 = { sculpted = true, metres = 0.5, wide = 0.8 }
+lode_pitch_2 = { sculpted = true, metres = 0.5, wide = 0.8 }
+carcass_deer = { sculpted = true, metres = 0.61, wide = 0.6 }
+carcass_boar = { sculpted = true, metres = 0.72, wide = 0.55 }
+fish_school = { sculpted = true, metres = 0.3, wide = 0.6 }
+fish_shoal = { sculpted = true, metres = 0.35, wide = 0.9 }
+crop_stubble = { sculpted = true, metres = 0.2, level = true, wide = 0.85 }
+crop_shoots = { sculpted = true, sway = 0.03, metres = 0.45, level = true, wide = 0.85 }
+crop_green = { sculpted = true, sway = 0.07, metres = 0.9, level = true, wide = 0.85 }
+crop_ripe = { sculpted = true, sway = 0.09, metres = 1.1, level = true, wide = 0.85 }
+grove_leaf = { sculpted = true, several = 3, sway = 0.035, metres = 3.2, wide = 0.95 }
+grove_blossom = { sculpted = true, several = 3, sway = 0.035, metres = 3.2, wide = 0.95 }
+grove_fruit = { sculpted = true, several = 3, sway = 0.035, metres = 3.2, wide = 0.95 }
+crop_lodged = { sculpted = true, sway = 0.02, metres = 0.3, level = true, wide = 0.9 }
 prop_acacia = { sway = 0.06 }
 prop_boulder = {}
 prop_deadfall = {}

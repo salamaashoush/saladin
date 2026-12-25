@@ -5,9 +5,10 @@ import math
 
 from mathutils import Vector, noise
 
+import scale
 from kit import CREAM, TIMBER, WOOD, Kit, linear, scaled
 
-from fort import gatehouse, great, keep_ayyubid, keep_crusader, tiles, towers
+from fort import great, keep_ayyubid, keep_crusader, tiles
 from fort.style import STYLES
 from town import food, war
 from town import parts as p
@@ -62,33 +63,27 @@ def ruined(zones, seed, half):
 WALLS = None
 CASTLE = {
     "keep": (lambda side, low: (keep_crusader if side == "crusader" else keep_ayyubid).build(low), (1.5, 1.5)),
-    "tower": (lambda side, low: towers.BUILDERS[f"tower_{side}"](low), (0.5, 0.5)),
-    "watchtower": (lambda side, low: towers.BUILDERS[f"watchtower_{side}"](low), (0.5, 0.5)),
     "tower_large": (great.tower_large, (1.0, 1.0)),
     "great_tower": (great.great_tower, (1.5, 1.5)),
-    "gatehouse": (gatehouse.gatehouse, (0.76, 0.5)),
     "gatehouse_wide": (great.gatehouse_wide, (1.0, 0.5)),
 }
+# How high the masonry stands, lowest and highest, as shares of the whole.
 RAISED = {
-    "keep": {"crusader": [((-0.68, 0.68, 0.62), 1.5, 2.4), ((0, -1.2, 0.5), 1.5, 1.5), (WALLS, 0.6, 1.5)],
-             "ayyubid": [((-0.56, 0.56, 0.75), 1.3, 2.1), ((0, -1.2, 0.56), 1.5, 1.5), (WALLS, 0.6, 1.4)]},
-    "tower": [(WALLS, 0.9, 1.6)],
-    "watchtower": [(WALLS, 1.0, 1.9)],
-    "tower_large": [(WALLS, 0.9, 2.1)],
-    "great_tower": [(WALLS, 0.9, 2.4)],
-    "gatehouse": [(WALLS, 1.1, 1.7)],
-    "gatehouse_wide": [(WALLS, 1.0, 2.0)],
+    "keep": {"crusader": [((-0.68, 0.68, 0.62), 0.38, 0.61), ((0, -1.2, 0.5), 0.38, 0.38), (WALLS, 0.15, 0.38)],
+             "ayyubid": [((-0.56, 0.56, 0.75), 0.33, 0.53), ((0, -1.2, 0.56), 0.38, 0.38), (WALLS, 0.15, 0.36)]},
+    "tower_large": [(WALLS, 0.28, 0.66)],
+    "great_tower": [(WALLS, 0.23, 0.62)],
+    "gatehouse_wide": [(WALLS, 0.32, 0.64)],
 }
 RUINED = {
-    "keep": {"crusader": [((-0.68, 0.68, 0.62), 1.3, 3.05), ((0, -1.2, 0.5), 1.45, 1.9), ((0.98, -0.98, 0.5), 0.5, 1.5), (WALLS, 0.5, 1.95)],
-             "ayyubid": [((-0.56, 0.56, 0.75), 1.1, 2.45), ((0, -1.2, 0.56), 1.5, 1.95), ((0.98, -0.98, 0.5), 0.6, 1.9), (WALLS, 0.5, 2.1)]},
-    "tower": [(WALLS, 0.6, 2.1)],
-    "watchtower": [(WALLS, 0.7, 2.4)],
-    "tower_large": [(WALLS, 0.7, 2.6)],
-    "great_tower": [(WALLS, 0.8, 3.0)],
-    "gatehouse": [((0, 0, 0.45), 2.2, 2.5), (WALLS, 1.3, 2.6)],
-    "gatehouse_wide": [((0, 0, 0.45), 2.05, 2.4), (WALLS, 0.9, 2.8)],
+    "keep": {"crusader": [((-0.68, 0.68, 0.62), 0.33, 0.78), ((0, -1.2, 0.5), 0.37, 0.48), ((0.98, -0.98, 0.5), 0.13, 0.38), (WALLS, 0.13, 0.50)],
+             "ayyubid": [((-0.56, 0.56, 0.75), 0.28, 0.62), ((0, -1.2, 0.56), 0.38, 0.50), ((0.98, -0.98, 0.5), 0.15, 0.48), (WALLS, 0.13, 0.53)]},
+    "tower_large": [(WALLS, 0.22, 0.82)],
+    "great_tower": [(WALLS, 0.21, 0.78)],
+    "gatehouse_wide": [((0, 0, 0.45), 0.66, 0.77), (WALLS, 0.29, 0.90)],
 }
+
+TALL = {file: scale.height(look) / scale.grown(f"{file}_") for look, file in (("keep", "keep"), ("tower", "tower_large"), ("great_tower", "great_tower"), ("gatehouse", "gatehouse_wide"))}
 
 
 def _made(build, state, crown, low):
@@ -103,7 +98,8 @@ def _made(build, state, crown, low):
 
 def _of(table, kind, side):
     zones = table[kind]
-    return zones[side] if isinstance(zones, dict) else zones
+    zones = zones[side] if isinstance(zones, dict) else zones
+    return [(spot, low * TALL[kind], high * TALL[kind]) for spot, low, high in zones]
 
 
 def staging(k, x0, y0, x1, y1, top, z0=0.0, sides=((0, 1), (1, 2)), step=0.62, lift=0.52):
@@ -136,11 +132,11 @@ def castle_frame(kind, side, low):
     k = _made(lambda deep: build(side, deep), "frame", crown, low)
     high = max(v[2] for v in k.vertices)
     if kind.startswith("gatehouse"):
-        _centring(k, 0.52, 1.0 if kind == "gatehouse_wide" else 1.1, 0.30)
+        _centring(k, scale.GATE_WIDTH / 2 * k.man, scale.GATE * k.man, 0.30)
         for x in (-hx + 0.02, hx - 0.02):
             for y in (-hy + 0.02, hy - 0.02):
                 k.beam((x, y, 0), (x, y, high + 0.12), 0.034, scaled(TIMBER, 1.35))
-            for z in (0.8, high):
+            for z in (high * 0.45, high):
                 k.beam((x, -hy + 0.02, z), (x, hy - 0.02, z), 0.028, scaled(TIMBER, 1.2))
         for y in (-hy + 0.05, hy - 0.05):
             k.block((0, y, high + 0.02), (2 * hx - 0.04, 0.10, 0.024), color=scaled(TIMBER, 1.65), surface=WOOD, chamfer=0.003)
@@ -151,9 +147,10 @@ def castle_frame(kind, side, low):
     return k
 
 
-def _centring(k, half, spring, depth):
+def _centring(k, half, crown, depth):
     """Timber former the arch will be turned over."""
-    rise, n = 0.78, 6
+    rise, n = half * 0.94, 6
+    spring = crown - rise
     for y in (-depth, depth):
         ring = [(math.cos(math.pi * i / n) * half * 0.94, spring + math.sin(math.pi * i / n) * rise) for i in range(n + 1)]
         for (x0, z0), (x1, z1) in zip(ring, ring[1:]):
@@ -170,6 +167,7 @@ def castle_burnt(kind, side, low):
     build, (hx, hy) = CASTLE[kind]
     crown = ruined(_of(RUINED, kind, side), 2 * len(kind) + len(side), max(hx, hy))
     k = _made(lambda deep: build(side, deep), "burnt", crown, low)
+    k.settle()
     if not kind.startswith("gatehouse"):
         _spill(k, crown, hx, hy)
     high = max(v[2] for v in k.vertices)
@@ -217,10 +215,10 @@ def field_state(build, state, work):
 
 
 FIELD = {
-    "farm": (food, (-0.98, 0.02, 0.18, 0.98, 0.0, 0.62)),
-    "fishing_hut": (food, (-0.48, -0.32, 0.46, 0.48, 0.0, 0.62)),
+    "farm": (food, (-0.98, 0.02, 0.18, 0.98, 0.0, 1.06)),
+    "fishing_hut": (food, (-0.48, -0.32, 0.46, 0.48, 0.0, 1.12)),
     "harbour": (food, (-0.95, -0.12, 0.40, 0.90, 0.17, 0.95)),
-    "orchard": (food, (-0.86, 0.30, -0.12, 0.86, 0.0, 0.60)),
+    "orchard": (food, (-0.86, 0.30, -0.12, 0.86, 0.0, 1.05)),
     "noria": (food, (-0.62, -0.94, 0.62, -0.62, 0.0, 1.35)),
     "camp": (war, None),
 }

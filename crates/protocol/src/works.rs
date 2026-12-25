@@ -29,6 +29,18 @@ pub struct Cell {
     pub broad: bool,
     /// A ditch the water has found.
     pub flooded: bool,
+    /// Gates only: the way through, as against the towers beside it.
+    pub passage: bool,
+}
+
+impl Cell {
+    /// What this tile of the finished piece is to those who walk.
+    pub fn footing(&self) -> Footing {
+        match saladin_sim::structure_def(self.kind).footing {
+            Footing::Gate(h) if !self.passage => Footing::Climb(h),
+            footing => footing,
+        }
+    }
 }
 
 /// What people have built, tile by tile. Derived from `Building` and `Gate`,
@@ -102,7 +114,7 @@ impl Works {
         let friendly = c.team == team;
         let footing = match c.state {
             BuildState::Standing if c.flooded => Footing::Solid,
-            BuildState::Standing => saladin_sim::structure_def(c.kind).footing,
+            BuildState::Standing => c.footing(),
             BuildState::Rising | BuildState::Rubble | BuildState::Blueprint => Footing::Open,
         };
         Some(Work { footing, friendly, open: c.open })
@@ -135,10 +147,12 @@ impl Works {
             ladder: None,
             broad: great,
             flooded: false,
+            passage: false,
         };
         for t in b.tiles() {
             if t.tx >= 0 && t.ty >= 0 && t.tx < self.size && t.ty < self.size {
                 let i = t.ty * self.size + t.tx;
+                let cell = Cell { passage: saladin_sim::placement::is_passage(b.kind, b.at, b.facing, t), ..cell };
                 if self.cells[i as usize].replace(cell).is_none() {
                     self.taken.push(i as u32);
                 }

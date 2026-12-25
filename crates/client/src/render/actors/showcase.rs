@@ -612,7 +612,7 @@ fn wall(set: &mut Set) {
     let own = livery(Side::Crusader, RED);
     let foe = livery(Side::Ayyubid, GREEN);
     curtain(set, own);
-    let walk = CATALOGUE.structure(StructureLook::Wall).deck;
+    let walk = CATALOGUE.structure(StructureLook::Wall).deck();
     let t = set.t;
     for x in -6i32..=6 {
         if !matches!(x, -6 | -5 | -2 | -1 | 2 | 5 | 6) {

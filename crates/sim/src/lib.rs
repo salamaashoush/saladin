@@ -28,6 +28,7 @@ pub mod placement;
 pub mod planner;
 pub mod rng;
 pub mod rules;
+pub mod scale;
 pub mod sight;
 pub mod ships;
 pub mod spatial;

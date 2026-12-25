@@ -236,7 +236,7 @@ pub fn fit(world: &World, player: u64, kind: BuildingKind, at: V2, facing: u8) -
 
 /// Towers a drawn curtain would get.
 pub fn towers_along(world: &World, player: u64, corners: &[Tile]) -> Vec<Tile> {
-    placement::towers_along(world.resource::<Map>(), &Plot::read(world, player), corners, home(world, player))
+    placement::towers_along(world.resource::<Map>(), &Plot::read(world, player), corners)
 }
 
 /// Tiles from the Keep a wall is looked for round it.

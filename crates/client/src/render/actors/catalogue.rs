@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use bevy::prelude::*;
+use saladin_sim::scale;
 use serde::Deserialize;
 
 use super::clips::Motion;
@@ -18,6 +19,16 @@ pub enum Kit {
     Worker,
     /// What the right hand holds is the company's banner.
     Standard,
+}
+
+/// Tiles that something of this real size is drawn at.
+pub fn drawn(metres: f32) -> f32 {
+    metres * 100.0 / scale::cm("tile") as f32
+}
+
+/// Tiles a grown man stands tall.
+pub fn man() -> f32 {
+    drawn(scale::cm("height") as f32 / 100.0)
 }
 
 fn one() -> u8 {
@@ -41,6 +52,10 @@ pub struct FigureSpec {
     pub caparison: f32,
     #[serde(default)]
     pub kit: Kit,
+    /// Real height of a beast where its neck leaves the shoulders.
+    pub shoulder: Option<f32>,
+    /// Real length of an engine or a hull, from end to end.
+    pub long: Option<f32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -53,17 +68,26 @@ pub struct StructureSpec {
     pub arm: Option<String>,
     /// Suffix of the walkway tile set, for walls that have one.
     pub tiles: Option<String>,
+    /// The kind of ground it stands on, as `scale.toml` names it.
+    ground: Option<String>,
+    /// Metres of front and depth, for what stands on no building plot.
+    plot: Option<[f32; 2]>,
     /// Tiles along the front.
+    #[serde(skip)]
     pub size: f32,
     /// Tiles from front to back, when that differs.
+    #[serde(skip)]
     pub depth: Option<f32>,
     /// Tiles along the front of the model file, when it was made for a smaller
     /// plot and has to be stretched.
     pub authored: Option<f32>,
-    pub height: f32,
-    /// Height men stand at when they are on top.
-    #[serde(default)]
-    pub deck: f32,
+    /// Real height, for the law to draw it by.
+    metres: f32,
+    /// Real height of what rises over its roof, a palm or a crane.
+    over: Option<f32>,
+    /// Real height of the floor men stand on when they are on top.
+    #[serde(default, rename = "deck")]
+    deck_metres: f32,
     /// Chimney output while it works.
     #[serde(default)]
     pub smoke: f32,
@@ -84,24 +108,38 @@ pub struct PropSpec {
     pub several: usize,
     #[serde(default)]
     pub sway: f32,
-    /// The upright drum a pointer has to hit, in tiles; nothing can be picked
-    /// that leaves these out.
+    /// Real height. The model is drawn at what the law makes of it, whatever
+    /// size its file is.
+    pub metres: Option<f32>,
+    /// It covers its tile whatever its height, as a crop does.
     #[serde(default)]
-    pub tall: f32,
+    pub level: bool,
+    /// The upright drum a pointer has to hit, in tiles; nothing can be picked
+    /// that leaves these out. `tall` follows from `metres` where that is given.
+    #[serde(default)]
+    tall: f32,
     #[serde(default)]
     pub wide: f32,
+}
+
+impl PropSpec {
+    pub fn tall(&self) -> f32 {
+        self.metres.map_or(self.tall, drawn)
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalogue {
+    /// How tall a man stands in the figure files.
+    pub filed_man: f32,
     figures: BTreeMap<FigureLook, FigureSpec>,
     pub structures: BTreeMap<StructureLook, StructureSpec>,
     pub props: BTreeMap<String, PropSpec>,
 }
 
 pub static CATALOGUE: LazyLock<Catalogue> =
-    LazyLock::new(|| toml::from_str(include_str!("library.toml")).unwrap_or_else(|error| panic!("library.toml: {error}")));
+    LazyLock::new(|| Catalogue::read(include_str!("library.toml")).unwrap_or_else(|error| panic!("library.toml: {error}")));
 
 pub fn sided(path: &str, side: Side) -> String {
     let priest = match side {
@@ -112,6 +150,22 @@ pub fn sided(path: &str, side: Side) -> String {
 }
 
 impl Catalogue {
+    fn read(text: &str) -> Result<Catalogue, String> {
+        let mut all: Catalogue = toml::from_str(text).map_err(|error| error.to_string())?;
+        for (look, spec) in &mut all.structures {
+            let (front, depth) = match (&spec.ground, spec.plot) {
+                (Some(name), None) => {
+                    let (front, depth) = scale::ground(name);
+                    (front as f32, depth as f32)
+                }
+                (None, Some(plot)) => (drawn(plot[0]), drawn(plot[1])),
+                _ => return Err(format!("{look:?} needs either `ground` or `plot`")),
+            };
+            (spec.size, spec.depth) = (front, (front != depth).then_some(depth));
+        }
+        Ok(all)
+    }
+
     pub fn figure(&self, look: FigureLook) -> &FigureSpec {
         &self.figures[&look]
     }
@@ -133,6 +187,21 @@ impl Catalogue {
 }
 
 impl StructureSpec {
+    /// Tiles from the ground to the top.
+    pub fn height(&self) -> f32 {
+        drawn(self.metres)
+    }
+
+    /// Tiles from the ground to the highest thing on it.
+    pub fn crest(&self) -> f32 {
+        drawn(self.over.unwrap_or(self.metres))
+    }
+
+    /// Tiles from the ground to the floor men stand on when they are on top.
+    pub fn deck(&self) -> f32 {
+        drawn(self.deck_metres)
+    }
+
     pub fn stretch(&self) -> f32 {
         self.authored.map_or(1.0, |authored| self.size / authored)
     }

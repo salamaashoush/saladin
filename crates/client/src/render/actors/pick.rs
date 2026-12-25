@@ -2,18 +2,19 @@
 
 use bevy::prelude::*;
 
-use super::catalogue::CATALOGUE;
+use super::catalogue::{CATALOGUE, man};
 use super::rig::Skeleton;
 use super::scene::{ActorId, ActorScene, FigureDraw, Stage};
 
 /// Half width and height of the box a figure fills, in tiles.
-fn figure_size(draw: &FigureDraw) -> (Vec2, f32) {
+pub fn figure_size(draw: &FigureDraw) -> (Vec2, f32) {
+    let men = |wide: f32, long: f32, tall: f32| (Vec2::new(wide, long) * man(), tall * man());
     match CATALOGUE.figure(draw.look).motion.skeleton() {
-        Skeleton::Foot => (Vec2::new(0.17, 0.17), 0.95),
-        Skeleton::Mounted => (Vec2::new(0.24, 0.55), 1.45),
-        Skeleton::Cart => (Vec2::new(0.45, 0.8), 1.2),
+        Skeleton::Foot => men(0.18, 0.18, 1.0),
+        Skeleton::Mounted => men(0.25, 0.58, 1.53),
+        Skeleton::Cart => men(0.47, 0.84, 1.26),
         Skeleton::Hull => draw.look.hull().unwrap_or_default(),
-        Skeleton::Beast => (Vec2::new(0.24, 0.55), 0.95),
+        Skeleton::Beast => men(0.25, 0.58, 1.0),
         Skeleton::Still | Skeleton::Bird => (Vec2::ZERO, 0.0),
     }
 }
@@ -54,15 +55,24 @@ impl ActorScene {
     pub fn structure_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
         nearest(self.structures.iter().filter(|draw| draw.stage != Stage::Rubble).filter_map(|draw| {
             let spec = CATALOGUE.structure(draw.look);
-            Some((enter(ray, draw.at, draw.facing, spec.half(), spec.height)?, draw.id))
+            Some((enter(ray, draw.at, draw.facing, spec.half(), spec.height())?, draw.id))
         }))
+    }
+
+    /// Whether a building stands in the way within that reach. One the ray
+    /// begins inside is not in the way.
+    pub fn stands_between(&self, ray: Ray3d, reach: f32) -> bool {
+        self.structures.iter().filter(|draw| draw.stage != Stage::Rubble).any(|draw| {
+            let spec = CATALOGUE.structure(draw.look);
+            enter(ray, draw.at, draw.facing, spec.half(), spec.height()).is_some_and(|at| at > 0.0 && at < reach)
+        })
     }
 
     pub fn prop_under(&self, ray: Ray3d) -> Option<(f32, ActorId)> {
         nearest(self.props.iter().chain(self.standing.iter()).filter_map(|draw| {
             let spec = CATALOGUE.prop(draw.look);
             let half = Vec2::splat(spec.wide * draw.scale.x * 0.8);
-            Some((enter(ray, draw.at, 0.0, half, spec.tall * draw.scale.y)?, draw.id))
+            Some((enter(ray, draw.at, 0.0, half, spec.tall() * draw.scale.y)?, draw.id))
         }))
     }
 }
@@ -82,7 +92,7 @@ mod tests {
         let mut scene = ActorScene::default();
         let at = Vec3::new(30.0, 2.0, 30.0);
         scene.figures.push(FigureDraw::new(9, FigureLook::Knight, Livery::default(), at, 0.7));
-        assert_eq!(scene.figure_under(down_at(at + Vec3::Y * 1.3)).map(|hit| hit.1), Some(9));
+        assert_eq!(scene.figure_under(down_at(at + Vec3::Y * man() * 1.4)).map(|hit| hit.1), Some(9));
         assert!(scene.figure_under(down_at(at + Vec3::X * 2.0)).is_none());
     }
 
@@ -90,7 +100,7 @@ mod tests {
     fn crowns_and_roofs_are_hit_where_they_are_drawn() {
         let mut scene = ActorScene::default();
         let at = Vec3::new(30.0, 2.0, 30.0);
-        let tall = CATALOGUE.structure(StructureLook::Tower).height;
+        let tall = CATALOGUE.structure(StructureLook::Tower).height();
         scene.structures.push(StructureDraw::new(1, StructureLook::Tower, Livery::default(), at, 0.0));
         let turn = Quat::IDENTITY;
         let tree = at + Vec3::X * 9.0;

@@ -13,7 +13,6 @@ use saladin_sim::labour::*;
 use saladin_sim::structures::{Footing, Pen, Recipe};
 use saladin_sim::{
     BuildState, BuildingKind, Domain, Fx, Good, Goods, NodeKind, Role, Tile, company_def, dist2, fx, hash2_u32, placement, prospect,
-    structure_def,
 };
 
 pub(super) const WORK_DT: Fx = fx!("0.2");
@@ -322,7 +321,7 @@ pub(super) fn work(world: &mut World) {
 }
 
 fn piece_of(c: &Cell) -> Piece {
-    match (c.state, structure_def(c.kind).footing) {
+    match (c.state, c.footing()) {
         (BuildState::Rubble, _) => Piece::Rubble,
         (BuildState::Blueprint | BuildState::Rising, _) => Piece::Open,
         (_, Footing::Open) if c.kind == BuildingKind::Road => Piece::Road,

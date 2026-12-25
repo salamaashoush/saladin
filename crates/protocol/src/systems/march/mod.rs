@@ -13,7 +13,7 @@ use crate::commands::{place_of_subject, refuge};
 use crate::*;
 use ranks::{Gait, Goal};
 use saladin_sim::battle_line::default_files;
-use saladin_sim::formation::{HEADINGS, heading_dir, heading_of};
+use saladin_sim::formation::{HEADINGS, heading_dir, heading_of, places};
 use saladin_sim::steer::turn;
 use saladin_sim::{
     BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Layer, Order, Role, Shape, Spot, Task, Tile, company_def,
@@ -39,7 +39,7 @@ const LOOK_UP: u64 = 20;
 /// How far along the wall from the piece they were sent to men look for a way up.
 const LADDERS: i32 = 3;
 /// How far behind its standard a company's last rank stands.
-const DEPTH: Fx = fx!("1.5");
+const DEPTH: Fx = places(2, 1);
 /// So far short of its place a company begins to wheel into line.
 const WHEEL: Fx = fx!("2.5");
 /// How far a feigned flight goes.
@@ -498,7 +498,7 @@ fn in_reach_of_wall(world: &World, band: &Band, route: &Route, order: &Order) ->
     let Some(b) = get::<Building>(world, order.subject) else { return false };
     let range = company_def(band.kind).range;
     // Near enough for those behind the standard as well.
-    let near = range - if band.to - band.from > 1 { DEPTH } else { fx!("0.5") };
+    let near = range - if band.to - band.from > 1 { DEPTH } else { places(1, 1) };
     range >= super::fight::THROW && b.tiles().any(|t| dist2(t.centre(), route.anchor) <= near * near)
 }
 

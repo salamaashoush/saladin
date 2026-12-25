@@ -1,5 +1,6 @@
 use crate::enums::{ArmorClass, DamageType, Faction, u8_enum};
 use crate::goods::{Good, Goods};
+use crate::scale::span;
 use crate::math::Fx;
 use crate::map::Domain;
 
@@ -116,8 +117,8 @@ const FOOT: CompanyDef = CompanyDef {
     armor: ArmorClass::Leather,
     strike_ticks: 7,
     speed: crate::fx!("2.2"),
-    range: crate::fx!("1.2"),
-    radius: crate::fx!("0.26"),
+    range: span("sabre"),
+    radius: span("elbows"),
     sight: crate::fx!("12"),
     braces: false,
     charge: Fx::ONE,
@@ -131,7 +132,7 @@ const FOOT: CompanyDef = CompanyDef {
 const HORSE: CompanyDef = CompanyDef {
     role: Role::Horse,
     men: 8,
-    radius: crate::fx!("0.42"),
+    radius: span("mount"),
     sight: crate::fx!("16"),
     ..FOOT
 };
@@ -141,7 +142,7 @@ const ENGINE: CompanyDef = CompanyDef {
     men: 1,
     damage: DamageType::Siege,
     armor: ArmorClass::Unarmored,
-    radius: crate::fx!("0.5"),
+    radius: span("engine"),
     ..FOOT
 };
 
@@ -153,7 +154,7 @@ const HULL: CompanyDef = CompanyDef {
     weight: crate::fx!("0.5"),
     damage: DamageType::Pierce,
     armor: ArmorClass::Stone,
-    radius: crate::fx!("0.8"),
+    radius: span("hull"),
     sight: crate::fx!("16"),
     ..FOOT
 };
@@ -169,7 +170,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         price: Goods::of(&[(Good::Wood, 40)]),
         raise_secs: crate::fx!("8"),
         attack: 7,
-        range: crate::fx!("1.5"),
+        range: span("spear"),
         ..FOOT
     },
     CompanyDef {
@@ -180,7 +181,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,
         speed: crate::fx!("2.0"),
-        range: crate::fx!("1.1"),
+        range: span("sword"),
         braces: true,
         resolve: crate::fx!("1.2"),
         price: Goods::of(&[(Good::Food, 150), (Good::Wood, 20), (Good::Gold, 70), (Good::Arms, 12)]),
@@ -236,7 +237,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         attack: 12,
         braces: true,
         price: Goods::of(&[(Good::Food, 110), (Good::Wood, 25), (Good::Gold, 42)]),
-        range: crate::fx!("1.5"),
+        range: span("spear"),
         ..FOOT
     },
     CompanyDef {
@@ -326,7 +327,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         attack: 0,
         speed: crate::fx!("4"),
         armor: ArmorClass::Leather,
-        radius: crate::fx!("0.5"),
+        radius: span("boat"),
         sight: crate::fx!("12"),
         price: Goods::of(&[(Good::Wood, 120)]),
         cargo: 2,
@@ -353,7 +354,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         strike_ticks: 16,
         speed: crate::fx!("3.3"),
         range: crate::fx!("9"),
-        radius: Fx::ONE,
+        radius: span("ship"),
         price: Goods::of(&[(Good::Food, 80), (Good::Wood, 280), (Good::Gold, 110)]),
         cargo: 3,
         raise_secs: crate::fx!("50"),

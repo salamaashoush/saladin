@@ -55,6 +55,15 @@ fn piece(app: &mut App, player: u64, kind: BuildingKind, at: Tile, facing: u8, l
     raise_piece(app.world_mut(), player, kind, at, facing, level)
 }
 
+/// A standing piece whose middle is on a tile.
+fn over(app: &mut App, player: u64, kind: BuildingKind, on: Tile, facing: u8, level: u8) -> u64 {
+    piece(app, player, kind, placement::astride(kind, on, facing), facing, level)
+}
+
+fn wide(kind: BuildingKind) -> i32 {
+    structure_def(kind).size.0
+}
+
 fn company(app: &mut App, player: u64, kind: CompanyKind, at: Tile) -> u64 {
     raise_company(app.world_mut(), player, kind, usize::from(company_def(kind).men), at.centre(), 0)
 }
@@ -143,10 +152,11 @@ fn a_man_on_the_wall_and_one_at_its_foot_are_not_neighbours() {
 fn a_tower_door_is_barred_to_the_enemy_but_not_its_stairs_down() {
     let mut app = field();
     ring(&mut app, 1);
-    piece(&mut app, 1, BuildingKind::Tower, t(24, 24), 0, 1);
+    let tower = t(26 - wide(BuildingKind::Tower), 24);
+    piece(&mut app, 1, BuildingKind::Tower, tower, 0, 1);
     run(&mut app, 1);
     let works = app.world().resource::<Works>();
-    let (out, up) = ((t(23, 24), G), (t(24, 24), W));
+    let (out, up) = ((tower.step(-1, 0), G), (tower, W));
     assert!(works.may_step(0, out, up, false) && !works.may_step(1, out, up, false));
     assert!(works.may_step(1, up, out, false));
     piece(&mut app, 1, BuildingKind::Gatehouse, t(44, 30), 1, 1);
@@ -226,7 +236,7 @@ fn one_order_raises_the_curtain_from_tower_to_tower() {
         piece(&mut app, 1, BuildingKind::Wall, t(x, 30), 0, 1);
     }
     piece(&mut app, 1, BuildingKind::Tower, t(50, 30), 0, 1);
-    let beyond = piece(&mut app, 1, BuildingKind::Wall, t(52, 30), 0, 1);
+    let beyond = piece(&mut app, 1, BuildingKind::Wall, t(50 + wide(BuildingKind::Tower), 30), 0, 1);
     run(&mut app, 1);
     let middle = app.world().resource::<Works>().cell(t(40, 30)).unwrap().id;
     ask(&mut app, 1, C::Upgrade { building: middle }).unwrap();
@@ -242,9 +252,9 @@ fn one_order_raises_the_curtain_from_tower_to_tower() {
 #[test]
 fn a_castle_is_drawn_whole_before_a_stone_is_laid() {
     let mut app = field();
-    let corners = vec![t(2, 2), t(16, 2), t(16, 16), t(2, 16), t(2, 2)];
+    let corners = vec![t(1, 1), t(17, 1), t(17, 17), t(1, 17), t(1, 1)];
     let line = placement::line_tiles(&corners, 1);
-    let gap: Vec<Tile> = line.iter().copied().filter(|&at| at != t(9, 2)).collect();
+    let gap: Vec<Tile> = line.iter().copied().filter(|&at| at != t(9, 1)).collect();
     assert_eq!(commands::ring(app.world(), 1, &[]), None);
     assert_eq!(commands::ring(app.world(), 1, &line), Some(0), "shown before it is drawn");
     assert_eq!(commands::ring(app.world(), 1, &gap), None, "one tile is enough to walk through");
@@ -253,12 +263,12 @@ fn a_castle_is_drawn_whole_before_a_stone_is_laid() {
     let count = |app: &mut App, kind| app.world_mut().query::<&Building>().iter(app.world()).filter(|b| b.kind == kind).count();
     assert_eq!(count(&mut app, BuildingKind::Tower), 8, "at each bend and halfway between");
     // The gate goes into the wall while that is still a drawing, turned with it.
-    let hand = V2::new(Fx::from_num(12), Fx::from_num(17));
+    let hand = V2::new(Fx::from_num(13), Fx::from_num(18));
     let (at, facing) = commands::fit(app.world(), 1, BuildingKind::Gatehouse, hand, 1).expect("a wall is right there");
-    assert_eq!((at.ty, facing), (16, 0));
+    assert_eq!((at.ty, facing), (17, 0));
     let before = count(&mut app, BuildingKind::Wall);
     ask(&mut app, 1, C::Build { kind: BuildingKind::Gatehouse, at, facing }).unwrap();
-    assert_eq!(count(&mut app, BuildingKind::Wall), before - 2);
+    assert_eq!(count(&mut app, BuildingKind::Wall), before - wide(BuildingKind::Gatehouse) as usize);
     assert_eq!(commands::ring(app.world(), 1, &[]), Some(1));
 }
 
@@ -316,7 +326,7 @@ fn a_falling_wall_drops_its_men_and_leaves_a_ramp() {
 #[test]
 fn a_gate_knows_its_friends_and_can_be_caught_open_or_seized() {
     let mut app = field();
-    let gate = piece(&mut app, 1, BuildingKind::Gatehouse, t(30, 30), 0, 1);
+    let gate = over(&mut app, 1, BuildingKind::Gatehouse, t(30, 30), 0, 1);
     let open = |app: &App| get::<Gate>(app.world(), gate).unwrap().open;
     run(&mut app, 8);
     assert!(!open(&app), "open with nobody about");
@@ -490,7 +500,8 @@ fn a_tower_takes_one_company_outranges_the_field_and_lets_them_out() {
 #[test]
 fn an_engine_rides_only_where_the_wall_is_broad() {
     let mut app = field();
-    piece(&mut app, 1, BuildingKind::GreatTower, t(20, 30), 0, 1);
+    let tower = t(23 - wide(BuildingKind::GreatTower), 30);
+    piece(&mut app, 1, BuildingKind::GreatTower, tower, 0, 1);
     for x in 23..34 {
         for y in 30..33 {
             piece(&mut app, 1, BuildingKind::Wall, t(x, y), 0, 1);
@@ -500,7 +511,7 @@ fn an_engine_rides_only_where_the_wall_is_broad() {
     run(&mut app, 1);
     let works = app.world().resource::<Works>();
     let engine = |a, b| works.may_step(0, a, b, true);
-    assert!(engine((t(19, 31), G), (t(20, 31), W)), "no way up the great tower");
+    assert!(engine((tower.step(-1, 1), G), (tower.step(0, 1), W)), "no way up the great tower");
     assert!(engine((t(22, 31), W), (t(23, 31), W)) && engine((t(23, 31), W), (t(24, 31), W)));
     assert!(!works.may_stand(0, t(28, 30), W, true) && !works.may_stand(0, t(28, 40), W, true));
     assert!(works.may_stand(0, t(28, 40), W, false));
@@ -654,7 +665,7 @@ fn two_machines_playing_one_siege_agree_on_every_tick() {
     let begin = || {
         let mut app = field();
         let wall = ring(&mut app, 1);
-        piece(&mut app, 1, BuildingKind::Tower, t(24, 24), 0, 1);
+        piece(&mut app, 1, BuildingKind::Tower, t(26 - wide(BuildingKind::Tower), 24), 0, 1);
         let gate = app.world().resource::<Works>().cell(t(38, 32)).unwrap().id;
         for x in 28..36 {
             piece(&mut app, 1, BuildingKind::PitchTrench, t(x, 22), 0, 1);

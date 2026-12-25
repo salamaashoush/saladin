@@ -1,0 +1,73 @@
+# The real size of things, in centimetres. This file is the only place that says
+# so: the simulation, the drawing and the art scripts all read it, and whatever
+# is counted in tiles is worked out from it.
+#
+# Everything is drawn true to one scale:
+#
+#     tiles = centimetres / tile
+#
+# so a man, a horse, a door, a wall and a Keep stand to each other as they did
+# in life.
+
+[world]
+tile = 300
+
+[man]
+height = 172
+
+# Room in the ranks: six feet to every man, as Polybius gives a soldier who is to
+# use his weapon. Then from the middle of a body to the edge of what it fills,
+# shield and all, and how far a blow reaches with the arm and the step behind it.
+[ranks]
+order = 180
+elbows = 52
+mount = 84
+engine = 150
+hull = 240
+boat = 150
+ship = 300
+sword = 220
+sabre = 240
+spear = 300
+
+# What a man touches, wherever it is found.
+[touch]
+door = 185
+door_width = 85
+# A sill he shoots over, and a merlon he stands behind.
+sill = 100
+merlon = 90
+merlon_width = 90
+# Two to a tile, so that lengths of wall meet without a seam.
+merlon_pitch = 150
+# An arrow slit.
+slit = 130
+# A gateway a rider passes under with his lance up, or a loaded cart.
+gate = 420
+gate_width = 300
+# Dressed stone in a castle wall.
+course = 45
+stone = 84
+tread = 28
+barrel = 52
+fence = 75
+
+# Ground a building stands on: along its front, and in depth. Rounded to whole
+# tiles by the simulation.
+[ground]
+keep = [2100, 2100]
+house = [600, 600]
+hall = [900, 900]
+shrine = [1200, 1200]
+barracks = [1200, 1200]
+field = [1200, 1200]
+tower = [900, 900]
+great_tower = [1500, 1500]
+gatehouse = [900, 300]
+great_work = [2400, 2400]
+# One length of wall, stair, ditch or road, and a well.
+piece = [300, 300]
+
+# Tower to tower along a curtain: near enough for bows to cover the wall between.
+[castle]
+tower_every = 3000

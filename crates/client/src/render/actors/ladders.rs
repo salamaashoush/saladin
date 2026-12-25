@@ -18,6 +18,13 @@ const OVER: f32 = 0.7;
 /// Radians short of flat on the ground at which the men take hold of it.
 const LIFTED: f32 = 0.12;
 
+/// A drawn ladder and how long it was cut.
+#[derive(Component)]
+pub struct Rungs {
+    pub of: ActorId,
+    pub length: f32,
+}
+
 #[derive(Resource, Default)]
 struct Ladders {
     standing: HashMap<ActorId, Entity>,
@@ -89,7 +96,7 @@ fn raise(
             continue;
         }
         let mesh = cut.entry((length * 100.0) as i32).or_insert_with(|| meshes.add(ladder(length).to_mesh())).clone();
-        let entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(SHOT_MATERIAL), MeshTag::new(0), place)).id();
+        let entity = commands.spawn((Rungs { of: draw.id, length }, Mesh3d(mesh), MeshMaterial3d(SHOT_MATERIAL), MeshTag::new(0), place)).id();
         standing.insert(draw.id, entity);
     }
 }

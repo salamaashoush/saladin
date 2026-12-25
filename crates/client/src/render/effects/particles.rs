@@ -73,6 +73,18 @@ struct Record {
     floor: f32,
 }
 
+/// The one entity all particles are drawn with.
+#[derive(Component)]
+pub struct Cloud;
+
+/// A particle in the air at this moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Aloft {
+    pub kind: Kind,
+    pub at: Vec3,
+    pub radius: f32,
+}
+
 #[derive(Resource)]
 pub struct Particles {
     records: Vec<Record>,
@@ -140,6 +152,28 @@ impl Particles {
         self.dirty = true;
     }
 
+    /// Everything in the air on the clock the shader reads. Gusts are left out,
+    /// so smoke is told a little to one side of where a strong wind has it.
+    pub fn aloft(&self, frame: &Frame) -> impl Iterator<Item = Aloft> {
+        const KINDS: [Kind; 7] = [Kind::Puff, Kind::Dust, Kind::Flame, Kind::Spark, Kind::Chunk, Kind::Drop, Kind::Foam];
+        let clock = frame.time.x;
+        let wind = Vec3::new(frame.wind.x, 0.0, frame.wind.y) * frame.wind.z * 0.85;
+        self.records.iter().filter_map(move |r| {
+            let age = clock - r.birth;
+            let age = if age < -1800.0 { age + 3600.0 } else { age };
+            if r.life <= 0.0 || !(0.0..r.life).contains(&age) {
+                return None;
+            }
+            let loose = if r.kind <= Kind::Flame as u32 { 0.9 } else { 0.0 };
+            let settled = Vec3::Y * (r.lift / r.drag) + wind * loose;
+            let mut at = r.at + settled * age + (r.velocity - settled) * (1.0 - (-r.drag * age).exp()) / r.drag;
+            at.y = at.y.max(r.floor);
+            let left = 1.0 - age / r.life;
+            let radius = r.size.x + (r.size.y - r.size.x) * (1.0 - left * left);
+            Some(Aloft { kind: *KINDS.get(r.kind as usize)?, at, radius })
+        })
+    }
+
     #[cfg(test)]
     pub fn alive(&self) -> usize {
         self.records.iter().filter(|r| r.life > 0.0).count()
@@ -203,7 +237,7 @@ impl Plugin for ParticlesPlugin {
             clouds: CLOUD_PATTERN,
             records: RECORDS,
         });
-        world.spawn((Mesh3d(mesh), MeshMaterial3d(material), NoFrustumCulling, NotShadowCaster, NotShadowReceiver));
+        world.spawn((Cloud, Mesh3d(mesh), MeshMaterial3d(material), NoFrustumCulling, NotShadowCaster, NotShadowReceiver));
     }
 }
 

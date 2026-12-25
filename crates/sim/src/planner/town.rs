@@ -2,6 +2,7 @@
 //! trades next to those they live off, stores at the work, and its homes inside
 //! the line of the wall.
 
+use crate::KEEP_FOOTPRINT;
 use super::castle::{Piece, RAYS};
 use super::character::Character;
 use super::ground::Ground;
@@ -450,7 +451,7 @@ pub fn front(map: &GameMap, keep: Tile, toward: V2) -> u8 {
     (0..4u8)
         .max_by_key(|&q| {
             let (d, n) = (STAIR_FOOT[usize::from(q)], STAIR_FOOT[usize::from((q + 1) % 4)]);
-            let clear = (2..STREET)
+            let clear = (KEEP_FOOTPRINT / 2 + 1..STREET)
                 .take_while(|&k| (-1..=1).all(|a| map.buildable(keep.step(d.0 * k + n.0 * a, d.1 * k + n.1 * a))))
                 .count() as i64;
             let facing = way.x * i64::from(d.0) + way.y * i64::from(d.1);
@@ -468,8 +469,9 @@ pub fn front(map: &GameMap, keep: Tile, toward: V2) -> u8 {
 
 /// Radii he wants between Keep and wall: near, wanted, far.
 pub fn girth(c: &Character) -> (i32, i32, i32) {
-    let want = 13 + i32::from(c.stone) / 18;
-    (11, want, 24)
+    let edge = KEEP_FOOTPRINT / 2;
+    let want = edge + 12 + i32::from(c.stone) / 18;
+    (edge + 10, want, LOOK - 1)
 }
 
 #[cfg(test)]
@@ -538,7 +540,7 @@ mod tests {
         let ring = castle::ring(KEEP, girth(ch), &[0; RAYS], |_| castle::Plot::Free).unwrap();
         let works = castle::works(KEEP, &castle::gated(KEEP, front, ring.clone(), |_| castle::Plot::Free), |_| castle::Plot::Free);
         let mut plot = Plot {
-            pieces: vec![Piece { kind: Keep, at: KEEP.step(-1, -1), facing: 0 }],
+            pieces: vec![Piece { kind: Keep, at: placement::astride(Keep, KEEP, 0), facing: 0 }],
             anchors: vec![KEEP.centre()],
         };
         let mut s = state(persona);

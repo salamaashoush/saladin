@@ -9,7 +9,7 @@ use bevy::gltf::{Gltf, GltfLoaderSettings, GltfMesh, GltfNode};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
-use super::catalogue::{CATALOGUE, FigureSpec, Kit};
+use super::catalogue::{CATALOGUE, FigureSpec, Kit, drawn, man as grown_man};
 use super::clips::Motion;
 use super::rig::{self, Part, Skeleton, bone, man};
 use super::scene::{FigureDraw, FigureLook, Good, Side};
@@ -52,6 +52,20 @@ enum Key {
     Prop(&'static str),
 }
 
+/// What a prop's file is multiplied by, `top` being how high its geometry goes.
+/// `level`: it covers its tile whatever its height.
+pub fn prop_growth(tall: Option<f32>, level: bool, top: f32) -> Vec3 {
+    let grown = tall.map_or(1.0, |tall| tall / top.max(0.05));
+    if level { Vec3::new(1.0, grown, 1.0) } else { Vec3::splat(grown) }
+}
+
+/// Which of the people that wear a look this one is.
+pub fn variant(draw: &FigureDraw) -> u8 {
+    let many = CATALOGUE.figure(draw.look).many();
+    let which = (super::figures::seed(draw.id, 3) * f32::from(many)) as u8;
+    which.min(many - 1)
+}
+
 #[derive(Clone, Debug)]
 pub struct Model {
     pub levels: [Handle<Mesh>; LEVELS],
@@ -91,9 +105,7 @@ impl Models {
 
     /// The model, or `None` until it has loaded. Asking starts the load.
     pub fn figure(&mut self, draw: &FigureDraw) -> Option<&Model> {
-        let many = CATALOGUE.figure(draw.look).many();
-        let which = (super::figures::seed(draw.id, 3) * f32::from(many)) as u8;
-        self.get(Key::Figure(draw.look, draw.livery.side, which.min(many - 1)))
+        self.get(Key::Figure(draw.look, draw.livery.side, variant(draw)))
     }
 
     pub fn prop(&mut self, name: &'static str) -> Option<&Model> {
@@ -230,7 +242,10 @@ fn bake_loaded(mut models: ResMut<Models>, server: Res<AssetServer>, geometry: G
         *entry = Entry::Baking(AsyncComputeTaskPool::get().spawn(async move {
             match key {
                 Key::Figure(look, ..) => bake_figure(CATALOGUE.figure(look), files),
-                Key::Prop(name) => Ok(bake_prop(files, CATALOGUE.prop(name).several.max(1))),
+                Key::Prop(name) => {
+                    let spec = CATALOGUE.prop(name);
+                    Ok(bake_prop(files, spec.several.max(1), spec.metres.map(drawn), spec.level))
+                },
             }
         }));
     }
@@ -268,7 +283,9 @@ fn levels(full: Shape, targets: [usize; LEVELS]) -> [Shape; LEVELS] {
 }
 
 /// `several`: how many things of the usual size stand in it.
-fn bake_prop(files: Vec<Vec<Part>>, several: usize) -> Baked {
+/// `tall`: the height it is drawn at, or that of its file. `level`: it covers its
+/// tile whatever its height.
+fn bake_prop(files: Vec<Vec<Part>>, several: usize, tall: Option<f32>, level: bool) -> Baked {
     let mut shape = Shape::default();
     for part in files.into_iter().flatten() {
         shape.append(&part.shape.map(|v| {
@@ -277,6 +294,10 @@ fn bake_prop(files: Vec<Vec<Part>>, several: usize) -> Baked {
                 v.class = class::FOLIAGE;
             }
         }));
+    }
+    if tall.is_some() {
+        let grown = prop_growth(tall, level, shape.bounds().1.y);
+        shape = shape.map(|v| v.position *= grown);
     }
     crown(&mut shape);
     let height = shape.bounds().1.y.max(0.05);
@@ -394,7 +415,15 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
     for _ in &spec.join {
         own.extend(files.next().into_iter().flatten());
     }
+    let neck = own.iter().find(|part| part.name == "Neck").map(|part| part.pivot.y);
     let mut bound = rig::assemble(skeleton, own)?;
+    let (low, high) = bound.shape.bounds();
+    let grown = match (spec.shoulder, spec.long) {
+        (Some(shoulder), _) => drawn(shoulder) / neck.ok_or("no Neck")?,
+        (_, Some(long)) => drawn(long) / (high.z - low.z),
+        _ if matches!(skeleton, Skeleton::Foot | Skeleton::Mounted) => grown_man() / CATALOGUE.filed_man,
+        _ => 1.0,
+    };
     if matches!(skeleton, Skeleton::Foot | Skeleton::Mounted) && spec.tunic > 0.0 {
         surcoat(&mut bound.shape, skeleton, bound.unit);
     }
@@ -406,13 +435,14 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
     }
     let mut levels = levels(bound.shape, if skeleton == Skeleton::Hull { SHIP_TRIANGLES } else { FIGURE_TRIANGLES });
     if spec.kit == Kit::Worker {
-        let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts], 1).levels[0].clone()).collect();
+        let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts], 1, None, false).levels[0].clone()).collect();
         let kits = self::levels(worker_kit(gear, bound.unit), KIT_TRIANGLES);
         for (level, kit) in levels.iter_mut().zip(&kits) {
             level.append(kit);
         }
     }
-    Ok(Baked { levels, unit: bound.unit })
+    let levels = levels.map(|level| level.map(|v| v.position *= grown));
+    Ok(Baked { levels, unit: bound.unit * grown })
 }
 
 fn hangs(skeleton: Skeleton, bone: usize) -> bool {
@@ -591,7 +621,8 @@ pub mod tests {
             if let Key::Figure(look, ..) = key {
                 assert!(triangles[3] < 1600, "{key:?} {triangles:?}");
                 if CATALOGUE.figure(*look).motion.skeleton() == Skeleton::Foot {
-                    assert!((0.6..1.0).contains(&model.unit), "{key:?} {}", model.unit);
+                    let stands = model.unit * man::CROWN / grown_man();
+                    assert!((0.75..1.15).contains(&stands), "{key:?} stands {stands} of a man");
                 }
             }
         }

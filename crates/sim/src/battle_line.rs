@@ -2,12 +2,12 @@
 //! order handler call the same function, so the preview is the result.
 
 use crate::companies::{CompanyKind, Role, company_def};
-use crate::formation::{formation_pitch, heading_axes, heading_of, rotate};
+use crate::formation::{formation_pitch, places, heading_axes, heading_of, rotate};
 use crate::math::{Fx, V2, dist};
 use crate::orders::Shape;
 
-const GAP: Fx = crate::fx!("1.2");
-const RANK_GAP: Fx = crate::fx!("2.5");
+const GAP: Fx = places(4, 3);
+const RANK_GAP: Fx = places(3, 1);
 /// Companies whose ways differ by more than this are no longer one body.
 const TOGETHER: Fx = crate::fx!("16");
 
@@ -299,7 +299,7 @@ mod tests {
                 for slot in 0..c.men {
                     let p = slot_at(s.at, s.facing, shape, slot, c.men, s.files, pitch(c.kind));
                     for q in &taken {
-                        assert!(dist(p, *q) > crate::fx!("0.4"), "{shape:?}: {p:?} and {q:?}");
+                        assert!(dist(p, *q) > places(1, 2), "{shape:?}: {p:?} and {q:?}");
                     }
                     taken.push(p);
                 }
@@ -323,20 +323,20 @@ mod tests {
 
     #[test]
     fn men_told_to_turn_about_do_not_cross_each_other() {
-        let places: Vec<V2> = (0..12)
-            .map(|s| slot_at(v(20, 20), 0, Shape::Line, s, 12, 6, crate::fx!("0.9")))
+        let stood: Vec<V2> = (0..12)
+            .map(|s| slot_at(v(20, 20), 0, Shape::Line, s, 12, 6, places(1, 1)))
             .collect();
         let (mut order, mut slots) = (Vec::new(), Vec::new());
         // They stood facing +x and now face -x: the rear rank leads.
-        dress(&places, v(-1, 0), Shape::Line, 6, &mut order, &mut slots);
+        dress(&stood, v(-1, 0), Shape::Line, 6, &mut order, &mut slots);
         let mut seen = slots.clone();
         seen.sort_unstable();
         assert_eq!(seen, (0..12).collect::<Vec<u8>>());
         assert!(slots[6..].iter().all(|s| *s < 6), "the rear rank does not lead: {slots:?}");
-        let goal = |n: usize| slot_at(v(16, 20), 8, Shape::Line, i32::from(slots[n]), 12, 6, crate::fx!("0.9"));
+        let goal = |n: usize| slot_at(v(16, 20), 8, Shape::Line, i32::from(slots[n]), 12, 6, places(1, 1));
         for a in 0..12 {
             for b in 0..12 {
-                let (from, to) = (places[a].y - places[b].y, goal(a).y - goal(b).y);
+                let (from, to) = (stood[a].y - stood[b].y, goal(a).y - goal(b).y);
                 assert!(from * to >= Fx::ZERO, "{a} and {b} cross");
             }
         }

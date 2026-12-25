@@ -80,10 +80,20 @@ fn standing(kind: BuildingKind) -> impl FnMut(&mut World) -> bool {
     move |w| find(w, kind).is_some_and(|b| b.1.standing())
 }
 
+/// The place for a building nearest to one so far from the middle of the Keep.
+fn plot(app: &mut App, kind: BuildingKind, dx: i32, dy: i32) -> Tile {
+    let far = |t: &(i32, i32)| (t.0 * t.0 + t.1 * t.1, *t);
+    let mut steps: Vec<(i32, i32)> = (-8..=8).flat_map(|y| (-8..=8).map(move |x| (x, y))).collect();
+    steps.sort_unstable_by_key(far);
+    let wanted = Tile::under(find(app.world_mut(), BuildingKind::Keep).unwrap().1.centre()).step(dx - 1, dy - 1);
+    let mut near = steps.into_iter().map(|(x, y)| wanted.step(x, y));
+    near.find(|&t| commands::check_build(app.world(), 1, kind, t, 0).is_ok()).expect("ground for it near by")
+}
+
 /// Order a building beside the Keep and see it finished.
 fn raise(app: &mut App, kind: BuildingKind, dx: i32, dy: i32) -> u64 {
-    let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
-    ask(app, C::Build { kind, at: keep.step(dx, dy), facing: 0 }).unwrap();
+    let at = plot(app, kind, dx, dy);
+    ask(app, C::Build { kind, at, facing: 0 }).unwrap();
     until(app, 240, "the building stands", standing(kind));
     find(app.world_mut(), kind).unwrap().0
 }
@@ -329,9 +339,9 @@ fn first_harvest(kind: BuildingKind, wheel: bool) -> u64 {
         raise(&mut app, BuildingKind::Noria, 6, -4);
     }
     let plot = {
-        let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
-        ask(&mut app, C::Build { kind, at: keep.step(5, 2), facing: 0 }).unwrap();
-        let here = move |w: &mut World| w.query::<(&GameId, &Building)>().iter(w).find(|(_, b)| b.kind == kind && b.at == keep.step(5, 2)).map(|(id, b)| (id.0, b.standing()));
+        let at = plot(&mut app, kind, 5, 2);
+        ask(&mut app, C::Build { kind, at, facing: 0 }).unwrap();
+        let here = move |w: &mut World| w.query::<(&GameId, &Building)>().iter(w).find(|(_, b)| b.kind == kind && b.at == at).map(|(id, b)| (id.0, b.standing()));
         until(&mut app, 240, "the plot stands", |w| here(w).is_some_and(|p| p.1));
         here(app.world_mut()).unwrap().0
     };
@@ -687,7 +697,7 @@ fn what_the_ghost_promises_is_what_the_town_gets() {
         let mut app = meadow(&[]);
         grant(&mut app, &EVERYTHING);
         raise(&mut app, BuildingKind::Barracks, 0, 6);
-        let at = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at.step(dx, 0);
+        let at = plot(&mut app, BuildingKind::Smithy, dx, 0);
         let said = commands::prospect(app.world(), 1, BuildingKind::Smithy, at, 0);
         grant(&mut app, &EVERYTHING);
         raise(&mut app, BuildingKind::Smithy, dx, 0);
@@ -709,7 +719,7 @@ fn homes_in_reach_of_a_well_are_glad_of_it_and_the_ghost_says_so_first() {
         let mut app = meadow(&[]);
         grant(&mut app, &EVERYTHING);
         raise(&mut app, BuildingKind::House, 6, 0);
-        let at = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at.step(dx, 0);
+        let at = plot(&mut app, BuildingKind::Well, dx, 0);
         let said = commands::prospect(app.world(), 1, BuildingKind::Well, at, 0);
         raise(&mut app, BuildingKind::Well, dx, 0);
         run(&mut app, 2 * MINUTE);
@@ -749,9 +759,9 @@ fn a_great_work_lifts_the_cause_stage_by_stage_and_its_fall_takes_it_back() {
     let before = cause(&app);
     grant(&mut app, &EVERYTHING);
     grant(&mut app, &[(Good::Stone, 600), (Good::Wood, 300), (Good::Gold, 500), (Good::Food, 600)]);
-    let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
-    ask(&mut app, C::Build { kind: BuildingKind::GreatWork, at: keep.step(-9, 0), facing: 0 }).unwrap();
-    let second = ask(&mut app, C::Build { kind: BuildingKind::GreatWork, at: keep.step(0, -9), facing: 0 });
+    let (one, other) = (plot(&mut app, BuildingKind::GreatWork, -12, 0), plot(&mut app, BuildingKind::GreatWork, 0, -12));
+    ask(&mut app, C::Build { kind: BuildingKind::GreatWork, at: one, facing: 0 }).unwrap();
+    let second = ask(&mut app, C::Build { kind: BuildingKind::GreatWork, at: other, facing: 0 });
     assert_eq!(second, Err(Why::Place(placement::Fault::OnlyOne)));
     until(&mut app, 60, "builders come", |w| find(w, BuildingKind::GreatWork).unwrap().1.state == BuildState::Rising);
     until(&mut app, 600, "the first stage stands", standing(BuildingKind::GreatWork));
@@ -848,9 +858,9 @@ fn the_last_strokes_on_a_smithy_are_done_while_its_smiths_work_on() {
 fn a_hall_of_arms_leads_one_more_company_and_a_fourth_adds_nothing() {
     let mut app = meadow(&[]);
     let cap = |app: &mut App| commands::strength_led(app.world_mut(), 1).1.to_num::<i32>();
-    let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
     let halls = [(0, 6), (6, 0), (-6, 0), (0, -7)].map(|(x, y)| {
-        setup::raise_piece(app.world_mut(), 1, BuildingKind::Barracks, keep.step(x, y), 0, 1)
+        let at = plot(&mut app, BuildingKind::Barracks, x, y);
+        setup::raise_piece(app.world_mut(), 1, BuildingKind::Barracks, at, 0, 1)
     });
     let plain = cap(&mut app);
     grant(&mut app, &EVERYTHING);
@@ -977,7 +987,8 @@ fn people_run_from_a_raid_say_why_and_come_back_to_work() {
         }
     }
     assert!(mine(app.world_mut()).iter().filter(|s| s.2.wait == Some(Wait::Enemy)).count() >= 3);
-    advance(&mut app, raid, 37, 31);
+    let wall = 30 + placement::half(BuildingKind::Keep).to_num::<i32>();
+    advance(&mut app, raid, wall + 3, 31);
     until(&mut app, 30, "everybody is in the Keep", |w| mine(w).iter().all(|s| s.3 && s.2.wait == Some(Wait::Enemy)));
     assert!(mine(app.world_mut()).len() >= whole, "the raid caught somebody on foot");
     give(app.world_mut(), 2, C::Disband { company: raid });

@@ -32,6 +32,17 @@ pub struct Prop {
     height: f32,
 }
 
+impl Prop {
+    pub fn level(&self) -> usize {
+        self.level
+    }
+
+    /// Its place in the table the shader reads.
+    pub fn row(&self) -> u32 {
+        self.row
+    }
+}
+
 #[derive(Resource)]
 struct Scenery {
     props: HashMap<ActorId, Entity>,

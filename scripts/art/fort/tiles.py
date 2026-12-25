@@ -14,14 +14,16 @@ Pieces turn in quarter steps. A stair is a tile of its own that climbs from its
 
 import math
 
+import scale
 from kit import TIMBER, VOID, WOOD, Kit, Plane, mixed, scaled
 
 from .style import STYLES, edges, loop_corners
 
-HEIGHTS = {"low": 1.05, "high": 1.70}
+HEIGHTS = {"low": scale.deck("wall"), "high": scale.deck("high_wall")}
 FACE, TALUS = 0.44, 0.34
-RAIL_DEPTH, RAIL, MERLON = 0.10, 0.12, 0.20
+RAIL_DEPTH, RAIL, MERLON = 0.13, scale.SILL, scale.MERLON
 PIER = 0.12
+POLES, SPIKES = scale.height("palisade"), scale.height("stakes")
 
 
 def wall_side(faction, height, low, cut="a"):
@@ -59,8 +61,8 @@ def wall_side(faction, height, low, cut="a"):
     y = -FACE + RAIL_DEPTH / 2 - 0.045
     kit.block((0, y, top + RAIL / 2), (1.0, RAIL_DEPTH, RAIL))
     kit.block((0, -FACE + RAIL_DEPTH, top + 0.02), (1.0, 0.11, 0.05))
-    for x in (-1 / 3, 0, 1 / 3):
-        kit.merlon((x, y, top + RAIL), 0, 0.185, RAIL_DEPTH, MERLON)
+    for x in (-0.25, 0.25):
+        kit.merlon((x, y, top + RAIL), 0, scale.MERLON_WIDTH, RAIL_DEPTH, MERLON)
     return kit
 
 
@@ -126,7 +128,7 @@ def wall_top(faction, low):
 def stair(faction, height, low):
     top = HEIGHTS[height]
     kit = Kit(f"stair_{height}_{faction}", STYLES[faction], low, seed=45)
-    steps, width = (7 if height == "low" else 10), 0.36
+    steps, width = round(top / scale.touch("tread")), 0.36
     pale = scaled(mixed(kit.stone, kit.warm, 0.5), 1.02)
     for i in range(steps):
         y0, z = -0.5 + i / steps, (i + 1) / steps * top
@@ -209,17 +211,17 @@ def palisade(faction, low):
     """Post for a palisade tile; arms link neighbours as wall arms do."""
     kit = Kit(f"palisade_{faction}", STYLES[faction], low, seed=47)
     for x, y in ((0, 0), (0.09, 0.05), (-0.08, 0.06), (0.05, -0.09), (-0.06, -0.08)):
-        _stake(kit, x, y, kit.placement.uniform(1.02, 1.20), 0.115)
-    kit.beam((-0.12, -0.13, 0.62), (0.12, -0.13, 0.62), 0.045)
-    kit.beam((-0.12, 0.13, 0.62), (0.12, 0.13, 0.62), 0.045)
+        _stake(kit, x, y, kit.placement.uniform(0.86, 1.0) * POLES, 0.125)
+    kit.beam((-0.12, -0.13, POLES * 0.55), (0.12, -0.13, POLES * 0.55), 0.045)
+    kit.beam((-0.12, 0.13, POLES * 0.55), (0.12, 0.13, POLES * 0.55), 0.045)
     return kit
 
 
 def palisade_arm(faction, low):
     kit = Kit(f"palisade_arm_{faction}", STYLES[faction], low, seed=48)
     for i in range(5):
-        _stake(kit, 0.05 + i * 0.1, kit.placement.uniform(-0.012, 0.012), kit.placement.uniform(0.92, 1.12), 0.105)
-    for z in (0.36, 0.74):
+        _stake(kit, 0.05 + i * 0.1, kit.placement.uniform(-0.012, 0.012), kit.placement.uniform(0.84, 0.97) * POLES, 0.100)
+    for z in (POLES * 0.32, POLES * 0.68):
         for side in (-1, 1):
             kit.beam((0, side * 0.068, z), (0.5, side * 0.068, z), 0.042, scaled(TIMBER, 0.85))
     return kit
@@ -231,10 +233,10 @@ def stakes(faction, low):
     for row, y in enumerate((0.28, 0.02)):
         for i in range(4):
             x = -0.36 + i * 0.235 + row * 0.08
-            _stake(kit, x, y, kit.placement.uniform(0.60, 0.74), 0.062, (kit.placement.uniform(-0.08, 0.08), -0.62))
-        kit.beam((-0.44, y - 0.17, 0.30), (0.44, y - 0.17, 0.32), 0.045)
+            _stake(kit, x, y, kit.placement.uniform(0.82, 1.0) * SPIKES, 0.05, (kit.placement.uniform(-0.08, 0.08), -0.62))
+        kit.beam((-0.44, y - 0.17 * SPIKES / 0.7, SPIKES * 0.42), (0.44, y - 0.17 * SPIKES / 0.7, SPIKES * 0.45), 0.045)
         for x in (-0.36, 0.36):
-            kit.beam((x, y - 0.17, 0), (x, y - 0.17, 0.36), 0.05)
+            kit.beam((x, y - 0.17 * SPIKES / 0.7, 0), (x, y - 0.17 * SPIKES / 0.7, SPIKES * 0.5), 0.05)
     return kit
 
 

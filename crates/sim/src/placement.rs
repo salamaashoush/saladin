@@ -88,6 +88,24 @@ pub fn centre(kind: BuildingKind, at: Tile, facing: u8) -> V2 {
     V2::new(Fx::from_num(at.tx) + Fx::from_num(w) / 2, Fx::from_num(at.ty) + Fx::from_num(d) / 2)
 }
 
+/// From the middle of a piece to the furthest of its sides.
+pub fn half(kind: BuildingKind) -> Fx {
+    let (w, d) = structure_def(kind).size;
+    Fx::from_num(w.max(d)) / 2
+}
+
+/// The corner tile of a piece whose middle stands on `on`.
+pub fn astride(kind: BuildingKind, on: Tile, facing: u8) -> Tile {
+    let (w, d) = structure_def(kind).size;
+    let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
+    on.step(-(w / 2), -(d / 2))
+}
+
+/// Whether a tile of a gate is its passage; the rest is the masonry beside it.
+pub fn is_passage(kind: BuildingKind, at: Tile, facing: u8, t: Tile) -> bool {
+    Tile::under(centre(kind, at, facing)) == t
+}
+
 /// Tiles sharing an edge with the footprint.
 pub fn border(kind: BuildingKind, at: Tile, facing: u8) -> Vec<Tile> {
     let inside: Vec<Tile> = covered(kind, at, facing).collect();
@@ -257,9 +275,11 @@ pub fn line_tiles(corners: &[Tile], thick: u8) -> Vec<Tile> {
 
 /// Tiles from tower to tower along a drawn curtain: a bowshot covers the wall
 /// between two of them from both sides.
-pub const TOWER_EVERY: usize = 10;
-/// Nearer than this to another tower or a gate no second one is put.
-const TOWER_APART: i32 = 4;
+pub const TOWER_EVERY: usize = crate::scale::tiles("tower_every") as usize;
+/// Nearer than this to another tower or a gate, corner to corner, no second one is
+/// put: there would be less wall between them than half a tower.
+pub(crate) const TOWER_APART: i32 = TOWER + TOWER / 2 + 1;
+pub(crate) const TOWER: i32 = crate::scale::ground("tower").0;
 
 /// Corners of a line pulled by hand from one tile to another: straight where it
 /// was meant to be, else with one square bend. `firm` keeps the very end, which
@@ -296,8 +316,8 @@ fn outward(at: V2, home: V2, along_y: bool) -> u8 {
 }
 
 /// Where the towers of a drawn curtain stand: at its ends, at every bend and at
-/// even distances between, on the outer side of it.
-pub fn towers_along(map: &GameMap, site: &impl Site, corners: &[Tile], home: V2) -> Vec<Tile> {
+/// even distances between, astride it.
+pub fn towers_along(map: &GameMap, site: &impl Site, corners: &[Tile]) -> Vec<Tile> {
     let tiles = line_tiles(corners, 1);
     let mut marks: Vec<usize> = corners.iter().filter_map(|c| tiles.iter().position(|t| t == c)).collect();
     if corners.len() > 2 && corners.first() == corners.last() {
@@ -316,8 +336,7 @@ pub fn towers_along(map: &GameMap, site: &impl Site, corners: &[Tile], home: V2)
     marks.extend(between);
     let mut out: Vec<Tile> = Vec::new();
     for t in marks.into_iter().map(|m| tiles[m % tiles.len()]) {
-        let middle = t.centre();
-        let at = t.step(-i32::from(middle.x < home.x), -i32::from(middle.y < home.y));
+        let at = astride(BuildingKind::Tower, t, 0);
         let near = |o: Tile| (o.tx - at.tx).abs().max((o.ty - at.ty).abs()) < TOWER_APART;
         let taken = (-TOWER_APART..=TOWER_APART).flat_map(|y| (-TOWER_APART..=TOWER_APART).map(move |x| at.step(x, y))).any(|t| {
             let strong = |k| matches!(k, BuildingKind::Tower | BuildingKind::GreatTower | BuildingKind::Gatehouse);
@@ -331,14 +350,18 @@ pub fn towers_along(map: &GameMap, site: &impl Site, corners: &[Tile], home: V2)
 }
 
 const HALF: Fx = crate::fx!("0.5");
-/// How far from the hand a piece is drawn to the place it belongs, in tiles.
-const PULL: Fx = crate::fx!("2.6");
+/// How far from the hand a piece is drawn to the place it belongs: a tile past
+/// its own edge.
+fn pull(kind: BuildingKind) -> Fx {
+    half(kind) + Fx::ONE
+}
 
 /// The place meant by a hand that holds this piece by its middle at `at`: a gate,
 /// a tower or a stair goes to the wall and turns with it, and anything else gives
 /// way a little to what stands there. `None` when there is nothing better near.
 pub fn fit(map: &GameMap, site: &impl Site, kind: BuildingKind, at: V2, facing: u8, home: V2) -> Option<(Tile, u8)> {
-    let reach = PULL.to_num::<i32>() + 1;
+    let pull = pull(kind);
+    let reach = pull.to_num::<i32>() + 1;
     let under = |facing: u8| {
         let middle = centre(kind, Tile::new(0, 0), facing);
         Tile::under(V2::new(at.x - middle.x + HALF, at.y - middle.y + HALF))
@@ -347,7 +370,7 @@ pub fn fit(map: &GameMap, site: &impl Site, kind: BuildingKind, at: V2, facing: 
     let mut best: Option<(Fx, Tile, u8)> = None;
     let offer = |best: &mut Option<(Fx, Tile, u8)>, worse: Fx, t: Tile, facing: u8| {
         let far = dist2(centre(kind, t, facing), at) + worse;
-        if far <= PULL * PULL + worse
+        if far <= pull * pull + worse
             && best.is_none_or(|b| (far, t, facing) < b)
             && check(map, site, kind, t, facing).is_ok()
         {
@@ -360,28 +383,23 @@ pub fn fit(map: &GameMap, site: &impl Site, kind: BuildingKind, at: V2, facing: 
             for along_y in [false, true] {
                 for t in around(under(u8::from(along_y))) {
                     let (x, y) = if along_y { (0, 1) } else { (1, 0) };
-                    let ends = [t.step(-x, -y), t.step(2 * x, 2 * y)];
+                    let wide = structure_def(kind).size.0;
+                    let ends = [t.step(-x, -y), t.step(wide * x, wide * y)];
                     let joined = ends.iter().filter(|&&e| wall(e)).count();
-                    let covers = [t, t.step(x, y)].iter().filter(|&&c| wall(c)).count();
+                    let covers = covered(kind, t, u8::from(along_y)).filter(|&c| wall(c)).count();
                     if joined + covers >= 2 && joined > 0 {
                         let facing = outward(centre(kind, t, u8::from(along_y)), home, along_y);
-                        offer(&mut best, Fx::from_num(2 - joined) * 2, t, facing);
+                        offer(&mut best, Fx::from_num(2 - joined) * pull, t, facing);
                     }
                 }
             }
         }
         BuildingKind::Tower | BuildingKind::GreatTower => {
             for t in around(under(0)) {
-                let on = covered(kind, t, 0).filter(|&c| wall(c));
-                let (mut n, mut inside) = (0, Fx::ZERO);
-                for c in on {
-                    n += 1;
-                    inside = dist2(c.centre(), home);
-                }
-                if n > 0 {
-                    // It stands forward of the wall, to sweep its foot.
-                    let out = dist2(centre(kind, t, 0), home) >= inside;
-                    offer(&mut best, if out { Fx::ZERO } else { Fx::ONE }, t, facing);
+                let astride = wall(Tile::under(centre(kind, t, 0)));
+                if astride || covered(kind, t, 0).any(wall) {
+                    // Astride the wall it stands out both ways, to sweep its foot.
+                    offer(&mut best, if astride { Fx::ZERO } else { Fx::ONE }, t, facing);
                 }
             }
         }
@@ -479,13 +497,14 @@ mod tests {
         let (at, facing) = fit(&map, &east, BuildingKind::Gatehouse, near, 0, home).unwrap();
         assert_eq!((at.tx, facing), (13, 1));
         // An opening left in a wall is where its gate belongs.
-        let open = curtain((2..16).filter(|x| ![7, 8].contains(x)).map(|x| Tile::new(x, 3)));
+        let gap = 7..7 + structure_def(BuildingKind::Gatehouse).size.0;
+        let open = curtain((2..16).filter(|x| !gap.contains(x)).map(|x| Tile::new(x, 3)));
         let near = V2::new(Fx::from_num(7), Fx::from_num(4));
         assert_eq!(fit(&map, &open, BuildingKind::Gatehouse, near, 0, home), Some((Tile::new(7, 3), 2)));
     }
 
     #[test]
-    fn a_tower_stands_forward_of_the_wall_and_a_stair_behind_it() {
+    fn a_tower_stands_astride_the_wall_and_a_stair_behind_it() {
         let map = GameMap::from_ascii(&(".".repeat(20) + "\n").repeat(20));
         let home = Tile::new(8, 12).centre();
         let wall = curtain((2..16).map(|x| Tile::new(x, 5)));
@@ -511,11 +530,11 @@ mod tests {
         let t = Tile::new;
         let far = Town { anchors: vec![t(4, 4).centre(), t(25, 4).centre(), t(25, 25).centre()], ..town() };
         let corners = [t(4, 4), t(30, 4), t(30, 20)];
-        let towers = towers_along(&map, &far, &corners, t(10, 20).centre());
+        let towers = towers_along(&map, &far, &corners);
         assert_eq!(towers.len(), 6, "{towers:?}");
         let line = line_tiles(&corners, 1);
         for at in towers {
-            assert!(covered(BuildingKind::Tower, at, 0).any(|c| line.contains(&c)) && (at.ty == 3 || at.tx == 30));
+            assert!(line.contains(&Tile::under(centre(BuildingKind::Tower, at, 0))), "{at:?} is not astride the wall");
         }
     }
 

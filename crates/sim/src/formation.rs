@@ -58,10 +58,15 @@ pub fn rotate(local: V2, heading: u8) -> V2 {
     V2::new(r.x * local.x + f.x * local.y, r.y * local.x + f.y * local.y)
 }
 
-/// Nothing marches tighter than this, whatever the radii say.
-pub const MIN_PITCH: Fx = crate::fx!("0.9");
+/// Room a man has to himself in the ranks: nothing marches tighter than this.
+pub const MIN_PITCH: Fx = crate::scale::span("order");
+/// So many places in the ranks, as a length.
+pub const fn places(over: i64, under: i64) -> Fx {
+    Fx::from_bits(MIN_PITCH.to_bits() * over / under)
+}
+
 /// Breathing room on top of two bodies touching.
-pub const PITCH_SLACK: Fx = crate::fx!("0.1");
+pub const PITCH_SLACK: Fx = places(1, 9);
 
 /// Spacing a group of these radii can actually hold. Pitch is the
 /// widest PAIR in the group, not the average.

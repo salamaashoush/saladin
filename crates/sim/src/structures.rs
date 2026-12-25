@@ -1,4 +1,5 @@
 use crate::companies::CompanyKind;
+use crate::scale::ground;
 use crate::enums::u8_enum;
 use crate::goods::{Good, Goods};
 use crate::map::NodeKind;
@@ -130,7 +131,7 @@ pub struct StructureDef {
 const PLAIN: StructureDef = StructureDef {
     label: "",
     pen: Pen::Single,
-    size: (2, 2),
+    size: ground("house"),
     price: Goods::NONE,
     hp: 500,
     labour: crate::fx!("30"),
@@ -149,7 +150,7 @@ const PLAIN: StructureDef = StructureDef {
 
 const PIECE: StructureDef = StructureDef {
     pen: Pen::Line,
-    size: (1, 1),
+    size: ground("piece"),
     labour: crate::fx!("6"),
     sight: Fx::ZERO,
     ..PLAIN
@@ -158,7 +159,7 @@ const PIECE: StructureDef = StructureDef {
 const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     StructureDef {
         label: "Keep",
-        size: (3, 3),
+        size: ground("keep"),
         hp: 4000,
         labour: crate::fx!("240"),
         houses: 10,
@@ -187,14 +188,14 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Market",
-        size: (3, 3),
+        size: ground("hall"),
         price: Goods::of(&[(Good::Wood, 80), (Good::Stone, 20)]),
         requires: Some(BuildingKind::Store),
         ..PLAIN
     },
     StructureDef {
         label: "Shrine",
-        size: (3, 3),
+        size: ground("shrine"),
         price: Goods::of(&[(Good::Wood, 40), (Good::Stone, 80)]),
         labour: crate::fx!("60"),
         requires: Some(BuildingKind::House),
@@ -202,7 +203,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Farm",
-        size: (4, 4),
+        size: ground("field"),
         price: Goods::of(&[(Good::Wood, 40)]),
         hp: 200,
         needs: Need::Fertile,
@@ -258,7 +259,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Barracks",
-        size: (3, 3),
+        size: ground("barracks"),
         price: Goods::of(&[(Good::Wood, 100)]),
         hp: 900,
         levels: 2,
@@ -274,7 +275,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Stable",
-        size: (3, 3),
+        size: ground("hall"),
         price: Goods::of(&[(Good::Wood, 120), (Good::Stone, 40)]),
         hp: 800,
         labour: crate::fx!("50"),
@@ -289,7 +290,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Workshop",
-        size: (3, 3),
+        size: ground("hall"),
         price: Goods::of(&[(Good::Wood, 140), (Good::Stone, 60)]),
         hp: 800,
         labour: crate::fx!("60"),
@@ -299,7 +300,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Harbour",
-        size: (3, 3),
+        size: ground("hall"),
         price: Goods::of(&[(Good::Wood, 120), (Good::Stone, 40)]),
         hp: 900,
         labour: crate::fx!("50"),
@@ -310,7 +311,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Camp",
-        size: (3, 3),
+        size: ground("hall"),
         price: Goods::of(&[(Good::Wood, 120), (Good::Stone, 40)]),
         hp: 700,
         labour: crate::fx!("40"),
@@ -353,6 +354,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Tower",
+        size: ground("tower"),
         price: Goods::of(&[(Good::Stone, 60)]),
         hp: 1200,
         labour: crate::fx!("60"),
@@ -364,7 +366,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Great tower",
-        size: (3, 3),
+        size: ground("great_tower"),
         price: Goods::of(&[(Good::Stone, 140), (Good::Iron, 40)]),
         hp: 2600,
         labour: crate::fx!("150"),
@@ -377,7 +379,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Gatehouse",
-        size: (2, 1),
+        size: ground("gatehouse"),
         price: Goods::of(&[(Good::Stone, 50), (Good::Wood, 40)]),
         hp: 1100,
         labour: crate::fx!("45"),
@@ -410,7 +412,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Well",
-        size: (1, 1),
+        size: ground("piece"),
         price: Goods::of(&[(Good::Stone, 20)]),
         labour: crate::fx!("20"),
         sight: Fx::ZERO,
@@ -418,7 +420,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Great work",
-        size: (5, 5),
+        size: ground("great_work"),
         price: Goods::of(&[(Good::Wood, 200), (Good::Stone, 250), (Good::Gold, 100)]),
         hp: 3000,
         labour: crate::fx!("600"),
@@ -429,7 +431,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
     },
     StructureDef {
         label: "Orchard",
-        size: (4, 4),
+        size: ground("field"),
         price: Goods::of(&[(Good::Wood, 70)]),
         hp: 250,
         needs: Need::Rooted,

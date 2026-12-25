@@ -19,7 +19,7 @@ pub mod works;
 
 pub use commands::{CommandQueue, PlayerCommand, Refusal, Refusals, Why};
 pub use components::*;
-pub use net::{LocalRelay, local_relay, LockstepDriver, MemTransport, NetEvent, NetFailure, SyncFailure, Transport};
+pub use net::{LocalRelay, local_relay, LockstepDriver, MemTransport, NetEvent, NetFailure, Recorder, SyncFailure, Transport};
 pub use net_msg::{JoinIntent, LobbySeat, LobbyState, PROTOCOL_VERSION, RejectReason};
 pub use net_tcp::{TcpTransport, run_relay, spawn_host_relay};
 pub use replay::Replay;

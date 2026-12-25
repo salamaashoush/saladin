@@ -81,7 +81,7 @@ impl Works {
                     c.team == team
                         && !c.barred
                         && c.state == BuildState::Standing
-                        && matches!(saladin_sim::structure_def(c.kind).footing, Footing::Gate(_))
+                        && matches!(c.footing(), Footing::Gate(_))
                 }))
     }
 
@@ -99,7 +99,7 @@ impl Works {
         if heap && (!going_up || fortress::ladders_reach(c.kind, c.level)) {
             return true;
         }
-        match saladin_sim::structure_def(c.kind).footing {
+        match c.footing() {
             Footing::Climb(_) if c.kind == BuildingKind::Stair => {
                 let (dx, dy) = STAIR_FOOT[usize::from(c.facing % 4)];
                 down == up.step(dx, dy)
@@ -645,7 +645,7 @@ fn fire(world: &mut World) {
 fn helpers(world: &World, id: u64, b: &Building) -> usize {
     let field = world.resource::<Field>();
     let team = get::<Owner>(world, id).map_or(works::NEUTRAL, |o| field.team(o.0));
-    field.near(b.centre(), fx!("4")).filter(|m| m.host == 0 && m.team == team && within(b, m.pos, HAND)).count()
+    field.near(b.centre(), HAND + b.girth()).filter(|m| m.host == 0 && m.team == team && within(b, m.pos, HAND)).count()
 }
 
 /// A burnt trench wants filling again: it goes back on the builders' list at the
@@ -663,7 +663,7 @@ fn on_piece(world: &World, b: &Building, above: bool) -> Vec<u64> {
     let layer = if above { Layer::Walkway } else { Layer::Ground };
     let mut hit: Vec<u64> = world
         .resource::<Field>()
-        .near(b.centre(), fx!("3"))
+        .near(b.centre(), b.girth())
         .filter(|m| m.host == 0 && m.layer == layer && within(b, m.pos, Fx::ZERO))
         .map(|m| m.id)
         .collect();

@@ -32,15 +32,22 @@ pub struct UpTo(pub usize);
 
 #[derive(Clone, Debug)]
 pub struct Model {
+    pub name: &'static str,
     pub drawn: Levels,
     /// What the sun sees of it.
     pub shade: Levels,
+    /// Tiles from its foot to its top, as the file has it.
+    pub tall: f32,
+    /// What the file has to be multiplied by to stand at its real size.
+    pub grown: f32,
 }
 
 impl Model {
     /// `massive` crowns throw the shadow of a single lump in far views.
-    pub fn load(name: &str, massive: bool, meshes: &mut Assets<Mesh>) -> Option<Self> {
+    pub fn load(name: &'static str, massive: bool, meshes: &mut Assets<Mesh>) -> Option<Self> {
         let near = level(name, 0)?;
+        let positions = near.attribute(Mesh::ATTRIBUTE_POSITION).and_then(VertexAttributeValues::as_float3)?;
+        let tall = positions.iter().map(|p| p[1]).fold(0.05, f32::max);
         let middling = level(name, 1)?;
         let far = level(name, 2);
         let cheapest = far.as_ref().unwrap_or(&middling);
@@ -50,8 +57,11 @@ impl Model {
         let far = far.map_or_else(|| middling.clone(), |mesh| meshes.add(mesh));
         let lump = lump.unwrap_or_else(|| far.clone());
         Some(Self {
+            name,
             shade: Levels([far.clone(), far.clone(), lump]),
             drawn: Levels([near, middling, far]),
+            tall,
+            grown: 1.0,
         })
     }
 
@@ -124,7 +134,7 @@ pub fn baked(name: &str) -> Option<Mesh> {
     mesh
 }
 
-fn file(name: &str, level: usize) -> PathBuf {
+pub fn file(name: &str, level: usize) -> PathBuf {
     let ending = if level == 0 { String::new() } else { format!("_lod{level}") };
     crate::asset_root().join("models_v2/props").join(format!("{name}{ending}.glb"))
 }

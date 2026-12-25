@@ -3,13 +3,16 @@ flanking a striped portal, and a domed audience hall over the ramparts."""
 
 import math
 
+import scale
 from kit import CREAM, Arch, Drum, Kit, Plane, linear, mixed, scaled
 
 from .parts import hatch, portcullis, recess, square_tower
-from .style import PLASTER, STYLES, edges, loop_corners, roundel, scatter
+from .style import KEEP_WALK, PLASTER, STYLES, edges, loop_corners, roundel, scatter
 
 FOOT, WALL = 1.36, 1.08
-GLACIS, WALK, COURT = 0.56, 1.50, 1.06
+GLACIS, WALK, COURT = 0.56, KEEP_WALK, KEEP_WALK - 0.50
+# How far the citadel stands above the mass it was first drawn at.
+LIFT = KEEP_WALK - 1.50
 SETBACK = 0.24
 
 
@@ -17,23 +20,23 @@ def build(low=False, tier=2):
     """First a gate and a low hall, then a towered citadel, at last a palace of domes over it."""
     kit = Kit(f"keep_{('low_', '', 'high_')[tier - 1]}ayyubid", STYLES["ayyubid"], low)
     _enceinte(kit)
-    _salients(kit, (1.98, 2.28, 2.62)[tier - 1])
+    _salients(kit, (1.98, 2.28, 2.62)[tier - 1] + LIFT)
     _portal(kit)
-    _hall(kit, (1.92, 2.42, 2.94)[tier - 1])
-    back = (None, 2.10, 3.10)[tier - 1]
+    _hall(kit, (1.92, 2.42, 2.94)[tier - 1] + LIFT)
+    back = (None, 2.10 + LIFT, 3.10 + LIFT)[tier - 1]
     if back:
         square_tower(kit, 0.98, 0.98, 0.36, 0.36, 0.0, back, foot=0.10, foot_height=0.60, loops=(0.52,) if tier == 2 else (0.36, 0.80), corbels=4)
-        square_tower(kit, 1.10, 0.08, 0.24, 0.24, 0.0, back - 0.36 if tier == 2 else 2.06, foot=0.10, foot_height=0.58, loops=(), corbels=3, reach=0.05, pitch=0.21, launch=False)
-        kit.cloth((1.34, 0.08, 1.50), (0, 1, 0), (1, 0, 0), 0.30, 0.74, roundel, swallow=True)
+        square_tower(kit, 1.10, 0.08, 0.24, 0.24, 0.0, back - 0.36 if tier == 2 else 2.06 + LIFT, foot=0.10, foot_height=0.58, loops=(), corbels=3, reach=0.05, launch=False)
+        kit.cloth((1.34, 0.08, 1.50 + LIFT), (0, 1, 0), (1, 0, 0), 0.30, 0.74, roundel, swallow=True)
     if tier == 3:
         kit.dome(0.98, 0.98, 0.25, back + 0.02, PLASTER, rise=1.15, finial=True)
         for x, y in ((0.36, 0.30), (0.36, 0.72)):
-            kit.masonry(Drum(x, y, 0.19, 0.19, COURT, 1.62, segments=12), course=0.13, brick=0.18)
-            kit.dome(x, y, 0.20, 1.63, PLASTER, rise=1.10)
-        kit.flag(0.82, -1.04, 2.64, height=0.62, width=0.40, drop=0.21)
+            kit.masonry(Drum(x, y, 0.19, 0.19, COURT, 1.62 + LIFT, segments=12), course=0.13, brick=0.18)
+            kit.dome(x, y, 0.20, 1.63 + LIFT, PLASTER, rise=1.10)
+        kit.flag(0.82, -1.04, 2.64 + LIFT, height=0.62, width=0.40, drop=0.21)
     elif back:
-        hatch(kit, 0.98, 0.98, 2.112)
-        kit.flag(0.98, 0.98, 2.12, height=0.66, width=0.42, drop=0.22)
+        hatch(kit, 0.98, 0.98, back + 0.012)
+        kit.flag(0.98, 0.98, back + 0.02, height=0.66, width=0.42, drop=0.22)
     scatter(kit, FOOT - 0.01, 22, gate=0.6)
     return kit
 
@@ -47,7 +50,7 @@ def _enceinte(kit):
         wall = Plane(a, b, GLACIS, WALK, lean, lean)
         kit.masonry(wall, course=0.16, brick=0.30, relief=0.013)
         kit.string_course(wall, GLACIS - 0.01, count=9)
-        kit.crenellate(c, d, WALK, depth=0.12, pitch=0.29)
+        kit.crenellate(c, d, WALK)
         walk = Plane(c, d, COURT, WALK, 0.24, 0.24)
         edge = Plane(c, d, COURT, WALK)
         points = [walk.at(0, COURT), walk.at(0, WALK + 0.012), walk.at(walk.length, WALK + 0.012), walk.at(walk.length, COURT),
@@ -62,26 +65,26 @@ def _rectangle(half):
 
 def _salients(kit, top):
     for x in (-0.82, 0.82):
-        walls = square_tower(kit, x, -1.04, 0.31, 0.34, 0.0, top, foot=0.09, foot_height=0.62, loops=(0.42,), bands=(1.62,),
-                             corbels=5, pitch=0.21, reach=0.05, course=0.16, relief=0.013)
+        walls = square_tower(kit, x, -1.04, 0.31, 0.34, 0.0, top, foot=0.09, foot_height=0.62, loops=(0.42,), bands=(1.62 + LIFT,),
+                             corbels=5, reach=0.05, course=0.16, relief=0.013)
         for u in (0.33, 0.67):
             for wall in walls[:2]:
                 kit.loop(wall, u * wall.length, top - 0.38, width=0.05, tall=0.20)
         hatch(kit, x, -1.04, top + 0.012)
-        kit.cloth((x, -1.38, 1.58), (1, 0, 0), (0, -1, 0), 0.32, 0.84, roundel, swallow=True)
+        kit.cloth((x, -1.38, 1.58 + LIFT), (1, 0, 0), (0, -1, 0), 0.32, 0.84, roundel, swallow=True)
     kit.flag(-0.82, -1.04, top + 0.02, height=0.62, width=0.40, drop=0.21)
 
 
 def _portal(kit):
-    half, front, top = 0.52, -1.20, 1.92
+    half, front, top = 0.52, -1.20, 1.92 + LIFT
     face = Plane((-half, front), (half, front), 0, top)
-    arch = Arch(half, 0.56, 0, 1.24)
+    arch = Arch(half, scale.GATE_WIDTH * kit.man, 0, scale.GATE * kit.man)
     kit.masonry(face, course=0.115, brick=0.30, relief=0.008, arch=arch, dark=kit.style["dark"])
     kit.arch_ring(face, arch, width=0.10, proud=0.035, dark=kit.style["dark"], count=7)
     recess(kit, face, arch, 0.18, linear(0x2A1F16))
-    portcullis(kit, 0, front + 0.09, 0.265, 1.20, lambda x: arch.height(x + half) - 0.02)
-    _inscription(kit, face, 1.46, 0.15)
-    kit.crenellate((-half, front - 0.02), (half, front - 0.02), top, depth=0.11, pitch=0.265)
+    portcullis(kit, 0, front + 0.09, scale.GATE_WIDTH / 2 * kit.man, scale.GATE * kit.man, lambda x: arch.height(x + half) - 0.02)
+    _inscription(kit, face, 1.46 + LIFT, 0.15)
+    kit.crenellate((-half, front - 0.02), (half, front - 0.02), top, depth=0.12)
     kit.floor(-half, front - 0.04, half, -0.80, top + 0.012)
     kit.masonry(Plane((half, -0.80), (-half, -0.80), COURT, top + 0.1, mitre=0))
     kit.launch += [(-0.3, front, top + 0.2), (0.3, front, top + 0.2)]
@@ -118,9 +121,9 @@ def _hall(kit, top):
         kit.string_course(upper, sill - 0.02, count=6)
         for u in (0.24, 0.5, 0.76):
             _window(kit, upper, u * upper.length, sill + 0.10, dark)
-            if sill > 2.2:
+            if sill > 2.2 + LIFT:
                 _window(kit, upper, u * upper.length, sill - 0.52, dark)
-        kit.crenellate(a, b, top, depth=0.10, base=0.10, height=0.16, pitch=0.25)
+        kit.crenellate(a, b, top, depth=0.10)
         kit.launch.append(tuple((upper.at(upper.length / 2, sill - 0.1))))
     kit.quoins([(px, py, math.copysign(1, px - x), math.copysign(1, py - y)) for px, py in corners], 0.60, sill - 0.04, proud=0.010)
     kit.floor(x - half, y - half, x + half, y + half, top + 0.012, color=scaled(linear(PLASTER), 0.90))

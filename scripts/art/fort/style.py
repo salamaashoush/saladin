@@ -2,12 +2,16 @@
 
 import math
 
+import scale
+
 STYLES = {
     "crusader": {"stone": 0xAFA591, "mortar": 0x6E6552, "warm": 0xB8A27C, "merlon": "capped", "dark": None},
     "ayyubid": {"stone": 0xBBA47D, "mortar": 0x776446, "warm": 0xC7A874, "merlon": "stepped", "dark": 0x7A5846},
 }
 TILE = 0x8E4F38
 PLASTER = 0xD9C8A2
+# The Keep looks down on the highest curtain that can be built round it.
+KEEP_WALK = (scale.deck("high_wall") + scale.drawn(1)) / scale.grown("keep_")
 
 
 def cross(x, y):

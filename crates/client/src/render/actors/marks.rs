@@ -96,7 +96,7 @@ impl Material for MarkMaterial {
 }
 
 #[derive(Resource)]
-struct Marks {
+pub struct Marks {
     pool: Vec<Entity>,
     rows: Rows<MarkRow>,
     mesh: Handle<Mesh>,
@@ -104,7 +104,46 @@ struct Marks {
 }
 
 #[derive(Component)]
-struct Mark;
+pub struct Mark;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkLook {
+    Ring,
+    /// An area hemmed with travelling dashes.
+    Area,
+    Bar,
+    Stroke,
+    Plate,
+}
+
+/// One mark as it lies now.
+#[derive(Clone, Copy, Debug)]
+pub struct Laid {
+    pub entity: Entity,
+    pub look: MarkLook,
+    /// How wide a stroke is.
+    pub wide: f32,
+    /// How full a bar is.
+    pub value: f32,
+    pub colour: [u8; 4],
+}
+
+impl Marks {
+    /// Every mark there is room for; the ones not in use are hidden. The scale of
+    /// one is the radius of a ring, the length of a stroke or the width of a bar.
+    pub fn laid(&self) -> impl Iterator<Item = Laid> {
+        self.pool.iter().zip(&self.rows.rows).map(|(entity, row)| {
+            let look = match row.flags {
+                flags if flags & BAR != 0 => MarkLook::Bar,
+                flags if flags & PLATE != 0 => MarkLook::Plate,
+                flags if flags & LINE != 0 => MarkLook::Stroke,
+                flags if flags & DASHED != 0 => MarkLook::Area,
+                _ => MarkLook::Ring,
+            };
+            Laid { entity: *entity, look, wide: row.wide, value: row.value, colour: row.colour.to_le_bytes() }
+        })
+    }
+}
 
 pub struct MarksPlugin;
 
@@ -197,7 +236,7 @@ fn lay_marks(
         if draw.selected {
             wanted.push(ring(transform.translation, spec.size * 0.74, colour(CHOSEN), false));
         }
-        let over = transform.translation + Vec3::Y * (spec.height + 0.3);
+        let over = transform.translation + Vec3::Y * (spec.crest() + 0.3);
         let width = 0.5 + spec.size * 0.35;
         match draw.stage {
             Stage::Rising(done) => wanted.push(bar(over, width, BUILDING, done)),

@@ -32,6 +32,12 @@ pub struct Building {
 }
 
 impl Building {
+    /// No part of it is further than this from its middle.
+    pub fn girth(&self) -> Fx {
+        let (w, d) = self.def().size;
+        Fx::from_num(w + d) / 2
+    }
+
     pub fn centre(&self) -> V2 {
         placement::centre(self.kind, self.at, self.facing)
     }

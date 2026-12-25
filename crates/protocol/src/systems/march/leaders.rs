@@ -30,9 +30,9 @@ pub(super) fn lead(world: &mut World) {
             // Behind the ranks on the march, at their right hand in a fight.
             let ahead = heading_dir(r.heading);
             let place = if fighting {
-                V2::new(ahead.y, -ahead.x).scale(Fx::from_num(r.files) / 2 + fx!("0.8"))
+                V2::new(ahead.y, -ahead.x).scale(places(i64::from(r.files) + 2, 2))
             } else {
-                ahead.scale(fx!("-3"))
+                ahead.scale(-places(4, 1))
             };
             Spot { at: r.anchor.add(place), layer: r.layer }
         });
@@ -40,7 +40,7 @@ pub(super) fn lead(world: &mut World) {
             world.get_mut::<Commander>(e).expect("listed above").with = 0;
         }
         let Some(goal) = banner.or(him.goal.map(Spot::ground)) else { continue };
-        if dist2(goal.at, body.pos) < fx!("0.09") {
+        if dist2(goal.at, body.pos) < places(1, 2) * places(1, 2) {
             continue;
         }
         let team = get::<Realm>(world, owner).map_or(works::NEUTRAL, |r| r.team);
