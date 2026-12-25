@@ -32,6 +32,7 @@ const MASTERLY: [BuildingKind; 28] = [
     Store, Smithy, House, House, Farm, House, GreatWork, House, Farm, House, Farm,
 ];
 
+#[derive(Clone)]
 pub struct Steward {
     pub player: u64,
     pub layout: Layout,

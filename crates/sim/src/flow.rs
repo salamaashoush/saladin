@@ -471,13 +471,20 @@ impl Flow {
         let mut f = std::mem::take(self.fields.get_mut(&aim)?);
         f.asked = self.now;
         self.hear(map, aim, &mut f);
-        let crow = f.goals.iter().map(|g| (g.tx - from.tx).abs().max((g.ty - from.ty).abs())).min().unwrap_or(0);
-        let limit = ((crow as u32 * 4 + DETOUR) * TILE).min(LIMIT).min(most);
+        let limit = f.furthest(from).min(most);
         let mut unbounded = u32::MAX;
         self.grow(map, aim, &mut f, Some(from), limit, &mut unbounded);
         let d = f.at(self.size, from);
         *self.fields.get_mut(&aim)? = f;
         (d <= limit).then_some(d)
+    }
+
+    /// What `cost_from` would say, if that is already known.
+    pub fn known(&self, aim: Aim, from: Tile) -> Option<u32> {
+        let f = self.fields.get(&aim).filter(|f| f.heard == self.news.len())?;
+        let d = f.at(self.size, from);
+        let settled = f.front.peek().is_none_or(|n| d.saturating_add(f.left(from)) < n.0.0);
+        (settled && d <= f.furthest(from)).then_some(d)
     }
 
     /// Search on until the way from `from` is known, or everything within
@@ -626,6 +633,12 @@ impl Flow {
 }
 
 impl Field {
+    /// The longest way worth going from there.
+    fn furthest(&self, from: Tile) -> u32 {
+        let crow = self.goals.iter().map(|g| (g.tx - from.tx).abs().max((g.ty - from.ty).abs())).min().unwrap_or(0);
+        ((crow as u32 * 4 + DETOUR) * TILE).min(LIMIT)
+    }
+
     fn slot(&self, size: i32, t: Tile) -> Option<(usize, usize)> {
         if t.tx < 0 || t.ty < 0 || t.tx >= size || t.ty >= size {
             return None;

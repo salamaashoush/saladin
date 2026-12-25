@@ -25,6 +25,7 @@ mod work;
 pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
 pub(crate) use council::enlist;
 pub use council::{may_raise, price_now};
+pub use economy::comfort;
 pub use fight::{Shocks, Wound, Wounds};
 pub use march::path_between;
 pub use outcome::{Standing, standings};
@@ -113,6 +114,7 @@ pub(crate) fn every(n: u64) -> impl FnMut(Res<Tick>) -> bool + Clone {
 pub(crate) fn forget(world: &mut World) {
     world.remove_resource::<work::Town>();
     world.remove_resource::<work::Shelf>();
+    world.remove_resource::<economy::Comforts>();
     march::forget(world);
     world.insert_resource(Wounds::default());
     world.insert_resource(Shocks::default());

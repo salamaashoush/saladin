@@ -24,6 +24,8 @@ const TEND_SECS: u16 = 8;
 const FIRST_LOADS: i32 = 5;
 /// Tiles looked at each tick for ways not asked for yet.
 const LOOK_AHEAD: u32 = 3000;
+/// Stores a digger is likely to weigh against each other when he comes home.
+const STORES_WEIGHED: usize = 3;
 /// Realms take turns, a quarter of them each tick.
 const QUARTERS: usize = 4;
 /// Grain a town keeps for each mill; what comes in beyond it is eaten as it is.
@@ -341,11 +343,18 @@ impl Town {
             let aim = Aim { team: self.lords[h.lord].team, place: to, service: false };
             let from = Tile::under(h.body.pos);
             // He will want a store as soon as he has dug something up.
-            if let Dest::Spot(_, at) = dest
-                && let Some(store) = self.nearest_store(h.lord, at.centre(), at.centre())
-            {
-                let home = Aim { place: self.places[store].id, ..aim };
-                self.wishes.push_back((now + 10 * TICKS_PER_SECOND, home, self.places[store].dest(), at));
+            if let Dest::Spot(_, at) = dest {
+                let mut near: Vec<(Fx, usize)> = self
+                    .stores
+                    .iter()
+                    .filter(|s| s.0 == h.lord && !self.places[s.1].feared)
+                    .map(|s| (dist2(self.places[s.1].b.centre(), at.centre()), s.1))
+                    .collect();
+                near.sort_unstable();
+                for (_, store) in near.into_iter().take(STORES_WEIGHED) {
+                    let home = Aim { place: self.places[store].id, ..aim };
+                    self.wishes.push_back((now + 10 * TICKS_PER_SECOND, home, self.places[store].dest(), at));
+                }
             }
             self.wishes.push_front((now + QUARTERS as u64, aim, dest, from));
         }
@@ -873,9 +882,8 @@ impl Town {
         for kind in [NodeKind::Timber, NodeKind::Stone, NodeKind::Iron, NodeKind::Gold, NodeKind::Herd] {
             let good = haul(kind).0;
             let useful = kind != NodeKind::Iron || self.wants_iron(l);
-            if useful && !self.lords[l].full(good) && self.pick_node(world, map, l, kind, true).is_some() {
-                let near = self.look_round(world, l, kind);
-                let free = self.near[near].2.len() as i32 * i32::from(NODE_HANDS);
+            if useful && !self.lords[l].full(good) {
+                let free = self.diggings(world, map, l, kind) * i32::from(NODE_HANDS);
                 let places = free.min(if kind == NodeKind::Herd { 6 } else { 60 });
                 room[calling_for(kind) as usize] += self.lords[l].headroom(good, places);
             }
@@ -959,9 +967,22 @@ impl Town {
         self.near.len() - 1
     }
 
-    /// The deposit whose goods come home soonest.
-    /// The deposit that gives most for the time, or simply `any` worth a walk.
-    fn pick_node(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind, any: bool) -> Option<(u64, Tile)> {
+    /// How many deposits can be worked now, by those who already do as well.
+    fn diggings(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind) -> i32 {
+        let near = self.look_round(world, l, kind);
+        let calm = |n: &&Deposit| self.dread[l].at(n.2) >= WARY && get::<Node>(world, n.1).is_some_and(|n| n.left > 0);
+        let all: Vec<Deposit> = self.near[near].2.iter().filter(calm).copied().collect();
+        let team = self.lords[l].team;
+        let mut open = 0;
+        for &(_, id, t, store) in all.iter().take(LOOK_AT) {
+            open += i32::from(self.cost_of_side(map, team, store, Dest::Spot(id, t), WORTH_GOING).is_some());
+        }
+        // Where there are many, those further off are taken on trust.
+        if open == 0 { 0 } else { open + (all.len().saturating_sub(LOOK_AT)) as i32 }
+    }
+
+    /// The deposit that gives most for the time.
+    fn pick_node(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind) -> Option<(u64, Tile)> {
         let near = self.look_round(world, l, kind);
         let mut best = [(0, Tile::new(0, 0), 0); LOOK_AT];
         let mut seen = 0;
@@ -986,9 +1007,6 @@ impl Town {
             let most = first.map_or(WORTH_GOING, |f| ((f.0 + 1) * richer / 100).saturating_sub(dig) / 2 + 1);
             let Some(d) = self.cost_of_side(map, team, store, Dest::Spot(id, t), most.min(WORTH_GOING)) else { continue };
             let trip = ((2 * d + dig) * 100 / richer, id, t);
-            if any {
-                return Some((id, t));
-            }
             first = Some(first.map_or(trip, |f| f.min(trip)));
         }
         first.map(|(_, id, t)| (id, t))
@@ -1220,9 +1238,21 @@ impl Town {
         }
         all.sort_unstable();
         let any = !all.is_empty();
-        let mut best: Option<(u32, u64)> = None;
-        for (least, n) in all {
-            if best.is_some_and(|b| least > b.0) {
+        // One much further off as the crow flies counts only if no nearer one
+        // can be reached.
+        let store = all.iter().find(|a| self.places[a.1].b.def().store).map_or(u32::MAX, |a| a.0);
+        let handy = all.partition_point(|a| a.0 <= store.saturating_add(store / 4 + 8 * TILE));
+        // Whatever way is known already keeps the search for the others short.
+        let mut best: Option<(u32, u64)> = all[..handy]
+            .iter()
+            .filter_map(|&(_, n)| {
+                let p = &self.places[n];
+                let d = self.flow.known(Aim { team, place: p.id, service: false }, here)?;
+                Some((if p.b.def().store { d } else { d.saturating_sub(STRAIGHT_TO_SHOP) }, p.id))
+            })
+            .min();
+        for (at, (least, n)) in all.into_iter().enumerate() {
+            if best.is_some_and(|b| least > b.0 || at >= handy) {
                 break;
             }
             let (id, dest, store) = (self.places[n].id, self.places[n].dest(), self.places[n].b.def().store);
@@ -1300,12 +1330,16 @@ impl Town {
         if self.lords[l].full(good) {
             return Err(Wait::Full(good));
         }
-        if let Some(n) = self.pick_node(world, map, l, kind, false) {
+        if let Some(n) = self.pick_node(world, map, l, kind) {
             return Ok(n.0);
         }
         let near = self.look_round(world, l, kind);
         let held = self.near[near].2.iter().any(|n| self.dread[l].at(n.2) < WARY);
-        Err(if held { Wait::Enemy } else { Wait::NoDeposit(kind) })
+        Err(match held {
+            true => Wait::Enemy,
+            false if self.diggings(world, map, l, kind) > 0 => Wait::NoPlace,
+            false => Wait::NoDeposit(kind),
+        })
     }
 
     fn find_rock(&mut self, world: &mut World, map: &Map, l: usize) -> Result<u64, Wait> {
@@ -1330,11 +1364,8 @@ impl Town {
         ((lord.farmers + lord.farms - 1) / lord.farms.max(1)).clamp(1, i32::from(FARM_HANDS)) as u8
     }
 
-    fn find_field(&mut self, world: &mut World, map: &Map, h: &Hand) -> Result<u64, Wait> {
-        let l = h.lord;
-        if self.lords[l].full(Good::Food) {
-            return Err(Wait::Full(Good::Food));
-        }
+    /// The field or boat that most wants a hand, and whether it is crowded.
+    fn ploughland(&self, l: usize, from: V2) -> Option<(bool, u64)> {
         let share = self.field_share(l);
         let field = self
             .places
@@ -1343,18 +1374,26 @@ impl Town {
             .filter_map(|p| {
                 let ripe = p.field?.ripe;
                 let crowded = p.hands >= share + u8::from(ripe);
-                Some((crowded, p.hands, !ripe, dist2(p.b.centre(), h.body.pos), p.id))
+                Some((crowded, p.hands, !ripe, dist2(p.b.centre(), from), p.id))
             })
             .min();
-        if let Some(f) = field {
-            return Ok(f.4);
+        let boat = || {
+            let n = (0..self.places.len()).find(|&n| {
+                let p = &self.places[n];
+                p.lord == l && p.b.kind == BuildingKind::Fishery && i32::from(p.hands) < self.shop_calls(n)
+            })?;
+            Some((false, self.places[n].id))
+        };
+        field.map(|f| (f.0, f.4)).or_else(boat)
+    }
+
+    fn find_field(&mut self, world: &mut World, map: &Map, h: &Hand) -> Result<u64, Wait> {
+        let l = h.lord;
+        if self.lords[l].full(Good::Food) {
+            return Err(Wait::Full(Good::Food));
         }
-        let boats = (0..self.places.len()).find(|&n| {
-            let p = &self.places[n];
-            p.lord == l && p.b.kind == BuildingKind::Fishery && i32::from(p.hands) < self.shop_calls(n)
-        });
-        if let Some(n) = boats {
-            return Ok(self.places[n].id);
+        if let Some((_, id)) = self.ploughland(l, h.body.pos) {
+            return Ok(id);
         }
         self.find_node(world, map, l, NodeKind::Herd)
             .map_err(|why| match why {
@@ -1880,7 +1919,9 @@ impl Town {
                 .map(|k| self.plenty(h.lord, k))
                 .min();
             let shift = h.s.calling == Calling::Rock && best.is_some_and(|b| self.plenty(h.lord, mine) > b * 2 + 50);
-            if shift || self.lords[h.lord].full(haul(mine).0) {
+            // The herd is only for those who have nothing to plough or to sail.
+            let settled = mine == NodeKind::Herd && self.ploughland(h.lord, h.body.pos).is_some_and(|p| !p.0);
+            if shift || settled || self.lords[h.lord].full(haul(mine).0) {
                 return self.dismiss(h);
             }
         }

@@ -249,6 +249,7 @@ pub fn worth(effects: &[Effect], faction: Faction) -> Vec<Worth> {
             }
             Effect::Serves(n) => (Icon::Mood, n.to_string(), format!("more {} served", if n == 1 { "home" } else { "homes" })),
             Effect::Fouls(n) => (Icon::MoodLow, n.to_string(), format!("{} under its smoke", if n == 1 { "home" } else { "homes" })),
+            Effect::Tinder(n) => (Icon::Fire, "Dry".into(), format!("fire leaps between this and {n} more")),
             Effect::Fouled(k) => (Icon::MoodLow, "Smoke".into(), format!("from the {}", name(k))),
         };
         out.push(Worth { icon, figure, words, tone: e.tone() });

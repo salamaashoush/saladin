@@ -3,6 +3,7 @@
 
 use crate::farming::field_cap;
 use crate::flow::TILE;
+use crate::fortress::{FIRE_REACH, catches};
 use crate::goods::Good;
 use crate::map::{GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist2};
@@ -44,6 +45,11 @@ pub fn vein_pct(map: &GameMap, kind: NodeKind, at: Tile) -> i32 {
 
 /// Whether two footprints leave no more than a yard between them.
 pub fn one_yard(a: (BuildingKind, Tile, u8), b: (BuildingKind, Tile, u8)) -> bool {
+    apart(a, b) <= YARD
+}
+
+/// Tiles left free between two footprints.
+fn apart(a: (BuildingKind, Tile, u8), b: (BuildingKind, Tile, u8)) -> i32 {
     let span = |(kind, at, facing): (BuildingKind, Tile, u8)| {
         let (w, d) = structure_def(kind).size;
         let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
@@ -51,7 +57,7 @@ pub fn one_yard(a: (BuildingKind, Tile, u8), b: (BuildingKind, Tile, u8)) -> boo
     };
     let (a, b) = (span(a), span(b));
     let gap = |lo: i32, hi: i32| (lo - hi).max(0);
-    gap(a.0, b.2).max(gap(b.0, a.2)).max(gap(a.1, b.3)).max(gap(b.1, a.3)) <= YARD
+    gap(a.0, b.2).max(gap(b.0, a.2)).max(gap(a.1, b.3)).max(gap(b.1, a.3))
 }
 
 /// Every tile within `limit` of the nearest of `from`, with its cost.
@@ -129,6 +135,8 @@ pub enum Effect {
     Served(BuildingKind),
     Unserved(BuildingKind),
     Fouled(BuildingKind),
+    /// Timber so near, in dry country, that one fire would take them all.
+    Tinder(i32),
 }
 
 impl Effect {
@@ -141,7 +149,7 @@ impl Effect {
             Effect::Carry { tiles, .. } => if tiles > 12 { -1 } else { 0 },
             Effect::Deposits { pct, .. } => i32::from(pct >= 25),
             Effect::Serves(n) => n.signum(),
-            Effect::Fouls(_) | Effect::Fouled(_) | Effect::Unserved(_) => -1,
+            Effect::Fouls(_) | Effect::Fouled(_) | Effect::Unserved(_) | Effect::Tinder(_) => -1,
         }
     }
 }
@@ -161,6 +169,7 @@ impl std::fmt::Display for Effect {
             Effect::Fouls(n) => write!(f, "Mood: smoke over {n} homes"),
             Effect::Served(k) => write!(f, "Mood: {} in reach", label(k)),
             Effect::Unserved(k) => write!(f, "No {} in reach", label(k)),
+            Effect::Tinder(n) => write!(f, "Dry country: fire leaps between this and {n} more"),
             Effect::Fouled(k) => write!(f, "Mood: in the smoke of the {}", label(k)),
         }
     }
@@ -250,6 +259,17 @@ pub fn effects(
             out.push(Effect::Fouled(n.kind));
         }
     }
+    let near_fire = |n: &&Neighbour| {
+        let key = |n: &Neighbour| (n.kind, n.at, n.facing);
+        // Free tiles between them, one less than the steps it takes to cross.
+        catches(n.kind, map.tile(n.at).rain) && apart(key(&this), key(n)) < FIRE_REACH
+    };
+    if catches(this.kind, map.tile(this.at).rain) {
+        let n = town.iter().filter(near_fire).count() as i32;
+        if n > 0 {
+            out.push(Effect::Tinder(n));
+        }
+    }
     out
 }
 
@@ -288,6 +308,20 @@ mod tests {
         assert_eq!(beside, [Effect::Yard(YARD_PCT), Effect::Fouls(1)]);
         let away = ask(n(BuildingKind::Smithy, 30, 10), &town, |_| false);
         assert!(matches!(away[..], [Effect::Carry { tiles: 13..=15, .. }]), "{away:?}");
+    }
+
+    #[test]
+    fn houses_close_together_are_warned_of_fire_in_dry_country() {
+        let warned = |ground: &str, x: i32| {
+            let map = GameMap::from_ascii(&format!("{}\n", ground.repeat(50)).repeat(50));
+            let town = [n(BuildingKind::House, 10, 10), n(BuildingKind::Well, 10, 7)];
+            let said = effects(&map, n(BuildingKind::House, x, 10), &town, &[], |_| Some(TILE), |_| Some(TILE));
+            said.contains(&Effect::Tinder(1))
+        };
+        let wide = structure_def(BuildingKind::House).size.0;
+        assert!(warned("d", 10 + wide) && warned("d", 11 + wide), "within its leap");
+        assert!(!warned("d", 12 + wide), "too far to leap");
+        assert!(!warned(".", 10 + wide), "rain");
     }
 
     #[test]

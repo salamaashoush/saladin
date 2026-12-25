@@ -13,7 +13,7 @@ u8_enum!(Calling { Farming = 0, Wood = 1, Rock = 2, Craft = 3, Building = 4 } de
 
 pub const CALLINGS: usize = Calling::ALL.len();
 /// Shares of the labour board before anybody touches it.
-pub const LABOUR_START: [u8; CALLINGS] = [4, 3, 1, 2, 2];
+pub const LABOUR_START: [u8; CALLINGS] = [3, 3, 2, 2, 2];
 
 /// Tiles a second on plain ground.
 pub const SETTLER_SPEED: Fx = crate::fx!("2.2");
