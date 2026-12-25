@@ -29,8 +29,9 @@ def _joints(figure, table, prefix):
             figure.joint(f"{prefix}{joint}{end}R", (x, y, z))
 
 
-def horse(figure, coat="bay", armour=None, blanket=None, prefix="Horse", trim=None, saddle=True):
-    """`armour` drapes a full caparison, `blanket` only a saddlecloth."""
+def horse(figure, coat="bay", armour=None, blanket=None, prefix="Horse", trim=None, saddle=True, housing=None):
+    """`armour` drapes a full caparison, `blanket` only a saddlecloth, and a
+    `housing` covers the back down to the knee and leaves the horse to be seen."""
     body, points, mane = (linear(c) for c in COATS[coat])
     _joints(figure, HORSE, prefix)
     f = figure
@@ -54,7 +55,7 @@ def horse(figure, coat="bay", armour=None, blanket=None, prefix="Horse", trim=No
     f.tube([(0, 1.355, 0.565), (0, 1.345, 0.640), (0, 1.268, 0.720), (0, 1.180, 0.795), (0, 1.128, 0.835), (0, 1.108, 0.850)], [(0.048, 0.052), (0.064, 0.078), (0.056, 0.066), (0.041, 0.047), (0.045, 0.046), (0.026, 0.028)],
            [body, body, body, mixed(body, points, 0.35), mixed(body, points, 0.75), points], COAT, 10)
     for x in (-1, 1):
-        ears, tint, kind = (1.35, armour, CLOTH) if armour else (1.0, body, COAT)
+        ears, tint, kind = 1.0, body, COAT
         f.tube([(x * 0.034, 1.375, 0.585), (x * 0.044, 1.375 + 0.062 * ears, 0.580), (x * 0.050, 1.375 + 0.115 * ears, 0.590)], [(0.020 * ears, 0.014 * ears), (0.022 * ears, 0.013 * ears), (0.003, 0.003)], tint, kind, 6)
         f.ball((x * 0.056, 1.315, 0.665), (0.010, 0.014, 0.014), SOOT, STONE, 6, 4)
         f.tube([(x * 0.054, 1.372, 0.600), (x * 0.058, 1.268, 0.722), (x * 0.050, 1.172, 0.790)], [(0.004, 0.012)] * 3, DARK_HIDE, LEATHER, 4, side=(1, 0, 0))
@@ -76,6 +77,31 @@ def horse(figure, coat="bay", armour=None, blanket=None, prefix="Horse", trim=No
         caparison(f, armour, prefix, trim)
     elif blanket:
         drape(f, blanket, -0.36, 0.17, 0.60, trim)
+    elif housing:
+        drape(f, _folds, -0.52, 0.20, 0.47, trim, flare=0.03, dags=5)
+        breastplate(f, prefix, trim)
+
+
+def _folds(u, v):
+    """Cloth in the colour of its lord: dark in the folds and towards the hem."""
+    return scaled(TEAM, 0.44 * (1 - v ** 2 * (0.16 + 0.34 * (0.5 - 0.5 * math.cos(u * 26)))))
+
+
+def breastplate(f, prefix, trim):
+    """A strap with tassels across the chest, and steel along the brow."""
+    f.part = "Body"
+    strap = [(-0.205, 0.900, 0.10), (-0.188, 0.830, 0.33), (-0.115, 0.790, 0.462), (0, 0.775, 0.500), (0.115, 0.790, 0.462), (0.188, 0.830, 0.33), (0.205, 0.900, 0.10)]
+    f.tube(strap, [(0.030, 0.010)] * 7, DARK_HIDE, LEATHER, 6, side=(0, 1, 0))
+    for x, y, z in strap[1:-1]:
+        f.ball((x * 1.04, y, z * 1.02), (0.018, 0.018, 0.014), trim, METAL, 7, 4)
+        f.tube([(x * 1.05, y - 0.020, z * 1.02), (x * 1.08, y - 0.120, z * 1.03)], [0.010, 0.024], scaled(TEAM, 0.40), CLOTH, 6)
+    brow(f, prefix, trim)
+
+
+def brow(f, prefix, trim):
+    f.part = prefix + "Head"
+    f.tube([(0, 1.412, 0.640), (0, 1.352, 0.732), (0, 1.262, 0.800), (0, 1.196, 0.840)], [(0.030, 0.012), (0.046, 0.014), (0.036, 0.012), (0.018, 0.010)], linear(0xA8ADB2), METAL, 8, side=(1, 0, 0))
+    f.ball((0, 1.362, 0.742), (0.017, 0.017, 0.012), trim, METAL, 7, 4)
 
 
 def _shell(z):
@@ -100,9 +126,9 @@ def drape(f, color, back, front, hem, trim=None, flare=0.02, dags=0):
 
     for side in (1, -1):
         cut = 0.89 if trim else 1.0
-        f.sheet(lambda u, v: cloth(u, v * cut, side), 12, 8, color, CLOTH, back=scaled(LINEN, 0.5))
+        f.sheet(lambda u, v: cloth(u, v * cut, side), 20 if dags else 12, 8, color, CLOTH, back=scaled(LINEN, 0.5))
         if trim:
-            f.sheet(lambda u, v: cloth(u, cut + (1 - cut) * v, side), 12, 1, trim, STONE, back=scaled(LINEN, 0.5))
+            f.sheet(lambda u, v: cloth(u, cut + (1 - cut) * v, side), 20 if dags else 12, 1, trim, STONE, back=scaled(LINEN, 0.5))
 
 
 def caparison(f, color, prefix, trim):
@@ -123,27 +149,32 @@ def caparison(f, color, prefix, trim):
             out.append((c * r * (wide - inward), y + dag, s * r * (long - inward) - 0.070))
         return out
 
+    def folds(k):
+        hang = max(0.0, (0.90 - rows[k][0]) / 0.49)
+        valley = [0.5 - 0.5 * math.cos(2 * math.pi * i / columns * 11 + 1.0) for i in range(columns)]
+        return [scaled(color, 0.44 * (1 - hang * (0.10 + 0.40 * deep))) for deep in valley]
+
     def band(first, last, tint, surface):
         rings = [cloth(k) for k in range(first, last + 1)]
+        tint = tint or [c for k in range(first, last + 1) for c in folds(k)]
         faces = [(k * columns + i, k * columns + (i + 1) % columns, (k + 1) * columns + (i + 1) % columns, (k + 1) * columns + i) for k in range(last - first) for i in range(columns)]
         f.add([p for ring in rings for p in ring], faces, tint, surface)
 
     last = len(rows) - 1
-    band(0, last - 1 if trim else last, color, CLOTH)
-    if trim:
-        band(last - 1, last, trim, STONE)
+    # Two bands of the lining's colour, one along the hem and one above it.
+    band(0, 5, None, CLOTH)
+    band(5, 6, trim or color, STONE if trim else CLOTH)
+    band(6, last - 1, None, CLOTH)
+    band(last - 1, last, trim or color, STONE if trim else CLOTH)
     crown = cloth(0)
     f.add([*crown, (0, 1.060, -0.070)], [(columns, (i + 1) % columns, i) for i in range(columns)], color, CLOTH)
     lining = [p for k in range(4, last + 1) for p in cloth(k, 0.010)]
     f.add(lining, [(k * columns + i, (k + 1) * columns + i, (k + 1) * columns + (i + 1) % columns, k * columns + (i + 1) % columns) for k in range(last - 4) for i in range(columns)], scaled(LINEN, 0.5), STONE)
     f.part = prefix + "Neck"
     f.tube([(0, 0.870, 0.285), (0, 0.975, 0.385), (0, 1.115, 0.485), (0, 1.245, 0.558), (0, 1.345, 0.592)], [(0.150, 0.200), (0.128, 0.172), (0.094, 0.140), (0.080, 0.116), (0.070, 0.092)], color, CLOTH, 12)
-    f.part = prefix + "Head"
-    f.tube([(0, 1.368, 0.560), (0, 1.352, 0.640), (0, 1.275, 0.716), (0, 1.200, 0.780)], [(0.058, 0.060), (0.075, 0.088), (0.067, 0.078), (0.054, 0.060)], color, CLOTH, 11)
-    # A plate laid along the slope of the brow.
-    f.tube([(0, 1.402, 0.713), (0, 1.375, 0.740), (0, 1.305, 0.800)], [(0.016, 0.009), (0.028, 0.012), (0.012, 0.008)], trim or DARK_STEEL, STONE if trim else METAL, 6, side=(1, 0, 0))
-    for x in (-1, 1):
-        f.box((x * 0.073, 1.318, 0.660), (0.012, 0.030, 0.030), SOOT, STONE)
+    f.part = prefix + "Neck"
+    f.tube([(0, 1.330, 0.590), (0, 1.352, 0.594)], [(0.074, 0.096), (0.072, 0.094)], trim or color, STONE if trim else CLOTH, 12)
+    brow(f, prefix, trim or DARK_STEEL)
 
 
 CAMEL = {

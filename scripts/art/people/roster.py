@@ -197,7 +197,7 @@ def turkmen(n):
 
 def mamluk(n):
     m = Person(f"mamluk_ayyubid_{n}", HORSE, n, mounted=True)
-    mounts.horse(m, _of(("black", "bay", "grey", "chestnut"), n), armour=TEAM, trim=OCHRE)
+    mounts.horse(m, _of(("black", "bay", "grey", "chestnut"), n), housing=True, trim=OCHRE)
     m.legs(CREAM, DARK_HIDE)
     m.trunk_loft([(0.47, 0.205, 0.165, -0.01), (0.55, 0.165, 0.130), (0.61, 0.125, 0.097)], DYED, CLOTH, 14)
     m.torso(DYED, bulk=1.04)
