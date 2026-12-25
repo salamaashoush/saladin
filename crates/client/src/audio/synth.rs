@@ -91,17 +91,7 @@ pub fn lowpass(buf: &mut [f32], cutoff: f32) {
     }
 }
 
-/// One-pole highpass (in place).
-pub fn highpass(buf: &mut [f32], cutoff: f32) {
-    let k = (1.0 - (-2.0 * core::f32::consts::PI * cutoff / SRF).exp()).clamp(0.0, 1.0);
-    let mut low = 0.0;
-    for s in buf.iter_mut() {
-        low += k * (*s - low);
-        *s -= low;
-    }
-}
-
-/// Biquad bandpass (constant skirt), in place — the formant building block.
+/// Biquad bandpass (constant skirt), in place.
 pub fn bandpass(buf: &mut [f32], freq: f32, q: f32) {
     let w0 = 2.0 * core::f32::consts::PI * freq / SRF;
     let alpha = w0.sin() / (2.0 * q.max(0.1));
@@ -136,84 +126,6 @@ pub fn echo(buf: &mut Vec<f32>, delay: f32, feedback: f32, taps: usize) {
         }
         g *= feedback;
     }
-}
-
-/// Two-pole resonator with per-sample retuning — the moving vocal-tract
-/// formant. `traj(t) -> (freq, bandwidth)`; gain normalized at the pole.
-pub struct Resonator {
-    y1: f32,
-    y2: f32,
-}
-
-impl Resonator {
-    pub fn new() -> Self {
-        Resonator { y1: 0.0, y2: 0.0 }
-    }
-    pub fn tick(&mut self, x: f32, freq: f32, bw: f32) -> f32 {
-        let r = (-core::f32::consts::PI * bw / SRF).exp();
-        let w = 2.0 * core::f32::consts::PI * freq / SRF;
-        let a1 = 2.0 * r * w.cos();
-        let a2 = -r * r;
-        let g = (1.0 - r) * (1.0 - r); // rough level compensation
-        let y = g * x + a1 * self.y1 + a2 * self.y2;
-        self.y2 = self.y1;
-        self.y1 = y;
-        y
-    }
-}
-
-/// Rosenberg glottal pulse train: the open/close airflow shape real voices
-/// have — far less buzzy than a sawtooth. `f0(t)` drives pitch; `jitter` and
-/// `shimmer` add the per-cycle imperfections that read as human.
-pub fn glottal(
-    secs: f32,
-    mut f0: impl FnMut(f32) -> f32,
-    jitter: f32,
-    shimmer: f32,
-    rng: &mut Rng32,
-) -> Vec<f32> {
-    let mut phase = 0.0_f32;
-    let mut cycle_gain = 1.0_f32;
-    let mut cycle_pitch = 1.0_f32;
-    let open = 0.6_f32; // open quotient
-    render(secs, |t| {
-        let f = f0(t).max(20.0) * cycle_pitch;
-        let prev = phase;
-        phase += f / SRF;
-        if phase >= 1.0 {
-            phase -= 1.0;
-            cycle_gain = 1.0 + shimmer * rng.range(-1.0, 1.0);
-            cycle_pitch = 1.0 + jitter * rng.range(-1.0, 1.0);
-        }
-        let _ = prev;
-        // rising half-sinusoid while open, sharp closure, silence while closed
-        let v = if phase < open {
-            let x = phase / open;
-            (core::f32::consts::PI * x).sin().powi(2)
-        } else {
-            0.0
-        };
-        // differentiate-ish for the radiated pressure feel
-        (v - 0.35) * cycle_gain
-    })
-}
-
-/// Drive `src` through three parallel tracked formants. `traj(t)` returns
-/// [(freq, amp, bandwidth); 3] sampled per output sample.
-pub fn formant_track(src: &[f32], mut traj: impl FnMut(f32) -> [(f32, f32, f32); 3]) -> Vec<f32> {
-    let mut r1 = Resonator::new();
-    let mut r2 = Resonator::new();
-    let mut r3 = Resonator::new();
-    src.iter()
-        .enumerate()
-        .map(|(i, &x)| {
-            let t = i as f32 / SRF;
-            let f = traj(t);
-            r1.tick(x, f[0].0, f[0].2) * f[0].1 * 40.0
-                + r2.tick(x, f[1].0, f[1].2) * f[1].1 * 40.0
-                + r3.tick(x, f[2].0, f[2].2) * f[2].1 * 40.0
-        })
-        .collect()
 }
 
 /// Encode mono f32 to a 16-bit PCM WAV file in memory.

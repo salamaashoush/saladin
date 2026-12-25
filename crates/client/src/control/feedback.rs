@@ -3,9 +3,9 @@
 
 use bevy::prelude::*;
 use saladin_bridge::{OrderGiven, Plan, Selection, Verb};
-use saladin_protocol::{Company, Node, Works};
+use saladin_protocol::{Company, Node, Realm, Site, Works};
 use saladin_sim::battle_line::{Muster, Station};
-use saladin_sim::{Intent, NodeKind, Shape, Tile, V2, placement};
+use saladin_sim::{Faction, Intent, NodeKind, Shape, Tile, V2, placement};
 
 use super::{me, row};
 use crate::audio::{Bark, Speaker, VoiceQueue};
@@ -73,18 +73,29 @@ impl Echo {
     }
 }
 
+fn faction(world: &World) -> Faction {
+    row::<Realm>(world, me(world)).map_or(Faction::default(), |realm| realm.faction)
+}
+
 fn speaker(world: &World, company: u64) -> Option<Speaker> {
-    row::<Company>(world, company).map(|c| Speaker::Company(c.kind))
+    row::<Company>(world, company).map(|c| Speaker::Company(c.kind, faction(world)))
+}
+
+fn say(world: &mut World, who: Speaker, bark: Bark) {
+    world.resource_mut::<VoiceQueue>().0.push((who, bark));
 }
 
 /// Those just taken in hand say so.
 pub fn hail(world: &mut World, selection: &Selection) {
-    let who = match selection.companies.first() {
-        Some(company) => speaker(world, *company),
-        None => (!selection.settlers.is_empty()).then_some(Speaker::Settler),
+    let who = if selection.commander {
+        Some(Speaker::Commander(faction(world)))
+    } else if let Some(company) = selection.companies.first() {
+        speaker(world, *company)
+    } else {
+        (!selection.settlers.is_empty()).then(|| Speaker::Settler(faction(world)))
     };
     if let Some(who) = who {
-        world.resource_mut::<VoiceQueue>().0.push((who, Bark::Ack));
+        say(world, who, Bark::Chosen);
     }
 }
 
@@ -94,18 +105,41 @@ pub fn answer_settlers(world: &mut World, work: u64) {
         Some(NodeKind::Herd | NodeKind::Fish) => Bark::Food,
         Some(NodeKind::Gold) => Bark::Gold,
         Some(_) => Bark::Stone,
-        None => Bark::Ack,
+        None if row::<Site>(world, work).is_some() => Bark::Build,
+        None => Bark::March,
     };
-    world.resource_mut::<VoiceQueue>().0.push((Speaker::Settler, bark));
+    say(world, Speaker::Settler(faction(world)), bark);
+}
+
+pub fn answer_commander(world: &mut World) {
+    say(world, Speaker::Commander(faction(world)), Bark::March);
+}
+
+/// The words an order is taken with.
+fn reply(verb: Option<Verb>, at_foes: bool) -> Bark {
+    match verb {
+        Some(Verb::Advance | Verb::Charge) => Bark::Attack,
+        Some(Verb::Hold | Verb::Brace | Verb::Guard) => Bark::Hold,
+        Some(Verb::Withdraw | Verb::Feign) => Bark::Retreat,
+        _ if at_foes => Bark::Attack,
+        _ => Bark::March,
+    }
 }
 
 pub fn answer(world: &mut World, mut read: Local<bevy::ecs::message::MessageCursor<OrderGiven>>) {
     let given: Vec<OrderGiven> = read.read(world.resource::<Messages<OrderGiven>>()).cloned().collect();
     for order in given {
-        let bold = matches!(order.verb, Some(Verb::Advance | Verb::Charge))
-            || world.resource::<Echo>().marks.last().is_some_and(|mark| mark.1 == ATTACK);
-        if let Some(who) = order.companies.first().and_then(|id| speaker(world, *id)) {
-            world.resource_mut::<VoiceQueue>().0.push((who, if bold { Bark::Attack } else { Bark::Ack }));
+        let at_foes = world.resource::<Echo>().marks.last().is_some_and(|mark| mark.1 == ATTACK);
+        let bark = reply(order.verb, at_foes);
+        // Where the commander rides along, the word is his; standing still is
+        // for the men to promise.
+        let who = if world.resource::<Selection>().commander && bark != Bark::Hold {
+            Some(Speaker::Commander(faction(world)))
+        } else {
+            order.companies.first().and_then(|id| speaker(world, *id))
+        };
+        if let Some(who) = who {
+            say(world, who, bark);
         }
     }
 }
@@ -139,6 +173,15 @@ pub fn fade(world: &mut World) {
 mod tests {
     use super::*;
     use saladin_sim::{Fx, Task};
+
+    #[test]
+    fn an_order_is_answered_in_kind() {
+        assert_eq!(reply(Some(Verb::Charge), false), Bark::Attack);
+        assert_eq!(reply(Some(Verb::Brace), true), Bark::Hold);
+        assert_eq!(reply(Some(Verb::Withdraw), true), Bark::Retreat);
+        assert_eq!(reply(None, true), Bark::Attack);
+        assert_eq!(reply(None, false), Bark::March);
+    }
 
     #[test]
     fn hammering_one_spot_is_one_order_and_moving_on_is_another() {

@@ -148,6 +148,9 @@ pub fn finish(world: &mut World, front: &Front) {
         };
         send(world, command);
         world.resource_mut::<Echo>().mark(at, MARCH);
+        if selection.companies.is_empty() {
+            super::feedback::answer_commander(world);
+        }
     }
     let companies = if selection.companies.is_empty() {
         let mut of: Vec<u64> = selection.men.first().and_then(|man| super::company_of(world, *man)).into_iter().collect();
@@ -214,6 +217,7 @@ pub fn at(world: &mut World, at: V2, queued: bool) {
     let companies = world.resource::<Selection>().companies.clone();
     if companies.is_empty() {
         if world.resource::<Selection>().commander {
+            super::feedback::answer_commander(world);
             send(world, PlayerCommand::Ride { with: 0, to: Some(at) });
         }
         return;

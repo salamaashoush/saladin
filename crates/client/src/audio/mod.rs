@@ -44,13 +44,13 @@ pub fn register(app: &mut App) {
         app.init_asset::<AudioSource>().init_asset_loader::<AudioLoader>().add_systems(Last, hush);
     }
     app.init_resource::<VoiceQueue>().init_resource::<music::Director>().init_resource::<beds::Heard>();
-    app.add_systems(Startup, (cues::bake_cues, bank::open_bank, sfx::grow_ears, voice::bake_voices));
+    app.add_systems(Startup, (cues::bake_cues, bank::open_bank, sfx::grow_ears));
     // music plays everywhere (menu + match); the world sounds only in-game
     app.add_systems(Update, (music::conduct, cues::play_cues));
     app.add_systems(
         Update,
         (
-            voice::play_voices,
+            (voice::overhear, voice::play_voices).chain(),
             sfx::projectile_sfx,
             sfx::loss_sfx,
             sfx::impact_sfx,

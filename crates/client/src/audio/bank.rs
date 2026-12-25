@@ -1,6 +1,6 @@
 //! The recordings, as `scripts/prepare_audio.py` lays them out: `takes` holds
-//! single blows as `name-0.ogg`, `name-1.ogg` and on, `beds` what loops, and
-//! `score` the music.
+//! single blows as `name-0.ogg`, `name-1.ogg` and on, `voices` the
+//! spoken lines numbered likewise, `beds` what loops, and `score` the music.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,6 +13,7 @@ use super::synth::{Rng32, to_wav};
 #[derive(Resource, Default)]
 pub struct Bank {
     takes: HashMap<String, Vec<Handle<AudioSource>>>,
+    lines: HashMap<String, Vec<Handle<AudioSource>>>,
     beds: HashMap<String, Handle<AudioSource>>,
     score: HashMap<String, Handle<AudioSource>>,
 }
@@ -38,9 +39,11 @@ fn files(folder: &Path) -> impl Iterator<Item = String> {
 impl Bank {
     fn read(root: &Path, mut open: impl FnMut(String) -> Handle<AudioSource>) -> Self {
         let mut bank = Self::default();
-        for (name, count) in tally(files(&root.join("takes"))) {
-            let takes = (0..count).map(|n| open(format!("audio/takes/{name}-{n}.ogg"))).collect();
-            bank.takes.insert(name, takes);
+        for (folder, into) in [("takes", &mut bank.takes), ("voices", &mut bank.lines)] {
+            for (name, count) in tally(files(&root.join(folder))) {
+                let takes = (0..count).map(|n| open(format!("audio/{folder}/{name}-{n}.ogg"))).collect();
+                into.insert(name, takes);
+            }
         }
         for (folder, into) in [("beds", &mut bank.beds), ("score", &mut bank.score)] {
             for file in files(&root.join(folder)) {
@@ -59,11 +62,17 @@ impl Bank {
             takes: takes.iter().map(|n| (n.to_string(), vec![Handle::default(); 3])).collect(),
             beds: one(beds),
             score: one(score),
+            ..default()
         }
     }
 
     pub fn takes(&self, name: &str) -> &[Handle<AudioSource>] {
         self.takes.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The takes of a spoken line.
+    pub fn lines(&self, name: &str) -> &[Handle<AudioSource>] {
+        self.lines.get(name).map_or(&[], Vec::as_slice)
     }
 
     pub fn bed(&self, name: &str) -> Option<&Handle<AudioSource>> {
@@ -80,6 +89,9 @@ pub fn open_bank(mut commands: Commands, server: Res<AssetServer>, mut sources: 
     let mut bank = Bank::read(&root, |path| server.load(path));
     if bank.takes.is_empty() {
         warn!("no recordings under {}: run scripts/prepare_audio.py", root.display());
+    }
+    if bank.lines.is_empty() {
+        warn!("nobody has a voice under {}: run scripts/bake_voices.py", root.display());
     }
     let mut rng = Rng32::new(0xBEEF);
     let swishes = (0..4).map(|_| sources.add(AudioSource { bytes: to_wav(&super::sfx::reap(&mut rng)).into() }));
@@ -125,6 +137,10 @@ mod tests {
         }
         for name in super::super::music::pieces() {
             assert!(bank.piece(name).is_some(), "nobody has played {name}");
+        }
+        if root.join("voices").exists() {
+            let dumb: Vec<String> = super::super::voice::script().into_iter().filter(|l| bank.lines(l).is_empty()).collect();
+            assert!(dumb.is_empty(), "nobody has spoken {dumb:?}");
         }
     }
 }
