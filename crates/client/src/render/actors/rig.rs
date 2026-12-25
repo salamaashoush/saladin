@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::shape::{Shape, class};
+use super::shape::{Shape, Vertex, class};
 
 pub mod bone {
     pub const HIPS: usize = 0;
@@ -23,6 +23,11 @@ pub mod bone {
     pub const LEGS: usize = 4;
     /// A mount's bones follow its rider's.
     pub const MOUNT: usize = 15;
+    /// Panels of hanging cloth come last: a man on foot has a tunic's and a
+    /// robe's, a rider his horse's.
+    pub const TUNIC: usize = 15;
+    pub const ROBE: usize = TUNIC + super::cloth::TUNIC.panels;
+    pub const CAPARISON: usize = 27;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
@@ -41,8 +46,8 @@ impl Skeleton {
     pub fn bones(self) -> usize {
         match self {
             Self::Still => 0,
-            Self::Foot => 15,
-            Self::Mounted => 27,
+            Self::Foot => bone::ROBE + cloth::ROBE.panels,
+            Self::Mounted => bone::CAPARISON + cloth::CAPARISON.panels,
             Self::Beast => 12,
             Self::Cart => 6,
             Self::Hull => 1,
@@ -67,6 +72,49 @@ pub mod man {
     /// How far a saddle lifts a rider.
     pub const SADDLE: f32 = 0.64;
     pub const STRING: Vec3 = Vec3::new(0.0, 0.0, -0.0725);
+}
+
+/// Cloth that hangs from a ring and swings clear of the limbs under it.
+pub mod cloth {
+    use bevy::prelude::{Vec2, Vec3};
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct Hanging {
+        /// Middle of the ring it hangs from, and the ring's half axes.
+        pub centre: Vec3,
+        pub ring: Vec2,
+        /// Distance from ring to hem, and how much it widens on the way.
+        pub length: f32,
+        pub flare: f32,
+        /// Thickness of the limbs it covers.
+        pub limb: f32,
+        pub panels: usize,
+    }
+
+    const BELT: Vec3 = Vec3::new(0.0, 0.54, 0.0);
+    const HIPS: Vec2 = Vec2::new(0.124, 0.096);
+    pub const TUNIC: Hanging = Hanging { centre: BELT, ring: HIPS, length: 0.29, flare: 0.15, limb: 0.060, panels: 8 };
+    pub const ROBE: Hanging = Hanging { length: 0.50, flare: 0.11, ..TUNIC };
+    pub const CAPARISON: Hanging = Hanging {
+        centre: Vec3::new(0.0, 0.84, -0.07),
+        ring: Vec2::new(0.218, 0.565),
+        length: 0.44,
+        flare: 0.09,
+        limb: 0.060,
+        panels: 12,
+    };
+
+    impl Hanging {
+        /// The two panels a resting point lies between, and the share of the first.
+        pub fn between(&self, point: Vec3) -> ([usize; 2], f32) {
+            let from = (point - self.centre).xz() / self.ring;
+            let turn = from.x.atan2(from.y).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * self.panels as f32;
+            let first = turn.floor() as usize % self.panels;
+            ([first, (first + 1) % self.panels], 1.0 - turn.fract())
+        }
+    }
+
+    use bevy::prelude::Vec3Swizzles;
 }
 
 pub struct Part {
@@ -134,13 +182,26 @@ pub fn assemble(skeleton: Skeleton, parts: Vec<Part>) -> Result<Bound, String> {
         1.0
     };
     let mut out = Shape::default();
+    let hem = parts.iter().filter(|p| p.name == "Body").map(|p| p.shape.bounds().0.y / unit).fold(1.0, f32::min);
+    let hanging = if hem < 0.2 { (cloth::ROBE, bone::ROBE) } else { (cloth::TUNIC, bone::TUNIC) };
     for Part { name, pivot, shape } in parts {
         let bound = match skeleton {
             Skeleton::Still => shape,
-            Skeleton::Foot => bind_man(&name, shape, unit, 0.0)?,
+            Skeleton::Foot => bind_man(&name, shape, unit, 0.0, hanging)?,
             Skeleton::Mounted => match quadruped(&name) {
+                Some(bone::BARREL) => {
+                    let ring = cloth::CAPARISON.centre.y;
+                    shape.sliced(ring).map(|v| {
+                        let at = v.position / unit;
+                        if v.class != class::LEATHER && at.y < ring {
+                            hang(v, at, cloth::CAPARISON, bone::CAPARISON);
+                        } else {
+                            v.bones = [(bone::MOUNT + bone::BARREL) as u8; 2];
+                        }
+                    })
+                }
                 Some(b) => shape.map(|v| v.bones = [(bone::MOUNT + b) as u8; 2]),
-                None => bind_man(&name, shape, unit, man::SADDLE)?,
+                None => bind_man(&name, shape, unit, man::SADDLE, hanging)?,
             },
             Skeleton::Beast => {
                 let b = quadruped(&name).ok_or_else(|| format!("no bone for {name}"))? as u8;
@@ -170,7 +231,14 @@ pub fn assemble(skeleton: Skeleton, parts: Vec<Part>) -> Result<Bound, String> {
     Ok(Bound { shape: if man { out.mirrored() } else { out }, unit })
 }
 
-fn bind_man(name: &str, shape: Shape, unit: f32, lift: f32) -> Result<Shape, String> {
+fn hang(v: &mut Vertex, at: Vec3, cloth: cloth::Hanging, first: usize) {
+    // The file's left is the figure's right.
+    let (panels, share) = cloth.between(at * Vec3::new(-1.0, 1.0, 1.0));
+    v.bones = panels.map(|p| (first + p) as u8);
+    v.weight = share;
+}
+
+fn bind_man(name: &str, shape: Shape, unit: f32, lift: f32, hanging: (cloth::Hanging, usize)) -> Result<Shape, String> {
     let rest = |y: f32| y / unit - lift;
     let plane = |y: f32| (y + lift) * unit;
     let s = side(name);
@@ -178,21 +246,18 @@ fn bind_man(name: &str, shape: Shape, unit: f32, lift: f32) -> Result<Shape, Str
         "Body" | "RiderBody" => {
             let seated = name == "RiderBody";
             let mut shape = shape;
-            for y in [0.52, 0.58, 0.64, 0.87, 0.9] {
+            for y in [cloth::TUNIC.centre.y, 0.58, 0.63, 0.68, 0.87, 0.9] {
                 shape = shape.sliced(plane(y));
             }
             shape.map(|v| {
                 let y = rest(v.position.y);
-                (v.bones, v.weight) = if y > 0.8 {
-                    ([bone::HEAD as u8, bone::CHEST as u8], smooth(0.865, 0.905, y))
-                } else if y > 0.46 || seated {
-                    ([bone::CHEST as u8, bone::HIPS as u8], smooth(0.5, 0.66, y))
+                if y > 0.8 {
+                    (v.bones, v.weight) = ([bone::HEAD as u8, bone::CHEST as u8], smooth(0.865, 0.905, y));
+                } else if y > cloth::TUNIC.centre.y || seated {
+                    (v.bones, v.weight) = ([bone::CHEST as u8, bone::HIPS as u8], smooth(0.54, 0.69, y));
                 } else {
-                    // Cloth below the belt rides on the thighs it covers.
-                    let thigh = bone::THIGH[usize::from(v.position.x > 0.0)] as u8;
-                    let hang = smooth(0.46, 0.34, y) * smooth(0.0, 0.05, v.position.x.abs() / unit);
-                    ([bone::HIPS as u8, thigh], 1.0 - 0.72 * hang)
-                };
+                    hang(v, v.position / unit, hanging.0, hanging.1);
+                }
             })
         }
         "ArmL" | "ArmR" => {
@@ -259,10 +324,10 @@ mod tests {
         assert!(on(bone::ARM[0]).all(|v| v.position.x > 0.0));
         assert!(on(bone::HEAD).all(|v| v.position.y > 0.86 * h));
         assert!(bound.shape.vertices.iter().any(|v| v.bones[1] as usize == bone::SHIN[0] && (0.1..0.9).contains(&v.weight)));
-        let skirt = bound.shape.vertices.iter().filter(|v| v.bones[0] as usize == bone::HIPS && v.weight < 1.0);
-        for v in skirt {
-            assert_eq!(v.bones[1] as usize, bone::THIGH[usize::from(v.position.x < 0.0)]);
-        }
+        let skirt: Vec<_> = bound.shape.vertices.iter().filter(|v| v.bones[0] as usize >= bone::TUNIC).collect();
+        assert!(skirt.iter().any(|v| v.position.y < 0.4 * h));
+        // Panel two hangs at +x, panel six at -x.
+        assert!(skirt.iter().all(|v| v.position.x.abs() < 1e-3 || (v.bones[0] as usize - bone::TUNIC < 4) == (v.position.x > 0.0)));
     }
 
     #[test]

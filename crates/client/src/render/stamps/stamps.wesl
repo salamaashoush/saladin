@@ -1,3 +1,5 @@
+import package::render::shaders::lib::noise::value_noise;
+
 struct Stamp {
     centre: vec2<f32>,
     // half extents along the stamp's own axes
@@ -35,34 +37,19 @@ fn vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u3
     return Drawn(vec4<f32>(clip, 0.0, 1.0), local, world, index);
 }
 
-fn hash(p: vec2<f32>) -> f32 {
-    var q = fract(p.xyx * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
-
-fn noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = p - i;
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(hash(i), hash(i + vec2<f32>(1.0, 0.0)), u.x),
-        mix(hash(i + vec2<f32>(0.0, 1.0)), hash(i + vec2<f32>(1.0)), u.x),
-        u.y,
-    );
-}
-
 @fragment
 fn fragment(in: Drawn) -> @location(0) vec4<f32> {
     let stamp = stamps[in.index];
     if any(abs(in.local) > vec2<f32>(1.0)) { discard; }
     let edge = abs(in.local);
     // A rectangle keeps an even border whatever its proportions.
-    let bite = noise(in.world * 0.8 + stamp.seed * 11.0) * 1.1 + noise(in.world * 2.3) * 0.5;
-    let inside = (1.0 - edge) * stamp.reach - bite * 0.7;
+    let bite = value_noise(in.world * 0.8 + stamp.seed * 11.0) * 1.1 + value_noise(in.world * 2.3) * 0.5;
+    // A small one frays less, or nothing would be left of it.
+    let fray = clamp(min(stamp.reach.x, stamp.reach.y) * 0.42, 0.05, 1.0);
+    let inside = (1.0 - edge) * stamp.reach / fray - bite * 0.7;
     let corner = 1.0 - smoothstep(0.55, 1.0, length(max(2.0 - inside, vec2<f32>(0.0))) * 0.5);
     let round = 1.0 - smoothstep(0.15, 1.0, length(in.local));
-    let ragged = 0.72 + 0.56 * noise(in.world * 1.6 + stamp.seed * 37.0);
+    let ragged = 0.72 + 0.56 * value_noise(in.world * 1.6 + stamp.seed * 37.0);
     return stamp.amount * clamp(select(round, corner, stamp.square > 0.5) * ragged, 0.0, 1.0);
 }
 

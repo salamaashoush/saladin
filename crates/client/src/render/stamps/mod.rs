@@ -24,7 +24,7 @@ use saladin_sim::WORLD_SIZE;
 
 use crate::render::actors::ActorSystems;
 use crate::render::actors::catalogue::CATALOGUE;
-use crate::render::actors::scene::{ActorId, ActorScene, FigureLook, GroundLook, Stage, StructureLook};
+use crate::render::actors::scene::{ActorId, ActorScene, FigureLook, GroundLook, Stage, StructureDraw, StructureLook};
 use crate::terrain::HeightField;
 
 /// Rgba8Unorm over the playable square: wear, scorch, churned mud, yard.
@@ -87,6 +87,11 @@ impl StampLog {
     pub fn press(&mut self, stamp: Stamp) {
         self.pending.push(stamp);
     }
+
+    /// Nobody has set foot here.
+    pub fn wipe(&mut self) {
+        *self = Self { cleared: true, ..Self::default() };
+    }
 }
 
 /// What one trip to the GPU carries.
@@ -117,7 +122,7 @@ impl Plugin for StampPlugin {
         app.init_resource::<StampLog>()
             .init_resource::<Outbox>()
             .add_systems(OnEnter(Screen::Playing), |mut log: ResMut<StampLog>| {
-                *log = StampLog { cleared: true, ..default() };
+                log.wipe();
             })
             .add_systems(
                 Update,
@@ -223,10 +228,18 @@ fn scorch(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut marked: Local<H
     *marked = now;
 }
 
-/// Nobody treads a yard round a field or along a wall.
-fn has_yard(look: StructureLook) -> bool {
+/// How far bare earth reaches past a building's walls; the last tile of it is
+/// ragged. Nobody treads a yard
+/// along a wall, but stones that fall from one bury the grass.
+fn skirt(draw: &StructureDraw) -> Option<f32> {
     use StructureLook::*;
-    !matches!(look, Farm | Palisade | Wall | HighWall | Stair | HighStair | Stakes | CityGround | CityWall | CityTower)
+    match draw.look {
+        CityGround | CityWall | CityTower | Palisade | Stakes => None,
+        Wall | HighWall | Stair | HighStair => (draw.stage == Stage::Rubble).then_some(0.25),
+        Farm => Some(0.35),
+        Keep => Some(3.0),
+        _ => Some(1.7),
+    }
 }
 
 /// Yards are stamped from what stands, so a restored match has them all.
@@ -235,10 +248,10 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
         return;
     }
     let trodden = || {
-        let up = |stage| matches!(stage, Stage::Standing | Stage::Rising(_));
-        scene.structures.iter().filter(move |draw| up(draw.stage) && has_yard(draw.look))
+        let begun = scene.structures.iter().filter(|draw| draw.stage != Stage::Plan);
+        begun.filter_map(|draw| skirt(draw).map(|skirt| (draw, skirt)))
     };
-    let mut now: Vec<ActorId> = trodden().map(|draw| draw.id).collect();
+    let mut now: Vec<ActorId> = trodden().map(|(draw, _)| draw.id).collect();
     now.extend(scene.grounds.iter().map(|dug| (dug.look as u64) << 40 | (dug.at.y as u64) << 20 | dug.at.x as u64));
     now.sort_unstable();
     if *known == now && !log.cleared {
@@ -246,14 +259,11 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
     }
     *known = now;
     log.yards = trodden()
-        .map(|draw| {
-            let skirt = if draw.look == StructureLook::Keep { 3.0 } else { 1.7 };
-            Stamp::yard(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + skirt)
-        })
+        .map(|(draw, skirt)| Stamp::yard(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + skirt))
         .chain(scene.grounds.iter().map(|dug| match dug.look {
-            GroundLook::Road => Stamp::yard(dug.at, 0.62),
-            GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 1.0, 1.0), ..Stamp::yard(dug.at, 0.6) },
-            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.9, 0.0, 0.6), ..Stamp::yard(dug.at, 0.55) },
+            GroundLook::Road => Stamp::yard(dug.at, 0.92),
+            GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 1.0, 1.0), ..Stamp::yard(dug.at, 0.80) },
+            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.9, 0.0, 0.6), ..Stamp::yard(dug.at, 0.75) },
         }))
         .collect();
     log.yards_changed = true;

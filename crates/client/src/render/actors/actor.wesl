@@ -293,11 +293,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let metal = is(kind, CLASS_METAL);
     let mail = is(kind, CLASS_MAIL);
     let blazon = is(kind, CLASS_BLAZON);
-    let cloth = max(is(kind, CLASS_CLOTH), blazon);
+    // What the art leaves unclassed is stone in the country and homespun on men.
+    let plain = is(kind, CLASS_STONE);
+    let homespun = select(plain, 0.0, scenery);
+    let cloth = max(max(is(kind, CLASS_CLOTH), blazon), homespun);
     let skin_ = is(kind, CLASS_SKIN);
     let leather = is(kind, CLASS_LEATHER);
     let timber = is(kind, CLASS_TIMBER);
-    let stone = is(kind, CLASS_STONE);
+    let stone = plain - homespun;
     let leaf = is(kind, CLASS_FOLIAGE);
 
     var color = in.color.rgb;
@@ -335,7 +338,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         } else if livery > 0.5 && cloth > 0.5 {
             let lift = select(0.0, 0.64, (actor.flags & FLAG_MOUNTED) != 0u);
             let chest = vec2<f32>(rest.x, rest.y - 0.715 - lift) / 0.085;
-            if max(abs(chest.x), abs(chest.y)) < 1.0 && abs(rest.z) < 0.3 {
+            if max(abs(chest.x), abs(chest.y)) < 1.0 && abs(rest.z) < select(0.3, 0.2, lift > 0.0) {
                 color = mix(color, gilt, device(chest, crusader) * 0.92);
             }
         }
@@ -346,8 +349,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         color = mix(color, vec3<f32>(0.12, 0.012, 0.008), hurt * 0.7);
         roughness -= hurt * 0.3;
     }
-    color *= 1.0 + (fine - 0.5) * close * (0.30 * cloth + 0.36 * timber + 0.24 * leather + 0.3 * stone);
-    var bump = fine * close * (cloth * 0.004 + timber * 0.004 + leather * 0.003 + stone * 0.008);
+    color *= 1.0 + (fine - 0.5) * close * (0.13 * cloth + 0.26 * timber + 0.13 * leather + 0.24 * stone);
+    var bump = fine * close * (cloth * 0.0010 + timber * 0.0022 + leather * 0.0010 + stone * 0.0045);
     if mail > 0.5 {
         let weave = vec2<f32>(atan2(rest.z, rest.x) * 0.16 + rest.x * 0.2, rest.y) * 105.0;
         let print = max(length(dpdx(weave)), length(dpdy(weave)));

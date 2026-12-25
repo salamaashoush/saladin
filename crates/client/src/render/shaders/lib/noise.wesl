@@ -1,19 +1,37 @@
+// Hashed as whole numbers: neighbouring cells work out the corner they share
+// by different sums, and a hash made of float fractions can turn the last bit
+// between them into a cliff along the edge.
+fn lattice2(p: vec2<f32>) -> vec2<u32> {
+    return bitcast<vec2<u32>>(vec2<i32>(floor(p * 256.0)));
+}
+
+// Jarzynski and Olano 2020, pcg2d and pcg3d.
+fn pcg2(seed: vec2<u32>) -> vec2<u32> {
+    var v = seed * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> vec2<u32>(16u);
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    return v ^ (v >> vec2<u32>(16u));
+}
+
 fn hash21(p: vec2<f32>) -> f32 {
-    var q = fract(p.xyx * 0.1031);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
+    return f32(pcg2(lattice2(p)).x >> 8u) / 16777216.0;
 }
 
 fn hash22(p: vec2<f32>) -> vec2<f32> {
-    var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.xx + q.yz) * q.zy);
+    return vec2<f32>(pcg2(lattice2(p)) >> vec2<u32>(8u)) / 16777216.0;
 }
 
 fn hash31(p: vec3<f32>) -> f32 {
-    var q = fract(p * 0.1031);
-    q += dot(q, q.zyx + 31.32);
-    return fract((q.x + q.y) * q.z);
+    var v = bitcast<vec3<u32>>(vec3<i32>(floor(p * 256.0))) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> vec3<u32>(16u);
+    v.x += v.y * v.z;
+    return f32(v.x >> 8u) / 16777216.0;
 }
 
 // Value noise in 0..1.

@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use super::rig::cloth::{self, Hanging};
 use super::rig::{bone, man};
 
 /// Takes a resting vertex to its posed place.
@@ -67,6 +68,52 @@ pub fn bend(rest: [Vec3; 3], resting: Vec3, root: Vec3, goal: Vec3, pole: Vec3) 
         ],
         end,
     )
+}
+
+/// Hangs cloth in panels, each swung out as far as the limbs under it ask.
+/// Limbs are given by their posed joints; `body` is what the ring is fixed to.
+pub fn drape(cloth: &Hanging, body: &Bone, limbs: &[[Vec3; 3]]) -> Vec<Bone> {
+    const EASE: f32 = 0.030;
+    let back = body.turn.inverse();
+    let points: Vec<Vec3> = limbs
+        .iter()
+        .flat_map(|[a, b, c]| (1..=12).map(move |i| if i <= 6 { a.lerp(*b, i as f32 / 6.0) } else { b.lerp(*c, (i - 6) as f32 / 6.0) }))
+        .map(|p| back * (p - body.shift))
+        .collect();
+    let around = |i: usize| {
+        let angle = i as f32 / cloth.panels as f32 * std::f32::consts::TAU;
+        let seat = cloth.centre + Vec3::new(angle.sin() * cloth.ring.x, 0.0, angle.cos() * cloth.ring.y);
+        (seat, Vec3::new(angle.sin() / cloth.ring.x, 0.0, angle.cos() / cloth.ring.y).normalize())
+    };
+    let half = std::f32::consts::PI * (cloth.ring.x + cloth.ring.y) * 0.5 / cloth.panels as f32;
+    let limb = cloth.limb + EASE;
+    let pushed: Vec<f32> = (0..cloth.panels)
+        .map(|i| {
+            let (seat, out) = around(i);
+            let along = Vec3::new(out.z, 0.0, -out.x);
+            points.iter().fold(0.0, |most: f32, p| {
+                let from = *p - seat;
+                let (deep, aside) = (-from.y, (from.dot(along).abs() - half).max(0.0));
+                if deep < 0.03 || aside >= limb {
+                    return most;
+                }
+                let reach = from.dot(out) + (limb * limb - aside * aside).sqrt();
+                // Fades in as a limb comes under a panel, or cloth would snap.
+                let under = ease((limb - aside) / 0.04) * ease((deep - 0.03) / 0.05);
+                let within = under * (1.0 - ease((reach.hypot(deep) - cloth.length - 0.05) / 0.22));
+                most.max((reach.atan2(deep) - cloth.flare.atan()) * within)
+            })
+        })
+        .collect();
+    (0..cloth.panels)
+        .map(|i| {
+            let n = cloth.panels;
+            let beside = pushed[(i + 1) % n].max(pushed[(i + n - 1) % n]);
+            let (seat, out) = around(i);
+            let swing = pushed[i].max(beside * 0.80).min(1.3);
+            Bone::about(seat, seat, Quat::from_axis_angle(Vec3::new(-out.z, 0.0, out.x), swing)).then(body)
+        })
+        .collect()
 }
 
 fn turn(euler: Vec3) -> Quat {
@@ -175,6 +222,19 @@ impl Man {
         out[bone::LOAD] = Bone::about(Vec3::ZERO, chest.apply(shoulder + self.load), chest.turn * self.load_turn);
         out.map(|b| b.then(&self.ground))
     }
+
+    /// The bones of a man on foot, with those of his tunic and his robe.
+    pub fn standing(&self) -> Vec<Bone> {
+        let mut out = self.bones(0.0).to_vec();
+        let limbs = [0, 1].map(|side| {
+            let at = |joint: Vec3| if side == 0 { joint } else { joint * Vec3::new(-1.0, 1.0, 1.0) };
+            [out[bone::THIGH[side]].apply(at(man::HIP)), out[bone::THIGH[side]].apply(at(man::KNEE)), out[bone::SHIN[side]].apply(at(man::ANKLE))]
+        });
+        for cloth in [cloth::TUNIC, cloth::ROBE] {
+            out.extend(drape(&cloth, &out[bone::HIPS], &limbs));
+        }
+        out
+    }
 }
 
 /// Plays poses in order. Times ascend; the first and last hold beyond their
@@ -268,6 +328,23 @@ mod tests {
                 assert!(end.distance(goal) < 1e-3);
             }
         }
+    }
+
+    #[test]
+    fn cloth_hangs_clear_of_a_striding_leg() {
+        let mut man = Man::default();
+        man.feet = [Vec3::new(0.1, 0.03, 0.34), Vec3::new(-0.1, 0.08, -0.30)];
+        let bones = man.standing();
+        let front = |x: f32| {
+            let robe = cloth::ROBE;
+            let rest = robe.centre + Vec3::new(x, -0.30, robe.ring.y + 0.30 * robe.flare);
+            let ([a, b], share) = robe.between(rest);
+            let on = |p: usize| bones[bone::ROBE + p].apply(rest);
+            on(b).lerp(on(a), share).z
+        };
+        let knee = bones[bone::THIGH[0]].apply(man::KNEE);
+        assert!(front(0.096) > knee.z, "the knee at {} shows through cloth at {}", knee.z, front(0.096));
+        assert!(front(-0.096) < front(0.096), "the leg behind lifts nothing in front");
     }
 
     #[test]

@@ -47,14 +47,17 @@ def horse(figure, coat="bay", armour=None, blanket=None, prefix="Horse", trim=No
     f.tube([(0, 0.850, 0.300), (0, 0.960, 0.400), (0, 1.110, 0.500), (0, 1.240, 0.570), (0, 1.325, 0.605)], [(0.115, 0.165), (0.098, 0.142), (0.072, 0.112), (0.060, 0.090), (0.052, 0.070)], body, COAT, 11)
     if not armour:
         f.tube([(0, 1.000, 0.265), (0, 1.135, 0.375), (0, 1.275, 0.475), (0, 1.385, 0.560)], [(0.020, 0.030), (0.026, 0.050), (0.026, 0.052), (0.018, 0.034)], mane, STONE, 6)
+    snug = 0.024 if armour else 0.004
+    for x in (-1, 1):
+        f.tube([(x * (0.056 + snug), 1.205, 0.590), (x * (0.071 + snug), 1.120, 0.480), (x * (0.096 + snug), 0.990, 0.345), (x * 0.060, 1.015, 0.170)], [(0.004, 0.010)] * 4, DARK_HIDE, LEATHER, 4)
     f.part = prefix + "Head"
     f.tube([(0, 1.355, 0.565), (0, 1.345, 0.640), (0, 1.268, 0.720), (0, 1.180, 0.795), (0, 1.128, 0.835), (0, 1.108, 0.850)], [(0.048, 0.052), (0.064, 0.078), (0.056, 0.066), (0.041, 0.047), (0.045, 0.046), (0.026, 0.028)],
            [body, body, body, mixed(body, points, 0.35), mixed(body, points, 0.75), points], COAT, 10)
     for x in (-1, 1):
-        f.tube([(x * 0.032, 1.375, 0.585), (x * 0.042, 1.430, 0.580), (x * 0.046, 1.475, 0.588)], [(0.018, 0.013), (0.021, 0.012), (0.003, 0.003)], body, COAT, 6)
+        ears, tint, kind = (1.35, armour, CLOTH) if armour else (1.0, body, COAT)
+        f.tube([(x * 0.034, 1.375, 0.585), (x * 0.044, 1.375 + 0.062 * ears, 0.580), (x * 0.050, 1.375 + 0.115 * ears, 0.590)], [(0.020 * ears, 0.014 * ears), (0.022 * ears, 0.013 * ears), (0.003, 0.003)], tint, kind, 6)
         f.ball((x * 0.056, 1.315, 0.665), (0.010, 0.014, 0.014), SOOT, STONE, 6, 4)
         f.tube([(x * 0.054, 1.372, 0.600), (x * 0.058, 1.268, 0.722), (x * 0.050, 1.172, 0.790)], [(0.004, 0.012)] * 3, DARK_HIDE, LEATHER, 4, side=(1, 0, 0))
-        f.tube([(x * 0.052, 1.160, 0.800), (x * 0.075, 1.130, 0.560), (x * 0.060, 1.105, 0.330)], [(0.003, 0.009)] * 3, DARK_HIDE, LEATHER, 4)
     f.tube([(-0.052, 1.195, 0.795), (0, 1.228, 0.830), (0.052, 1.195, 0.795)], 0.009, DARK_HIDE, LEATHER, 5, side=(0, 1, 0))
     f.part = prefix + "Tail"
     f.tube([(0, 0.930, -0.520), (0, 0.895, -0.640), (0, 0.735, -0.690), (0, 0.560, -0.690), (0, 0.430, -0.670)], [(0.026, 0.030), (0.036, 0.042), (0.048, 0.054), (0.044, 0.048), (0.010, 0.014)], mane, STONE, 7)
@@ -103,20 +106,42 @@ def drape(f, color, back, front, hem, trim=None, flare=0.02, dags=0):
 
 
 def caparison(f, color, prefix, trim):
-    drape(f, color, -0.585, 0.40, 0.40, trim, flare=0.055, dags=6)
+    """One cloth all round, dagged at the hem."""
     f.part = "Body"
-    rump = lambda u, v: ((0.165 - 0.33 * u) * (1 + 0.15 * v), 1.030 - 0.63 * v + 0.04 * abs(math.sin(u * math.pi * 3)) * v - 0.05 * (2 * u - 1) ** 2 * (1 - v), -0.580 - 0.060 * math.sin(min(1, v * 1.7) * math.pi / 2) + 0.05 * (2 * u - 1) ** 2)
-    breast = lambda u, v: ((-0.170 + 0.34 * u) * (1 - 0.15 * v), 0.960 - 0.55 * v + 0.04 * abs(math.sin(u * math.pi * 3)) * v, 0.505 + 0.03 * math.sin(v * math.pi) - 0.10 * (2 * u - 1) ** 2)
-    for panel in (rump, breast):
-        cut = 0.90 if trim else 1.0
-        f.sheet(lambda u, v: panel(u, v * cut), 6, 5, color, CLOTH, back=scaled(LINEN, 0.5))
-        if trim:
-            f.sheet(lambda u, v: panel(u, cut + (1 - cut) * v), 6, 1, trim, STONE, back=scaled(LINEN, 0.5))
+    columns, dags = 48, 16
+    rows = [(1.058, 0.035, 0.380), (1.048, 0.105, 0.470), (1.005, 0.170, 0.530), (0.930, 0.206, 0.556), (0.840, 0.218, 0.565), (0.700, 0.228, 0.578), (0.560, 0.241, 0.594), (0.455, 0.251, 0.606), (0.410, 0.256, 0.612)]
+
+    def cloth(k, inward=0.0):
+        y, wide, long = rows[k]
+        hang = max(0.0, (0.84 - y) / 0.44)
+        out = []
+        for i in range(columns):
+            angle = 2 * math.pi * i / columns
+            c, s = math.cos(angle), math.sin(angle)
+            r = (abs(c) ** 2.5 + abs(s) ** 2.5) ** (-1 / 2.5) * (1 + 0.035 * hang * math.cos(angle * 11 + 1.0))
+            dag = 0.042 * abs(math.sin(i / columns * math.pi * dags)) if k >= len(rows) - 2 else 0.0
+            out.append((c * r * (wide - inward), y + dag, s * r * (long - inward) - 0.070))
+        return out
+
+    def band(first, last, tint, surface):
+        rings = [cloth(k) for k in range(first, last + 1)]
+        faces = [(k * columns + i, k * columns + (i + 1) % columns, (k + 1) * columns + (i + 1) % columns, (k + 1) * columns + i) for k in range(last - first) for i in range(columns)]
+        f.add([p for ring in rings for p in ring], faces, tint, surface)
+
+    last = len(rows) - 1
+    band(0, last - 1 if trim else last, color, CLOTH)
+    if trim:
+        band(last - 1, last, trim, STONE)
+    crown = cloth(0)
+    f.add([*crown, (0, 1.060, -0.070)], [(columns, (i + 1) % columns, i) for i in range(columns)], color, CLOTH)
+    lining = [p for k in range(4, last + 1) for p in cloth(k, 0.010)]
+    f.add(lining, [(k * columns + i, (k + 1) * columns + i, (k + 1) * columns + (i + 1) % columns, k * columns + (i + 1) % columns) for k in range(last - 4) for i in range(columns)], scaled(LINEN, 0.5), STONE)
     f.part = prefix + "Neck"
     f.tube([(0, 0.870, 0.285), (0, 0.975, 0.385), (0, 1.115, 0.485), (0, 1.245, 0.558), (0, 1.345, 0.592)], [(0.150, 0.200), (0.128, 0.172), (0.094, 0.140), (0.080, 0.116), (0.070, 0.092)], color, CLOTH, 12)
     f.part = prefix + "Head"
     f.tube([(0, 1.368, 0.560), (0, 1.352, 0.640), (0, 1.275, 0.716), (0, 1.200, 0.780)], [(0.058, 0.060), (0.075, 0.088), (0.067, 0.078), (0.054, 0.060)], color, CLOTH, 11)
-    f.box((0, 1.335, 0.727), (0.060, 0.115, 0.014), trim or DARK_STEEL, STONE if trim else METAL)
+    # A plate laid along the slope of the brow.
+    f.tube([(0, 1.402, 0.713), (0, 1.375, 0.740), (0, 1.305, 0.800)], [(0.016, 0.009), (0.028, 0.012), (0.012, 0.008)], trim or DARK_STEEL, STONE if trim else METAL, 6, side=(1, 0, 0))
     for x in (-1, 1):
         f.box((x * 0.073, 1.318, 0.660), (0.012, 0.030, 0.030), SOOT, STONE)
 

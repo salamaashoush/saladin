@@ -52,6 +52,7 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = client(world);
             ask.ok(v);
         }
+        "stand" => crate::render::actors::gallery::set(world, ask),
         "act" => match act(world, &ask) {
             Ok(v) => ask.ok(v),
             Err(why) => ask.err(why),
@@ -60,7 +61,7 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = crate::render::core::memory::report(world);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act, speak)")),
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act, speak, stand)")),
     }
 }
 

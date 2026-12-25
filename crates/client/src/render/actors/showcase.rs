@@ -121,6 +121,13 @@ pub struct Showcase {
     grounds: Vec<Vec2>,
 }
 
+impl Showcase {
+    /// Nothing of its own to show: something else fills the scene.
+    pub fn aside() -> Showcase {
+        Showcase { show: Show::Lineup, origin: None, seconds: 0.0, grounds: Vec::new() }
+    }
+}
+
 /// The game's own actors stand aside while a scene is up.
 pub fn off(showcase: Option<Res<Showcase>>) -> bool {
     showcase.is_none()
@@ -131,6 +138,9 @@ pub struct ShowcasePlugin;
 impl Plugin for ShowcasePlugin {
     fn build(&self, app: &mut App) {
         let Ok(name) = std::env::var("SALADIN_SHOW") else { return };
+        if name == super::gallery::NAME {
+            return;
+        }
         let Some(show) = Show::parse(&name) else {
             error!("SALADIN_SHOW={name} is not a scene");
             return;
@@ -147,7 +157,7 @@ impl Plugin for ShowcasePlugin {
     }
 }
 
-fn hide_interface(mut roots: Query<&mut Visibility, (With<bevy::ui::Node>, Without<ChildOf>)>) {
+pub(super) fn hide_interface(mut roots: Query<&mut Visibility, (With<bevy::ui::Node>, Without<ChildOf>)>) {
     for mut root in &mut roots {
         root.set_if_neq(Visibility::Hidden);
     }

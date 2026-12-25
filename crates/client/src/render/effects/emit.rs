@@ -124,13 +124,13 @@ fn throw(particles: &mut Particles, burst: BurstDraw) {
             }
         }
         BurstLook::Splash => {
-            for _ in 0..count(9.0) {
+            for _ in 0..count(16.0) {
                 let velocity = (Vec3::Y * 1.2 + particles.scatter() * 0.7) * 1.5 * scale;
                 let one = Particle {
                     kind: Kind::Drop,
                     velocity,
                     seconds: 0.4 + particles.roll() * 0.3,
-                    size: Vec2::new(0.020, 0.008) * scale,
+                    size: Vec2::new(0.006 + 0.008 * particles.roll(), 0.004) * scale,
                     drag: 0.7,
                     lift: -6.5,
                     ..puff(at, Vec3::new(0.62, 0.72, 0.76))
@@ -173,14 +173,14 @@ fn throw(particles: &mut Particles, burst: BurstDraw) {
             }
         }
         BurstLook::Fire => {
-            for _ in 0..count(8.0) {
+            for _ in 0..count(11.0) {
                 let velocity = particles.scatter() * Vec3::new(1.0, 0.3, 1.0) * scale;
                 let from = at + particles.scatter() * Vec3::new(0.3, 0.08, 0.3) * scale;
                 let one = Particle {
                     kind: Kind::Flame,
                     velocity,
                     seconds: 0.5 + particles.roll() * 0.7,
-                    size: Vec2::new(0.22, 0.12) * scale,
+                    size: Vec2::new(0.10 + 0.16 * particles.roll(), 0.08) * scale,
                     drag: 3.0,
                     lift: 0.8,
                     ..puff(from, Vec3::ONE)
@@ -198,16 +198,21 @@ fn throw(particles: &mut Particles, burst: BurstDraw) {
                 };
                 particles.add(one);
             }
-            for _ in 0..count(3.0) {
-                let velocity = particles.scatter() * 0.4 + Vec3::Y * 0.6;
-                let one = Particle { velocity, seconds: 2.4, size: Vec2::new(0.15, 0.6) * scale, ..puff(at, SOOT) };
+            for _ in 0..count(4.0) {
+                let velocity = (particles.scatter() * 0.6 + Vec3::Y * 0.9) * scale;
+                let from = at + (particles.scatter() * 0.25 + Vec3::Y * 0.35) * scale;
+                let (seconds, grown) = (1.8 + particles.roll() * 1.4, 0.35 + 0.35 * particles.roll());
+                let one = Particle { velocity, seconds, size: Vec2::new(0.08, grown) * scale, ..puff(from, SOOT * (0.8 + particles.roll())) };
                 particles.add(one);
             }
         }
         BurstLook::Smoke => {
-            for _ in 0..count(4.0) {
-                let velocity = particles.scatter() * 0.4 + Vec3::Y * 0.3;
-                let one = Particle { velocity, seconds: 2.2, size: Vec2::new(0.12, 0.5) * scale, ..puff(at, HEARTH) };
+            for _ in 0..count(6.0) {
+                let velocity = (particles.scatter() * Vec3::new(0.8, 0.4, 0.8) + Vec3::Y * 0.35) * scale;
+                let from = at + particles.scatter() * 0.2 * scale;
+                let (seconds, grown) = (1.6 + particles.roll() * 1.4, 0.24 + 0.30 * particles.roll());
+                let shade = 0.8 + 0.35 * particles.roll();
+                let one = Particle { velocity, seconds, size: Vec2::new(0.07, grown) * scale, ..puff(from, HEARTH * shade) };
                 particles.add(one);
             }
         }
@@ -333,9 +338,9 @@ pub fn keep_burning(
                 if seat % 3 == 0 {
                     hearths.0.push((at + Vec3::Y * 0.2, heat));
                 }
-                for _ in 0..arrivals(particles, 13.0 * heat * near, dt) {
-                    let from = at + particles.scatter() * Vec3::new(0.18, 0.05, 0.18);
-                    let size = 0.17 + 0.20 * particles.roll() * draw.fire;
+                for _ in 0..arrivals(particles, 22.0 * heat * near, dt) {
+                    let from = at + particles.scatter() * Vec3::new(0.34, 0.06, 0.34);
+                    let size = 0.15 + 0.30 * particles.roll().powi(2) * draw.fire;
                     let one = Particle {
                         kind: Kind::Flame,
                         velocity: Vec3::Y * 0.5,
@@ -460,8 +465,13 @@ fn travel(
             let stern = place.translation + back * figure.radius() * 0.7;
             for side in [-1.0, 1.0] {
                 let out = place.rotation * Vec3::X * side;
-                let one = Particle { velocity: out * 0.22 + back * 0.1, ..foam(stern + out * 0.15, 0.10, 0.5, 2.6) };
-                particles.add(one);
+                for _ in 0..2 {
+                    let at = stern + out * (0.05 + 0.18 * particles.roll()) + back * 0.4 * particles.roll();
+                    let wide = 0.25 + 0.5 * particles.roll();
+                    let seconds = 1.6 + 1.8 * particles.roll();
+                    let velocity = out * (0.10 + 0.18 * particles.roll()) + back * 0.1;
+                    particles.add(Particle { velocity, ..foam(at, 0.10, wide, seconds) });
+                }
             }
             continue;
         }

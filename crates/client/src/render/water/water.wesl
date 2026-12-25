@@ -217,8 +217,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let sky = (frame.sky_zenith.rgb * 0.7 + frame.sky_horizon.rgb * 0.3);
     let light = (sun / 3.14159265 + sky) * view_bindings::view.exposure;
 
-    pbr.N = normal;
-    pbr.clearcoat_N = normal;
+    // Seen from low down the back of a wave would mirror the ground under the
+    // horizon; what it really shows is the next wave, and that shows sky.
+    var glint = reflect(-pbr.V, normal);
+    glint.y = max(glint.y, 0.06);
+    let facing = normalize(normalize(glint) + pbr.V);
+    pbr.N = facing;
+    pbr.clearcoat_N = facing;
     let glancing = pow(1.0 - clamp(dot(normal, pbr.V), 0.0, 1.0), 5.0);
     let mirrored = 0.02 + 0.98 * glancing;
     // From above a stream shows mostly the bright sky lying on it.

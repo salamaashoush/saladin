@@ -29,7 +29,7 @@ def levy_crusader(n):
     m.face(beard=(0.7, 0, 1.0, 0.5)[n - 1])
     [lambda: m.hood(TEAM), lambda: m.straw_hat(), lambda: m.cap(LINEN, brim=TEAM), lambda: m.kettle_hat(DARK_STEEL, 0.135)][n - 1]()
     if n == 4:
-        m.quilt(LINEN, 1.07)
+        m.quilt(LINEN, 1.15)
     m.spear(high=0.98, head=0.12, wood=ASH)
     m.shield("round", 0.86, rim=DARK_HIDE)
     return m
@@ -70,7 +70,7 @@ def crossbowman(n):
     m.skirt(0.335, LINEN, PLAIN, trim=scaled(LINEN, 0.7), flare=0.172, folds=11, depth=0.035)
     m.quilt(_of((LINEN, scaled(LINEN, 0.86), CREAM, LINEN), n))
     m.tabard(TEAM, hem=0.45, wide=0.112)
-    m.belt(DARK_HIDE, bulk=1.06)
+    m.belt(DARK_HIDE, bulk=1.06, buckle=None)
     m.arms(LINEN, PLAIN, bulk=1.1)
     m.face(beard=(0, 0.6, 0.9, 0.4)[n - 1])
     [lambda: m.kettle_hat(brim=0.138), lambda: (m.hood(TEAM)), lambda: m.nasal_helm(DARK_STEEL, trim=DARK_STEEL), lambda: m.kettle_hat(DARK_STEEL, 0.142, TEAM)][n - 1]()
@@ -170,7 +170,7 @@ def turcopole(n):
     m.trunk_loft([(0.47, 0.200, 0.160, -0.01), (0.55, 0.162, 0.128), (0.61, 0.124, 0.096)], LINEN, PLAIN, 14, fold=lambda a, t: 1 + 0.03 * abs(math.sin(a * 9)))
     m.quilt(LINEN, 1.04)
     m.tabard(TEAM, hem=0.50, wide=0.11)
-    m.belt(DARK_HIDE, bulk=1.04)
+    m.belt(DARK_HIDE, bulk=1.04, buckle=None)
     m.arms(LINEN, PLAIN, cuff=TEAM)
     m.face(beard=(0.8, 0.4, 1.0, 0)[n - 1])
     [lambda: m.kettle_hat(brim=0.125, band=TEAM), lambda: m.nasal_helm(trim=DARK_STEEL), lambda: m.cap(TEAM, tall=0.03, brim=CREAM), lambda: m.kettle_hat(DARK_STEEL, 0.13)][n - 1]()

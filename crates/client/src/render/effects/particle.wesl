@@ -89,14 +89,15 @@ fn vertex(@location(0) input: vec3<f32>) -> Out {
     let up = view.world_from_view[1].xyz;
     var world: vec3<f32>;
     if r.kind == FOAM {
-        world = moved.at + vec3<f32>(input.x, 0.0, input.y) * size;
+        world = moved.at + vec3<f32>(input.x, 0.0, -input.y) * size;
     } else if r.kind == SPARK || r.kind == DROP {
         // Along its path as the camera sees it.
         let way = vec2<f32>(dot(moved.velocity, right), dot(moved.velocity, up));
         let pace = length(way);
         let along = select(vec2<f32>(0.0, 1.0), way / max(pace, 1e-4), pace > 1e-3);
         let long_ = size + min(pace * select(0.030, 0.045, r.kind == SPARK), size * 9.0);
-        let across = vec2<f32>(-along.y, along.x);
+        // Turned so that the quad still faces the eye.
+        let across = vec2<f32>(along.y, -along.x);
         let flat_ = along * input.y * long_ + across * input.x * size;
         world = moved.at + right * flat_.x + up * flat_.y;
     } else {
@@ -105,7 +106,7 @@ fn vertex(@location(0) input: vec3<f32>) -> Out {
         let s = sin(spin);
         let c = cos(spin);
         var p = vec2<f32>(input.x * c - input.y * s, input.x * s + input.y * c);
-        if r.kind == FLAME { p = vec2<f32>(input.x * 0.95, input.y * 1.25 + 0.55); }
+        if r.kind == FLAME { p = vec2<f32>(input.x * 1.15, input.y * 1.30 + 0.75); }
         world = moved.at + (right * p.x + up * p.y) * size;
     }
     out.position = position_world_to_clip(world);
@@ -148,26 +149,29 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     if in.kind == PUFF || in.kind == DUST {
         let coarse = value_noise_gradient(in.corner * 1.7 + seat);
         let fine = value_noise(in.corner * 4.6 - seat - t * 0.8);
-        let bulk = 1.0 - radius * radius + (coarse.x - 0.5) * 0.9 + (fine - 0.5) * 0.42;
+        let wisps = value_noise(in.corner * 11.0 + seat * 1.7 + t * 1.6);
+        let bulk = 1.0 - radius * radius + (coarse.x - 0.5) * 0.95 + (fine - 0.5) * 0.50 + (wisps - 0.5) * 0.24;
         // Edges are eaten away rather than faded: chunky, never a disc.
         let eaten = mix(0.22, 0.95, t * t);
-        alpha = smoothstep(eaten, eaten + 0.30, bulk) * (1.0 - smoothstep(0.96, 1.0, radius));
+        alpha = smoothstep(eaten, eaten + 0.42, bulk) * (1.0 - smoothstep(0.80, 1.0, radius));
         let thick = select(0.62, 0.42, in.kind == DUST);
         alpha *= thick * smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.55, 1.0, t));
-        let bump = in.corner * 0.9 - coarse.yz * 0.35;
+        let bump = in.corner * 0.9 - coarse.yz * 0.35 + (vec2<f32>(fine, wisps) - 0.5) * 0.55;
         let n = normalize(right * bump.x + up * bump.y + back * sqrt(max(1.0 - radius * radius, 0.05)));
         color = lit(in.tint, n, 0.55, in.state.z);
     } else if in.kind == FLAME {
         let q = vec2<f32>(in.corner.x, in.corner.y * 0.5 + 0.5);
-        let climb = value_noise(vec2<f32>(q.x * 2.2 + seat, q.y * 2.4 - t * 3.2 + seat));
-        let lick = value_noise(vec2<f32>(q.x * 5.0 - seat, q.y * 5.0 - t * 6.0));
-        let lean = q.x + (climb - 0.5) * 0.7 * q.y;
-        let body = 1.0 - abs(lean) / max(1.55 * pow(max(q.y, 0.001), 0.45) * pow(max(1.0 - q.y, 0.001), 0.95), 0.02) - (lick - 0.35) * 0.55 * q.y;
-        let heat = body * (1.0 - t * 0.75) * smoothstep(1.0, 0.86, q.y) * smoothstep(0.0, 0.10, q.y);
-        alpha = smoothstep(0.10, 0.34, heat) * smoothstep(0.0, 0.12, t);
-        color = mix(vec3<f32>(1.0, 0.11, 0.012), vec3<f32>(1.0, 0.42, 0.06), smoothstep(0.15, 0.5, heat));
-        color = mix(color, vec3<f32>(1.0, 0.70, 0.26), smoothstep(0.45, 0.9, heat));
-        glow = mix(0.9, 2.2, smoothstep(0.2, 0.9, heat));
+        // Tongues tear off a broad foot and climb faster than the flame does.
+        let climb = value_noise(vec2<f32>(q.x * 2.1 + seat, q.y * 1.9 - t * 3.0 + seat));
+        let lick = value_noise(vec2<f32>(q.x * 4.6 - seat, q.y * 3.4 - t * 6.5));
+        let lean = q.x + (climb - 0.5) * 0.85 * q.y;
+        let breadth = 0.80 * pow(max(1.0 - q.y, 0.0), 0.62) * smoothstep(0.0, 0.22, q.y);
+        let torn = (climb * 0.55 + lick * 0.75) * smoothstep(0.08, 0.85, q.y);
+        let heat = (breadth - abs(lean)) * 1.9 - torn * 0.62 - t * t * 0.55;
+        alpha = smoothstep(0.0, 0.50, heat) * smoothstep(0.0, 0.14, t) * 0.8;
+        color = mix(vec3<f32>(1.0, 0.11, 0.012), vec3<f32>(1.0, 0.42, 0.06), smoothstep(0.10, 0.45, heat));
+        color = mix(color, vec3<f32>(1.0, 0.62, 0.17), smoothstep(0.42, 0.95, heat));
+        glow = mix(0.55, 1.0, smoothstep(0.2, 0.9, heat));
     } else if in.kind == SPARK {
         let core = 1.0 - smoothstep(0.0, 1.0, radius);
         alpha = core * (1.0 - t * t);
@@ -188,9 +192,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         alpha = (1.0 - smoothstep(0.45, 1.0, radius)) * (1.0 - smoothstep(0.7, 1.0, t)) * 0.85;
         color = lit(in.tint, normalize(up + back * 0.5), 0.4, in.state.z);
     } else {
-        let ragged = value_noise(in.corner * 3.0 + seat) * 0.5 + value_noise(in.corner * 7.0 - seat) * 0.3;
-        let band = smoothstep(0.55, 0.78, radius + ragged * 0.25) * (1.0 - smoothstep(0.84, 1.0, radius + ragged * 0.12));
-        alpha = band * (1.0 - t) * 0.6 * smoothstep(0.0, 0.1, t);
+        // Broken froth that thins as it spreads, thickest towards its rim.
+        let cells = value_noise(in.world.xz * 7.0 + seat) * 0.6 + value_noise(in.world.xz * 17.0 - seat) * 0.4;
+        let body = (1.0 - smoothstep(0.35, 1.0, radius)) * (0.80 + 0.35 * smoothstep(0.15, 0.70, radius));
+        let holes = mix(0.34, 0.80, t);
+        alpha = smoothstep(holes, holes + 0.16, body * (0.42 + cells)) * (1.0 - t) * 0.60 * smoothstep(0.0, 0.08, t);
         color = lit(in.tint, vec3<f32>(0.0, 1.0, 0.0), 0.2, in.state.z);
     }
 
@@ -206,7 +212,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     if glow > 0.0 {
         // Fire is judged against the scene around it, so it is set in screen
         // brightness: bright at noon, brilliant at night through bloom.
-        return vec4<f32>(color * glow * alpha, alpha * select(0.55, 0.0, in.kind == SPARK));
+        return vec4<f32>(color * glow * alpha, alpha * select(0.42, 0.0, in.kind == SPARK));
     }
     return vec4<f32>(color * alpha, alpha);
 }

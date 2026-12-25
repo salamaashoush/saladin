@@ -5,6 +5,7 @@ pub mod banners;
 pub mod catalogue;
 pub mod clips;
 pub mod figures;
+pub mod gallery;
 pub mod marks;
 pub mod material;
 pub mod models;
@@ -45,6 +46,7 @@ impl Plugin for ActorsPlugin {
                 banners::BannersPlugin,
                 marks::MarksPlugin,
                 showcase::ShowcasePlugin,
+                gallery::GalleryPlugin,
             ));
     }
 }

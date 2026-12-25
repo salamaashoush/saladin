@@ -27,6 +27,8 @@ import bevy_pbr::render::{
 
 const TALL: f32 = 0.8;
 const ROW: f32 = 0.26;
+// Blades of the closest mesh to each one of the next.
+const UNDERGROWTH: f32 = 3.4;
 
 // Each vertex carries its blade's foot in x and z, its place up the blade in y,
 // its side (-1 or 1) and its blade's rank in uv, and the blade's own two draws
@@ -75,6 +77,11 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let high = smoothstep(18.0, 40.0, view);
     let drifts = smoothstep(0.38, 0.72, value_noise(foot * 0.16 + 5.0) * 0.6 + value_noise(foot * 0.43 + 27.0) * 0.4);
     thick *= mix(1.0, mix(0.10 + drifts * 0.62, 0.40, grain), high);
+    // Among the men the sward is finer than a tuft: thin blades, with more and
+    // shorter ones between them, whose ranks run on past one.
+    let near = smoothstep(9.0, 5.0, view) * smoothstep(17.0, 11.0, distance(foot, frame.focus.xz));
+    let extra = max(rank - 1.0, 0.0) / (UNDERGROWTH - 1.0);
+    let standing = select((rank < thick), (extra < thick * near), (rank > 1.0));
     let stand = 1.0 - smoothstep(58.0, 74.0, view);
 
     let base = vec3<f32>(foot.x, drawn_height_at(foot), foot.y);
@@ -85,7 +92,8 @@ fn vertex(packed: Vertex) -> VertexOutput {
     tall *= mix(mix(0.48, 1.38, herbs.long), 1.0, max(grain, reeds));
     let pressed = smoothstep(0.05, 0.55, crowd_at(foot));
     tall *= 1.0 - pressed * 0.82;
-    if rank >= thick || tall < 0.015 { tall = 0.0; }
+    tall *= mix(1.0, 0.45 + 0.4 * fract(draw.y * 7.3), step(1.0, rank));
+    if !standing || tall < 0.015 { tall = 0.0; }
 
     // Gusts cross the field as waves; each blade shivers in its own time.
     let wind = frame.wind.xy;
@@ -98,10 +106,10 @@ fn vertex(packed: Vertex) -> VertexOutput {
 
     // A blade is never thinner than a pixel and a bit, or it only sparkles.
     let ear = grain * smoothstep(0.55, 0.75, up) * (1.0 - smoothstep(0.93, 1.0, up));
-    let flower = step(1.0 - sward.w * (0.25 + herbs.bloom * 9.0), fract(draw.x * 13.7)) * smoothstep(0.7, 0.8, up);
+    let flower = step(1.0 - sward.w * (0.25 + herbs.bloom * 9.0), fract(draw.x * 13.7)) * smoothstep(0.82, 0.90, up);
     let pixel = view / 760.0;
-    let slim = mix(1.0 - up * up * 0.9, 0.35 + ear * 1.3, grain) + flower * 2.6;
-    let width = max(mix(0.036, 0.026, grain) * slim, pixel * 0.62 * step(up, 0.98)) * step(0.0001, tall);
+    let slim = mix(1.0 - up * up * 0.9, 0.35 + ear * 1.3, grain) + flower * mix(2.6, 1.7, near);
+    let width = max(mix(mix(0.036, 0.015, near), 0.026, grain) * slim, pixel * 0.62 * step(up, 0.98)) * step(0.0001, tall);
     let across = normalize(cross(vec3<f32>(facing.x, 0.0, facing.y), vec3<f32>(0.0, 1.0, 0.0)));
     world += across * side * width;
 
@@ -113,7 +121,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal = normalize(relief.normal + away);
     out.uv = vec2<f32>(up, draw.y);
-    out.uv_b = vec2<f32>(flower * (1.0 + floor(draw.y * 3.0)), ear);
+    out.uv_b = vec2<f32>(flower, ear);
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
     out.position.z = min(out.position.z, 1.0);
@@ -141,7 +149,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     if in.uv_b.x > 0.5 {
         // A few strangers stand in every drift.
         color = herbage(in.world_position.xz).petal;
-        if in.uv_b.x > 2.5 { color = vec3<f32>(0.80, 0.77, 0.70); }
+        if in.uv.y > 0.67 { color = vec3<f32>(0.80, 0.77, 0.70); }
     }
     pbr.material.base_color = vec4<f32>(color, 1.0);
     pbr.material.perceptual_roughness = 0.82;

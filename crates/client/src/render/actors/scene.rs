@@ -8,7 +8,8 @@ use bevy::prelude::*;
 
 pub type ActorId = u64;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Side {
     #[default]
     Ayyubid,
@@ -99,7 +100,8 @@ impl FigureLook {
 
 /// What a figure is busy with. Walking and running follow from how fast it
 /// actually moves, so they are not listed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Activity {
     #[default]
     Idle,
@@ -123,7 +125,8 @@ pub enum Activity {
     Down,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum Good {
     Wood,
@@ -263,6 +266,8 @@ pub struct StructureDraw {
     /// Neighbours a wall joins, clockwise from north (-z): N, NE, E, SE, S,
     /// SW, W, NW from the lowest bit.
     pub links: u8,
+    /// Neighbours it was joined to until they fell, in the same order.
+    pub torn: u8,
     pub selected: bool,
 }
 
@@ -280,6 +285,7 @@ impl StructureDraw {
             open: false,
             busy: false,
             links: 0,
+            torn: 0,
             selected: false,
         }
     }
@@ -312,7 +318,8 @@ pub struct GroundDraw {
     pub at: Vec2,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ShotLook {
     Arrow,
     Bolt,
@@ -328,7 +335,8 @@ pub struct ShotDraw {
     pub seconds: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BurstLook {
     Dust,
     Sparks,

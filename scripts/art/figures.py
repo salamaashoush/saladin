@@ -40,7 +40,7 @@ def dyed(color, surface, part, height, team, tunic):
     if min(color) > 0.999:
         return team
     share = 0.0
-    if surface == CLOTH and part in ("Body", "RiderBody", "LegL", "LegR") and 0.33 < height < 0.87:
+    if surface == CLOTH and part in ("Body", "RiderBody") and 0.33 < height < 0.87:
         share = tunic
     elif surface == CLOTH and part in ("ArmL", "ArmR"):
         share = tunic * 0.8

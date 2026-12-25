@@ -18,6 +18,8 @@ use super::simplify::simplify;
 
 pub const LEVELS: usize = 4;
 const FIGURE_TRIANGLES: [usize; LEVELS] = [7000, 1700, 560, 190];
+/// A hull carries its whole crew, and only a handful are ever in sight.
+const SHIP_TRIANGLES: [usize; LEVELS] = [16000, 5200, 1700, 520];
 /// For every tool and load together; at most two of them show at once.
 const KIT_TRIANGLES: [usize; LEVELS] = [4400, 1500, 620, 280];
 const PROP_TRIANGLES: [usize; LEVELS] = [9000, 2600, 800, 240];
@@ -387,7 +389,7 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
             v.part = kit::STANDARD;
         }
     }
-    let mut levels = levels(bound.shape, FIGURE_TRIANGLES);
+    let mut levels = levels(bound.shape, if skeleton == Skeleton::Hull { SHIP_TRIANGLES } else { FIGURE_TRIANGLES });
     if spec.kit == Kit::Worker {
         let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts]).levels[0].clone()).collect();
         let kits = self::levels(worker_kit(gear, bound.unit), KIT_TRIANGLES);
@@ -396,6 +398,10 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
         }
     }
     Ok(Baked { levels, unit: bound.unit })
+}
+
+fn hangs(skeleton: Skeleton, bone: usize) -> bool {
+    skeleton == Skeleton::Foot && bone >= bone::TUNIC
 }
 
 /// Lays dyed cloth over the mail of the trunk, so a man in armour still shows
@@ -410,7 +416,7 @@ fn surcoat(shape: &mut Shape, skeleton: Skeleton, unit: f32) {
             let v = &shape.vertices[i as usize];
             let y = v.position.y / unit - lift;
             let bone = usize::from(if v.weight >= 0.5 { v.bones[0] } else { v.bones[1] });
-            v.class == MAIL && (bone <= bone::CHEST || bone::THIGH.contains(&bone)) && (0.30..0.815).contains(&y)
+            v.class == MAIL && (bone <= bone::CHEST || hangs(skeleton, bone)) && (0.30..0.815).contains(&y)
         });
         if !trunk {
             continue;
@@ -454,10 +460,14 @@ fn dress(shape: &mut Shape, spec: &FigureSpec, skeleton: Skeleton, unit: f32) {
     }
     for v in &mut shape.vertices {
         v.detail = v.position / unit;
+        if !man_ {
+            // The badge is worn on a man's chest; nothing else has one there.
+            v.detail.z += 8.0;
+        }
         let dominant = usize::from(if v.weight >= 0.5 { v.bones[0] } else { v.bones[1] });
         let trim = v.livery > 0.0;
-        if man_ && dominant >= bone::MOUNT {
-            if v.class == class::CLOTH || (v.class == class::LEATHER && dominant == bone::MOUNT && spec.caparison > 0.8) {
+        if skeleton == Skeleton::Mounted && dominant >= bone::MOUNT {
+            if v.class == class::CLOTH {
                 v.livery = spec.caparison;
                 v.class = class::CLOTH;
             }
@@ -477,7 +487,7 @@ fn dress(shape: &mut Shape, spec: &FigureSpec, skeleton: Skeleton, unit: f32) {
             continue;
         }
         let y = v.position.y / unit - lift;
-        let body = dominant <= bone::CHEST || bone::THIGH.contains(&dominant) && y > 0.33;
+        let body = dominant <= bone::CHEST || hangs(skeleton, dominant) && y > 0.33;
         v.livery = if trim {
             1.0
         } else if !man_ || body && y < 0.87 {

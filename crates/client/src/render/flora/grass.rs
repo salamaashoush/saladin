@@ -23,11 +23,20 @@ use crate::render::stamps::crowd::CROWD_MAP;
 
 /// Tiles along the edge of a patch, the unit that is culled and drawn.
 const PATCH: usize = 8;
-/// Blades to a tile and segments to a blade, by how near the view is.
-const LEVELS: [(f32, usize, usize); 3] = [(15.0, 52, 3), (30.0, 44, 2), (f32::MAX, 18, 1)];
+/// Blades to a tile and joints up a blade, by how near the view is.
+const LEVELS: [(f32, usize, &[f32]); 4] = [
+    (9.0, FULL * 34 / 10, &[0.0, 0.3, 0.58, 0.82, 0.93, 1.0]),
+    (15.0, FULL, &[0.0, 0.33, 0.67, 1.0]),
+    (30.0, 44, &[0.0, 0.5, 1.0]),
+    (f32::MAX, 18, &[0.0, 1.0]),
+];
+/// Blades to a tile that ranks of one reach to in the two closest meshes.
+const FULL: usize = 52;
+/// Tiles from the focus within which the closest mesh is worth its blades.
+const UNDERFOOT: f32 = 24.0;
 /// Tiles a blade may stray from its even place. From high up evenly spaced
 /// tufts read as a printed pattern, so there they fall as they please.
-const STRAY: [f32; 3] = [0.12, 0.7, 1.2];
+const STRAY: [f32; 4] = [0.12, 0.12, 0.7, 1.2];
 /// No blade is drawn from here up; the shader has shrunk them all by then.
 const GONE: f32 = 74.0;
 
@@ -98,7 +107,7 @@ impl Plugin for GrassPlugin {
 
 /// The patch meshes, densest first.
 #[derive(Resource)]
-struct GrassMeshes([Handle<Mesh>; 3]);
+struct GrassMeshes([Handle<Mesh>; 4]);
 
 #[derive(Component)]
 struct GrassPatch;
@@ -115,7 +124,8 @@ fn draws(i: u32) -> Vec2 {
 
 /// Blades spread by a low-discrepancy sequence, so any share of them taken
 /// from the front covers the patch evenly. Rank rises along the sequence.
-fn patch_mesh(per_tile: usize, segments: usize, stray: f32) -> Mesh {
+fn patch_mesh(per_tile: usize, joints: &[f32], stray: f32) -> Mesh {
+    let segments = joints.len() - 1;
     let blades = per_tile * PATCH * PATCH;
     let (mut positions, mut uv, mut uv_b, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in 0..blades {
@@ -123,10 +133,9 @@ fn patch_mesh(per_tile: usize, segments: usize, stray: f32) -> Mesh {
         let foot = Vec2::new((i as f32 * 0.754_877_7).fract(), (i as f32 * 0.569_840_3).fract()) * PATCH as f32
             + (draws(i as u32 + 77_777) - 0.5) * stray;
         let foot = if stray > 0.5 { foot.rem_euclid(Vec2::splat(PATCH as f32)) } else { foot };
-        let rank = (i as f32 + 0.5) / blades as f32;
+        let rank = (i as f32 + 0.5) / (per_tile.min(FULL) * PATCH * PATCH) as f32;
         let first = positions.len() as u32;
-        for k in 0..=segments {
-            let up = k as f32 / segments as f32;
+        for (k, &up) in joints.iter().enumerate() {
             let sides: &[f32] = if k == segments { &[0.0] } else { &[-1.0, 1.0] };
             for side in sides {
                 positions.push([foot.x, up, foot.y]);
@@ -179,7 +188,7 @@ fn quarter_turned(x: f32, z: f32, quarters: usize) -> Transform {
 }
 
 pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<GrassMaterial>, fields: &WorldFields) {
-    let levels = [0, 1, 2].map(|k| meshes.add(patch_mesh(LEVELS[k].1, LEVELS[k].2, STRAY[k])));
+    let levels = [0, 1, 2, 3].map(|k| meshes.add(patch_mesh(LEVELS[k].1, LEVELS[k].2, STRAY[k])));
     let material = materials.add(GrassMaterial {
         base: StandardMaterial { cull_mode: None, double_sided: false, ..default() },
         extension: GrassExtension {
@@ -203,7 +212,7 @@ pub fn spawn(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut
             let reach = PATCH as f32 + 1.0;
             commands.spawn((
                 GrassPatch,
-                Mesh3d(levels[2].clone()),
+                Mesh3d(levels[3].clone()),
                 MeshMaterial3d(material.clone()),
                 quarter_turned(corner(px), corner(pz), px * 7 + pz * 13),
                 Aabb::from_min_max(Vec3::new(-1.0, low, -1.0), Vec3::new(reach, high + SWARD_TALL, reach)),
@@ -222,8 +231,8 @@ fn choose_level(
     quality: Res<ActiveQuality>,
     levels: Option<Res<GrassMeshes>>,
     added: Query<(), Added<GrassPatch>>,
-    mut shown: Local<Option<usize>>,
-    mut patches: Query<(&mut Mesh3d, &mut Visibility), With<GrassPatch>>,
+    mut shown: Local<Option<(usize, IVec2)>>,
+    mut patches: Query<(&Transform, &mut Mesh3d, &mut Visibility), With<GrassPatch>>,
 ) {
     let Some(levels) = levels else { return };
     let coarser = usize::from(quality.settings.grass_density < 0.75);
@@ -232,14 +241,19 @@ fn choose_level(
     } else {
         LEVELS.iter().position(|(until, ..)| camera.view_size < *until).map(|level| (level + coarser).min(LEVELS.len() - 1))
     };
-    if *shown == level && added.is_empty() {
+    // Only the closest mesh depends on where the view rests.
+    let rests = |level| if level == 0 { (camera.center.xz() / 4.0).round().as_ivec2() } else { IVec2::ZERO };
+    let now = level.map(|level| (level, rests(level)));
+    if *shown == now && added.is_empty() {
         return;
     }
-    *shown = level;
-    for (mut mesh, mut visibility) in &mut patches {
+    *shown = now;
+    for (place, mut mesh, mut visibility) in &mut patches {
         visibility.set_if_neq(if level.is_some() { Visibility::Inherited } else { Visibility::Hidden });
         if let Some(level) = level {
-            mesh.set_if_neq(Mesh3d(levels.0[level].clone()));
+            let middle = place.transform_point(Vec3::new(PATCH as f32 * 0.5, 0.0, PATCH as f32 * 0.5));
+            let far = middle.xz().distance(camera.center.xz()) > UNDERFOOT;
+            mesh.set_if_neq(Mesh3d(levels.0[if far { level.max(1) } else { level }].clone()));
         }
     }
 }
@@ -250,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_thinned_patch_still_covers_all_of_its_ground() {
-        let mesh = patch_mesh(18, 1, STRAY[2]);
+        let mesh = patch_mesh(18, &[0.0, 1.0], STRAY[3]);
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
         assert_eq!(positions.len(), 18 * PATCH * PATCH * 3);
         // The front third of the ranks must leave no bare quarter-patch cell.

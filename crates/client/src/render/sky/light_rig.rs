@@ -53,15 +53,15 @@ impl LightKey {
     pub fn setup(self) -> LightSetup {
         match self {
             Self::Dawn => LightSetup {
-                elevation: 13.0, color: 0xFFAC92, illuminance: 5600.0, fill: 400.0,
+                elevation: 13.0, color: 0xFFAC92, illuminance: 5600.0, fill: 460.0,
                 zenith: 0x708CC6, horizon: 0xF0B6B0, key_value: 1.30, mist: 0.9,
             },
             Self::Day => LightSetup {
-                elevation: 36.0, color: 0xFFE9C8, illuminance: 11_000.0, fill: 480.0,
+                elevation: 36.0, color: 0xFFE9C8, illuminance: 11_000.0, fill: 580.0,
                 zenith: 0x84A4CE, horizon: 0xB4C4D2, key_value: 1.75, mist: 0.0,
             },
             Self::Golden => LightSetup {
-                elevation: 17.0, color: 0xFFAC54, illuminance: 9000.0, fill: 300.0,
+                elevation: 17.0, color: 0xFFAC54, illuminance: 9000.0, fill: 400.0,
                 zenith: 0x6E8CAA, horizon: 0xF6B468, key_value: 1.45, mist: 0.0,
             },
             Self::Dusk => LightSetup {
@@ -123,7 +123,7 @@ impl LightSetup {
         let (cloud, dust) = (weather.cloud, weather.dust);
         Self {
             color: blend_hex(blend_hex(self.color, 0xE4E6E4, cloud * 0.7), 0xF0BE82, dust * 0.65),
-            illuminance: self.illuminance * (1.0 - cloud * 0.47) * (1.0 - dust * 0.35),
+            illuminance: self.illuminance * (1.0 - cloud * 0.50) * (1.0 - dust * 0.35),
             fill: self.fill * (1.0 + cloud * 0.10 + dust * 0.15),
             zenith: blend_hex(blend_hex(self.zenith, 0x8E9BA6, cloud * 0.8), 0xB79A74, dust * 0.7),
             horizon: blend_hex(blend_hex(self.horizon, 0xA7B0B4, cloud * 0.8), 0xD6B283, dust * 0.85),

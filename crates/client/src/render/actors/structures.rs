@@ -40,7 +40,6 @@ const SWING: f32 = 1.4;
 pub const STRUCTURE_ROWS: Handle<ShaderBuffer> = uuid_handle!("0a7b9d11-6d53-4a5e-9a08-51c2f8c90a07");
 
 const FLAG_PLAN: u32 = 1;
-const FLAG_RUBBLE: u32 = 2;
 
 /// Mirrors `Structure` in `structure.wesl`.
 #[repr(C)]
@@ -232,8 +231,8 @@ impl Plugin for StructuresPlugin {
             .add_systems(OnExit(saladin_bridge::Screen::Playing), let_go)
             .add_systems(Update, (match_structures, animate_structures).chain().in_set(super::ActorSystems::Draw))
             .add_systems(PostUpdate, upload.before(bevy::asset::AssetEventSystems));
-        let heaps = [1, 2, 3].map(|n| app.world_mut().resource_mut::<Assets<Mesh>>().add(heap(n).to_mesh()));
-        app.insert_resource(Heaps(heaps));
+        let left = app.world_mut().resource_mut::<Assets<Mesh>>().add(splinters().to_mesh());
+        app.insert_resource(Splinters(left));
         let mut buffer = ShaderBuffer::new(vec![StructureRow::default(); MAX_PIECES], RenderAssetUsages::all());
         buffer.label = "structure_rows".into();
         app.world_mut()
@@ -527,10 +526,15 @@ fn posts(file: &str, arm: &str, links: u8) -> Vec<Piece> {
     out
 }
 
+/// Height of the walk along a wall.
+fn walk(high: bool) -> f32 {
+    if high { 1.70 } else { 1.05 }
+}
+
 /// A cell of wall a tile thick with a walk on top: parapets where it faces
 /// open ground, corners where two of those meet.
-fn tiles(height: &str, links: u8) -> Vec<Piece> {
-    let head = if height == "high" { 1.70 } else { 1.05 };
+fn tiles(height: &str, links: u8, torn: u8) -> Vec<Piece> {
+    let head = walk(height == "high");
     let raised = |file: &str, turn: Quat| Piece {
         file: file.into(),
         at: Transform::from_xyz(0.0, head, 0.0).with_rotation(turn),
@@ -539,8 +543,9 @@ fn tiles(height: &str, links: u8) -> Vec<Piece> {
     // Authored on the south edge and the south-east corner.
     for (i, side) in [SOUTH, WEST, NORTH, EAST].into_iter().enumerate() {
         if links & side == 0 {
+            let end = if torn & side == 0 { "side" } else { "broken" };
             out.push(Piece {
-                file: format!("wall_side_{height}"),
+                file: format!("wall_{end}_{height}"),
                 at: Transform::from_rotation(quarter(i as f32 * 2.0)),
             });
         }
@@ -548,13 +553,35 @@ fn tiles(height: &str, links: u8) -> Vec<Piece> {
     let corners = [(SOUTH, EAST, 3), (SOUTH, WEST, 5), (NORTH, WEST, 7), (NORTH, EAST, 1)];
     for (i, (a, b, diagonal)) in corners.into_iter().enumerate() {
         let turn = quarter(i as f32 * 2.0);
-        if links & (a | b) == 0 {
+        if (links | torn) & (a | b) == 0 {
             out.push(Piece { file: format!("wall_corner_{height}"), at: Transform::from_rotation(turn) });
         } else if links & a != 0 && links & b != 0 && links & 1 << diagonal == 0 {
             out.push(raised("wall_inner", turn));
         }
     }
     out
+}
+
+/// Stones over the tiles a piece stood on, no two heaps alike.
+fn breach(draw: &StructureDraw) -> Vec<Piece> {
+    let spec = CATALOGUE.structure(draw.look);
+    let (wide, deep) = (spec.size.round() as i32, spec.depth.unwrap_or(spec.size).round() as i32);
+    let one = |n: usize, salt: u64| seed(draw.id + n as u64 * 977, salt);
+    // A tower comes down higher in the middle than at its edges.
+    let tall = 1.0 + 0.45 * (wide * deep - 1) as f32 / 8.0;
+    let cells = (0..wide * deep).map(|n| Vec2::new((n % wide) as f32 - (wide - 1) as f32 * 0.5, (n / wide) as f32 - (deep - 1) as f32 * 0.5));
+    let between = (1..wide * deep).map(|n| Vec2::new((n as f32 * 2.4).sin() * (wide - 1) as f32, (n as f32 * 2.4).cos() * (deep - 1) as f32) * 0.36);
+    cells
+        .chain(between)
+        .enumerate()
+        .map(|(n, middle)| {
+            let size = 1.34 * (0.9 + 0.2 * one(n, 22)) * (tall - (tall - 1.0) * middle.length() * 2.0 / wide as f32).max(0.9);
+            let at = Transform::from_xyz(middle.x, -0.02, middle.y)
+                .with_rotation(Quat::from_rotation_y(one(n, 21) * std::f32::consts::TAU))
+                .with_scale(Vec3::splat(size));
+            Piece { file: "breach".into(), at }
+        })
+        .collect()
 }
 
 /// Pieces that make a line, or stand in one, fall into a heap that can be
@@ -567,19 +594,26 @@ fn falls_flat(look: StructureLook) -> bool {
         || matches!(look, L::Gatehouse | L::Tower | L::GreatTower | L::Stair | L::HighStair | L::Stakes)
 }
 
+fn of_timber(look: StructureLook) -> bool {
+    matches!(look, StructureLook::Palisade | StructureLook::Stakes)
+}
+
 /// The meshes a building is drawn with, and how many at the end of the list
 /// are what the masons work on rather than the work itself.
 pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
     let spec = CATALOGUE.structure(draw.look);
     let side = draw.livery.side;
     let whole = |file: String| Piece { file, at: Transform::IDENTITY };
+    if draw.stage == Stage::Rubble && falls_flat(draw.look) {
+        return (if of_timber(draw.look) { Vec::new() } else { breach(draw) }, 0);
+    }
     if let Some(height) = &spec.tiles {
-        return (tiles(height, draw.links), 0);
+        return (tiles(height, draw.links, draw.torn), 0);
     }
     if let Some(arm) = &spec.arm {
         return (posts(&spec.file, arm, draw.links), 0);
     }
-    if draw.stage == Stage::Rubble && !falls_flat(draw.look) {
+    if draw.stage == Stage::Rubble {
         let burnt = format!("{}_burnt", spec.file);
         if asset(&burnt, side).is_some() {
             return (vec![whole(burnt)], 0);
@@ -624,34 +658,27 @@ pub struct Structure {
 #[derive(Component)]
 pub struct PieceOf;
 
-/// What is left lying when a building has come down, for footprints of one,
-/// two and three tiles.
+/// Broken and charred stakes, what is left of a palisade.
 #[derive(Resource)]
-struct Heaps([Handle<Mesh>; 3]);
+struct Splinters(Handle<Mesh>);
 
-fn heap(tiles: usize) -> Shape {
-    let reach = tiles as f32 * 0.5;
+fn splinters() -> Shape {
     let mut out = Shape::default();
-    let count = 44 * tiles * tiles;
-    for i in 0..count as u64 {
-        let roll = |salt: u64| seed(i + 1000 * tiles as u64, salt);
-        let (round, away) = (roll(1) * std::f32::consts::TAU, roll(2).sqrt());
-        let at = Vec3::new(round.sin(), 0.0, round.cos()) * away * reach * 1.02;
-        let pile = (1.0 - away * away) * 0.30 * reach.sqrt() + 0.25 * reach * roll(9) * f32::from(away < 0.5);
-        let turn = Quat::from_euler(EulerRot::YXZ, roll(3) * 6.3, (roll(4) - 0.5) * 1.2, (roll(5) - 0.5) * 1.2);
-        let timber = roll(6) < 0.16;
-        let piece = if timber {
-            let half = Vec3::new(0.022, 0.022, 0.20 + 0.25 * roll(7));
-            solid::block(-half, half, Vec3::new(0.10, 0.065, 0.04), class::TIMBER)
+    for i in 0..26 {
+        let roll = |salt: u64| seed(i, salt);
+        let at = Vec3::new(roll(1) - 0.5, 0.03 + 0.10 * roll(2), roll(3) - 0.5) * Vec3::new(0.95, 1.0, 0.95);
+        let standing = i < 5;
+        let turn = if standing {
+            Quat::from_euler(EulerRot::YXZ, roll(4) * 6.3, (roll(5) - 0.5) * 0.7, (roll(6) - 0.5) * 0.7)
         } else {
-            let half = Vec3::new(0.03 + 0.07 * roll(7) * roll(13), 0.025 + 0.035 * roll(8), 0.03 + 0.05 * roll(10));
-            solid::block(-half, half, Vec3::new(0.36, 0.285, 0.20) * (0.45 + 0.75 * roll(11)), 0.0)
+            Quat::from_euler(EulerRot::YXZ, roll(4) * 6.3, 1.45 + 0.2 * roll(5), 0.0)
         };
-        out.append(&piece.transformed(Transform::from_translation(at + Vec3::Y * pile * roll(12)).with_rotation(turn)));
+        let (long, thick) = (if standing { 0.10 + 0.18 * roll(7) } else { 0.14 + 0.40 * roll(7) }, 0.030 + 0.020 * roll(8));
+        let profile = [(thick, 0.0), (thick * 0.96, long * 0.8), (thick * 0.4, long), (0.0, long * 1.05)];
+        let tone = Vec3::new(0.115, 0.078, 0.050).lerp(Vec3::splat(0.024), roll(9));
+        let log = solid::turned(&profile, 7, tone, class::TIMBER);
+        out.append(&log.transformed(Transform::from_translation(at).with_rotation(turn)));
     }
-    let mound = [(0.0, 0.0), (1.0, 0.0), (0.72, 0.10), (0.38, 0.20), (0.0, 0.24)].map(|(r, y)| (r * reach * 0.98, y * reach.sqrt()));
-    let profile: Vec<_> = mound[1..].to_vec();
-    out.append(&solid::turned(&profile, 18, Vec3::new(0.21, 0.165, 0.115), 0.0));
     out
 }
 
@@ -688,7 +715,7 @@ fn match_structures(
     scene: Res<ActorScene>,
     mut town: ResMut<Town>,
     mut models: ResMut<StructureModels>,
-    heaps: Res<Heaps>,
+    splinters: Res<Splinters>,
     mut structures: Query<(&mut Structure, &mut Transform)>,
 ) {
     let fresh = town.seen != scene.revision || town.plans != scene.plans;
@@ -702,7 +729,7 @@ fn match_structures(
             let old = structure.draw;
             let same = old.look == draw.look
                 && old.livery.side == draw.livery.side
-                && old.links == draw.links
+                && (old.links, old.torn) == (draw.links, draw.torn)
                 && holed(&old) == holed(draw)
                 && std::mem::discriminant(&old.stage) == std::mem::discriminant(&draw.stage);
             if same {
@@ -763,16 +790,11 @@ fn match_structures(
             files: pieces.into_iter().map(|p| p.file).collect(),
             gate: Vec4::new(open, open, 0.0, SWING),
             turn: Vec4::new(seed(draw.id, 4), 0.0, 0.0, 0.0),
-            sites: ready[0].sites.clone(),
+            sites: ready.first().map(|model| model.sites.clone()).unwrap_or_default(),
         };
         let entity = commands.spawn((structure, foot(draw), Visibility::default())).add_children(&children).id();
-        if draw.stage == Stage::Rubble && falls_flat(draw.look) {
-            let size = CATALOGUE.structure(draw.look).size.round().clamp(1.0, 3.0) as usize;
-            commands.entity(entity).with_child((
-                Mesh3d(heaps.0[size - 1].clone()),
-                MeshMaterial3d(SHOT_MATERIAL),
-                MeshTag::new(0),
-            ));
+        if draw.stage == Stage::Rubble && of_timber(draw.look) {
+            commands.entity(entity).with_child((Mesh3d(splinters.0.clone()), MeshMaterial3d(SHOT_MATERIAL), MeshTag::new(0)));
         }
         town.structures.insert(draw.id, entity);
     }
@@ -799,7 +821,7 @@ fn animate_structures(
     mut models: ResMut<StructureModels>,
     mut town: ResMut<Town>,
     mut structures: Query<&mut Structure>,
-    mut pieces: Query<&mut Mesh3d, With<PieceOf>>,
+    mut pieces: Query<(&mut Mesh3d, &mut Transform), (With<PieceOf>, Without<Structure>)>,
 ) {
     let clock = frame.time.x;
     let eye = lens.eye();
@@ -826,9 +848,7 @@ fn animate_structures(
             Stage::Rising(done) if structure.works.is_some() => (risen(done).1, 0),
             // The first courses are there as soon as work begins.
             Stage::Rising(done) => (0.2 + 0.799 * done.clamp(0.0, 1.0), 0),
-            Stage::Standing => (1.0, 0),
-            Stage::Rubble if !falls_flat(draw.look) => (1.0, 0),
-            Stage::Rubble => (1.0, FLAG_RUBBLE),
+            Stage::Standing | Stage::Rubble => (1.0, 0),
         };
         let row = StructureRow {
             colour: pack_colour(colour(draw.livery.colour)),
@@ -837,8 +857,8 @@ fn animate_structures(
             built,
             damage: match draw.stage {
                 Stage::Rising(_) => 0.0,
-                // A burnt shell is modelled as it stands.
-                Stage::Rubble if !falls_flat(draw.look) => 0.0,
+                // A ruin is modelled as it stands: only soot is added to it.
+                Stage::Rubble => 0.42,
                 _ => (1.0 - draw.health).clamp(0.0, 1.0),
             },
             fire: draw.fire,
@@ -851,12 +871,27 @@ fn animate_structures(
         if let (Some(works), Stage::Rising(done)) = (structure.works, draw.stage) {
             town.rows.set(works, StructureRow { built: risen(done).0, ..row });
         }
+        if let (Stage::Rising(_), StructureLook::Wall | StructureLook::HighWall) = (draw.stage, draw.look) {
+            // The rubble core is filled level with the courses around it, and
+            // that is where the masons stand.
+            let core = (row.built * (row.head + 0.45) - 0.24).min(walk(draw.look == StructureLook::HighWall));
+            for (entity, file) in structure.pieces.iter().zip(&structure.files) {
+                let y = match file.as_str() {
+                    "wall_top" => core,
+                    "wall_inner" => core - 1.0,
+                    _ => continue,
+                };
+                if let Ok((_, mut place)) = pieces.get_mut(*entity) {
+                    place.translation.y = y;
+                }
+            }
+        }
         let Some(eye) = eye else { continue };
         let finest = level(eye.pixels(draw.at, spec.size.max(1.6)), BORDERS, structure.level);
         if finest != structure.level {
             structure.level = finest;
             for (entity, file) in structure.pieces.iter().zip(&structure.files) {
-                if let (Ok(mut mesh), Some(model)) = (pieces.get_mut(*entity), models.get(file, draw.livery.side)) {
+                if let (Ok((mut mesh, _)), Some(model)) = (pieces.get_mut(*entity), models.get(file, draw.livery.side)) {
                     mesh.0 = model.levels[finest].clone();
                 }
             }
@@ -886,7 +921,7 @@ mod tests {
 
     #[test]
     fn wall_tiles_put_a_parapet_on_open_edges_and_corners_where_they_meet() {
-        let named = |links: u8, name: &str| tiles("low", links).into_iter().filter(|p| p.file == name).collect::<Vec<_>>();
+        let named = |links: u8, name: &str| tiles("low", links, 0).into_iter().filter(|p| p.file == name).collect::<Vec<_>>();
         assert_eq!(named(0, "wall_side_low").len(), 4);
         assert_eq!(named(0, "wall_corner_low").len(), 4);
         // A straight run east to west shows its two long faces.
@@ -930,7 +965,12 @@ mod tests {
         assert_eq!(named(StructureLook::Bakery, Stage::Rising(0.5)), ["bakery", "bakery_frame", "plot_2"]);
         assert_eq!(named(StructureLook::Bakery, Stage::Standing), ["bakery"]);
         assert_eq!(named(StructureLook::Bakery, Stage::Rubble), ["bakery_burnt"]);
-        assert_eq!(named(StructureLook::Gatehouse, Stage::Rubble), ["gatehouse_wide"], "its heap can be crossed");
+        assert_eq!(named(StructureLook::Gatehouse, Stage::Rubble), ["breach"; 3], "its heap can be crossed");
+        assert_eq!(named(StructureLook::GreatTower, Stage::Rubble).len(), 17);
+        let torn = StructureDraw { torn: EAST, links: WEST, ..draw(StructureLook::Wall, Stage::Standing) };
+        let files: Vec<_> = pieces(&torn).0.into_iter().map(|p| p.file).collect();
+        assert_eq!(files.iter().filter(|f| *f == "wall_broken_low").count(), 1);
+        assert!(!files.contains(&"wall_corner_low".to_owned()), "no pier is left standing where a wall was torn");
         let (frame, walls) = risen(0.4);
         assert!(frame > walls && risen(0.0).1 == 0.0 && risen(1.0).0 == 1.0);
     }

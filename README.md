@@ -239,6 +239,15 @@ python3 scripts/visual.py                                # shoot again and compa
 python3 scripts/visual.py --scenes town --only-shoot     # just the picture
 ```
 
+`scripts/gallery.py` stands every unit, horse, engine, ship, building, ruin,
+prop, plant and effect in front of a close camera and lays the pictures out on
+sheets. `--only` takes rooms, `--name` takes parts of a picture's name:
+
+```bash
+python3 scripts/gallery.py --out ~/gallery --only units,faces
+python3 scripts/gallery.py --out ~/gallery --only states --name keep,wall
+```
+
 `SALADIN_FIXED_DT=0.05` gives every frame one tick, and `pause_at` stops the
 world on an exact one, so the same build draws the same picture twice. The
 pictures to compare with stay on this machine and out of git.

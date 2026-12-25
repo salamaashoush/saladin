@@ -166,6 +166,22 @@ fn streaks(uv: vec2<f32>, aspect: f32) -> f32 {
     return total;
 }
 
+// Seen only when the camera is brought down among the men.
+fn sky(ray: vec3<f32>) -> vec3<f32> {
+    let up = max(ray.y, 0.0);
+    var color = mix(frame.sky_horizon.rgb, frame.sky_zenith.rgb, pow(up, 0.55));
+    let toward = max(dot(ray, frame.sun_direction.xyz), 0.0);
+    let sun = frame.sun_color.rgb * luminance(frame.sky_horizon.rgb);
+    color += sun * (pow(toward, 6.0) * 0.35 + pow(toward, 400.0) * 3.0);
+    // A deck of fair-weather cloud, thinning as it nears the horizon.
+    let deck = ray.xz / (up + 0.10);
+    let shape = fbm(deck * 0.85 + frame.wind.xy * frame.time.x * 0.004, 5, 0.0);
+    let cloud = smoothstep(0.50, 0.74, shape) * smoothstep(0.02, 0.22, up);
+    let lit = mix(frame.sky_horizon.rgb * 0.95, sun * 0.55 + frame.sky_horizon.rgb, smoothstep(0.80, 0.52, shape));
+    color = mix(color, lit, cloud * 0.80);
+    return color * view.exposure * frame.balance.rgb;
+}
+
 fn inspect(kind: i32, world: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
     let size = frame.focus.w;
     let p = world.xz;
@@ -211,7 +227,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let heights = world_heights(height_map, world.xz, size);
 
     let focus_distance = distance(view.world_position, frame.focus.xyz);
-    let beyond = distance(view.world_position, world) / focus_distance - 1.0;
+    // From among the men the air is as clear as it is from a low hill.
+    let beyond = (distance(view.world_position, world) - focus_distance) / max(focus_distance, 30.0);
     let haze = frame.haze.w * smoothstep(0.05, 0.75, beyond);
     color = mix(color, frame.haze.rgb * view.exposure, haze);
 
@@ -269,6 +286,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let far = 1.0 - exp(-pow(depth_of_air / 105.0, 1.35));
         let air = frame.haze.rgb * view.exposure * frame.balance.rgb * (0.78 + billow * 0.016);
         color = mix(color, air, max(far, select(0.0, 1.0, depth <= 0.0)));
+    }
+
+    if depth <= 0.0 {
+        color = mix(color, sky(ray), smoothstep(-0.05, 0.03, ray.y));
     }
 
     let kind = i32(frame.overlay.w);

@@ -895,6 +895,8 @@ impl Describer<'_> {
         for k in known.iter().filter(|k| joins(k.kind) && matches!(k.state, BuildState::Standing | BuildState::Rising)) {
             joined.extend(saladin_sim::placement::covered(k.kind, k.at, k.facing));
         }
+        let fallen = known.iter().filter(|k| joins(k.kind) && k.state == BuildState::Rubble);
+        let fallen: HashSet<Tile> = fallen.flat_map(|k| saladin_sim::placement::covered(k.kind, k.at, k.facing)).collect();
         let mut homes: HashMap<u64, usize> = HashMap::new();
         for k in known.iter().filter(|k| k.kind == BuildingKind::House && k.state == BuildState::Standing) {
             *homes.entry(k.owner).or_default() += 1;
@@ -935,6 +937,7 @@ impl Describer<'_> {
             draw.open = k.open;
             if matches!(k.kind, BuildingKind::Wall | BuildingKind::Palisade) {
                 draw.links = links(k.at, k.kind == BuildingKind::Palisade, |t| joined.contains(&t));
+                draw.torn = links(k.at, false, |t| fallen.contains(&t));
             }
             standing.insert(k.id, draw);
             self.scene.structures.push(draw);

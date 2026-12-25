@@ -5,7 +5,8 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::prelude::*;
 
-use super::pose::{Beast, Bone, Man, Quadruped, ease, keyed, step};
+use super::pose::{Beast, Bone, Man, Quadruped, drape, ease, keyed, step};
+use super::rig::cloth::CAPARISON;
 use super::rig::{Skeleton, bone, man};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -216,7 +217,7 @@ impl Motion {
 
     pub fn sample(self, clip: Clip, t: f32) -> Vec<Bone> {
         match self.skeleton() {
-            Skeleton::Foot => foot(self, clip, t).bones(0.0).to_vec(),
+            Skeleton::Foot => foot(self, clip, t).standing(),
             Skeleton::Mounted => mounted(self, clip, t),
             Skeleton::Beast => {
                 let (frame, beast) = match self {
@@ -969,8 +970,14 @@ fn mounted(motion: Motion, clip: Clip, t: f32) -> Vec<Bone> {
         man.hands = [v(0.36, 0.86, 0.10), v(-0.36, 0.84, 0.10)];
     }
     let seat = mount[bone::BARREL];
+    let limbs: [_; 4] = std::array::from_fn(|leg| {
+        let (joints, upper) = (HORSE.leg(leg), mount[bone::LEGS + leg * 2]);
+        [upper.apply(joints[0]), upper.apply(joints[1]), mount[bone::LEGS + leg * 2 + 1].apply(joints[2])]
+    });
+    let cloth = drape(&CAPARISON, &seat, &limbs);
     let mut out: Vec<Bone> = man.bones(man::SADDLE).iter().map(|b| b.then(&seat).then(&thrown).then(&roll)).collect();
     out.extend(mount.iter().map(|b| b.then(&roll)));
+    out.extend(cloth.iter().map(|b| b.then(&roll)));
     out
 }
 

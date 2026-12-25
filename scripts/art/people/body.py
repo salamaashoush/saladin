@@ -43,7 +43,7 @@ def _weave(color):
 class Person(Sculpt):
     def __init__(self, name, unit, seed=0, mounted=False, skin=None):
         super().__init__(name, seed, unit)
-        self.mounted, self.lift = mounted, SADDLE if mounted else 0.0
+        self.mounted, self.lift, self.bulk = mounted, SADDLE if mounted else 0.0, 1.0
         self.trunk = "RiderBody" if mounted else "Body"
         self.skin = skin or self.random.choice(SKINS)
         self.hair = self.random.choice(HAIRS)
@@ -69,9 +69,9 @@ class Person(Sculpt):
     # -- body -------------------------------------------------------------
 
     def torso(self, color, surface=CLOTH, bulk=1.0, chest=1.0, collar=None, fold=None):
-        b = bulk
+        b = self.bulk = bulk
         self.trunk_loft([
-            (0.44, 0.120 * b, 0.092 * b), (0.52, 0.122 * b, 0.094 * b), (0.60, 0.116 * b, 0.088 * b), (0.69, 0.136 * b, 0.100 * b * chest),
+            (0.44, 0.098 * b, 0.072 * b), (0.56, 0.103 * b, 0.077 * b), (0.60, 0.114 * b, 0.086 * b), (0.69, 0.136 * b, 0.100 * b * chest),
             (0.77, 0.156 * b, 0.106 * b * chest), (0.825, 0.160 * b, 0.095 * b), (0.855, 0.128 * b, 0.082 * b), (0.866, 0.098 * b, 0.072 * b),
             (0.867, 0.098 * b, 0.072 * b, 0, 0, collar or LINEN), (0.892, 0.060, 0.058, 0, 0, collar or LINEN),
         ], color, surface, fold=fold)
@@ -102,11 +102,13 @@ class Person(Sculpt):
         self.trunk_loft([(hem, flare * 0.985, flare * 0.845), (hem + 0.09, flare * 0.6, flare * 0.5)], inside, PLAIN, seg=16, fold=lambda a, t: fold(a, 1.0), caps=(False, True))
 
     def belt(self, color=HIDE, y=0.60, bulk=1.0, buckle=BRASS, wide=0.034, surface=LEATHER):
+        bulk = max(bulk, self.bulk)
         self.trunk_loft([(y - wide / 2, 0.127 * bulk, 0.099 * bulk), (y + wide / 2, 0.127 * bulk, 0.099 * bulk)], color, surface)
         if buckle:
-            self.box((0, y + self.lift, 0.100 * bulk), (0.042, 0.040, 0.016), buckle, METAL)
+            self.box((0, y + self.lift, 0.106 * bulk), (0.042, 0.040, 0.016), buckle, METAL)
 
     def sash(self, color=TEAM, y=0.60, bulk=1.0, tail=True):
+        bulk = max(bulk, self.bulk)
         self.trunk_loft([(y - 0.034, 0.128 * bulk, 0.100 * bulk), (y, 0.136 * bulk, 0.107 * bulk), (y + 0.034, 0.128 * bulk, 0.100 * bulk)], color, _weave(color))
         if tail:
             self.box((0.055, y + self.lift - 0.09, 0.112 * bulk), (0.045, 0.16, 0.016), color, _weave(color))
@@ -117,14 +119,14 @@ class Person(Sculpt):
         for side, x in (("L", -SHOULDER), ("R", SHOULDER)):
             self.part = "Arm" + side
             inward = -0.018 if x > 0 else 0.018
-            self.loft(self.rings([(0.655, 0.040 * k, 0.044 * k), (0.72, 0.046 * k, 0.050 * k), (0.785, 0.051 * k, 0.057 * k), (0.825, 0.049 * k, 0.056 * k, 0, inward * 0.6), (0.850, 0.038 * k, 0.046 * k, 0, inward * 1.2), (0.864, 0.016 * k, 0.022 * k, 0, inward * 1.7)]),
+            self.loft(self.rings([(0.638, 0.014 * k, 0.016 * k), (0.645, 0.030 * k, 0.034 * k), (0.662, 0.042 * k, 0.046 * k), (0.72, 0.046 * k, 0.050 * k), (0.785, 0.051 * k, 0.057 * k), (0.825, 0.049 * k, 0.056 * k, 0, inward * 0.6), (0.850, 0.038 * k, 0.046 * k, 0, inward * 1.2), (0.864, 0.016 * k, 0.022 * k, 0, inward * 1.7)]),
                       sleeve, surface, 9, at=(x, 0))
             self.part = "Forearm" + side
             if bare:
                 self.loft(self.rings([(0.545, 0.025, 0.027), (0.62, 0.032, 0.035), (0.70, 0.034, 0.038)]), self.skin, SKIN, 8, at=(x, 0))
-                self.loft(self.rings([(0.635, 0.046 * k, 0.050 * k), (0.70, 0.042 * k, 0.046 * k)]), sleeve, surface, 9, at=(x, 0))
+                self.loft(self.rings([(0.632, 0.044 * k, 0.048 * k), (0.690, 0.042 * k, 0.046 * k), (0.708, 0.034 * k, 0.038 * k), (0.719, 0.015 * k, 0.017 * k)]), sleeve, surface, 9, at=(x, 0))
             else:
-                self.loft(self.rings([(0.548, 0.032 * k, 0.034 * k, 0, 0, cuff), (0.575, 0.034 * k, 0.036 * k, 0, 0, cuff), (0.58, 0.033 * k, 0.036 * k), (0.70, 0.041 * k, 0.045 * k)]), lower, lower_surface, 9, at=(x, 0))
+                self.loft(self.rings([(0.548, 0.032 * k, 0.034 * k, 0, 0, cuff), (0.575, 0.034 * k, 0.036 * k, 0, 0, cuff), (0.58, 0.033 * k, 0.036 * k), (0.685, 0.041 * k, 0.045 * k), (0.707, 0.034 * k, 0.038 * k), (0.719, 0.015 * k, 0.017 * k)]), lower, lower_surface, 9, at=(x, 0))
             hand, kind = (glove, LEATHER) if glove else (self.skin, SKIN)
             self.ball((x, PALM + up, 0.004), (0.031, 0.044, 0.038), hand, kind, 8, 5)
             self.ball((x * 0.88, PALM + up + 0.012, 0.030), (0.014, 0.024, 0.016), hand, kind, 6, 3)
@@ -146,7 +148,7 @@ class Person(Sculpt):
             self.ball((x * 1.04, 0.026, 0.044), (0.043, 0.036, 0.092), boot, LEATHER, 9, 4, low=-0.72)
             if wraps:
                 for y in (0.13, 0.165, 0.20):
-                    self.loft([(y, 0.053 * b, 0.057 * b), (y + 0.022, 0.054 * b, 0.058 * b)], wraps, PLAIN, 8, at=(x, -0.004))
+                    self.loft([(y, 0.056 * b, 0.061 * b), (y + 0.022, 0.057 * b, 0.062 * b)], wraps, PLAIN, 9, at=(x, -0.004))
         self.part = self.trunk
 
     # -- head -------------------------------------------------------------
@@ -250,7 +252,7 @@ class Person(Sculpt):
             self.trunk_loft([(1.040, 0.097, 0.103, -0.008), (1.062, 0.094, 0.100, -0.008)], band, PLAIN, 12)
 
     def hood(self, color, surface=CLOTH, peak=0.05, cape=True):
-        self.trunk_loft([(0.915, 0.080, 0.070, -0.018), (0.96, 0.090, 0.078, -0.022), (1.005, 0.093, 0.096, -0.004), (1.04, 0.090, 0.097, -0.006), (1.085, 0.066, 0.078, -0.014), (1.12, 0.026, 0.034, -0.045), (1.115 + peak * 0.3, 0.010, 0.012, -0.075 - peak)], color, surface, 12)
+        self.trunk_loft([(0.915, 0.080, 0.070, -0.018), (0.96, 0.090, 0.078, -0.022), (1.005, 0.098, 0.100, 0.000), (1.04, 0.094, 0.100, -0.003), (1.085, 0.066, 0.078, -0.014), (1.12, 0.026, 0.034, -0.045), (1.115 + peak * 0.3, 0.010, 0.012, -0.075 - peak)], color, surface, 12)
         if cape:
             self.trunk_loft([(0.800, 0.182, 0.126), (0.856, 0.158, 0.112), (0.915, 0.076, 0.074)], color, surface, 14, caps=(False, False))
             self.trunk_loft([(0.885, 0.066, 0.064, 0.010), (0.925, 0.056, 0.048, 0.034)], color, surface, 10)
@@ -314,7 +316,7 @@ class Person(Sculpt):
             def hang(u, v, face=face):
                 a = (u - 0.5) * 2 * face
                 y = 0.862 - (0.862 - hem) * v
-                bulge = 0.121 + 0.012 * math.sin(min(1, v * 2.2) * math.pi) * (1 if v < 0.45 else 0) + 0.050 * max(0, v - 0.5)
+                bulge = 0.131 + 0.012 * math.sin(min(1, v * 2.2) * math.pi) * (1 if v < 0.45 else 0) + 0.050 * max(0, v - 0.5)
                 return (a * wide * (0.82 + 0.3 * v), y + up, face * (bulge - 0.022 * a * a))
             self.part = self.trunk
             self.sheet(hang, 4, 6, color, surface)

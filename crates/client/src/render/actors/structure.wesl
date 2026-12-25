@@ -48,7 +48,6 @@ struct Structure {
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<storage, read> structures: array<Structure>;
 
 const FLAG_PLAN: u32 = 1u;
-const FLAG_RUBBLE: u32 = 2u;
 
 const PART_LEAF_LEFT: f32 = 1.0;
 const PART_LEAF_RIGHT: f32 = 2.0;
@@ -98,21 +97,9 @@ fn swung(row: Structure, pivot: vec4<f32>, p: vec3<f32>, seconds: f32) -> vec3<f
     return about_y(p, angle);
 }
 
-// Where a stretch of wall is left standing in the ruin, 0..1.
-fn stump(row: Structure, p: vec3<f32>) -> f32 {
-    return smoothstep(0.58, 0.74, noise3(p * vec3<f32>(1.9, 0.0, 1.9) + row.seed * 29.0));
-}
-
 fn placed(row: Structure, pivot: vec4<f32>, p: vec3<f32>, seconds: f32) -> vec3<f32> {
-    var out = p;
-    if pivot.w > 0.5 { out = swung(row, pivot, p - pivot.xyz, seconds) + pivot.xyz; }
-    if (row.flags & FLAG_RUBBLE) != 0u {
-        // What stood tallest falls furthest and rolls outward.
-        let lump = noise3(out * vec3<f32>(3.1, 0.0, 3.1) + row.seed * 17.0);
-        let fall = 0.04 + 0.08 * lump + 0.36 * stump(row, out);
-        out = vec3<f32>(out.x, 0.0, out.z) * (1.0 + 0.10 * smoothstep(0.0, row.head, out.y)) + vec3<f32>(0.0, out.y * fall, 0.0);
-    }
-    return out;
+    if pivot.w < 0.5 { return p; }
+    return swung(row, pivot, p - pivot.xyz, seconds) + pivot.xyz;
 }
 
 @vertex
@@ -126,8 +113,8 @@ fn vertex(packed: Vertex) -> VertexOutput {
     out.world_position = mesh_functions::mesh_position_local_to_world(model, vec4<f32>(local, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
     out.uv = input.uv;
-    // Height above the foot before anything moved, and what stays of a ruin.
-    out.uv_b = vec2<f32>(input.position.y, stump(row, input.position));
+    // Height above the foot before anything moved.
+    out.uv_b = vec2<f32>(input.position.y, 0.0);
     out.color = vec4<f32>(1.0);
 
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -153,16 +140,12 @@ fn vertex(packed: Vertex) -> VertexOutput {
 }
 
 // True where this instance has no wall: not built yet, or knocked out.
-fn missing(row: Structure, world: vec3<f32>, height: f32, stump: f32, pixel: vec2<f32>) -> bool {
+fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
     if (row.flags & FLAG_PLAN) != 0u {
         // Drawn through a fine even screen, which lets the ground show without
         // breaking a single edge.
         let cell = vec2<u32>(pixel) % 3u;
         return cell.x == 0u && cell.y == 0u;
-    }
-    if (row.flags & FLAG_RUBBLE) != 0u {
-        // Most of it is broken small and buried; a few slabs stay whole.
-        return noise3(vec3<f32>(world.xz * 2.3, height * 1.5 + row.seed * 13.0)) < mix(0.62, 0.25, stump);
     }
     if row.built < 1.0 {
         // Courses go up a few stones at a time, never as a level cut.
@@ -182,7 +165,7 @@ fn missing(row: Structure, world: vec3<f32>, height: f32, stump: f32, pixel: vec
 @if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) {
-    if missing(structures[mesh[in.instance_index].tag], in.world_position.xyz, in.uv_b.x, in.uv_b.y, in.position.xy) { discard; }
+    if missing(structures[mesh[in.instance_index].tag], in.world_position.xyz, in.uv_b.x, in.position.xy) { discard; }
 }
 
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
@@ -192,11 +175,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let world = in.world_position.xyz;
     let height = in.uv_b.x;
 @if(MAY_DISCARD) {
-    if missing(row, world, height, in.uv_b.y, in.position.xy) { discard; }
+    if missing(row, world, height, in.position.xy) { discard; }
 }
     var pbr = pbr_input_from_standard_material(in, is_front);
     let mask = pbr.material.base_color.a;
     var color = pbr.material.base_color.rgb;
+    let pale = smoothstep(0.07, 0.20, dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)));
     var roughness = pbr.material.perceptual_roughness;
     let broad = noise3(world * 1.7 + row.seed * 11.0);
     let mid = noise3(world * 6.3);
@@ -229,20 +213,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let soot = smoothstep(1.05 - hurt * 0.75, 1.25 - hurt * 0.55, broad * 0.75 + height / max(row.head, 0.1) * 0.45);
     let crack = smoothstep(0.030, 0.0, abs(noise3(world * 4.1 + row.seed * 5.0) - 0.5)) * smoothstep(0.25, 0.7, hurt);
     color = mix(color, vec3<f32>(0.030, 0.026, 0.024), clamp(soot * hurt * 1.35 + crack * 0.7, 0.0, 0.93));
-    if (row.flags & FLAG_RUBBLE) != 0u {
-        color = mix(color, vec3<f32>(0.20, 0.175, 0.15), 0.45 + 0.3 * mid) * (0.6 + 0.5 * fine);
-        roughness = 0.97;
-    }
-
     var glow = vec3<f32>(0.0);
     var plan = vec3<f32>(0.0);
     if row.fire > 0.0 {
-        // Coals creep along the char and breathe.
+        // Stone and plaster blacken; timber glows along its cracks as well.
         let breath = 0.75 + 0.25 * sin(frame.time.x * 3.1 + broad * 20.0);
-        let vein = smoothstep(0.66, 0.84, noise3(world * vec3<f32>(15.0, 11.0, 15.0) - vec3<f32>(0.0, frame.time.x * 0.22, 0.0)));
+        let crackle = noise3(world * vec3<f32>(17.0, 9.0, 17.0) - vec3<f32>(0.0, frame.time.x * 0.12, 0.0));
+        let seat = smoothstep(0.52, 0.80, noise3(world * 3.1 + row.seed * 41.0 + frame.time.x * 0.05));
+        let vein = smoothstep(0.045, 0.0, abs(crackle - 0.5)) * seat;
         let char_ = clamp(row.fire * 1.3 * smoothstep(0.35, 0.75, broad + height * 0.18), 0.0, 1.0);
         color = mix(color, vec3<f32>(0.022, 0.018, 0.016), char_ * 0.85);
-        glow = mix(vec3<f32>(1.0, 0.12, 0.01), vec3<f32>(1.0, 0.30, 0.04), vein) * vein * smoothstep(0.35, 0.9, char_) * breath * 3200.0;
+        glow = mix(vec3<f32>(1.0, 0.12, 0.01), vec3<f32>(1.0, 0.30, 0.04), vein) * vein * smoothstep(0.35, 0.9, char_) * breath * 1300.0 * (1.0 - pale);
     }
     if (row.flags & FLAG_PLAN) != 0u {
         // An architect's drawing: walls, roofs and openings keep their light

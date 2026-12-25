@@ -137,6 +137,15 @@ impl Collapser<'_> {
         &self.shape.vertices[self.wedges[point as usize][0] as usize]
     }
 
+    /// How far the worst-served colour at `from` must change to move onto `to`.
+    fn repaint(&self, from: u32, to: u32) -> f32 {
+        let of = |point: u32| self.wedges[point as usize].iter().map(|&v| &self.shape.vertices[v as usize]);
+        let apart = |a: &Vertex, b: &Vertex| {
+            a.color.distance(b.color) + (a.livery - b.livery).abs() + f32::from(a.class != b.class) * 0.5
+        };
+        of(from).map(|a| of(to).map(|b| apart(a, b)).fold(f32::MAX, f32::min)).fold(0.0, f32::max)
+    }
+
     fn propose(&mut self, from: u32, to: u32) {
         let at = self.position[to as usize].extend(1.0).as_dvec4();
         let error = at.dot((self.quadric[from as usize] + self.quadric[to as usize]) * at).max(0.0);
@@ -144,10 +153,10 @@ impl Collapser<'_> {
         if a.part != b.part {
             return;
         }
-        let paint = a.color.distance(b.color) + (a.livery - b.livery).abs() + f32::from(a.class != b.class) * 0.5;
+        let paint = self.repaint(from, to);
         let length = self.position[from as usize].distance_squared(self.position[to as usize]);
         // A bare quadric calls a flat colour seam free to erase.
-        let cost = error + f64::from(length * length * paint) * 6.0 + f64::from(length) * 1e-7;
+        let cost = error + f64::from(length * length * paint) * 24.0 + f64::from(length) * 1e-7;
         self.heap.push(Candidate {
             cost,
             from,
@@ -219,7 +228,7 @@ impl Collapser<'_> {
         let old = self.shape.vertices[corner as usize];
         let score = |v: u32| {
             let new = self.shape.vertices[v as usize];
-            new.normal.dot(old.normal) - new.color.distance(old.color) - f32::from(new.class != old.class)
+            new.normal.dot(old.normal) - 4.0 * new.color.distance(old.color) - f32::from(new.class != old.class)
         };
         *self.wedges[point as usize]
             .iter()

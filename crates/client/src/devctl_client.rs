@@ -152,7 +152,7 @@ fn save_and_answer(
     }
 }
 
-fn write_png(image: Image, path: &str) -> Result<(), String> {
+pub fn write_png(image: Image, path: &str) -> Result<(), String> {
     if let Some(dir) = std::path::Path::new(path).parent()
         && !dir.as_os_str().is_empty()
     {

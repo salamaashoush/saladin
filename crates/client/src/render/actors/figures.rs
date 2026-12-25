@@ -450,6 +450,11 @@ impl Figure {
         units * self.unit * self.size * self.swell
     }
 
+    /// Takes the body away at once.
+    pub fn bury(&mut self, clock: f32) {
+        self.died = self.died.map(|_| clock - LIE - SINK - 1.0);
+    }
+
     pub fn dead(&self) -> bool {
         self.died.is_some()
     }
