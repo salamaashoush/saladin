@@ -182,7 +182,7 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::Ditch => ("Stops engines and slows men.", "Joined to fresh water it floods, and then nothing crosses."),
         BuildingKind::PitchTrench => ("Hidden until a fire arrow lights it.", "Burns for 20 seconds. Mud and rain spoil it."),
         BuildingKind::Well => ("Clean water. Lifts the mood of houses it reaches.", "Cheap and small. Set it among the houses."),
-        BuildingKind::GreatWork => ("Raised in three stages. Each one wins Cause for as long as it stands.", "Everybody sees it rise, whatever the fog. A stage that falls takes its Cause with it."),
+        BuildingKind::GreatWork => ("Raised in three stages, each of which wins Cause. Finished, it drains every enemy.", "Everybody sees it rise, whatever the fog. If it falls, the Cause it won is lost with it."),
         BuildingKind::Stakes => ("Breaks a charge.", "Hidden in tall grass. Men on foot walk through slowly."),
     }
 }
@@ -208,7 +208,10 @@ pub fn raise(k: BuildingKind, to: u8) -> (&'static str, String) {
         BuildingKind::GreatWork => {
             let cause = saladin_sim::structures::GREAT_CAUSE[usize::from(to.clamp(1, 3)) - 1] / 10;
             let name = if to == 3 { "Finish it" } else { "Raise the next stage" };
-            (name, format!("Wins {cause} Cause while it stands, and lifts the mood by {}.", saladin_sim::mood::PRIDE))
+            // Taken every two seconds, and told in whole points.
+            let drain = saladin_sim::cause::DRAIN_GREAT * 3;
+            let more = if to == 3 { format!(" Every enemy then loses {drain} Cause a minute.") } else { String::new() };
+            (name, format!("Wins {cause} Cause while it stands, and lifts the mood by {}.{more}", saladin_sim::mood::PRIDE))
         }
         BuildingKind::House => ("Add a storey", format!("Beds for {} more.", beds(k, to) - beds(k, to - 1))),
         BuildingKind::Store => ("Enlarge it", format!("Room for {} more of every good.", room_in(k, to) - room_in(k, to - 1))),

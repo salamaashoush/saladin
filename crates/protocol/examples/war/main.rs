@@ -458,6 +458,7 @@ fn ends(matches: u64, minutes: u64) {
                     let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
                     let (mut blow, mut holders, mut razed) = (None, BTreeMap::<u64, u64>::new(), 0);
                     let (mut loose, mut stuck, mut stormed) = (Loose::default(), Stuck::default(), Vec::new());
+                    let mut hallowed: Vec<String> = Vec::new();
                     let (mut taken, mut rode) = (Vec::new(), BTreeMap::<u64, (V2, u64)>::new());
                     let mut homes = BTreeMap::<u64, V2>::new();
                     while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
@@ -468,6 +469,7 @@ fn ends(matches: u64, minutes: u64) {
                             match e {
                                 Event::Fell { .. } => blow = blow.or(Some(tick)),
                                 Event::Razed { .. } => razed += 1,
+                                Event::Hallowed { owner, stage, .. } => hallowed.push(format!("{owner}/{stage} {}", clock(tick))),
                                 _ => {}
                             }
                         }
@@ -505,13 +507,14 @@ fn ends(matches: u64, minutes: u64) {
                     let (ended, winner) = (w.resource::<Tick>().0, w.resource::<Match>().winner);
                     let over = w.resource::<Match>().phase == Phase::Over;
                     let mut told = format!(
-                        "seed {} {} at {}, winner {winner:?}, first blood {}, {razed} pieces razed, sieges {stormed:?}, minutes of the City by holder {holders:?}, towns standing about {:?}\n    commanders taken: {}",
+                        "seed {} {} at {}, winner {winner:?}, first blood {}, {razed} pieces razed, sieges {stormed:?}, minutes of the City by holder {holders:?}, towns standing about {:?}\n    commanders taken: {}\n    great works: {}",
                         11 + n * 7,
                         if over { "ended" } else { "OPEN" },
                         clock(ended),
                         blow.map_or("-".into(), clock),
                         loose.spells,
                         taken.join("; "),
+                        hallowed.join("; "),
                     );
                     for p in 1..=u64::from(players) {
                         let (c, r) = (get::<Cause>(w, p).unwrap(), get::<Realm>(w, p).unwrap());
@@ -564,7 +567,7 @@ impl Loose {
 /// `Faction` less the second, averaged over many matches.
 fn gap(matches: u64, minutes: u64) {
     let next = std::sync::atomic::AtomicU64::new(0);
-    let done = std::sync::Mutex::new(Vec::<(u64, [f64; 14])>::new());
+    let done = std::sync::Mutex::new(Vec::<(u64, [f64; 15])>::new());
     std::thread::scope(|s| {
         for _ in 0..number("THREADS", 16) {
             s.spawn(|| {
@@ -588,7 +591,7 @@ fn gap(matches: u64, minutes: u64) {
                         if !tick.is_multiple_of(5 * 1200) {
                             continue;
                         }
-                        let mut of = [[0.0; 14]; 2];
+                        let mut of = [[0.0; 15]; 2];
                         for p in 1..=2u64 {
                             let side = get::<Realm>(w, p).unwrap().faction as usize;
                             let (led, cap) = commands::strength_led(w, p);
@@ -613,7 +616,7 @@ fn gap(matches: u64, minutes: u64) {
     for minute in (5..=minutes).step_by(5) {
         let of: Vec<_> = done.iter().filter(|d| d.0 == minute).map(|d| d.1).collect();
         let n = of.len() as f64;
-        let line: Vec<String> = ["cause", "people", "led", "cap", "city", "slain", "lost", "tolls: city", "country", "open", "dead", "companies", "commander", "keep"]
+        let line: Vec<String> = ["cause", "people", "led", "cap", "city", "slain", "lost", "tolls: city", "country", "open", "dead", "companies", "commander", "keep", "great"]
             .iter()
             .enumerate()
             .map(|(i, name)| {

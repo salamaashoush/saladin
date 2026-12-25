@@ -63,6 +63,7 @@ pub(super) fn judge(world: &mut World) {
             keep_city(world, lay);
             if tick.is_multiple_of(40) {
                 bill.extend(drain(lay));
+                bill.extend(outshone(world, lay));
             }
         }
         charge(world, &bill);
@@ -158,6 +159,19 @@ fn drain(lay: &Lay) -> Bill {
         });
         let (city, wide) = city_drain(site.linked, country(ours) > country(s.team), endowed.count() as i32);
         bill.extend([(s.id, Toll::City, city), (s.id, Toll::Country, wide)]);
+    }
+    bill
+}
+
+/// Every finished great work shames the enemies of whoever raised it.
+fn outshone(world: &World, lay: &Lay) -> Bill {
+    let mut bill = Vec::new();
+    for g in super::great_works(world).iter().filter(|g| g.finished()) {
+        if lay.side(g.owner).is_none_or(|s| s.fallen) {
+            continue;
+        }
+        let team = lay.team(g.owner);
+        bill.extend(lay.sides.iter().filter(|s| !s.fallen && hostile(s.team, team)).map(|s| (s.id, Toll::Great, DRAIN_GREAT)));
     }
     bill
 }

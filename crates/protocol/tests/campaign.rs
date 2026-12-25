@@ -446,6 +446,29 @@ fn the_city_drains_its_holders_rivals_and_half_as_fast_once_he_is_cut_off() {
 }
 
 #[test]
+fn a_finished_great_work_wears_down_every_enemy_until_it_falls() {
+    let mut app = war(levant(), &[0, 1]);
+    let work = |app: &mut App, level| {
+        let k = keep(app, 1);
+        let by = get::<Building>(app.world(), k).unwrap().at.step(9, 0);
+        setup::raise_piece(app.world_mut(), 1, BuildingKind::GreatWork, by, 0, level)
+    };
+    let lost = |app: &mut App| {
+        let before = (cause(app, 1), cause(app, 2));
+        secs(app, 20);
+        (before.0 - cause(app, 1), before.1 - cause(app, 2))
+    };
+    let walls = work(&mut app, 2);
+    assert_eq!(lost(&mut app), (0, 0), "an unfinished one shames nobody");
+    commands::raze(app.world_mut(), walls);
+    let whole = work(&mut app, 3);
+    assert_eq!(lost(&mut app), (0, 10 * DRAIN_GREAT));
+    assert_eq!(get::<Cause>(app.world(), 2).unwrap().tolls[Toll::Great as usize], 10 * DRAIN_GREAT);
+    commands::raze(app.world_mut(), whole);
+    assert_eq!(lost(&mut app), (0, 0));
+}
+
+#[test]
 fn the_city_costs_nobody_anything_before_its_hour() {
     let (mut app, _) = crowned(6);
     secs(&mut app, 60);

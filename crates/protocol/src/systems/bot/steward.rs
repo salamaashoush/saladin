@@ -235,11 +235,13 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
             desk.orders.push(PlayerCommand::Prioritise { building: p.id, first: true });
         }
     }
+    // A great work is worth the hands of four common buildings.
+    let grand = if h.buildings.iter().any(|p| p.rising && p.b.kind == BuildingKind::GreatWork) { 4 } else { 0 };
     let mut shares = town::labour(&Labour {
         heads: h.heads,
         farms: i32::from(standing[BuildingKind::Farm as usize]),
         shops,
-        sites: sites + trek + ((walls + 11) / 12).min(4),
+        sites: sites + trek + grand + ((walls + 11) / 12).min(4),
         short,
         stock: free,
         hungry: bread < 40 + h.heads * 3,

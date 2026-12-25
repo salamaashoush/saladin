@@ -567,6 +567,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         guard: spare * quality + KEEP_GUARD,
         toil: Fx::ZERO,
     });
+    let shrines = crate::systems::great_works(world);
     let home_field = desk.field(h.seat);
     let nearest = mind
         .wits
@@ -596,7 +597,8 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         places.push(Place {
             ground: war::Ground::Seat,
             hold: -Fx::ONE,
-            yields: Fx::ZERO,
+            // His finished great work wears us down for as long as it stands.
+            yields: if shrines.iter().any(|g| g.owner == r.player && g.finished()) { fx!("0.35") } else { Fx::ZERO },
             fort,
             siege,
             hew: hew.to_num::<i32>().clamp(30, 900) as u16,

@@ -432,7 +432,7 @@ pub fn price_at(kind: BuildingKind, level: u8) -> Goods {
 
 /// Cause, in tenths, that each stage of a great work wins its realm, and that is
 /// lost again with it.
-pub const GREAT_CAUSE: [i32; 3] = [400, 600, 1000];
+pub const GREAT_CAUSE: [i32; 3] = [300, 300, 400];
 
 pub fn great_name(faction: crate::Faction) -> &'static str {
     match faction {

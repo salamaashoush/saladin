@@ -289,8 +289,10 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
             let done = usize::from(stage) == saladin_sim::structures::GREAT_CAUSE.len();
             let how = if done { "is finished" } else { "has risen another stage" };
             match side(owner) {
+                Side::Mine if done => (Icon::Crown, format!("Your {work} {how}. Every enemy's Cause drains while it stands."), Fair, at),
                 Side::Mine => (Icon::Crown, format!("Your {work} {how}. The Cause gains."), Fair, at),
                 Side::Ally => (Icon::Crown, format!("The {work} of {} {how}.", name(owner)), Fair, at),
+                _ if done => (Icon::Crown, format!("The {work} of {} {how}. Your Cause drains until it falls.", name(owner)), Grave, at),
                 _ => (Icon::Crown, format!("The {work} of {} {how}. Their Cause gains.", name(owner)), Warning, at),
             }
         }

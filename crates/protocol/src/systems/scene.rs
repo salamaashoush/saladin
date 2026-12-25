@@ -178,6 +178,12 @@ pub struct Great {
     pub next: Fx,
 }
 
+impl Great {
+    pub fn finished(&self) -> bool {
+        usize::from(self.stage) == saladin_sim::structures::GREAT_CAUSE.len()
+    }
+}
+
 pub fn great_works(world: &World) -> Vec<Great> {
     let mut out = Vec::new();
     if let Some(mut q) = world.try_query::<(&GameId, &Owner, &Building, Option<&Raising>)>() {

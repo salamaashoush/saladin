@@ -11,7 +11,7 @@ use saladin_protocol::{
     Building, Burning, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Mine, Muster, Node, Owner, Raising, Settler, Struck,
     TICKS_PER_SECOND, Tick, Workshop, Yard,
 };
-use saladin_sim::labour::{FARM_HANDS, SHOP_HANDS, SITE_HANDS, SHOP_STACK, work_of, work_to_raise};
+use saladin_sim::labour::{FARM_HANDS, GREAT_HANDS, SHOP_HANDS, SITE_HANDS, SHOP_STACK, work_of, work_to_raise};
 use saladin_sim::fortress::{door_secs, sap_secs};
 use saladin_sim::structures::Recipe;
 use saladin_sim::{BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Wait, company_def};
@@ -206,6 +206,7 @@ impl Rows<'_, '_> {
             hot: struck.is_some_and(|s| self.tick.0 < s.0 + 10 * TICKS_PER_SECOND),
             wait: town.held_up.iter().find(|(i, ..)| *i == id).map(|(.., w)| *w),
             hands: i32::from(match b.kind {
+                BuildingKind::GreatWork if raising.is_some() => GREAT_HANDS,
                 _ if raising.is_some() => SITE_HANDS,
                 BuildingKind::Farm => FARM_HANDS,
                 _ if shop.is_some() => SHOP_HANDS,

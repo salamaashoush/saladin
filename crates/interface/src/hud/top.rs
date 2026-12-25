@@ -374,7 +374,7 @@ fn cause_bar(c: &Common, b: &Banner, right: bool, w: f32, h: f32, me: &Banner) -
         _ => format!("{} of 1000 left. {}", b.cause, words::count(b.sites, "place held", "places held")),
     };
     let tip = Tip::new(title, state).deep(
-        "Drained by men lost beyond those slain, by a fallen Keep (400) or commander (250), and by an enemy in the City. At nothing, the host dissolves. Help is offered at 750, 500 and 250.",
+        "Drained by men lost beyond those slain, by a fallen Keep (400) or commander (250), by an enemy in the City and by his finished great work. At nothing, the host dissolves. Help is offered at 750, 500 and 250.",
     );
     // Whole hundredths and half a pixel: what does not show is not laid out.
     let width = ((w - 4.) * part.clamp(0., 1.)).round();

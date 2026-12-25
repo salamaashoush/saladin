@@ -25,6 +25,9 @@ pub const HAIL_GAIN: i32 = 600;
 pub const DRAIN_CITY: i32 = 20;
 pub const DRAIN_COUNTRY: i32 = 5;
 pub const DRAIN_OPEN: i32 = 5;
+/// What a finished great work takes from every enemy of its owner, wherever the
+/// City is: less than half of what the City takes, and it cannot be marched past.
+pub const DRAIN_GREAT: i32 = 8;
 /// After this long a war nobody is winning wears everyone down twice as fast.
 pub const WEARY: u64 = 20 * 60 * 20;
 /// Drain one endowment turns away, and the most they turn away together.
@@ -42,7 +45,7 @@ pub const TOLL_KEEP: i32 = 4_000;
 
 u8_enum!(
     /// What Cause was lost to.
-    Toll { City = 0, Country = 1, Open = 2, Dead = 3, Companies = 4, Commander = 5, Keep = 6 } default City
+    Toll { City = 0, Country = 1, Open = 2, Dead = 3, Companies = 4, Commander = 5, Keep = 6, Great = 7 } default City
 );
 
 pub const TOLLS: usize = Toll::ALL.len();
