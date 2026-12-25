@@ -135,7 +135,7 @@ fn match_figures(
         if let Some(mut figure) = current.and_then(|e| figures.get_mut(e).ok()) {
             if figure.draw.look == draw.look && figure.draw.livery.side == draw.livery.side && figure.died.is_none() {
                 if cast.seen != scene.revision {
-                    figure.follow(draw, scene.step, frame.time.z);
+                    figure.follow(draw, scene.step, frame.time.z, scene.again);
                     figure.age = scene.ahead - frame.time.z;
                 } else if figure.draw.selected != draw.selected {
                     figure.draw.selected = draw.selected;
@@ -227,7 +227,11 @@ impl Figure {
         figure
     }
 
-    fn follow(&mut self, draw: &FigureDraw, step: f32, dt: f32) {
+    fn follow(&mut self, draw: &FigureDraw, step: f32, dt: f32, again: bool) {
+        if again && draw.at == self.draw.at {
+            self.draw = *draw;
+            return;
+        }
         let gone = draw.at.distance(self.draw.at);
         let span = if step > 0.0 { step } else { dt.max(1e-4) };
         let shown = self.shown(step);
@@ -240,7 +244,9 @@ impl Figure {
             self.flight = None;
             self.felled = None;
         }
-        self.from = if step > 0.0 { shown } else { draw.at };
+        // From where he was, not from where he was last seen: a picture that comes
+        // once a tick shows him at the start of his step and he would never leave it.
+        self.from = if step > 0.0 { self.draw.at } else { draw.at };
         // Nobody walks ten tiles in a tick: that is a landing or a load.
         if felled {
             self.from = draw.at;
@@ -557,7 +563,7 @@ mod tests {
         for _ in 0..(seconds / step) as usize {
             let mut draw = figure.draw;
             edit(&mut draw);
-            figure.follow(&draw, step, step);
+            figure.follow(&draw, step, step, false);
             figure.age = step;
             *clock += step;
             figure.act(*clock);
@@ -578,6 +584,32 @@ mod tests {
             let low = quarter as f32 * 0.25;
             let share = phases.iter().filter(|p| (low..low + 0.25).contains(*p)).count();
             assert!((6..=26).contains(&share), "{share} of 60 men share a quarter of the step");
+        }
+    }
+
+    /// Pictures that come once a tick, or more seldom, still show him where he is.
+    #[test]
+    fn he_keeps_up_however_few_pictures_there_are() {
+        const TICK: f32 = 0.05;
+        for (frame, late) in [(TICK, 0.0), (TICK * 3.0, 0.0), (TICK * 2.0, 0.013), (0.018, 0.0)] {
+            let mut man = figure(FigureLook::SpearGuard, 9);
+            let (mut now, mut told) = (late, 0);
+            for _ in 0..80 {
+                now += frame;
+                let tick = (now / TICK + 1e-3) as i32;
+                if tick != told {
+                    let gone = (tick - told) as f32;
+                    let mut draw = man.draw;
+                    draw.at.z = tick as f32 * 0.06;
+                    man.follow(&draw, gone * TICK, frame, false);
+                    man.age = now - tick as f32 * TICK + (gone - 1.0) * TICK;
+                    told = tick;
+                    let due = (now / TICK - 1.0) * 0.06;
+                    assert!((man.shown(gone * TICK).z - due).abs() < 0.004, "{frame}: at {} and due at {due}", man.shown(gone * TICK).z);
+                } else {
+                    man.age += frame;
+                }
+            }
         }
     }
 
@@ -602,7 +634,7 @@ mod tests {
         let mut thrown = man.draw;
         thrown.at = Vec3::X * 0.8;
         thrown.activity = Activity::Down;
-        man.follow(&thrown, 0.05, 0.05);
+        man.follow(&thrown, 0.05, 0.05, false);
         man.act(100.05);
         assert_eq!((man.clip, man.speed), (Clip::Thrown, 0.0));
         assert!((man.felled.unwrap() + std::f32::consts::FRAC_PI_2).abs() < 1e-4);

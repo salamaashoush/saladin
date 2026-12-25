@@ -171,7 +171,9 @@ def crowd(kind, side, detail=0):
             else:
                 take(m, _standing(side, who, n, manner), (x, z), turn, n=n)
         if kind == "elders":
-            _blanket(m, 0.0, 0.02, 1.10, 0.80) if side == "crusader" else _rug(m, 0.0, 0.02, 1.15, 0.80, 2)
+            under = len(m.pieces)
+            _blanket(m, 0.0, -0.06, 0.92, 0.66) if side == "crusader" else _rug(m, 0.0, -0.06, 0.92, 0.66, 0)
+            m.spared = range(under, len(m.pieces))
             m.box((0, 0.05, 0.04), (0.26, 0.07, 0.20), OAK, TIMBER)
             for i in range(5):
                 m.loft([(0.085, 0.012, 0.012), (0.105, 0.012, 0.012)], CREAM if i % 2 else SOOT, STONE, 6, at=(-0.09 + i * 0.045, 0.02 + 0.05 * (i % 2)))

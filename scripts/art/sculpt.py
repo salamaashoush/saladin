@@ -28,6 +28,8 @@ class Sculpt:
     coarse = 1.0
     # Share of its triangles a finished model keeps.
     share = 1.0
+    # Which pieces keep all of theirs: a thin flat thing folds up when edges go.
+    spared = range(0)
 
     def __init__(self, name, seed=0, unit=1.0):
         self.name, self.unit = name, unit
@@ -235,12 +237,14 @@ class Sculpt:
         pieces = []
         for part in dict.fromkeys(piece[0] for piece in self.pieces):
             points, faces, colors, kinds = [], [], [], []
-            for own, shape, sides, tints, surface in self.pieces:
-                if own == part:
+            for n, (own, shape, sides, tints, surface) in enumerate(self.pieces):
+                if own == part and n not in self.spared:
                     faces += [tuple(i + len(points) for i in f) for f in sides]
                     kinds += [surface] * len(sides)
                     points += shape
                     colors += tints
+            if not faces:
+                continue
             mesh = bpy.data.meshes.new("whole")
             mesh.from_pydata(points, [], faces)
             mesh.color_attributes.new("Col", "FLOAT_COLOR", "POINT").data.foreach_set("color", [v for c in colors for v in (*c, 1.0)])
@@ -260,7 +264,8 @@ class Sculpt:
                     pieces.append((part, [places[i] for i in used], [tuple(used[i] for i in f) for f in chosen], [tints[i] for i in used], surface))
             bpy.data.objects.remove(obj)
             bpy.data.meshes.remove(mesh)
-        self.pieces = pieces
+        self.pieces = pieces + [self.pieces[n] for n in self.spared]
+        self.spared = range(0)
         return self
 
     def triangles(self):

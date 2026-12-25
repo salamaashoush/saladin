@@ -120,6 +120,7 @@ struct Life {
     side: Side,
     homes: usize,
     works: u32,
+    found: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -999,11 +1000,21 @@ impl Describer<'_> {
     /// else is in their way.
     fn live(&mut self, draw: &StructureDraw, homes: usize) {
         let side = draw.livery.side;
-        let life = Life { look: draw.look, side, homes, works: self.works.version };
+        let life = Life { look: draw.look, side, homes, works: self.works.version, found: self.memory.deposits.len() };
         if self.memory.lives.insert(draw.id, life) == Some(life) {
             return;
         }
         let turn = Quat::from_rotation_y(draw.facing);
+        // Nobody spreads a rug on a pool of pitch or strings washing over a quarry.
+        let taken: Vec<(Vec2, f32)> = self.memory.deposits.values().filter_map(|d| {
+            let room = match d.kind {
+                NodeKind::Stone | NodeKind::Iron | NodeKind::Gold | NodeKind::Pitch => 1.6,
+                NodeKind::Timber => 0.7,
+                NodeKind::Fish | NodeKind::Herd => return None,
+            };
+            let at = d.draw.at.xz();
+            (at.distance(draw.at.xz()) < 8.0).then_some((at, room))
+        }).collect();
         let mut pieces = town_life::about(draw.look, side, draw.id).iter();
         for n in 0..town_life::MOST as u64 {
             let id = draw.id | (town_life::FIRST + n) << EXTRA;
@@ -1011,7 +1022,8 @@ impl Describer<'_> {
                 let at = draw.at.xz() + (turn * p.at.extend(0.0).xzy()).xz();
                 let t = tile(at);
                 // Its own yard may hold it, but nobody else's.
-                let free = self.works.cell(t).is_none_or(|c| c.id == draw.id) && self.map.passable(Domain::Land, t);
+                let free = self.works.cell(t).is_none_or(|c| c.id == draw.id) && self.map.passable(Domain::Land, t)
+                    && taken.iter().all(|(there, room)| there.distance(at) > *room);
                 free.then(|| PropDraw {
                     id,
                     look: p.look(side),
@@ -1340,6 +1352,7 @@ pub fn describe(
     if memory.tick == Some(tick.0) && !selection.is_changed() {
         return;
     }
+    let again = memory.tick == Some(tick.0);
     let gone = match memory.tick {
         // The same moment, told again with something else in hand.
         Some(before) if before == tick.0 => scene.step / TICK,
@@ -1348,7 +1361,9 @@ pub fn describe(
     };
     memory.tick = Some(tick.0);
     scene.begin(gone * TICK);
-    scene.ahead = pace.overstep;
+    // What is shown is always one tick old, however many went by since the last look.
+    scene.ahead = pace.overstep + (gone - 1.0) * TICK;
+    scene.again = again;
     let men = rows.men.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let folk = rows.settlers.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let leaders = rows.leaders.iter().map(|row| (row.0.0, flat(row.2.pos)));

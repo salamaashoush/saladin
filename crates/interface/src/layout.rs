@@ -36,7 +36,7 @@ impl Canvas {
     /// Left and right of what hangs from the top middle. On a small screen it
     /// takes what the ledger and the tidings leave.
     pub fn crown(&self) -> (f32, f32) {
-        if self.narrow() { (706., 345.) } else { (0., 0.) }
+        if self.narrow() { (748., 345.) } else { (0., 0.) }
     }
 
     pub fn narrow(&self) -> bool {

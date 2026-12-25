@@ -462,6 +462,8 @@ pub struct ActorScene {
     pub step: f32,
     /// How much of the next step had already gone when this was described.
     pub ahead: f32,
+    /// The same moment told once more with something else in hand.
+    pub again: bool,
     pub figures: Vec<FigureDraw>,
     pub structures: Vec<StructureDraw>,
     /// Scenery told anew each time.
@@ -499,6 +501,7 @@ impl ActorScene {
         self.revision += 1;
         self.step = step;
         self.ahead = 0.0;
+        self.again = false;
         self.figures.clear();
         self.structures.clear();
         self.props.clear();
