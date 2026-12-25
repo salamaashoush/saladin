@@ -300,7 +300,7 @@ fn two_bushels_go_further_as_bread() {
             raise(&mut app, BuildingKind::Mill, 5, 6);
             raise(&mut app, BuildingKind::Bakery, 0, 6);
             let farm = find(app.world_mut(), BuildingKind::Farm).unwrap().0;
-            ask(&mut app, C::Demolish { building: farm }).unwrap();
+            ask(&mut app, C::Demolish { buildings: vec![farm] }).unwrap();
         }
         get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::of(&[(Good::Grain, 200)]);
         let was = settlers(app.world_mut()).len() as i32;
@@ -532,6 +532,35 @@ fn a_walled_in_town_says_there_is_no_way_out() {
 }
 
 #[test]
+fn a_wall_is_taken_down_in_one_order() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &EVERYTHING);
+    let keep = find(app.world_mut(), BuildingKind::Keep).unwrap();
+    let from = keep.1.at.step(-4, 9);
+    let line = |to: Tile| C::Draw { kind: BuildingKind::Palisade, corners: vec![from, to], thick: 1, level: 1, towers: false };
+    ask(&mut app, line(from.step(5, 0))).unwrap();
+    until(&mut app, 240, "the palisade stands", |w| w.query::<&Raising>().iter(w).count() == 0);
+    ask(&mut app, line(from.step(9, 0))).unwrap();
+    let fence = |app: &mut App| -> Vec<u64> {
+        let mut all = app.world_mut().query::<(&GameId, &Building)>();
+        all.iter(app.world()).filter(|(_, b)| b.kind == BuildingKind::Palisade).map(|(id, _)| id.0).collect()
+    };
+    let mut buildings = fence(&mut app);
+    assert_eq!(buildings.len(), 10, "six stand and four are drawn");
+    let back: i32 = buildings.iter().map(|&id| commands::recovers(app.world(), id).get(Good::Wood)).sum();
+    let before = stock(&app).get(Good::Wood);
+    // The Keep among them stays, and does not save the rest.
+    buildings.push(keep.0);
+    ask(&mut app, C::Demolish { buildings }).unwrap();
+    assert!(fence(&mut app).is_empty());
+    assert!(back > 0 && stock(&app).get(Good::Wood) >= before + back);
+    assert!(find(app.world_mut(), BuildingKind::Keep).is_some());
+    let cried = app.world().resource::<Chronicle>().0.iter().any(|e| matches!(e, saladin_protocol::Event::Razed { .. }));
+    assert!(!cried, "nobody is told that he lost what he took down himself");
+    assert_eq!(ask(&mut app, C::Demolish { buildings: vec![keep.0] }), Err(Why::WrongKind));
+}
+
+#[test]
 fn a_glut_sells_for_less_and_the_price_comes_back() {
     let mut app = meadow(&[]);
     grant(&mut app, &EVERYTHING);
@@ -575,7 +604,7 @@ fn a_store_that_falls_takes_its_share_and_one_pulled_down_does_not() {
     grant(&mut app, &EVERYTHING);
     let store = raise(&mut app, BuildingKind::Store, 5, 0);
     let before = stock(&app).get(Good::Stone);
-    ask(&mut app, C::Demolish { building: store }).unwrap();
+    ask(&mut app, C::Demolish { buildings: vec![store] }).unwrap();
     assert!(stock(&app).get(Good::Stone) >= before);
 }
 

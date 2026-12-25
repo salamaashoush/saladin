@@ -37,7 +37,7 @@ pub fn acts(world: &mut World, mut read: Local<bevy::ecs::message::MessageCursor
             Act::Pick(pick) => select::pick(world, pick),
             Act::Verb(verb) => orders::obey(world, verb),
             Act::Mode(mode) => {
-                world.insert_resource(build::Pen::default());
+                world.resource_mut::<build::Pen>().put_down();
                 world.insert_resource(mode);
             }
             Act::OrderAt { at, queued } => orders::at(world, at, queued),
@@ -83,7 +83,7 @@ pub fn press(world: &mut World) {
             if mode == Mode::Select {
                 select::take(world, Selection::default());
             } else {
-                world.insert_resource(build::Pen::default());
+                world.resource_mut::<build::Pen>().put_down();
                 world.insert_resource(Mode::Select);
             }
             continue;

@@ -144,17 +144,12 @@ fn vertex(packed: Vertex) -> VertexOutput {
 
 // True where this instance has no wall: not built yet, or knocked out.
 fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
-    if (row.flags & FLAG_PLAN) != 0u {
-        // Drawn through a fine even screen, which lets the ground show without
-        // breaking a single edge.
-        let cell = vec2<u32>(pixel) % 3u;
-        return cell.x == 0u && cell.y == 0u;
-    }
+    if (row.flags & FLAG_PLAN) != 0u { return false; }
     if (row.flags & FLAG_LAID) != 0u {
         // The rest stands over its first course as a thin veil, so that a wall
         // yet to be built is still seen among trees.
-        let cell = vec2<u32>(pixel);
-        return height > COURSE && (cell.x + cell.y) % 2u == 0u;
+        let cell = vec2<u32>(pixel) % 2u;
+        return height > COURSE && cell.x == 0u && cell.y == 0u;
     }
     if row.built < 1.0 {
         // Courses go up a few stones at a time, never as a level cut.
@@ -240,11 +235,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // and shade, lit from one side whatever the hour, in a single ink.
         let paint = dot(pbr.material.base_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         let lit = 0.30 + 0.70 * clamp(dot(pbr.N, normalize(vec3<f32>(0.25, 0.75, 0.60))), 0.0, 1.0);
-        let tone = clamp(lit * mix(0.45, 1.35, smoothstep(0.02, 0.55, paint)), 0.0, 1.25);
+        // Dark timber must read as well as pale stone, so paint only shades it.
+        let hollow = pbr.diffuse_occlusion.g;
+        let tone = clamp(lit * mix(0.80, 1.25, smoothstep(0.01, 0.55, paint)) * mix(0.45, 1.0, hollow), 0.0, 1.25);
         let edge = pow(1.0 - clamp(dot(pbr.N, pbr.V), 0.0, 1.0), 3.0);
-        let ink = mix(team * 0.10, mix(team, vec3<f32>(1.0, 0.97, 0.86), 0.22), smoothstep(0.10, 1.05, tone));
+        let ink = mix(team * 0.22, mix(team, vec3<f32>(1.0, 0.97, 0.86), 0.38), smoothstep(0.12, 1.0, tone));
         color = vec3<f32>(0.0);
-        plan = ink * select(1.1, 1.6, veiled) + team * edge * 0.35;
+        plan = ink * select(1.0, 1.15, veiled) + team * edge * 0.35;
         roughness = 1.0;
     }
 

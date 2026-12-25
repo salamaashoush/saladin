@@ -8,7 +8,7 @@ use saladin_protocol::{Building, Owner, Realm};
 use saladin_sim::battle_line::{Muster, Station, pitch, slot_at};
 use saladin_sim::companies::company_def;
 use saladin_sim::formation::heading_dir;
-use saladin_sim::placement::{centre, covered};
+use saladin_sim::placement::{centre, covered, is_curtain};
 use saladin_sim::structures::{Pen as PenKind, structure_def};
 use saladin_sim::{BuildState, BuildingKind, Shape, Tile};
 
@@ -19,7 +19,7 @@ use super::{me, orders, row, team_of};
 use crate::render::actors::scene::{ActorScene, LineDraw, Livery, RingDraw, Stage, StructureDraw};
 use crate::render::core::sim_source::flat;
 use crate::render::flora::plants::PlannedOver;
-use crate::render::sync::{drawn_centre, links, livery_of, structure_look, structure_yaw};
+use crate::render::sync::{drawn_centre, links, livery_of, structure_look, structure_yaw, top};
 use crate::terrain::{HeightField, height_at};
 
 pub const ALLOWED: u32 = 0x4FBF6A;
@@ -154,9 +154,10 @@ pub fn draw(world: &mut World) {
         }
         if structure_def(plan.kind).pen == PenKind::Line {
             let line: std::collections::HashSet<Tile> = tiles.iter().filter(|t| t.1.is_none()).map(|t| t.0).collect();
+            let line = |t: Tile| line.contains(&t) || hidden(t) || curtain(world, mine, t) >= Some(top(plan.kind, plan.level));
             let palisade = plan.kind == BuildingKind::Palisade;
             for (tile, fault) in tiles.iter().filter(|t| !hidden(t.0)) {
-                let joined = links(*tile, palisade, |t| line.contains(&t));
+                let joined = links(*tile, palisade, line);
                 sketch.piece(map, field, plan, *tile, tint(fault.is_none()), joined);
             }
         } else if let Some((corner, fault)) = tiles.first() {
@@ -181,13 +182,24 @@ pub fn draw(world: &mut World) {
     };
     planned.extend(world.resource::<saladin_protocol::Works>().plans_of(mine).map(|t| (t.tx, t.ty)));
 
+    if *world.resource::<Mode>() == Mode::Raze {
+        sketch.stroke(REFUSED, world.resource::<super::strike::Strike>().tiles.iter().flat_map(|t| outline(*t)));
+    }
+
     let echo = world.resource::<Echo>();
-    for laid in &echo.laid {
-        sketch.piece(map, field, laid.plan, laid.at, side, 0);
+    let laid = echo.laid.iter().filter(|laid| is_curtain(laid.plan.kind));
+    let laid: std::collections::HashSet<Tile> = laid.flat_map(|laid| covered(laid.plan.kind, laid.at, laid.plan.facing)).collect();
+    let first = sketch.plans.len();
+    for piece in &echo.laid {
+        let palisade = piece.plan.kind == BuildingKind::Palisade;
+        let joined = links(piece.at, palisade, |t| laid.contains(&t) || curtain(world, mine, t) >= Some(top(piece.plan.kind, piece.plan.level)));
+        sketch.piece(map, field, piece.plan, piece.at, side, joined);
+        let laid = piece;
         if structure_look(laid.plan.kind, 1).is_none() {
             sketch.stroke(DRAFTED, outline(laid.at));
         }
     }
+    sketch.plans[first..].iter_mut().for_each(|draw| draw.stage = Stage::Laid);
     for (at, colour, age) in &echo.marks {
         let at = flat(*at);
         let gone = age / MARK_SECONDS;
@@ -217,6 +229,14 @@ pub fn draw(world: &mut World) {
     }
     scene.plan_rings = sketch.rings;
     scene.plan_lines = sketch.lines;
+}
+
+/// How high a line of his runs on here, raised or only drawn.
+fn curtain(world: &World, mine: u64, t: Tile) -> Option<u8> {
+    let works = world.resource::<saladin_protocol::Works>();
+    let stands = works.cell(t).filter(|c| c.owner == mine && c.state != BuildState::Rubble).map(|c| c.id);
+    let piece = row::<Building>(world, stands.or_else(|| works.plan(mine, t))?)?;
+    is_curtain(piece.kind).then(|| top(piece.kind, piece.level))
 }
 
 /// How far the building would reach once it stands.

@@ -33,6 +33,8 @@ fn stems(kind: BuildingKind, faction: Faction) -> Vec<String> {
         own.push(c.to_ascii_lowercase());
     }
     let model = match kind {
+        // One piece of a line says little: its picture shows a run of it.
+        BuildingKind::Wall | BuildingKind::Palisade => return vec![format!("{own}_run"), own],
         BuildingKind::Store => "storehouse",
         BuildingKind::Shrine => "mosque",
         BuildingKind::Fishery => "fishing_hut",

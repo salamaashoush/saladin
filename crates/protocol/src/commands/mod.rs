@@ -60,7 +60,8 @@ pub enum PlayerCommand {
     /// Undo a blueprint or a site; `whole` takes everything drawn with it.
     Cancel { building: u64, whole: bool },
     Upgrade { building: u64 },
-    Demolish { building: u64 },
+    /// Take these down, sites and drawings among them, for part of their price.
+    Demolish { buildings: Vec<u64> },
     SetGate { building: u64, stance: GateStance },
     Ignite { building: u64 },
     Prioritise { building: u64, first: bool },
@@ -107,7 +108,8 @@ impl PlayerCommand {
             | PlayerCommand::Detach { men: v }
             | PlayerCommand::Merge { from: v, .. }
             | PlayerCommand::Assign { settlers: v, .. }
-            | PlayerCommand::Release { settlers: v } => v.len(),
+            | PlayerCommand::Release { settlers: v }
+            | PlayerCommand::Demolish { buildings: v } => v.len(),
             PlayerCommand::Draw { corners, .. } => corners.len(),
             _ => 0,
         }
@@ -321,4 +323,4 @@ fn team_of(world: &World, player: u64) -> u8 {
 
 pub use army::{men_of, place_of_subject, stations, strength_led};
 pub(crate) use army::{HONOURS_AT, dress, refuge, turn_out};
-pub use town::{check_build, check_line, fit, prospect, raze, ring, towers_along};
+pub use town::{check_build, check_line, fit, prospect, raze, recovers, ring, towers_along};

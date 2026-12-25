@@ -10,6 +10,8 @@ pub mod orders;
 pub mod pointer;
 pub mod script;
 pub mod select;
+pub mod strike;
+pub mod stroke;
 
 use bevy::prelude::*;
 use saladin_bridge::{FrameSet, LocalPlayer, Screen};
@@ -27,6 +29,7 @@ impl Plugin for ControlPlugin {
             .init_resource::<pointer::Hand>()
             .init_resource::<select::Parting>()
             .init_resource::<build::Pen>()
+            .init_resource::<strike::Strike>()
             .init_resource::<feedback::Echo>()
             .init_resource::<script::Script>()
             .init_resource::<keys::Alert>()
@@ -39,7 +42,7 @@ impl Plugin for ControlPlugin {
                     keys::keep,
                     pointer::read,
                     keys::acts,
-                    (keys::press, pointer::drive, build::measure).chain().run_if(hands_free),
+                    (keys::press, pointer::drive, build::measure, strike::measure).chain().run_if(hands_free),
                 )
                     .chain()
                     .in_set(FrameSet::Control)

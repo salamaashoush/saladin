@@ -285,13 +285,19 @@ pub(crate) const TOWER: i32 = crate::scale::ground("tower").0;
 /// was meant to be, else with one square bend. `firm` keeps the very end, which
 /// has met another wall. `turned` takes the short way first.
 pub fn squared(from: Tile, to: Tile, turned: bool, firm: bool) -> Vec<Tile> {
+    let long_x = (to.tx - from.tx).abs() >= (to.ty - from.ty).abs();
+    bent(from, to, long_x != turned, firm)
+}
+
+/// The same, saying outright whether it sets off along x.
+pub fn bent(from: Tile, to: Tile, x_first: bool, firm: bool) -> Vec<Tile> {
     let (dx, dy) = ((to.tx - from.tx).abs(), (to.ty - from.ty).abs());
     let long_x = dx >= dy;
     let (long, short) = if long_x { (dx, dy) } else { (dy, dx) };
     if short == 0 || !firm && short * 6 <= long {
         return vec![from, if long_x { Tile::new(to.tx, from.ty) } else { Tile::new(from.tx, to.ty) }];
     }
-    let bend = if long_x != turned { Tile::new(to.tx, from.ty) } else { Tile::new(from.tx, to.ty) };
+    let bend = if x_first { Tile::new(to.tx, from.ty) } else { Tile::new(from.tx, to.ty) };
     vec![from, bend, to]
 }
 

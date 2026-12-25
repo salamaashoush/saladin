@@ -451,7 +451,7 @@ const FELLED: i32 = 2;
 #[derive(Resource, Default, PartialEq, Eq)]
 pub struct BuiltOver(pub HashSet<(i32, i32)>);
 
-/// Tiles a plan in the hand covers. Trees step aside while it is held there.
+/// Tiles a plan in the hand covers. What grows there steps aside while it is held there.
 #[derive(Resource, Default, PartialEq, Eq)]
 pub struct PlannedOver(pub HashSet<(i32, i32)>);
 
@@ -489,18 +489,21 @@ fn step_aside(
     planned: Res<PlannedOver>,
     growth: Res<Growth>,
     mut aside: Local<HashSet<(i32, i32)>>,
-    mut trees: Query<&mut Visibility>,
+    mut plants: Query<&mut Visibility>,
 ) {
-    let now = around(&planned.0);
-    for tile in now.symmetric_difference(&aside) {
-        let shown = if now.contains(tile) { Visibility::Hidden } else { Visibility::Inherited };
-        for tree in growth.tiles.get(tile).into_iter().flat_map(|grown| &grown.trees) {
-            if let Ok(mut visibility) = trees.get_mut(*tree) {
-                visibility.set_if_neq(shown);
+    let mut turn = |was: &HashSet<_>, now: &HashSet<_>, of: fn(&Grown) -> &Vec<Entity>| {
+        for tile in now.symmetric_difference(was) {
+            let shown = if now.contains(tile) { Visibility::Hidden } else { Visibility::Inherited };
+            for plant in growth.tiles.get(tile).into_iter().flat_map(of) {
+                if let Ok(mut visibility) = plants.get_mut(*plant) {
+                    visibility.set_if_neq(shown);
+                }
             }
         }
-    }
-    *aside = now;
+    };
+    turn(&around(&aside), &around(&planned.0), |grown| &grown.trees);
+    turn(&aside, &planned.0, |grown| &grown.low);
+    *aside = planned.0.clone();
 }
 
 /// Every plant of the world in every shape it is baked in.

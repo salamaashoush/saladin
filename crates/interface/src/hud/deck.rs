@@ -157,9 +157,42 @@ fn build_menu(c: &Common, art: &Renders, f: &TownFacts, mode: &Mode) -> El {
         .kid(
             row(space::SMALL)
                 .kid(text(name, Type::Heading).px(17.))
-                .kid(prose(line, Type::Small).grow()),
+                .kid(prose(line, Type::Small).grow())
+                .kid(raze_button(c, mode)),
         )
         .kid(crate::el::flow(5.).node(|n| n.align_items = AlignItems::Stretch).kids(cells))
+}
+
+/// Puts the hammer in the hand, or lays it by.
+fn raze_button(c: &Common, mode: &Mode) -> El {
+    let on = *mode == Mode::Raze;
+    let act = UiAction::Mode(if on { Mode::Select } else { Mode::Raze });
+    let tip = Tip::new("Take down", "Click a building, or pull along walls to take many. A plan gives back all that went into it, a building up to half its price.");
+    kit::icon_button(&c.me.livery, Icon::Demolish, 34., act, tip.keys(c.key(Binding::Verb(Verb::Dismantle))))
+}
+
+/// The page of the menu a building is found on.
+fn trade_of(k: BuildingKind, open: Trade) -> Trade {
+    std::iter::once(open).chain(Trade::ALL).find(|&t| build_list(t).contains(&k)).unwrap_or(open)
+}
+
+/// The other pieces of the same page, to change to without laying the plan by.
+fn siblings(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
+    let l = &c.me.livery;
+    let list = build_list(trade_of(p.kind, c.nav.build));
+    let side = (INNER - 4. * (list.len() as f32 - 1.)) / list.len().max(7) as f32;
+    row(4.).kids(list.iter().map(|&k| {
+        let shut = lacks(k, f).is_some();
+        el().key(k as u64)
+            .centred()
+            .size(side, side)
+            .rigid()
+            .surface(Surface::quiet(l).chosen(k == p.kind))
+            .shut(shut)
+            .act(UiAction::Mode(Mode::Build(Plan::of(k))))
+            .tip(build_tip(k, l, f, ""))
+            .kid(build_picture(art, k, l, side - 4., side - 4.).tint(if shut { Color::srgba(0.42, 0.40, 0.40, 0.55) } else { Color::WHITE }))
+    }))
 }
 
 fn plan_panel(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
@@ -170,12 +203,13 @@ fn plan_panel(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
     let set = |p: Plan| UiAction::Mode(Mode::Build(p));
     let price = price_at(p.kind, p.level);
     let hands: &[(&str, &str)] = if lined {
-        &[("R", "bend"), ("Ctrl", "freehand"), ("Back", "undo"), ("Esc", "leave")]
+        &[("R", "bend"), ("Ctrl", "slant"), ("Back", "undo"), ("Esc", "leave")]
     } else {
         &[("R", "or pull, to turn"), ("Shift", "another"), ("Esc", "leave")]
     };
     kit::titled(l, words::building_name(p.kind, l.faction), Icon::Building, Some(kit::close(l, UiAction::Mode(Mode::Select))))
         .w(WIDE)
+        .kid(siblings(c, art, f, p))
         .kid(
             row(space::BASE)
                 .align(AlignItems::FlexStart)
@@ -208,7 +242,7 @@ fn plan_panel(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
             )
         })
         .kid(prose(deep, Type::Voice).px(16.5).tint(theme::PEARL_DIM))
-        .kid(row(5.).kids(hands.iter().flat_map(|(key, does)| [kit::cap(key), text(*does, Type::Small)])))
+        .kid(row(5.).kids(hands.iter().flat_map(|(key, does)| [kit::cap(key), text(*does, Type::Small)])).kid(spacer()).kid(raze_button(c, &Mode::Build(*p))))
 }
 
 struct Order {

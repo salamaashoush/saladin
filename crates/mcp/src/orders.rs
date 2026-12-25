@@ -308,7 +308,7 @@ impl Room<'_> {
             Order::Upgrade { building } => one(C::Upgrade { building: self.mine(*building)? }),
             Order::First { building } => one(C::Prioritise { building: self.mine(*building)?, first: true }),
             Order::Cancel { building } => one(C::Cancel { building: self.mine(*building)?, whole: false }),
-            Order::Demolish { building } => one(C::Demolish { building: self.mine(*building)? }),
+            Order::Demolish { building } => one(C::Demolish { buildings: vec![self.mine(*building)?] }),
             Order::Gate { building, stance } => {
                 one(C::SetGate { building: self.mine(*building)?, stance: plainly("stance", stance, GateStance::ALL)? })
             }

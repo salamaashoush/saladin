@@ -75,6 +75,8 @@ pub enum Mode {
     /// A verb waits for its place or its target.
     Target(Verb),
     Build(Plan),
+    /// Take down what is pointed at or drawn over.
+    Raze,
     /// Set where a building sends what it raises.
     Rally(u64),
     Signal(SignalKind),
@@ -116,6 +118,8 @@ pub struct BuildHint {
     pub ring: Option<usize>,
     /// What this place would bring with it, good and bad.
     pub effects: Vec<Effect>,
+    /// Tiles that already carry such a piece of his own, passed over in peace.
+    pub kept: usize,
     /// Where the plan ends, for a label beside it.
     pub at: Option<Tile>,
 }

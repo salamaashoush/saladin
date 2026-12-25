@@ -39,20 +39,7 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
             }
             Ok(())
         }
-        C::Demolish { building } => {
-            let e = own(world, player, building)?;
-            let b = *world.get::<Building>(e).ok_or(Why::WrongKind)?;
-            if b.kind == BuildingKind::Keep {
-                return Err(Why::WrongKind);
-            }
-            if b.state != BuildState::Standing {
-                return cancel(world, player, building, false);
-            }
-            let hp = *world.get::<Health>(e).ok_or(Why::Gone)?;
-            refund(world, player, &price_at(b.kind, b.level).share(hp.hp, hp.max.max(1) * 2));
-            pull_down(world, building);
-            Ok(())
-        }
+        C::Demolish { buildings } => demolish(world, player, buildings),
         C::SetGate { building, stance } => {
             let e = own(world, player, building)?;
             let mut gate = world.get_mut::<Gate>(e).ok_or(Why::WrongKind)?;
@@ -329,17 +316,60 @@ fn cancel(world: &mut World, player: u64, building: u64, whole: bool) -> Result<
         ids.sort_unstable();
     }
     for id in ids {
-        let e = own(world, player, id)?;
-        let paid = world.get::<Raising>(e).map_or(Goods::NONE, |r| r.paid);
-        refund(world, player, &paid);
-        // An upgrade called off leaves the building it was raising.
-        if world.get::<Building>(e).is_some_and(|b| b.standing()) {
-            world.entity_mut(e).remove::<Raising>();
-        } else {
-            despawn(world, id);
-        }
+        call_off(world, player, id)?;
     }
     Works::rebuild(world);
+    Ok(())
+}
+
+/// Stops the work on a piece and gives back what went into it.
+fn call_off(world: &mut World, player: u64, id: u64) -> Result<(), Why> {
+    let e = own(world, player, id)?;
+    let paid = world.get::<Raising>(e).ok_or(Why::Nothing)?.paid;
+    refund(world, player, &paid);
+    // An upgrade called off leaves the building it was raising.
+    if world.get::<Building>(e).is_some_and(|b| b.standing()) {
+        world.entity_mut(e).remove::<Raising>();
+    } else {
+        despawn(world, id);
+    }
+    Ok(())
+}
+
+/// What taking this down gives back: all that went into a site, and up to half
+/// the price of what stands.
+pub fn recovers(world: &World, id: u64) -> Goods {
+    let Some(b) = get::<Building>(world, id) else { return Goods::NONE };
+    if !b.standing() {
+        return get::<Raising>(world, id).map_or(Goods::NONE, |r| r.paid);
+    }
+    get::<Health>(world, id).map_or(Goods::NONE, |hp| price_at(b.kind, b.level).share(hp.hp, hp.max.max(1) * 2))
+}
+
+/// Takes down every one of these it can. Refused only when none could be.
+fn demolish(world: &mut World, player: u64, mut ids: Vec<u64>) -> Result<(), Why> {
+    ids.sort_unstable();
+    ids.dedup();
+    let mut last = Err(Why::Nothing);
+    for id in ids {
+        let gone = take_down(world, player, id);
+        last = last.or(gone);
+    }
+    Works::rebuild(world);
+    last
+}
+
+fn take_down(world: &mut World, player: u64, id: u64) -> Result<(), Why> {
+    let b = *world.get::<Building>(own(world, player, id)?).ok_or(Why::WrongKind)?;
+    if b.kind == BuildingKind::Keep {
+        return Err(Why::WrongKind);
+    }
+    if !b.standing() {
+        return call_off(world, player, id);
+    }
+    let back = recovers(world, id);
+    refund(world, player, &back);
+    pull_down(world, id);
     Ok(())
 }
 
@@ -396,7 +426,10 @@ pub fn raze(world: &mut World, id: u64) {
             }
         }
     }
+    let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
     pull_down(world, id);
+    world.resource_mut::<Chronicle>().0.push(Event::Razed { building: id, owner });
+    Works::rebuild(world);
 }
 
 /// Take a building away, letting out whoever was inside.
@@ -409,10 +442,7 @@ fn pull_down(world: &mut World, id: u64) {
         c.left -= GREAT_CAUSE[..usize::from(b.level)].iter().sum::<i32>();
     }
     super::turn_out(world, id);
-    let owner = get::<Owner>(world, id).map_or(0, |o| o.0);
     despawn(world, id);
-    world.resource_mut::<Chronicle>().0.push(Event::Razed { building: id, owner });
-    Works::rebuild(world);
 }
 
 fn settle(world: &mut World, player: u64, ids: Vec<u64>, change: impl Fn(&mut Settler)) -> Result<(), Why> {

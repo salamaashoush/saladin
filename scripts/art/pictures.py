@@ -1,4 +1,5 @@
-"""Pictures for the build menu of what is laid in the ground and has no model.
+"""Pictures for the build menu of what is laid in the ground and has no model,
+and of what is drawn in lines, whose single piece says little.
 
     blender -b --factory-startup -noaudio -P scripts/art/pictures.py -- [--out DIR]
 """
@@ -12,12 +13,14 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent / "landmarks")]
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
+from assets import ASSETS
 import scale
 import studio
 from icons import frame
 from kit import linear, scaled
+from fort.tiles import HEIGHTS
 from landmarks.common import FIELD, kit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -73,20 +76,56 @@ def ditch():
     return k
 
 
+RUN = 3
+
+
+def placed(name, at, turn, high=0.0):
+    shape = ASSETS[name](False).build()
+    shape.matrix_world = Matrix.Translation((at, 0, high)) @ Matrix.Rotation(math.radians(turn), 4, "Z")
+    return shape
+
+
+def wall_run(side):
+    """The pieces the game puts together for a wall that goes on past both ends."""
+    out = []
+    for n in range(RUN):
+        out.append(placed(f"wall_top_{side}", n, 0, HEIGHTS["low"]))
+        out += [placed(f"wall_side_low_{side}", n, turn) for turn in (0, 180)]
+    out += [placed(f"wall_side_low_{side}", 0, -90), placed(f"wall_side_low_{side}", RUN - 1, 90)]
+    out += [placed(f"wall_corner_low_{side}", n, turn) for n, turn in ((0, -90), (0, 180), (RUN - 1, 0), (RUN - 1, 90))]
+    return out
+
+
+def palisade_run(side):
+    out = [placed(f"palisade_{side}", n, 0) for n in range(RUN)]
+    for n in range(RUN - 1):
+        out += [placed(f"palisade_arm_{side}", n, 0), placed(f"palisade_arm_{side}", n + 1, 180)]
+    return out
+
+
+def shoot(shapes, team, turn, path):
+    for shape in shapes:
+        shape.data.materials.clear()
+        shape.data.materials.append(studio.vertex_color_material(studio.TEAM_COLORS[team], shape.data.color_attributes[0].name))
+        shape.matrix_world = Matrix.Rotation(math.radians(turn), 4, "Z") @ shape.matrix_world
+    bpy.context.view_layer.update()
+    frame(studio.camera(Vector((0, 0, 0)), 10))
+    studio.render(path)
+    print(f"MADE {path.stem}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=ROOT / "assets" / "models_v2" / "buildings")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
+    out = args.out.resolve()
     for name, build in (("road", road), ("ditch", ditch)):
         studio.reset((256, 256), 96, transparent=True)
-        shape = build().build()
-        shape.data.materials.clear()
-        shape.data.materials.append(studio.vertex_color_material(studio.TEAM_COLORS["neutral"], shape.data.color_attributes[0].name))
-        shape.rotation_euler.z = math.radians(-62)
-        bpy.context.view_layer.update()
-        frame(studio.camera(Vector((0, 0, 0)), 10))
-        studio.render(args.out.resolve() / f"{name}_neutral.png")
-        print(f"MADE {name}")
+        shoot([build().build()], "neutral", -62, out / f"{name}_neutral.png")
+    for name, build in (("wall_run", wall_run), ("palisade_run", palisade_run)):
+        for side in ("crusader", "ayyubid"):
+            studio.reset((256, 256), 96, transparent=True)
+            shoot(build(side), side, 28, out / f"{name}_{side}.png")
 
 
 if __name__ == "__main__":

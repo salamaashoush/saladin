@@ -93,8 +93,11 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
             let h = &u.hint;
             let stock = u.town.goods();
             let fault = h.fault.map(|f| {
-                let text_ = if h.refused < h.tiles && h.tiles > 1 { format!("{} of {} tiles: {f}", h.refused, h.tiles) } else { f.to_string() };
-                row(6.).kid(icon(Icon::Close, 15.).tint(theme::BAD)).kid(text(text_, Type::Strong).tint(theme::BAD))
+                // A line goes up with a gap in it; only a plan that cannot stand at all is refused.
+                let gaps = h.refused < h.tiles;
+                let says = if gaps { format!("{} left open. {f}", words::count(h.refused as i32, "tile", "tiles")) } else { f.to_string() };
+                let tint = if gaps { theme::WARN } else { theme::BAD };
+                row(6.).kid(icon(Icon::Close, 15.).tint(tint)).kid(text(says, Type::Strong).tint(tint))
             });
             let count = (h.tiles > 1).then(|| {
                 let towers = if h.towers > 0 { format!(", {}", words::count(h.towers as i32, "tower", "towers")) } else { String::new() };
@@ -109,6 +112,7 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
                 .kid(row(8.).kid(text(words::building_name(p.kind, c.me.faction), Type::Strong)).maybe(count))
                 .when(!h.joins, |e| e.kid(kit::price(&h.cost, Some(&stock), 16.)))
                 .when(h.joins, |e| e.kid(text("Drag from here to build on.", Type::Small).tint(theme::GOOD)))
+                .when(h.kept > 0 && h.tiles == 0, |e| e.kid(text("There is a wall here already.", Type::Small)))
                 .maybe(fault)
                 .maybe(ring)
                 .maybe(poor)
@@ -137,6 +141,17 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
                 other => other.label(),
             };
             row(6.).kid(icon(Icon::Pin, 16.).tint(theme::BRASS_LIGHT)).kid(text(words, Type::Strong))
+        }
+        Mode::Raze => {
+            let h = &u.hint;
+            let what = match h.tiles {
+                0 => "Take down what?".into(),
+                1 => "Take this down".to_owned(),
+                n => format!("Take down {n} pieces"),
+            };
+            col(4.)
+                .kid(row(6.).kid(icon(Icon::Demolish, 17.).tint(theme::BRASS_LIGHT)).kid(text(what, Type::Strong)))
+                .when(h.cost != saladin_sim::Goods::NONE, |e| e.kid(row(6.).kid(text("Gives back", Type::Small)).kid(kit::price(&h.cost, None, 16.))))
         }
         Mode::Rally(_) => row(6.).kid(icon(Icon::Rally, 17.).tint(theme::BRASS_LIGHT)).kid(text("New companies gather here", Type::Strong)),
         Mode::Signal(k) => {

@@ -130,6 +130,11 @@ pub fn drive(world: &mut World) {
                 }
             }
         }
+        Mode::Raze => {
+            if !covered || up {
+                super::strike::pointer(world, build::Presses { down, up, back: alt_down });
+            }
+        }
         Mode::Rally(building) => {
             if (down || alt_down) && !covered {
                 if down && let Some(ground) = ground {
@@ -202,6 +207,7 @@ fn rally(world: &mut World, building: u64, at: V2) {
 pub fn let_go(world: &mut World) {
     world.insert_resource(Hand::default());
     world.insert_resource(build::Pen::default());
+    world.insert_resource(super::strike::Strike::default());
     world.insert_resource(super::feedback::Echo::default());
     world.insert_resource(super::select::Parting::default());
     world.insert_resource(super::script::Script::default());

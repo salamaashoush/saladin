@@ -358,6 +358,16 @@ pub fn structure_yaw(kind: BuildingKind, facing: u8) -> f32 {
     if joins(kind) && !matches!(kind, BuildingKind::Gatehouse) { 0.0 } else { f32::from(facing % 4) * std::f32::consts::FRAC_PI_2 }
 }
 
+/// How high a piece of a curtain is among the others. A piece runs on only into
+/// one at least as high: beside a lower one its own end is in plain sight.
+pub fn top(kind: BuildingKind, level: u8) -> u8 {
+    match kind {
+        BuildingKind::Palisade => 0,
+        BuildingKind::Wall => level,
+        _ => u8::MAX,
+    }
+}
+
 /// Which neighbours a piece runs on to. A wall takes every one, corners too,
 /// since what it draws there depends on them. Posts reach across a corner only
 /// where no straight neighbour closes the gap.
@@ -907,10 +917,14 @@ impl Describer<'_> {
         if !self.eyes.all() {
             known.extend(self.eyes.memory().iter().filter(|m| !self.own(m.owner)).map(Known::from));
         }
-        let mut joined: HashSet<Tile> = HashSet::default();
-        for k in known.iter().filter(|k| joins(k.kind) && matches!(k.state, BuildState::Standing | BuildState::Rising)) {
-            joined.extend(saladin_sim::placement::covered(k.kind, k.at, k.facing));
-        }
+        let tops = |of: &dyn Fn(BuildState) -> bool| -> HashMap<Tile, u8> {
+            let pieces = known.iter().filter(|k| joins(k.kind) && of(k.state));
+            pieces.flat_map(|k| saladin_sim::placement::covered(k.kind, k.at, k.facing).map(|t| (t, top(k.kind, k.level)))).collect()
+        };
+        let raised = |state| matches!(state, BuildState::Standing | BuildState::Rising);
+        let joined = tops(&raised);
+        // A drawing runs on to what stands; what stands waits for the drawing.
+        let drawn = tops(&|state| raised(state) || state == BuildState::Blueprint);
         let fallen = known.iter().filter(|k| joins(k.kind) && k.state == BuildState::Rubble);
         let fallen: HashSet<Tile> = fallen.flat_map(|k| saladin_sim::placement::covered(k.kind, k.at, k.facing)).collect();
         let mut homes: HashMap<u64, usize> = HashMap::new();
@@ -955,7 +969,8 @@ impl Describer<'_> {
             draw.fire = f32::from(k.fire);
             draw.open = k.open;
             if matches!(k.kind, BuildingKind::Wall | BuildingKind::Palisade) {
-                draw.links = links(k.at, k.kind == BuildingKind::Palisade, |t| joined.contains(&t));
+                let along = if k.state == BuildState::Blueprint { &drawn } else { &joined };
+                draw.links = links(k.at, k.kind == BuildingKind::Palisade, |t| along.get(&t).is_some_and(|&t| t >= top(k.kind, k.level)));
                 draw.torn = links(k.at, false, |t| fallen.contains(&t));
             }
             standing.insert(k.id, draw);
@@ -1440,6 +1455,12 @@ mod tests {
         assert_eq!(links(Tile::new(5, 5), true, joined), 1 | 1 << 2 | 1 << 5);
         assert_eq!(links(Tile::new(5, 5), false, joined), 0b111 | 1 << 5);
         assert_eq!(links(Tile::new(50, 50), false, joined), 0);
+    }
+
+    #[test]
+    fn a_wall_shows_its_end_beside_anything_lower() {
+        let (fence, low, high) = (top(BuildingKind::Palisade, 1), top(BuildingKind::Wall, 1), top(BuildingKind::Wall, 2));
+        assert!(fence < low && low < high && high < top(BuildingKind::Gatehouse, 1));
     }
 
     #[test]

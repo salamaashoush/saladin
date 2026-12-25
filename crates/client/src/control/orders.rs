@@ -5,7 +5,7 @@ use saladin_bridge::act::Pick;
 use saladin_bridge::{Mode, Notice, OrderGiven, Selection, Verb};
 use saladin_protocol::commands::{men_of, stations};
 use saladin_protocol::{
-    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Raising, Route, Site, Why, Works,
+    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Route, Site, Why, Works,
 };
 use saladin_sim::companies::Role;
 use saladin_sim::formation::heading_of;
@@ -356,11 +356,9 @@ pub fn obey(world: &mut World, verb: Verb) {
         }
         Verb::Dismantle => {
             if let Some(building) = selection.building {
-                let unfinished = row::<Raising>(world, building).is_some();
-                send(world, match unfinished {
-                    true => PlayerCommand::Cancel { building, whole: false },
-                    false => PlayerCommand::Demolish { building },
-                });
+                send(world, PlayerCommand::Demolish { buildings: vec![building] });
+            } else if companies.is_empty() {
+                world.insert_resource(Mode::Raze);
             }
             for company in companies {
                 send(world, PlayerCommand::Disband { company });

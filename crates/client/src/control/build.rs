@@ -4,13 +4,14 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use saladin_bridge::{BuildHint, Mode, Notice, Plan};
 use saladin_protocol::commands::{check_build, check_line, fit, prospect, ring, towers_along};
-use saladin_protocol::{Building, Owner, PlayerCommand, Tick, Treasury, Why, Works};
+use saladin_protocol::{PlayerCommand, Tick, Treasury, Why, Works};
 use saladin_sim::placement::{self, Fault, LINE_THICK, covered, line_tiles};
 use saladin_sim::structures::{Pen as PenKind, price_at, structure_def};
-use saladin_sim::{BuildingKind, Goods, Tile, V2};
+use saladin_sim::{BuildState, BuildingKind, Goods, Tile, V2};
 
 use super::feedback::Echo;
 use super::pointer::{Pointer, to_sim};
+use super::stroke::Stroke;
 use super::{me, orders, row, select, send};
 
 /// How near its own work a line's end is drawn to it, in tiles.
@@ -23,8 +24,8 @@ const TURN: f32 = 1.8;
 pub struct Pen {
     /// Where the next stretch of a line drawn click by click begins.
     from: Option<Tile>,
-    /// Where the button went down, until it comes up.
-    pressed: Option<Tile>,
+    /// The line pulled so far, while the button is down.
+    stroke: Option<Stroke>,
     /// A building set down but not let go of: its middle.
     held: Option<V2>,
     /// The tiles under the hand and why each is refused.
@@ -41,7 +42,12 @@ pub struct Pen {
 impl Pen {
     /// Forgets a button that is held down, but not where a line goes on from.
     pub fn lift(&mut self) {
-        (self.pressed, self.held) = (None, None);
+        (self.stroke, self.held) = (None, None);
+    }
+
+    /// Empties the hand. What was laid out may still be taken back.
+    pub fn put_down(&mut self) {
+        *self = Pen { laid: std::mem::take(&mut self.laid), ..Pen::default() };
     }
 }
 
@@ -91,6 +97,11 @@ fn aim(world: &World, plan: Plan) -> Option<(Tile, bool)> {
     if !matches!(plan.kind, BuildingKind::Wall | BuildingKind::Palisade) || freehand(world) {
         return Some((here, false));
     }
+    let near = |t: Tile| (t.tx - here.tx).abs().max((t.ty - here.ty).abs()) <= SNAP;
+    // The line's own beginning calls it home once it has gone round.
+    if let Some(home) = world.resource::<Pen>().stroke.as_ref().filter(|s| s.turns()).map(Stroke::start).filter(|&t| near(t)) {
+        return Some((home, true));
+    }
     let works = world.resource::<Works>();
     let mine = me(world);
     let walls = |t: Tile| {
@@ -112,8 +123,8 @@ fn freehand(world: &World) -> bool {
     select::ctrl(world)
 }
 
-/// The corners of a stretch as it will be laid. The piece's own turn says which
-/// way it bends first.
+/// The corners of a stretch laid between two clicks. The piece's own turn says
+/// which way it bends first.
 fn stretch(world: &World, plan: Plan, from: Tile, to: Tile, met: bool) -> Vec<Tile> {
     if from == to {
         vec![to]
@@ -124,10 +135,41 @@ fn stretch(world: &World, plan: Plan, from: Tile, to: Tile, met: bool) -> Vec<Ti
     }
 }
 
+/// The corners of the line in hand, ending at `at`.
+fn corners(world: &World, plan: Plan, at: Tile, met: bool) -> Vec<Tile> {
+    let pen = world.resource::<Pen>();
+    match &pen.stroke {
+        Some(stroke) if stroke.turns() || stroke.start() != at => {
+            if freehand(world) { stroke.freely(at) } else { stroke.corners(at, met) }
+        }
+        _ => stretch(world, plan, pen.from.unwrap_or(at), at, met),
+    }
+}
+
+/// A piece of the player's own that serves this line where it is. A line drawn
+/// over it leaves it alone.
+fn serves(world: &World, mine: u64, kind: BuildingKind, t: Tile) -> bool {
+    let works = world.resource::<Works>();
+    let stands = works.cell(t).filter(|c| c.owner == mine && c.state != BuildState::Rubble).map(|c| c.kind);
+    stands.or_else(|| works.planned(mine, t)).is_some_and(|there| {
+        there == kind || placement::is_curtain(kind) && placement::is_curtain(there) && !placement::replaces(kind, there)
+    })
+}
+
+/// The tiles a line would newly cover, why each may be refused, and how many
+/// are served already.
+fn survey(world: &World, mine: u64, plan: Plan, corners: &[Tile]) -> (Vec<(Tile, Option<Fault>)>, usize) {
+    let all = line_tiles(corners, plan.thick);
+    let fresh: Vec<Tile> = all.iter().copied().filter(|&t| !serves(world, mine, plan.kind, t)).collect();
+    let verdicts = check_line(world, mine, plan.kind, &fresh);
+    let kept = all.len() - fresh.len();
+    (fresh.into_iter().zip(verdicts.into_iter().map(Result::err)).collect(), kept)
+}
+
 pub fn pointer(world: &mut World, plan: Plan, presses: Presses) {
     if presses.back {
         let mut pen = world.resource_mut::<Pen>();
-        let busy = pen.from.take().is_some() | pen.pressed.take().is_some() | pen.held.take().is_some();
+        let busy = pen.from.take().is_some() | pen.stroke.take().is_some() | pen.held.take().is_some();
         if !busy {
             world.insert_resource(Mode::Select);
         }
@@ -145,35 +187,45 @@ pub fn pointer(world: &mut World, plan: Plan, presses: Presses) {
     }
     let Some((at, met)) = aim(world, plan) else { return };
     if presses.down {
-        world.resource_mut::<Pen>().pressed = Some(at);
+        world.resource_mut::<Pen>().stroke = Some(Stroke::begin(at));
     }
-    if presses.up
-        && let Some(pressed) = world.resource_mut::<Pen>().pressed.take()
-    {
-        let from = world.resource_mut::<Pen>().from.take();
-        let clicked = pressed == at;
-        match from {
-            // The first click only says where to begin.
-            None if clicked => world.resource_mut::<Pen>().from = Some(at),
-            Some(from) if clicked => {
-                let works = world.resource::<Works>();
-                let there = from == at && (works.plan(me(world), at).is_some() || works.cell(at).is_some());
-                let corners = stretch(world, plan, from, at, met);
-                let end = corners.last().copied();
-                if !there && draw(world, plan, corners) && !met && from != at {
-                    world.resource_mut::<Pen>().from = end;
-                }
-            }
-            _ => {
-                let corners = stretch(world, plan, pressed, at, met);
-                draw(world, plan, corners);
+    follow(world);
+    if !presses.up || world.resource::<Pen>().stroke.is_none() {
+        return;
+    }
+    let corners = corners(world, plan, at, met);
+    let mut pen = world.resource_mut::<Pen>();
+    let clicked = pen.stroke.take().is_some_and(|s| !s.turns() && s.start() == at);
+    match pen.from.take() {
+        // The first click only says where to begin.
+        None if clicked => pen.from = Some(at),
+        Some(from) if clicked => {
+            let there = from == at && serves(world, me(world), plan.kind, at);
+            let end = corners.last().copied();
+            if !there && draw(world, plan, corners) && !met && from != at {
+                world.resource_mut::<Pen>().from = end;
             }
         }
+        _ => {
+            draw(world, plan, corners);
+        }
+    }
+}
+
+/// Lets the line in hand bend after it.
+fn follow(world: &mut World) {
+    let Some(ground) = world.resource::<Pointer>().ground else { return };
+    let free = freehand(world);
+    if let Some(stroke) = world.resource_mut::<Pen>().stroke.as_mut().filter(|_| !free) {
+        stroke.follow(Tile::under(to_sim(ground)));
     }
 }
 
 /// Keys while a plan is in hand.
 pub fn key(world: &mut World, plan: Plan, key: KeyCode) {
+    if let Some(stroke) = world.resource_mut::<Pen>().stroke.as_mut().filter(|_| key == KeyCode::KeyR) {
+        return stroke.flip();
+    }
     let taken = match key {
         KeyCode::Enter => {
             world.resource_mut::<Pen>().from = None;
@@ -193,11 +245,10 @@ pub fn key(world: &mut World, plan: Plan, key: KeyCode) {
 fn draw(world: &mut World, plan: Plan, corners: Vec<Tile>) -> bool {
     let mine = me(world);
     let towers = if plan.towers { towers_along(world, mine, &corners) } else { Vec::new() };
-    let tiles = line_tiles(&corners, plan.thick);
-    let verdicts = check_line(world, mine, plan.kind, &tiles);
-    let good: Vec<Tile> = tiles.iter().zip(&verdicts).filter(|(_, v)| v.is_ok()).map(|(t, _)| *t).collect();
+    let (tiles, _) = survey(world, mine, plan, &corners);
+    let good: Vec<Tile> = tiles.iter().filter(|t| t.1.is_none()).map(|t| t.0).collect();
     let Some(&first) = good.first().or(towers.first()) else {
-        let why = verdicts.iter().find_map(|v| v.err()).map_or(Why::Nothing, Why::Place);
+        let why = tiles.iter().find_map(|t| t.1).map_or(Why::Nothing, Why::Place);
         world.write_message(Notice::Refused { why, at: corners.last().map(|t| t.centre()) });
         return false;
     };
@@ -223,18 +274,6 @@ fn place(world: &mut World, plan: Plan, at: Tile) {
     if !many && !orders::queueing(world) {
         world.insert_resource(Mode::Select);
     }
-}
-
-/// Whether the tile already carries a piece of the same line, to build on from.
-fn is_own_line(world: &World, mine: u64, kind: BuildingKind, at: Tile) -> bool {
-    let works = world.resource::<Works>();
-    let raised = || {
-        let id = works.cell(at)?.id;
-        row::<Owner>(world, id).filter(|owner| owner.0 == mine)?;
-        row::<Building>(world, id).map(|b| b.kind)
-    };
-    let there = works.planned(mine, at).or_else(raised);
-    there.is_some_and(|there| there == kind || placement::is_curtain(kind) && placement::is_curtain(there))
 }
 
 /// Takes back the last thing laid out that is still unfinished.
@@ -284,22 +323,20 @@ pub fn measure(world: &mut World, mut read: Local<bevy::ecs::message::MessageCur
             put_by(world);
         }
         let mut pen = world.resource_mut::<Pen>();
-        (pen.from, pen.pressed, pen.held) = (None, None, None);
+        (pen.from, pen.stroke, pen.held) = (None, None, None);
         return;
     };
     let plan = wheel(world, plan, &mut read);
     let lined = is_line(plan.kind);
     let held = {
         let pen = world.resource::<Pen>();
-        pen.pressed.is_some() || pen.held.is_some()
+        pen.stroke.is_some() || pen.held.is_some()
     };
     let under = if world.resource::<Pointer>().covered && !held {
         None
     } else if lined {
         aim(world, plan).map(|(at, met)| {
-            let pen = world.resource::<Pen>();
-            let from = pen.pressed.filter(|p| *p != at || pen.from.is_none()).or(pen.from).unwrap_or(at);
-            (at, plan.facing, stretch(world, plan, from, at, met))
+            (at, plan.facing, corners(world, plan, at, met))
         })
     } else {
         spot(world, plan).map(|(at, facing)| (at, facing, vec![at]))
@@ -314,16 +351,14 @@ pub fn measure(world: &mut World, mut read: Local<bevy::ecs::message::MessageCur
         return;
     }
     let towers = if plan.towers { towers_along(world, mine, &asked.1) } else { Vec::new() };
-    let joins = lined && asked.1.iter().all(|&corner| corner == at) && is_own_line(world, mine, plan.kind, at);
-    let tiles: Vec<(Tile, Option<Fault>)> = if joins {
-        Vec::new()
+    let joins = lined && asked.1.iter().all(|&corner| corner == at) && serves(world, mine, plan.kind, at);
+    let (tiles, kept) = if joins {
+        (Vec::new(), 0)
     } else if lined {
-        let tiles = line_tiles(&asked.1, plan.thick);
-        let verdicts = check_line(world, mine, plan.kind, &tiles);
-        tiles.into_iter().zip(verdicts.into_iter().map(Result::err)).collect()
+        survey(world, mine, plan, &asked.1)
     } else {
         let fault = check_build(world, mine, plan.kind, at, facing).err();
-        covered(plan.kind, at, facing).map(|t| (t, fault)).collect()
+        (covered(plan.kind, at, facing).map(|t| (t, fault)).collect(), 0)
     };
     let under_tower = |t: Tile| towers.iter().any(|&at| covered(BuildingKind::Tower, at, 0).any(|c| c == t));
     let refused = tiles.iter().filter(|(_, fault)| fault.is_some()).count();
@@ -339,6 +374,7 @@ pub fn measure(world: &mut World, mut read: Local<bevy::ecs::message::MessageCur
         effects,
         tiles: tiles.len(),
         joins,
+        kept,
         refused,
         cost,
         affordable: stock.covers(&cost),
