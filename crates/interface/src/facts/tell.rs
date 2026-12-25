@@ -204,6 +204,11 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
                 _ => return None,
             }
         }
+        Event::Undermined { building, by } => match side(rows.owner(building)) {
+            Side::Mine => (Icon::Sap, "Digging is heard under your wall. Bring men to it, inside, to dig against them.".into(), Grave, rows.at(building)),
+            Side::Ally => (Icon::Sap, format!("{} is digging under {}'s wall.", name(by), name(rows.owner(building))), Warning, rows.at(building)),
+            _ => return None,
+        },
         Event::DoorsTried { place, by } => match side(rows.owner(place)) {
             Side::Mine => (Icon::Ram, format!("{} is at the doors of your Keep. Get men to it.", name(by)), Grave, rows.at(place)),
             Side::Ally => (Icon::Ram, format!("{} is storming {}'s Keep.", name(by), name(rows.owner(place))), Warning, rows.at(place)),

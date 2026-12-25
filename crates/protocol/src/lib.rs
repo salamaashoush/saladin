@@ -157,6 +157,8 @@ pub enum Event {
     Razed { building: u64, owner: u64 },
     /// Men have begun to force the doors of a Keep.
     DoorsTried { place: u64, by: u64 },
+    /// Digging was heard under a piece of a castle.
+    Undermined { building: u64, by: u64 },
     /// A Keep was carried by storm and is his now, with the walls round it.
     Stormed { place: u64, from: u64, by: u64 },
     /// One ship drove her ram into another.

@@ -38,6 +38,8 @@ u8_enum!(BuildingKind {
     Orchard = 28,
     /// A wheel in the stream that lifts water to the fields.
     Noria = 29,
+    /// The hidden mouth of a passage that runs under the ground to the Keep.
+    Postern = 30,
 } default Keep);
 
 u8_enum!(BuildState {
@@ -444,6 +446,17 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         labour: crate::fx!("45"),
         needs: Need::Stream,
         requires: Some(BuildingKind::Farm),
+        ..PLAIN
+    },
+    StructureDef {
+        label: "Sally port",
+        size: ground("piece"),
+        price: Goods::of(&[(Good::Stone, 40), (Good::Wood, 30)]),
+        hp: 260,
+        labour: crate::fx!("60"),
+        footing: Footing::Open,
+        garrison: 1,
+        sight: Fx::ZERO,
         ..PLAIN
     },
 ];

@@ -388,11 +388,19 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     let sappers = council::holds(world, band.owner, Boon::Sappers);
     let secs = if sappers { secs * 2 / 3 } else { secs };
     let Some(e) = entity(world, id) else { return };
-    let so_far = world.get::<Mine>(e).filter(|m| field.team(m.by) == band.team).map_or(Fx::ZERO, |m| m.done);
+    let old = world.get::<Mine>(e).copied().filter(|m| field.team(m.by) == band.team);
+    let so_far = old.map_or(Fx::ZERO, |m| m.done);
     // What the timbers slacken by in a beat is added back.
     let done = so_far + BEAT * crew / CREW / (Fx::ONE + COUNTERMINER * within) + if first { SLACK } else { Fx::ZERO };
     if done < secs {
-        world.entity_mut(e).insert(Mine { by: band.owner, done, told: false });
+        let told = old.is_some_and(|m| m.told);
+        if done >= LOUD && !told {
+            world.resource_mut::<Chronicle>().0.push(Event::Undermined { building: id, by: band.owner });
+        }
+        let nearest = |t: &Tile| (dist2(t.centre(), band.anchor), *t);
+        let mouth = old.map(|m| m.mouth).or_else(|| saladin_sim::placement::border(b.kind, b.at, b.facing).into_iter().min_by_key(nearest));
+        let Some(e) = entity(world, id) else { return };
+        world.entity_mut(e).insert(Mine { by: band.owner, mouth: mouth.unwrap_or(b.at), done, told: told || done >= LOUD });
         return;
     }
     let beside: Vec<u64> = if sappers { neighbours(world, &b, id) } else { Vec::new() };
@@ -435,7 +443,7 @@ fn storm(world: &mut World, field: &Field, band: &Band, b: &Building, gangs: &mu
         if done >= LOUD && !told {
             world.resource_mut::<Chronicle>().0.push(Event::DoorsTried { place: id, by: band.owner });
         }
-        world.entity_mut(e).insert(Mine { by: band.owner, done, told: told || done >= LOUD });
+        world.entity_mut(e).insert(Mine { by: band.owner, mouth: b.at, done, told: told || done >= LOUD });
         return;
     }
     world.entity_mut(e).remove::<Mine>();
@@ -647,7 +655,8 @@ fn volley(world: &mut World, field: &Field, band: &Band, tick: u64) {
         if !(tick / 4 + m.id).is_multiple_of(u64::from(def.strike_ticks)) {
             continue;
         }
-        let Some(b) = get::<Building>(world, m.host).copied() else { continue };
+        // Nobody draws a bow under the ground.
+        let Some(b) = get::<Building>(world, m.host).copied().filter(|b| b.kind != BuildingKind::Postern) else { continue };
         let (from, reach) = (b.centre(), def.range + b.def().height_range);
         let vision = world.resource::<Vision>();
         let target = field

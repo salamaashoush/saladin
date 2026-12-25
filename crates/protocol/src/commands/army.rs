@@ -600,6 +600,9 @@ fn dismiss(world: &mut World, player: u64, company: u64) -> Result<(), Why> {
 
 fn unload(world: &mut World, player: u64, host: u64, to: V2) -> Result<(), Why> {
     own(world, player, host)?;
+    if get::<Passage>(world, host).is_some() {
+        return Err(Why::NotNow);
+    }
     let from = place_of_subject(world, host).ok_or(Why::Gone)?;
     let map = world.resource::<Map>().clone();
     if !world.query::<&Housed>().iter(world).any(|h| h.host == host) {

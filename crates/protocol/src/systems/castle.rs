@@ -7,7 +7,7 @@ use saladin_sim::fortress::{self, STAIR_FOOT, Vantage};
 use saladin_sim::structures::{Footing, joins_walls};
 use saladin_sim::{
     BuildState, BuildingKind, CompanyKind, Domain, Drill, Fx, Goods, Layer, Order, Role, Task, Tile,
-    company_def, dist2, fx,
+    V2, company_def, dist, dist2, fx,
 };
 use std::ops::Range;
 
@@ -22,6 +22,8 @@ const FALL_SHARE: i32 = 5;
 /// whoever of it is within hail.
 const DOOR: Fx = fx!("2");
 const HAIL: Fx = fx!("6");
+/// So many pass a door at once.
+const ABREAST: usize = 2;
 /// A piece hit this lately is not mended.
 pub const REST_BEFORE_MENDING: u64 = 10 * TICKS_PER_SECOND;
 /// Burning pitch, per second.
@@ -401,8 +403,7 @@ impl Field {
 
 /// Squared distance from a point to the edge of a footprint; zero inside it.
 pub(super) fn gap2(b: &Building, p: V2) -> Fx {
-    let (w, d) = b.def().size;
-    let (w, d) = if b.facing % 2 == 1 { (d, w) } else { (w, d) };
+    let (w, d) = saladin_sim::placement::turned(b.def().size, b.facing);
     let past = |v: Fx, lo: i32, len: i32| {
         let lo = Fx::from_num(lo);
         (lo - v).max(v - lo - Fx::from_num(len)).max(Fx::ZERO)
@@ -507,6 +508,25 @@ fn garrison(world: &mut World) {
         let wanted = (band.order.task == Task::Occupy && !band.broken).then_some(band.order.subject);
         let men = field.of(band);
         let host = men.iter().map(|m| m.host).find(|&h| h != 0);
+        if let Some(port) = host.filter(|&h| get::<Passage>(world, h).is_some_and(|p| p.company == band.id)) {
+            under_ground(world, &field, band, men, port);
+            continue;
+        }
+        if let Some(port) = wanted.and_then(|id| own_port(world, &field, band, id)) {
+            let within = host.and_then(|h| get::<Building>(world, h)).copied();
+            let busy = inside.iter().any(|(h, c)| *h == port && *c != band.id);
+            if within.is_some_and(|b| b.kind == BuildingKind::Keep) && men.iter().all(|m| Some(m.host) == host) {
+                if !busy {
+                    go_under(world, band, men, port, false);
+                    inside.push((port, band.id));
+                }
+                continue;
+            }
+            if host == Some(port) && men.iter().all(|m| m.host == port) && keep_of(world, band.owner).is_some() {
+                go_under(world, band, men, port, true);
+                continue;
+            }
+        }
         if let Some(host) = host.filter(|&h| Some(h) != wanted && get::<Building>(world, h).is_some()) {
             step_out(world, band, men, host);
             continue;
@@ -517,7 +537,9 @@ fn garrison(world: &mut World) {
             continue;
         };
         let taken = inside.iter().filter(|(h, c)| *h == target && *c != band.id).count();
+        // A sally port leads to one man's Keep, so his allies have no use for it.
         if field.team(owner.0) != band.team
+            || b.kind == BuildingKind::Postern && owner.0 != band.owner
             || !admits(&b, band.kind)
             || taken >= usize::from(b.def().garrison)
         {
@@ -528,7 +550,7 @@ fn garrison(world: &mut World) {
         }
         let mut outside: Vec<&Man> = men.iter().filter(|m| m.host == 0 && within(&b, m.pos, HAIL)).collect();
         outside.sort_unstable_by_key(|m| (gap2(&b, m.pos), m.id));
-        for m in outside.into_iter().take(2) {
+        for m in outside.into_iter().take(ABREAST) {
             if m.layer == Layer::Walkway && !within(&b, m.pos, Fx::ZERO) {
                 continue;
             }
@@ -549,28 +571,115 @@ pub(super) fn admits(b: &Building, kind: CompanyKind) -> bool {
     b.standing()
         && match b.kind {
             BuildingKind::Keep | BuildingKind::Camp => role != Role::Engine,
-            BuildingKind::Tower => matches!(role, Role::Foot | Role::Missile),
+            BuildingKind::Tower | BuildingKind::Postern => matches!(role, Role::Foot | Role::Missile),
             BuildingKind::GreatTower => matches!(role, Role::Foot | Role::Missile | Role::Engine),
             _ => false,
         }
 }
 
+/// A finished sally port of his own side that this company would use.
+fn own_port(world: &World, field: &Field, band: &Band, id: u64) -> Option<u64> {
+    let b = get::<Building>(world, id).filter(|b| b.kind == BuildingKind::Postern)?;
+    let owner = get::<Owner>(world, id)?.0;
+    (admits(b, band.kind) && owner == band.owner && field.team(owner) == band.team).then_some(id)
+}
+
+fn keep_of(world: &mut World, player: u64) -> Option<(u64, Building)> {
+    let mut all = world.query::<(&GameId, &Owner, &Building)>();
+    all.iter(world).filter(|(_, o, b)| o.0 == player && b.kind == BuildingKind::Keep && b.standing()).map(|(id, _, b)| (id.0, *b)).min_by_key(|k| k.0)
+}
+
+fn house(world: &mut World, men: &[Man], host: u64, at: V2) {
+    for m in men {
+        world.entity_mut(m.entity).insert(Housed { host });
+        if let Some(mut body) = world.get_mut::<Body>(m.entity) {
+            (body.pos, body.layer) = (at, Layer::Ground);
+        }
+    }
+}
+
+/// Into the passage at one end. They are out of everybody's sight and reach, and
+/// out of their own lord's, until they have walked the length of it.
+fn go_under(world: &mut World, band: &Band, men: &[Man], port: u64, inward: bool) {
+    let (Some((_, keep)), Some(b)) = (keep_of(world, band.owner), get::<Building>(world, port).copied()) else { return };
+    let secs = fortress::passage_secs(dist(keep.centre(), b.centre()), company_def(band.kind).speed);
+    let tick = world.resource::<Tick>().0;
+    let until = tick + (secs * TICKS_PER_SECOND as i64).to_num::<u64>();
+    house(world, men, port, b.centre());
+    if let Some(e) = entity(world, port) {
+        world.entity_mut(e).insert(Passage { company: band.id, began: tick, until, inward, from: band.anchor });
+    }
+}
+
+/// On their way, and out at the other end once they have walked it.
+fn under_ground(world: &mut World, field: &Field, band: &Band, men: &[Man], port: u64) {
+    let (Some(p), Some(b)) = (get::<Passage>(world, port).copied(), get::<Building>(world, port).copied()) else { return };
+    let tick = world.resource::<Tick>().0;
+    if tick < p.until {
+        if let Some(mut r) = world.get_mut::<Route>(band.entity) {
+            *r = Route { anchor: p.from, heading: r.heading, ..Route::default() };
+        }
+        return;
+    }
+    if let Some(e) = entity(world, port) {
+        world.entity_mut(e).remove::<Passage>();
+    }
+    let stays = band.order.task == Task::Occupy && band.order.subject == port;
+    let keep = if p.inward { keep_of(world, band.owner) } else { None };
+    let room = |(id, keep): &(u64, Building)| {
+        let mut within: Vec<u64> = field.men.iter().filter(|m| m.host == *id && m.company != 0).map(|m| m.company).collect();
+        within.sort_unstable();
+        within.dedup();
+        within.len() < usize::from(keep.def().garrison)
+    };
+    // Whoever does not stay in the Keep leaves by the nearer door, in file.
+    let heading = b.facing * (saladin_sim::formation::HEADINGS as u8 / 4);
+    let (host, there, room) = keep.map_or((port, b, false), |k| (k.0, k.1, room(&k)));
+    house(world, men, host, there.centre());
+    let out = if room { there.centre() } else { door_of(world, &there, band).unwrap_or(there.centre()) };
+    if let Some(mut r) = world.get_mut::<Route>(band.entity) {
+        *r = Route { anchor: out, heading, ..Route::default() };
+    }
+    if stays && let Some(mut orders) = world.get_mut::<Orders>(band.entity) {
+        orders.now = if room {
+            Order { subject: host, at: out, issued: tick, ..band.order }
+        } else if orders.queue.is_empty() {
+            Order::stand(out, heading, tick)
+        } else {
+            orders.queue.remove(0)
+        };
+    }
+    // Their commander came through with them.
+    let mut lords = world.query::<(&Commander, &mut Body)>();
+    for (_, mut body) in lords.iter_mut(world).filter(|(c, _)| c.with == band.id && c.fate == Fate::Free) {
+        (body.pos, body.layer) = (out, Layer::Ground);
+    }
+}
+
 fn step_out(world: &mut World, band: &Band, men: &[Man], host: u64) {
     let Some(b) = get::<Building>(world, host).copied() else { return };
     let Some(door) = door_of(world, &b, band) else { return };
-    turn_out(world, host);
-    for m in men.iter().filter(|m| m.host == host) {
+    if men.iter().all(|m| m.host == host) {
+        for (slot, m) in men.iter().enumerate() {
+            if let Some(mut s) = world.get_mut::<Soldier>(m.entity) {
+                s.slot = slot as u8;
+            }
+        }
+        if let Some(mut r) = world.get_mut::<Route>(band.entity) {
+            // Whatever way was laid before did not start at this door.
+            *r = Route { anchor: door, heading: r.heading, ..Route::default() };
+        }
+    }
+    for m in men.iter().filter(|m| m.host == host).take(ABREAST) {
+        world.entity_mut(m.entity).remove::<Housed>();
         if let Some(mut body) = world.get_mut::<Body>(m.entity) {
             (body.pos, body.layer) = (door, Layer::Ground);
         }
     }
-    if let Some(mut r) = world.get_mut::<Route>(band.entity) {
-        // Whatever way was laid before did not start at this door.
-        *r = Route { anchor: door, heading: r.heading, ..Route::default() };
-    }
 }
 
-/// The side of a building that faces home, so nobody leaves a tower by the ditch.
+/// The side of a building that faces home, so nobody leaves a tower by the
+/// ditch; the hatch of a sally port, wherever it looks.
 fn door_of(world: &mut World, b: &Building, band: &Band) -> Option<V2> {
     let mut all = world.query::<(&Owner, &Building)>();
     let home = all
@@ -579,13 +688,15 @@ fn door_of(world: &mut World, b: &Building, band: &Band) -> Option<V2> {
         .map(|(_, k)| k.centre())
         .next()
         .unwrap_or(band.order.at);
+    let (x, y) = STAIR_FOOT[usize::from(b.facing % 4)];
+    let toward = if b.kind == BuildingKind::Postern { b.at.step(x, y).centre() } else { home };
     let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
     saladin_sim::placement::border(b.kind, b.at, b.facing)
         .into_iter()
         .filter(|&t| {
             map.point_clear(Domain::Land, t.centre()) && works.may_stand(band.team, t, Layer::Ground, false)
         })
-        .min_by_key(|t| (dist2(t.centre(), home), *t))
+        .min_by_key(|t| (dist2(t.centre(), toward), *t))
         .map(Tile::centre)
 }
 

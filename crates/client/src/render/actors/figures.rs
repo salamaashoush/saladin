@@ -310,6 +310,11 @@ impl Figure {
                 _ => Clip::Walk,
             };
         }
+        // Lowered like a spear, the banner would go through whatever he stands
+        // behind, and nobody would know where their company is.
+        if self.draw.look == FigureLook::Bearer && matches!(self.draw.activity, Activity::Fight | Activity::Charge) {
+            return Clip::Watch;
+        }
         match self.draw.activity {
             Activity::Idle if self.draw.load.is_some() => Clip::CarryIdle,
             Activity::Idle | Activity::Rout => {

@@ -76,15 +76,18 @@ pub fn replaces(new: BuildingKind, old: BuildingKind) -> bool {
 }
 
 /// Tiles covered from corner `at`, turned by quarter turns.
+/// A footprint as it lies on the map once the piece has been turned.
+pub fn turned((w, d): (i32, i32), facing: u8) -> (i32, i32) {
+    if facing % 2 == 1 { (d, w) } else { (w, d) }
+}
+
 pub fn covered(kind: BuildingKind, at: Tile, facing: u8) -> impl Iterator<Item = Tile> {
-    let (w, d) = structure_def(kind).size;
-    let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
+    let (w, d) = turned(structure_def(kind).size, facing);
     (0..d).flat_map(move |y| (0..w).map(move |x| at.step(x, y)))
 }
 
 pub fn centre(kind: BuildingKind, at: Tile, facing: u8) -> V2 {
-    let (w, d) = structure_def(kind).size;
-    let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
+    let (w, d) = turned(structure_def(kind).size, facing);
     V2::new(Fx::from_num(at.tx) + Fx::from_num(w) / 2, Fx::from_num(at.ty) + Fx::from_num(d) / 2)
 }
 
@@ -96,8 +99,7 @@ pub fn half(kind: BuildingKind) -> Fx {
 
 /// The corner tile of a piece whose middle stands on `on`.
 pub fn astride(kind: BuildingKind, on: Tile, facing: u8) -> Tile {
-    let (w, d) = structure_def(kind).size;
-    let (w, d) = if facing % 2 == 1 { (d, w) } else { (w, d) };
+    let (w, d) = turned(structure_def(kind).size, facing);
     on.step(-(w / 2), -(d / 2))
 }
 

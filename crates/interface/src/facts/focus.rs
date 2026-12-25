@@ -8,13 +8,13 @@ use super::{Book, Gather, Me, turn, v2};
 use bevy::prelude::*;
 use saladin_bridge::{Selection, Sighted};
 use saladin_protocol::{
-    Building, Burning, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Mine, Muster, Node, Owner, Raising, Settler, Struck,
+    Building, Burning, Company, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Mine, Muster, Node, Owner, Passage, Raising, Settler, Struck,
     TICKS_PER_SECOND, Tick, Workshop, Yard,
 };
 use saladin_sim::labour::{SHOP_HANDS, SHOP_STACK, elbow_room, work_of, work_to_raise};
 use saladin_sim::fortress::{door_secs, sap_secs};
 use saladin_sim::structures::Recipe;
-use saladin_sim::{BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Wait, company_def};
+use saladin_sim::{BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Role, Wait, company_def};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RaisingFact {
@@ -97,6 +97,17 @@ pub struct BuildingFact {
     pub workers: Vec<Worker>,
     pub hands: i32,
     pub garrison: Vec<u64>,
+    /// Who is under the ground between this sally port and the Keep.
+    pub passage: Option<Underground>,
+    /// A company in the Keep that this sally port could let out.
+    pub sally: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Underground {
+    pub inward: bool,
+    /// Seconds.
+    pub left: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -127,6 +138,7 @@ type Piece = (
     Has<Burning>,
     Option<&'static Struck>,
     Option<&'static Mine>,
+    Option<&'static Passage>,
 );
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -135,6 +147,8 @@ struct Rows<'w, 's> {
     tick: Res<'w, Tick>,
     works: Res<'w, saladin_protocol::Works>,
     pieces: Query<'w, 's, Piece>,
+    owners: Query<'w, 's, &'static Owner>,
+    companies: Query<'w, 's, &'static Company>,
     settlers: Query<'w, 's, (&'static GameId, &'static Owner, &'static Settler)>,
     nodes: Query<'w, 's, &'static Node>,
     housed: Query<'w, 's, (&'static Housed, &'static saladin_protocol::Member)>,
@@ -156,8 +170,22 @@ fn worker(id: &GameId, s: &Settler) -> Worker {
 }
 
 impl Rows<'_, '_> {
+    /// A company on foot in the Keep of whoever owns this piece.
+    fn in_the_keep(&self, piece: u64) -> Option<u64> {
+        let owner = self.owners.get(self.index.get(piece)?).ok()?;
+        let keep = self
+            .pieces
+            .iter()
+            .find(|p| p.1.kind == BuildingKind::Keep && self.index.get(p.0.0).and_then(|e| self.owners.get(e).ok()) == Some(owner))?;
+        let on_foot = |id: u64| {
+            let kind = self.index.get(id).and_then(|e| self.companies.get(e).ok()).map(|c| c.kind);
+            kind.is_some_and(|k| matches!(company_def(k).role, Role::Foot | Role::Missile))
+        };
+        self.housed.iter().filter(|(h, m)| h.host == keep.0.0 && on_foot(m.0)).map(|(_, m)| m.0).min()
+    }
+
     fn building(&self, id: u64, town: &TownFacts) -> Option<BuildingFact> {
-        let (_, b, h, raising, shop, field, gate, yard, burning, struck, mine) = self.pieces.get(self.index.get(id)?).ok()?;
+        let (_, b, h, raising, shop, field, gate, yard, burning, struck, mine, passage) = self.pieces.get(self.index.get(id)?).ok()?;
         let def = b.def();
         let mut workers: Vec<Worker> =
             self.settlers.iter().filter(|(_, _, s)| s.work == id).map(|(i, _, s)| worker(i, s)).collect();
@@ -223,6 +251,8 @@ impl Rows<'_, '_> {
             rally: yard.is_some_and(|y| y.rally.is_some()),
             workers,
             garrison,
+            passage: passage.map(|p| Underground { inward: p.inward, left: p.until.saturating_sub(self.tick.0).div_ceil(TICKS_PER_SECOND) }),
+            sally: (b.kind == BuildingKind::Postern && b.standing()).then(|| self.in_the_keep(id)).flatten(),
         })
     }
 }

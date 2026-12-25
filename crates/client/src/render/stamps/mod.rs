@@ -250,6 +250,9 @@ fn skirt(draw: &StructureDraw) -> Option<f32> {
         CityGround | CityWall | CityTower | Palisade | Stakes => None,
         Wall | HighWall | Stair | HighStair => (draw.stage == Stage::Rubble).then_some(0.25),
         Farm | Orchard => Some(0.35),
+        // Bare earth would give it away.
+        Postern => None,
+        Gallery | Spoil => Some(0.6),
         LowKeep | Keep | HighKeep => Some(3.0),
         _ => Some(1.7),
     }

@@ -285,6 +285,21 @@ fn works(set: &mut Set) {
         set.figure(FigureLook::Settler, own, Vec2::new(n as f32 * 1.1 - 4.4, 10.5), 0.4).load = Some(good);
     }
     train(set, Vec2::new(-4.0, 16.0));
+    under(set, Vec2::new(8.0, 13.0));
+}
+
+/// What shows of work under the ground: a sally port, and a wall being mined.
+fn under(set: &mut Set, at: Vec2) {
+    let (own, foe) = (livery(Side::Ayyubid, PLAYER_COLORS[0]), livery(Side::Crusader, PLAYER_COLORS[1]));
+    set.structure(StructureLook::Postern, own, at - Vec2::X * 2.5, 0.0);
+    set.structure(StructureLook::Postern, foe, at - Vec2::X * 4.0, 0.0);
+    for x in 0..4 {
+        set.structure(StructureLook::Wall, own, at + Vec2::new(x as f32, 0.0), 0.0).links = if x == 0 { 4 } else if x == 3 { 64 } else { 68 };
+    }
+    set.structure(StructureLook::Gallery, foe, at + Vec2::new(1.0, 1.0), std::f32::consts::PI);
+    for (n, off) in [Vec2::new(1.98, 0.94), Vec2::new(0.02, 0.98), Vec2::new(2.82, 0.9)].into_iter().enumerate() {
+        set.structure(StructureLook::Spoil, foe, at + off, n as f32 * 2.1);
+    }
 }
 
 /// Beasts, carts and the great engine, walking on the spot every other while.

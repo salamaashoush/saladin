@@ -109,6 +109,13 @@ pub const RUBBLE_PACE: Fx = crate::fx!("0.35");
 pub const DITCH_PACE: Fx = crate::fx!("0.25");
 pub const STAKES_PACE: Fx = crate::fx!("0.5");
 pub const CLIMB_PACE: Fx = crate::fx!("0.5");
+/// Bent double, in single file and in the dark.
+pub const PASSAGE_PACE: Fx = crate::fx!("0.6");
+
+/// Seconds a company of this speed takes under the ground.
+pub fn passage_secs(far: Fx, speed: Fx) -> Fx {
+    far / (speed * PASSAGE_PACE)
+}
 
 /// What a piece is attacked with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +178,7 @@ pub fn burn_secs(kind: BuildingKind) -> Option<i32> {
     match kind {
         B::Palisade | B::Stakes => Some(16),
         B::Gatehouse => Some(170),
-        B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep | B::Ditch | B::Road | B::PitchTrench | B::Well => None,
+        B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep | B::Ditch | B::Road | B::PitchTrench | B::Well | B::Postern => None,
         B::Farm | B::Orchard | B::House | B::Store | B::Camp => Some(35),
         _ => Some(50),
     }

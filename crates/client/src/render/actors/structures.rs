@@ -607,7 +607,7 @@ fn falls_flat(look: StructureLook) -> bool {
     let spec = CATALOGUE.structure(look);
     spec.arm.is_some()
         || spec.tiles.is_some()
-        || matches!(look, L::Gatehouse | L::Tower | L::GreatTower | L::Stair | L::HighStair | L::Stakes)
+        || matches!(look, L::Gatehouse | L::Tower | L::GreatTower | L::Stair | L::HighStair | L::Stakes | L::Postern)
 }
 
 fn of_timber(look: StructureLook) -> bool {

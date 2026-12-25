@@ -95,6 +95,8 @@ pub enum Icon {
     Road,
     Ditch,
     PitchTrench,
+    Postern,
+    Sap,
     Upgrade,
     Demolish,
     Rally,
@@ -152,7 +154,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 143] = [
+    pub const ALL: [Icon; 145] = [
         Icon::Wood,
         Icon::Stone,
         Icon::Iron,
@@ -242,6 +244,8 @@ impl Icon {
         Icon::Road,
         Icon::Ditch,
         Icon::PitchTrench,
+        Icon::Postern,
+        Icon::Sap,
         Icon::Upgrade,
         Icon::Demolish,
         Icon::Rally,

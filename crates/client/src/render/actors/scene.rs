@@ -226,6 +226,10 @@ pub enum StructureLook {
     GreatTower,
     Gatehouse,
     Stakes,
+    Postern,
+    /// The shed over a gallery being dug, and the earth out of it.
+    Gallery,
+    Spoil,
     Well,
     Orchard,
     Noria,

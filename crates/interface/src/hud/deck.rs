@@ -23,7 +23,7 @@ use saladin_protocol::{Field, PlayerCommand};
 use saladin_sim::structures::{Pen, joins_walls, price_at};
 use saladin_sim::{
     BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, Grant, Intent, NodeKind, Role, Shape,
-    SiteKind, Standard, Trait, company_def, structure_def,
+    SiteKind, Standard, Task, Trait, company_def, structure_def,
 };
 
 pub const WIDE: f32 = 404.;
@@ -36,7 +36,7 @@ pub fn build_list(t: Trade) -> &'static [BuildingKind] {
         Trade::Food => &[Farm, Orchard, Mill, Bakery, Fishery, Noria, Store],
         Trade::Industry => &[Store, Smithy, PitchWorks, Harbour, Road],
         Trade::War => &[Barracks, Stable, Workshop, Harbour, Camp],
-        Trade::Castle => &[Palisade, Wall, Stair, Tower, Gatehouse, GreatTower, Ditch, PitchTrench, Stakes],
+        Trade::Castle => &[Palisade, Wall, Stair, Tower, Gatehouse, GreatTower, Ditch, PitchTrench, Stakes, Postern],
     }
 }
 
@@ -797,7 +797,26 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
                     ),
             );
         }
-        if structure_def(b.kind).garrison > 0 && !b.garrison.is_empty() {
+        if let Some(p) = b.passage {
+            let far = if p.inward { "On their way to the Keep" } else { "On their way out" };
+            body = body.kid(
+                row(space::BASE)
+                    .kid(icon(Icon::Postern, 20.).tint(theme::PEARL_DIM))
+                    .kid(text(far, Type::Body))
+                    .kid(spacer())
+                    .kid(text(format!("{} s", p.left), Type::Strong)),
+            );
+        } else if let Some(company) = b.sally {
+            let (kind, name) = army.get(company).map_or((CompanyKind::Levy, "A company".into()), |f| (f.kind, f.name()));
+            let out = Intent { subject: b.id, ..Intent::to(Task::Occupy, saladin_sim::V2::ZERO) };
+            body = body.kid(
+                row(space::BASE).kid(icon(words::company_icon(kind), 24.)).kid(text("In the Keep", Type::Body)).kid(spacer()).kid(
+                    kit::choice(l, "Send them out here", false, UiAction::Command(PlayerCommand::Order { companies: vec![company], intent: out, queued: false }))
+                        .tip(Tip::new("Send them out here", format!("{name} leaves the Keep under the ground and comes up at this door."))),
+                ),
+            );
+        }
+        if b.passage.is_none() && structure_def(b.kind).garrison > 0 && !b.garrison.is_empty() {
             let inside = b.garrison.iter().filter_map(|id| army.get(*id)).map(|f| {
                 row(5.).kid(icon(words::company_icon(f.kind), 24.)).kid(text(f.men.to_string(), Type::Strong)).tip(Tip::new(f.name(), f.spirit.word()))
             });

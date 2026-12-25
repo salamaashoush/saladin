@@ -373,6 +373,22 @@ authored = 2.0
 metres = 14.0
 deck = 10
 
+# A hatch in a bank of turf, and what stands over a gallery dug under a wall.
+[structures.postern]
+file = "postern"
+ground = "piece"
+metres = 1.2
+
+[structures.gallery]
+file = "gallery"
+ground = "piece"
+metres = 2.3
+
+[structures.spoil]
+file = "spoil"
+ground = "piece"
+metres = 1.5
+
 [structures.stakes]
 file = "stakes"
 ground = "piece"

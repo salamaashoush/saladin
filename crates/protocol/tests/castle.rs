@@ -699,3 +699,91 @@ fn two_machines_playing_one_siege_agree_on_every_tick() {
     }
     assert!(fell && hurt, "nothing happened in this siege");
 }
+
+fn inside(app: &App, company: u64) -> Vec<u64> {
+    let mut hosts: Vec<u64> =
+        commands::men_of(app.world(), company).iter().map(|m| app.world().get::<Housed>(m.1).map_or(0, |h| h.host)).collect();
+    hosts.dedup();
+    hosts
+}
+
+#[test]
+fn a_company_leaves_the_keep_by_the_sally_port_and_comes_home_by_it() {
+    let mut app = field();
+    let keep = keep_of(&mut app, 1);
+    let at = get::<Building>(app.world(), keep).unwrap().centre();
+    let mouth = t(30, 12);
+    let port = piece(&mut app, 1, BuildingKind::Postern, mouth, 1, 1);
+    let guard = company(&mut app, 1, CompanyKind::Levy, t(14, 14));
+    order(&mut app, 1, guard, Task::Occupy, keep, Tile::under(at));
+    until(&mut app, 600, "they are in the Keep", |x| inside(x, guard) == [keep]);
+
+    order(&mut app, 1, guard, Task::Occupy, port, mouth);
+    until(&mut app, 20, "they go under", |x| inside(x, guard) == [port]);
+    // Called back half way, they still have to come out first.
+    let under = get::<Passage>(app.world(), port).unwrap();
+    assert!(under.until > under.began + 5 * TICKS_PER_SECOND && !under.inward);
+    run(&mut app, 40);
+    assert_eq!(ask(&mut app, 1, C::Unload { host: port, to: at }), Err(Why::NotNow));
+    until(&mut app, 1200, "they come out", |x| inside(x, guard) == [0]);
+    assert!(bodies(&app, guard).iter().all(|m| dist(m.pos, mouth.centre()) < 5));
+    assert!(get::<Passage>(app.world(), port).is_none());
+    run(&mut app, 200);
+    assert_eq!(inside(&app, guard), [0], "they went straight back in");
+
+    order(&mut app, 1, guard, Task::Occupy, port, mouth);
+    until(&mut app, 2400, "they are home", |x| inside(x, guard) == [keep]);
+    run(&mut app, 100);
+    assert_eq!(inside(&app, guard), [keep]);
+}
+
+#[test]
+fn an_order_given_under_the_ground_is_carried_out_at_the_far_end() {
+    let mut app = field();
+    let keep = keep_of(&mut app, 1);
+    let at = get::<Building>(app.world(), keep).unwrap().centre();
+    let mouth = t(30, 12);
+    let port = piece(&mut app, 1, BuildingKind::Postern, mouth, 1, 1);
+    let guard = company(&mut app, 1, CompanyKind::Levy, t(14, 14));
+    order(&mut app, 1, guard, Task::Occupy, keep, Tile::under(at));
+    until(&mut app, 600, "they are in the Keep", |x| inside(x, guard) == [keep]);
+    order(&mut app, 1, guard, Task::Occupy, port, mouth);
+    until(&mut app, 20, "they go under", |x| inside(x, guard) == [port]);
+    order(&mut app, 1, guard, Task::March, 0, t(40, 20));
+    assert_eq!(inside(&app, guard), [port]);
+    until(&mut app, 2400, "they march on", |x| bodies(x, guard).iter().all(|m| dist(m.pos, t(40, 20).centre()) < 5));
+}
+
+#[test]
+fn an_enemy_finds_a_sally_port_only_by_walking_onto_it() {
+    let mut app = field();
+    let port = piece(&mut app, 1, BuildingKind::Postern, t(30, 30), 1, 1);
+    let scouts = company(&mut app, 2, CompanyKind::Levy, t(38, 30));
+    run(&mut app, 60);
+    let known = |app: &App| app.world().resource::<Vision>().0[1].memory.iter().any(|m| m.id == port);
+    assert!(!known(&app), "seen from eight tiles off");
+    order(&mut app, 2, scouts, Task::March, 0, t(31, 30));
+    until(&mut app, 600, "they stumble on it", known);
+}
+
+#[test]
+fn nobody_shoots_from_under_the_ground() {
+    let mut app = field();
+    let keep = keep_of(&mut app, 1);
+    let at = get::<Building>(app.world(), keep).unwrap().centre();
+    let mouth = t(40, 12);
+    let port = piece(&mut app, 1, BuildingKind::Postern, mouth, 1, 1);
+    let bows = company(&mut app, 1, CompanyKind::Crossbows, t(14, 14));
+    order(&mut app, 1, bows, Task::Occupy, keep, Tile::under(at));
+    until(&mut app, 600, "they are in the Keep", |x| inside(x, bows) == [keep]);
+    order(&mut app, 1, bows, Task::Occupy, port, mouth);
+    until(&mut app, 20, "they go under", |x| inside(x, bows) == [port]);
+    let foe = company(&mut app, 2, CompanyKind::Levy, t(44, 14));
+    let health = |app: &App| commands::men_of(app.world(), foe).iter().map(|m| hp(app, m.0)).sum::<i32>();
+    let fresh = health(&app);
+    while inside(&app, bows) == [port] && get::<Passage>(app.world(), port).is_some() {
+        run(&mut app, 1);
+        assert!(get::<Passage>(app.world(), port).is_none() || health(&app) == fresh, "shot from the passage");
+    }
+    until(&mut app, 400, "and once out they shoot", |x| health(x) < fresh);
+}

@@ -182,7 +182,7 @@ fn look(scene: Scene, mut vision: ResMut<Vision>, mut scratch: Local<Scratch>) {
         if b.state == BuildState::Blueprint {
             continue;
         }
-        let trap = !burning && matches!(b.kind, BuildingKind::PitchTrench)
+        let trap = !burning && matches!(b.kind, BuildingKind::PitchTrench | BuildingKind::Postern)
             || b.kind == BuildingKind::Stakes && covers(map.tile(b.at).cover);
         let row = Memory {
             id: id.0,

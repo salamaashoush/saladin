@@ -8,7 +8,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use saladin_bridge::Selection;
 use saladin_protocol::{
-    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map,
+    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map, Mine,
     Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Site, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
     Yard, systems::LADDER_SECS,
 };
@@ -63,6 +63,8 @@ const LADDER_FOOT: f32 = 0.95;
 /// Ids the renderer needs for things the simulation keeps in one row, held
 /// clear of the simulation's own small, sequential ones.
 const EXTRA: u32 = 56;
+/// The first of what stands about a gallery, among what one building draws.
+const GALLERY: u64 = 0x40;
 const RALLY: u64 = 1 << 62;
 const CARCASS: u64 = 1 << 61;
 
@@ -198,6 +200,7 @@ pub struct SimRows<'w, 's> {
     >,
     buildings: Query<'w, 's, Piece>,
     ladders: Query<'w, 's, (&'static GameId, &'static Building, &'static Ladder)>,
+    mines: Query<'w, 's, (&'static GameId, &'static Building, &'static Mine)>,
     nodes: Query<'w, 's, (Entity, &'static GameId, &'static Node)>,
     dug: Query<'w, 's, Entity, Changed<Node>>,
     sites: Query<'w, 's, (&'static GameId, &'static Owner, &'static Site)>,
@@ -284,6 +287,7 @@ pub fn structure_look(kind: BuildingKind, level: u8) -> Option<StructureLook> {
         BuildingKind::Gatehouse => StructureLook::Gatehouse,
         BuildingKind::Stakes => StructureLook::Stakes,
         BuildingKind::Well => StructureLook::Well,
+        BuildingKind::Postern => StructureLook::Postern,
         BuildingKind::Orchard => StructureLook::Orchard,
         BuildingKind::Noria => StructureLook::Noria,
         BuildingKind::GreatWork if level > 2 => StructureLook::GreatWork,
@@ -654,6 +658,7 @@ impl Describer<'_> {
     fn men(&mut self, rows: &SimRows, happened: &Happenings) {
         let companies: HashMap<u64, _> =
             rows.companies.iter().map(|(id, _, _, o, r, d, n)| (id.0, (o, r, d, n))).collect();
+        let diggers = self.diggers(rows);
         let mut men = HashMap::with_capacity(self.memory.men.len());
         for (id, owner, body, health, soldier, member) in &rows.men {
             if !(self.own(owner.0) || self.eyes.spots(member.0) && self.eyes.sees(body.pos)) {
@@ -699,12 +704,19 @@ impl Describer<'_> {
                 CompanyKind::Sergeants | CompanyKind::SpearGuard if soldier.slot == 1 => FigureLook::Captain,
                 kind => figure_look(kind),
             };
+            let mouth = diggers.get(&id.0).filter(|_| still && soldier.target == 0 && soldier.down == 0).copied();
+            // He has laid down his arms for a pick, or for a basket of earth.
+            let look = if mouth.is_some() { FigureLook::Settler } else { look };
             let mut draw =
                 FigureDraw::new(id.0, look, self.livery(owner.0).0, foot, heading_yaw(body.heading));
             if lift < 0.05 {
                 draw.up = normal_at(self.field, at.x, at.y);
             }
             draw.activity = man_activity(soldier, companies.get(&member.0), still, lift > 0.5, self.tick);
+            if let Some(mouth) = mouth.filter(|_| draw.activity == Activity::Idle) {
+                draw.activity = Activity::Dig;
+                draw.facing = yaw_toward(mouth - at);
+            }
             draw.health = (health.hp as f32 / health.max.max(1) as f32).clamp(0.0, 1.0);
             draw.selected = self.selection.companies.contains(&member.0) || self.selection.other == Some(member.0);
             draw.standard = bearer || soldier.slot == 0 && def.role == Role::Horse;
@@ -819,6 +831,60 @@ impl Describer<'_> {
                 head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * walk,
                 up: (ladder.done / LADDER_SECS).to_num(),
             });
+        }
+    }
+
+    /// The men nearest the mouth of each gallery, who take their turn in it, and
+    /// where that mouth is.
+    fn diggers(&self, rows: &SimRows) -> HashMap<u64, Vec2> {
+        const SHIFT: usize = 5;
+        const REACH: f32 = 2.4;
+        let mut out = HashMap::new();
+        for (_, _, mine) in rows.mines.iter().filter(|(_, b, _)| b.kind != BuildingKind::Keep) {
+            let mouth = flat(mine.mouth.centre());
+            let mut near: Vec<(f32, u64)> = rows
+                .men
+                .iter()
+                .filter(|(_, owner, _, _, s, _)| {
+                    owner.0 == mine.by && s.slot != 0 && matches!(company_def(s.kind).role, Role::Foot)
+                })
+                .map(|(id, _, body, ..)| (flat(body.pos).distance(mouth), id.0))
+                .filter(|(far, _)| *far < REACH)
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            out.extend(near.into_iter().take(SHIFT).map(|(_, id)| (id, mouth)));
+        }
+        out
+    }
+
+    /// A shed over the mouth of every gallery, and more earth beside it the
+    /// further in the diggers are.
+    fn galleries(&mut self, rows: &SimRows) {
+        for (id, b, mine) in rows.mines.iter().filter(|(_, b, _)| b.kind != BuildingKind::Keep) {
+            if !self.eyes.sees(mine.mouth.centre()) {
+                continue;
+            }
+            let Some(secs) = saladin_sim::fortress::sap_secs(b.kind, b.level) else { continue };
+            let done: f32 = (mine.done / secs).to_num();
+            let mouth = flat(mine.mouth.centre());
+            let near = |v: f32, lo: i32, len: i32| v.clamp(lo as f32, (lo + len) as f32);
+            let (wide, deep) = saladin_sim::placement::turned(b.def().size, b.facing);
+            let wall = Vec2::new(near(mouth.x, b.at.tx, wide), near(mouth.y, b.at.ty, deep));
+            let inward = (wall - mouth).normalize_or(Vec2::Y);
+            let (livery, _) = self.livery(mine.by);
+            let shed = StructureDraw::new(id.0 | GALLERY << EXTRA, StructureLook::Gallery, livery, self.ground(mouth), yaw_toward(inward));
+            self.scene.structures.push(shed);
+            let along = inward.perp();
+            // Along the foot of the wall, out of the way of whoever digs.
+            let heaps = [along * 0.98 + inward * 0.06, -along * 0.98 + inward * 0.02, along * 1.82 + inward * 0.1];
+            for (n, off) in heaps.into_iter().enumerate().take(1 + (done * 3.0) as usize) {
+                let foot = self.ground(mouth + off);
+                let id = id.0 | (GALLERY + 1 + n as u64) << EXTRA;
+                self.scene.structures.push(StructureDraw::new(id, StructureLook::Spoil, livery, foot, n as f32 * 2.1));
+            }
+            if (self.tick + id.0).is_multiple_of(24) {
+                self.burst(BurstLook::Dust, shed.at + Vec3::Y * 0.2, Vec3::new(-inward.x, 0.4, -inward.y), 1.0);
+            }
         }
     }
 
@@ -939,6 +1005,8 @@ impl Describer<'_> {
                 // Models overhang their plot, so growth keeps a tile off them.
                 let around = match k.kind {
                     BuildingKind::Noria => 2,
+                    // A bush over its hatch hides it from its own lord too.
+                    BuildingKind::Postern => 1,
                     kind => i32::from(husbandry(kind).is_none() && saladin_sim::structure_def(kind).size.0 > 1),
                 };
                 for t in saladin_sim::placement::covered(k.kind, k.at, k.facing) {
@@ -1397,6 +1465,7 @@ pub fn describe(
         scene: &mut scene,
     };
     describer.ladders(&rows);
+    describer.galleries(&rows);
     describer.men(&rows, &happened);
     describer.leaders(&rows);
     describer.settlers(&rows);
