@@ -437,7 +437,8 @@ fn look_out(
             warn(Icon::Attack, format!("{} are fighting.", c.name()), Weight::Warning, c.at);
         }
     }
-    health.retain(|id, _| fighting.iter().any(|c| c.id == *id));
+    // The lord is kept under zero.
+    health.retain(|id, _| *id == 0 || fighting.iter().any(|c| c.id == *id));
     if let Some(l) = known.army.lord {
         let was = health.get(&0).copied().unwrap_or(100);
         if l.captive.is_none() && l.health < was && l.health < 70 {
@@ -542,6 +543,7 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::facts::army::LordFact;
 
     #[test]
     fn the_same_alarm_is_told_once_and_a_grave_one_is_never_pushed_off() {
@@ -560,5 +562,20 @@ mod tests {
         assert_eq!(t.last_place(), Some(Vec2::new(200., 40.)));
         assert!(t.settle(100.));
         assert!(t.hanging.is_empty() && t.pings.is_empty());
+    }
+
+    #[test]
+    fn a_wounded_lord_is_called_in_danger_only_when_he_is_hurt_again() {
+        let mut app = App::new();
+        app.init_resource::<Me>().init_resource::<WarFacts>().init_resource::<ArmyFacts>().init_resource::<TownFacts>();
+        app.init_resource::<Tick>().init_resource::<Time<Real>>().init_resource::<Tidings>().add_message::<Cue>();
+        app.add_systems(Update, look_out);
+        let mut called = |health: i32| {
+            app.world_mut().resource_mut::<ArmyFacts>().lord = Some(LordFact { id: 9, health, with: 0, captive: None, at: Vec2::ZERO });
+            app.update();
+            app.world().resource::<Tidings>().all.iter().map(|t| t.times).sum::<u32>()
+        };
+        assert_eq!([60, 60, 60, 60].map(&mut called), [1; 4], "an old wound is no news");
+        assert_eq!([59, 59, 80, 80, 61].map(called), [2, 2, 2, 2, 3]);
     }
 }
