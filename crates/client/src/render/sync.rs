@@ -923,7 +923,7 @@ impl Describer<'_> {
             let mut draw = StructureDraw::new(k.id, look, livery, self.ground(at), structure_yaw(k.kind, k.facing));
             draw.selected = self.selection.building == Some(k.id) || self.selection.other == Some(k.id);
             draw.stage = match k.state {
-                BuildState::Blueprint => Stage::Plan,
+                BuildState::Blueprint => Stage::Laid,
                 BuildState::Rising => Stage::Rising(k.risen.clamp(0.02, 1.0)),
                 BuildState::Standing => Stage::Standing,
                 BuildState::Rubble => Stage::Rubble,
@@ -945,7 +945,7 @@ impl Describer<'_> {
             }
         }
         for (id, draw) in std::mem::replace(&mut self.memory.standing, standing) {
-            if self.memory.standing.contains_key(&id) || matches!(draw.stage, Stage::Plan | Stage::Rubble) {
+            if self.memory.standing.contains_key(&id) || matches!(draw.stage, Stage::Laid | Stage::Rubble) {
                 continue;
             }
             let size = CATALOGUE.structure(draw.look).size;

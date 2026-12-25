@@ -40,6 +40,7 @@ const SWING: f32 = 1.4;
 pub const STRUCTURE_ROWS: Handle<ShaderBuffer> = uuid_handle!("0a7b9d11-6d53-4a5e-9a08-51c2f8c90a07");
 
 const FLAG_PLAN: u32 = 1;
+const FLAG_LAID: u32 = 2;
 
 /// Mirrors `Structure` in `structure.wesl`.
 #[repr(C)]
@@ -846,6 +847,7 @@ fn animate_structures(
         }
         let (built, flags) = match draw.stage {
             Stage::Plan => (1.0, FLAG_PLAN),
+            Stage::Laid => (1.0, FLAG_LAID),
             Stage::Rising(done) if structure.works.is_some() => (risen(done).1, 0),
             // The first courses are there as soon as work begins.
             Stage::Rising(done) => (0.2 + 0.799 * done.clamp(0.0, 1.0), 0),

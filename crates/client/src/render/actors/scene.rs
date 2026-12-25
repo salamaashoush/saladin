@@ -250,7 +250,10 @@ pub enum StructureLook {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Stage {
+    /// Still in the hand of whoever is placing it.
     Plan,
+    /// Marked out on the ground, with no work done.
+    Laid,
     /// Share of the work done, 0..1.
     Rising(f32),
     #[default]

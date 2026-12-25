@@ -48,6 +48,9 @@ struct Structure {
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<storage, read> structures: array<Structure>;
 
 const FLAG_PLAN: u32 = 1u;
+const FLAG_LAID: u32 = 2u;
+// How much of the walls a marked-out building shows.
+const COURSE: f32 = 0.16;
 
 const PART_LEAF_LEFT: f32 = 1.0;
 const PART_LEAF_RIGHT: f32 = 2.0;
@@ -147,6 +150,9 @@ fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> b
         let cell = vec2<u32>(pixel) % 3u;
         return cell.x == 0u && cell.y == 0u;
     }
+    if (row.flags & FLAG_LAID) != 0u {
+        return height > COURSE;
+    }
     if row.built < 1.0 {
         // Courses go up a few stones at a time, never as a level cut.
         let course = floor(height / 0.075);
@@ -236,6 +242,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         color = vec3<f32>(0.0);
         plan = ink * 1.1 + team * edge * 0.35;
         roughness = 1.0;
+    }
+
+    if (row.flags & FLAG_LAID) != 0u {
+        // Limewash over the first course, with a line of the owner's dye on it.
+        let dyed = smoothstep(COURSE - 0.05, COURSE - 0.03, height);
+        color = mix(vec3<f32>(0.70, 0.66, 0.57) * (0.80 + 0.25 * mid), team, dyed * 0.85);
+        pbr.diffuse_occlusion = vec3<f32>(1.0);
+        roughness = 0.95;
     }
 
     let up = pbr.N.y;

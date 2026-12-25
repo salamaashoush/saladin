@@ -69,6 +69,7 @@ struct Stander {
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Plan,
+    Laid,
     Rising,
     #[default]
     Standing,
@@ -380,6 +381,7 @@ fn describe(
         let mut draw = StructureDraw::new(turn * 1_000_000 + 500_000 + n as u64, one.look, livery(one.side), ground(one.at), one.facing);
         draw.stage = match one.stage {
             Phase::Plan => Stage::Plan,
+            Phase::Laid => Stage::Laid,
             Phase::Rising => Stage::Rising(one.done),
             Phase::Standing => Stage::Standing,
             Phase::Rubble => Stage::Rubble,

@@ -56,7 +56,7 @@ impl Table {
         let pick = |of: &[u8], n: usize, or: u8| of.get(n % of.len().max(1)).copied().unwrap_or(or);
         let seats = (0..players)
             .map(|n| SeatSetup {
-                player: u64::from(n) + 1,
+                player: if number("FLIP", 0) == 1 { u64::from(players - n) } else { u64::from(n) + 1 },
                 name: format!("Salama {}", n + 1),
                 faction: if side == 0 || side >= 2 && u64::from(n % 2) == side - 2 { Faction::Crusader } else { Faction::Ayyubid },
                 team: n % number("TEAMS", 4) as u8,

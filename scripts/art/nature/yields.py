@@ -125,7 +125,7 @@ def lode_pitch(n):
 
 # -- wheat --------------------------------------------------------------
 
-EARTH = linear(0x7A5B3C)
+EARTH, LOOSE = linear(0x7A5B3C), linear(0xA58D66)
 SPAN, ROWS = 1.90, 9
 STRAW, GOLD, GREEN, YOUNG = linear(0xD9B565), linear(0xE3AE3C), linear(0x6E8F35), linear(0x93B444)
 
@@ -134,15 +134,20 @@ def _bed(s):
     """Ploughed earth, its edges buried so that it lies on uneven ground."""
     across, along = ROWS * 4, 10
     points, colors, faces = [], [], []
+    # A plough turns where it can: no two furrows end alike.
+    ends = [[s.random.uniform(0.90, 1.04) for _ in range(ROWS + 1)] for _ in range(2)]
     for i in range(across + 1):
         z = (i / across - 0.5) * SPAN
+        row, part = divmod(i / 4, 1)
+        reach = [side[int(row)] * (1 - part) + side[min(int(row) + 1, ROWS)] * part for side in ends]
         ridge = 0.5 - 0.5 * math.cos(math.tau * i / 4)
         for j in range(along + 1):
-            x = (j / along - 0.5) * SPAN
+            x = (j / along - 0.5) * SPAN * reach[j > along / 2]
             rim = i in (0, across) or j in (0, along)
+            inner = min(i / 4, (across - i) / 4, j, along - j)
             wave = noise.noise(Vector((x * 2.2, z * 5, 3)))
             points.append((x, -0.08 if rim else 0.012 + 0.050 * ridge + 0.012 * wave, z + 0.012 * wave))
-            colors.append(scaled(EARTH, 0.62 + 0.36 * ridge + 0.12 * wave))
+            colors.append(mixed(LOOSE, scaled(EARTH, 0.66 + 0.40 * ridge + 0.12 * wave), min(inner * 0.75, 1)))
     for i in range(across):
         for j in range(along):
             a = i * (along + 1) + j

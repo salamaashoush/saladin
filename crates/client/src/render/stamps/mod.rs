@@ -245,7 +245,7 @@ fn skirt(draw: &StructureDraw) -> Option<f32> {
 /// Ground that is ploughed or dug: no grass grows through it.
 fn dug_up(draw: &PropDraw) -> Option<Stamp> {
     if draw.look.starts_with("crop_") {
-        return Some(Stamp::yard(draw.at.xz(), 1.05));
+        return Some(Stamp::yard(draw.at.xz(), 1.45));
     }
     draw.look.starts_with("lode_").then(|| Stamp::disc(draw.at.xz(), 1.15 * draw.scale.x, Vec4::W))
 }
@@ -256,7 +256,7 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
         return;
     }
     let trodden = || {
-        let begun = scene.structures.iter().filter(|draw| draw.stage != Stage::Plan);
+        let begun = scene.structures.iter().filter(|draw| !matches!(draw.stage, Stage::Plan | Stage::Laid));
         begun.filter_map(|draw| skirt(draw).map(|skirt| (draw, skirt)))
     };
     let dug = || scene.props.iter().chain(scene.standing.iter()).filter_map(|draw| Some((draw.id, dug_up(draw)?)));
