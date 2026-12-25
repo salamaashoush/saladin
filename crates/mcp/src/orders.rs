@@ -103,8 +103,8 @@ pub enum Order {
     Tribute { to: String, good: String, amount: i32 },
     /// Show your allies a place: attack, help or look.
     Signal { at: Where, kind: String },
-    /// Hand parts of the realm to deputies, or take them back. `town`: labour, building, walls, rations and trade. `muster`: which companies are raised. `battle`: companies in contact with the enemy.
-    Delegate { town: Option<bool>, muster: Option<bool>, battle: Option<bool> },
+    /// Hand parts of the realm to deputies, or take them back. `town`: labour, building, walls, rations and trade. `muster`: which companies are raised. `battle`: companies in contact with the enemy. `watch`: idle companies near your Keep go out to an enemy they can beat, stand before it against a stronger one, and return.
+    Delegate { town: Option<bool>, muster: Option<bool>, battle: Option<bool>, watch: Option<bool> },
     /// Say something to everybody in the match.
     Say { text: String },
     /// Any other command in the game's own form, for example {"Halt": {"building": 2051, "paused": true}}.
@@ -412,12 +412,13 @@ impl Room<'_> {
                 };
                 one(C::Signal { at: self.place(at)?, kind })
             }
-            Order::Delegate { town, muster, battle } => {
+            Order::Delegate { town, muster, battle, watch } => {
                 let now = get::<Realm>(self.world, self.me).map(|r| r.deputies).unwrap_or_default();
                 one(C::Delegate(Deputies {
                     town: town.unwrap_or(now.town),
                     muster: muster.unwrap_or(now.muster),
                     battle: battle.unwrap_or(now.battle),
+                    watch: watch.unwrap_or(now.watch),
                 }))
             }
             Order::Say { .. } => Ok(Vec::new()),

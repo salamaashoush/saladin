@@ -16,7 +16,7 @@ use crate::theme::{self, Livery, Side, Type, space};
 use crate::words;
 use bevy::prelude::*;
 use saladin_bridge::Mode;
-use saladin_protocol::{PlayerCommand, SignalKind};
+use saladin_protocol::{Deputies, PlayerCommand, SignalKind};
 use saladin_sim::planner::voice;
 use saladin_sim::labour::{CALLINGS, quotas};
 use saladin_sim::mood::{FEAST, FEAST_SECS, SERVICES, WELCOMING, feast_price};
@@ -82,7 +82,7 @@ fn comforts(l: &Livery, f: &TownFacts) -> El {
         let name = words::building_name(kind, l.faction);
         let device = match kind {
             BuildingKind::Well => Icon::Well,
-            BuildingKind::Bakery => Icon::Food,
+            BuildingKind::Bakery => Icon::Flour,
             BuildingKind::Shrine => Icon::Star,
             _ => Icon::Trade,
         };
@@ -118,6 +118,25 @@ fn feast(l: &Livery, f: &TownFacts) -> El {
             Some((g, n)) => tip.fault(format!("{n} {} short.", words::good(g).to_lowercase())),
             None => tip,
         })
+}
+
+/// What the player can leave to others, each part by itself.
+fn deputies(l: &Livery, now: Deputies) -> El {
+    let part = |name: &str, on: bool, then: Deputies, line: &str| {
+        col(0.)
+            .centred()
+            .grow()
+            .h(38.)
+            .surface(Surface::quiet(l).chosen(on))
+            .act(UiAction::Command(PlayerCommand::Delegate(then)))
+            .tip(Tip::new(format!("{name}: {}", if on { "in a deputy's hands" } else { "in your hands" }), line).deep("Take it back at any time. What he has ordered stands until you order otherwise."))
+            .kid(text(name, Type::Strong))
+    };
+    row(4.)
+        .kid(part("Town", now.town, Deputies { town: !now.town, ..now }, "He sets people to work, builds, walls the town, and sees to bread, tax and trade."))
+        .kid(part("Muster", now.muster, Deputies { muster: !now.muster, ..now }, "He raises companies as the stores allow."))
+        .kid(part("Battle", now.battle, Deputies { battle: !now.battle, ..now }, "He leads companies that are face to face with the enemy."))
+        .kid(part("Watch", now.watch, Deputies { watch: !now.watch, ..now }, "Idle companies near the Keep go out to an enemy they can beat, stand before it against a stronger one, and return."))
 }
 
 fn town(c: &Common, f: &TownFacts) -> El {
@@ -192,7 +211,7 @@ fn town(c: &Common, f: &TownFacts) -> El {
         .kid(row(space::SMALL).kid(kit::section("Who does what").grow()).kid(text(format!("{} people, {} beds", f.people, f.beds), Type::Small)))
         .kid(labour(l, f))
         .when(any, |e| e.kid(kit::section("Who waits, and why")).kid(col(4.).kids(waits).kids(held)));
-    let rule = col(space::SMALL).rigid().kid(kit::section("Mood")).kid(mood).kid(prose(arrive, Type::Small)).kid(comforts(l, f)).kid(rations).kid(taxes).kid(feast(l, f));
+    let rule = col(space::SMALL).rigid().kid(kit::section("Mood")).kid(mood).kid(prose(arrive, Type::Small)).kid(comforts(l, f)).kid(rations).kid(taxes).kid(feast(l, f)).kid(kit::section("Deputies")).kid(deputies(l, f.deputies));
     kit::titled(l, "The town", Icon::People, Some(kit::close(l, UiAction::ShutDrawer)))
         .kid(if short(c) {
             row(space::WIDE).align(AlignItems::FlexStart).kid(work.w(WIDE - 28.)).kid(rule.w(WIDE - 110.))

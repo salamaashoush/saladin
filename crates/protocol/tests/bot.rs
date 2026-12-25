@@ -230,6 +230,40 @@ fn it_stands_at_home_when_a_stronger_enemy_comes_and_meets_a_weaker_one() {
     }
 }
 
+/// The captain of the watch uses what stands idle, leaves alone what his lord has
+/// sent somewhere, and puts everybody back.
+#[test]
+fn the_watch_meets_a_raid_and_goes_back_to_its_post() {
+    let mut app = against(Control::Human);
+    let sent = company(&mut app, 1, CompanyKind::Sergeants, 16, 24);
+    push(&mut app, 1, C::Order { companies: vec![sent], intent: Intent::to(Task::March, t(16, 60).centre()), queued: false });
+    company(&mut app, 1, CompanyKind::Sergeants, 24, 16);
+    run(&mut app, 40);
+    let posts: Vec<(u64, V2)> =
+        companies(&mut app, 1).into_iter().filter(|&c| c != sent).map(|c| (c, at(&app, c).unwrap())).collect();
+    let away = |a: &App, by: i32| posts.iter().filter(|(c, post)| at(a, *c).is_some_and(|p| dist(p, *post) > by)).count();
+    push(&mut app, 1, C::Delegate(Deputies { watch: true, ..Default::default() }));
+    let raiders = army(&mut app, 2, CompanyKind::Archers, 1, 31, 29);
+    push(&mut app, 2, C::Order { companies: raiders.clone(), intent: Intent::to(Task::Hold, t(31, 29).centre()), queued: false });
+    assert!(within(&mut app, 20, |a| away(a, 5) > 0).is_some(), "nobody went out: {:?}", mind(&app, 1));
+    assert!(dist(at(&app, sent).unwrap(), t(16, 60).centre()) < 40, "it took a company its lord had sent off");
+    let quiet = |a: &App| raiders.iter().all(|&r| at(a, r).is_none_or(|r| dist(r, t(16, 16).centre()) > 50));
+    assert!(within(&mut app, 180, |a| quiet(a) && away(a, 4) == 0).is_some(), "they never went back: {:?}", mind(&app, 1).wits.duties);
+}
+
+#[test]
+fn the_watch_stands_before_the_keep_against_too_many() {
+    let mut app = against(Control::Human);
+    let ours = company(&mut app, 1, CompanyKind::Sergeants, 6, 16);
+    push(&mut app, 1, C::Delegate(Deputies { watch: true, ..Default::default() }));
+    let host = army(&mut app, 2, CompanyKind::Mamluks, 8, 34, 32);
+    push(&mut app, 2, C::Order { companies: host, intent: Intent::to(Task::Hold, t(29, 27).centre()), queued: false });
+    let keep = t(17, 17).centre();
+    let stands = |a: &App| at(a, ours).is_none_or(|p| dist(p, keep) < 14);
+    assert!(within(&mut app, 20, |a| at(a, ours).is_some_and(|p| dist(p, keep) < 9 && p.x > keep.x)).is_some(), "it stayed behind the Keep: {:?}", at(&app, ours));
+    assert!(within(&mut app, 30, |a| !stands(a)).is_none(), "it ran out to a host: {:?}", at(&app, ours));
+}
+
 #[test]
 fn a_thirsty_army_goes_to_water_before_anything_else() {
     let mut app = field(meadow(&[(60, 20, 5, 5, '=')]), &[(hard(Persona::Zealot), 0), (Control::Human, 1)]);

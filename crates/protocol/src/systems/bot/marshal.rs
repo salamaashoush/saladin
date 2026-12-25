@@ -947,6 +947,69 @@ fn guard(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     }
 }
 
+/// What the captain of the watch does for a lord who keeps his army to himself:
+/// companies left idle at home go out to an enemy they can beat, stand before
+/// the Keep against one they cannot, and go back where they stood afterwards.
+pub fn watch(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+    /// Places in a line lie this far from the spot the line was sent to.
+    const LINE: Fx = fx!("16");
+    let on: Vec<Duty> = mind.wits.duties.iter().filter(|d| d.post == Post::Guard).copied().collect();
+    // Whoever has had other orders since is his lord's again.
+    let ours = |d: &&Duty| {
+        h.band(d.company).is_some_and(|b| !b.broken && (b.order.task == Task::Hold || dist(b.order.at, d.at) <= LINE || fights(h, mind, b)))
+    };
+    let on: Vec<Duty> = on.iter().filter(ours).copied().collect();
+    let foes = foes_near(h, mind, h.seat, HOME, FRESH * 2);
+    if foes.is_empty() {
+        mind.wits.duties.clear();
+        for d in on {
+            let intent = Intent::to(Task::March, d.stood.0);
+            desk.orders.push(PlayerCommand::Order { companies: vec![d.company], intent, queued: false });
+        }
+        return;
+    }
+    let mut party: Vec<&Own> = on.iter().filter_map(|d| h.band(d.company)).collect();
+    let idle = |b: &&Own| {
+        !b.broken && b.host == 0 && b.order.task == Task::Hold && b.points() >= fx!("0.4")
+            && dist(b.at, h.seat) < 50 && !h.overseas(b.at, h.seat)
+            && company_def(b.kind).role != Role::Engine && !on.iter().any(|d| d.company == b.id)
+    };
+    let mut near: Vec<&Own> = h.bands.iter().filter(idle).collect();
+    near.sort_by_key(|b| (dist2(b.at, h.seat), b.id));
+    let weigh = |party: &[&Own]| pct(&party.iter().map(|b| b.band()).collect::<Vec<_>>(), &foes);
+    for b in near {
+        if weigh(&party) >= 75 {
+            break;
+        }
+        party.push(b);
+    }
+    let mark = mind
+        .sightings
+        .iter()
+        .filter(|s| matches!(s.what, Seen::Company { .. }) && !s.lost && h.tick - s.tick <= FRESH * 2)
+        .filter(|s| dist2(s.at, h.seat) <= HOME * HOME && !h.overseas(s.at, h.seat))
+        .min_by_key(|s| (dist2(s.at, h.seat), s.id))
+        .map(|s| s.at);
+    let Some(foe) = mark.filter(|_| !party.is_empty()) else { return };
+    let (task, at) = if weigh(&party) >= h.ch.nerve {
+        (Task::Advance, foe)
+    } else {
+        (Task::March, desk.study.ground().stand_off(h.seat, foe, fx!("6")))
+    };
+    let posts: Vec<(u64, V2)> = party
+        .iter()
+        .map(|b| (b.id, on.iter().find(|d| d.company == b.id).map_or(b.at, |d| d.stood.0)))
+        .collect();
+    mind.wits.duties = on;
+    let ids: Vec<u64> = posts.iter().map(|p| p.0).collect();
+    send(desk, h, mind, &ids, Bid { post: Post::Guard, task, at, subject: 0 }, &[]);
+    for d in &mut mind.wits.duties {
+        if let Some((_, post)) = posts.iter().find(|p| p.0 == d.company) {
+            d.stood.0 = *post;
+        }
+    }
+}
+
 /// Horse that is not needed elsewhere goes for wagons and outlying fields.
 fn raid(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     for d in mind.wits.duties.clone() {

@@ -3,7 +3,7 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::commands::strength_led;
 use saladin_protocol::systems::{Ledger, comfort, hired, ledger};
-use saladin_protocol::{Building, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Table, Tick, Treasury};
+use saladin_protocol::{Building, Deputies, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Table, Tick, Treasury};
 use saladin_sim::companies::{hire_cap, hire_pay};
 use saladin_sim::goods::GOODS;
 use saladin_sim::labour::{CALLINGS, calling_at, calling_for};
@@ -45,6 +45,7 @@ pub struct TownFacts {
     pub beds: i32,
     pub callings: [i32; CALLINGS],
     pub policy: Policy,
+    pub deputies: Deputies,
     pub mood: i32,
     /// Where the mood is heading, and what pulls it.
     pub mood_to: i32,
@@ -195,18 +196,18 @@ fn read_books(world: &mut World) {
     world.resource_mut::<Books>().set_if_neq(books);
 }
 
-type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast, &'static Table);
+type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast, &'static Table, &'static Realm);
 
 fn gather(
     me: Res<Me>,
     tick: Res<Tick>,
     books: Res<Books>,
-    realms: Query<Purse, With<Realm>>,
+    realms: Query<Purse>,
     pieces: Query<(&GameId, &Owner, &Building, Has<Raising>)>,
     mut meter: ResMut<Meter>,
     mut facts: ResMut<TownFacts>,
 ) {
-    let Some((_, stock, policy, mood, prices, feast, table)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
+    let Some((_, stock, policy, mood, prices, feast, table, realm)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
     let another = meter.of != me.id;
     if another {
         *meter = Meter { of: me.id, ..default() };
@@ -242,6 +243,7 @@ fn gather(
     idle.sort_by_key(|(_, n)| -n);
     let mut next = TownFacts {
         policy: *policy,
+        deputies: realm.deputies,
         mood: mood.0,
         prices: *prices,
         people: books.people,

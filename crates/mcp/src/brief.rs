@@ -168,7 +168,7 @@ fn town(world: &mut World, me: LocalPlayer, out: &mut String) {
         name(facts.policy.tax),
     );
     if let Some(d) = get::<Realm>(world, me.id).map(|r| r.deputies).filter(|d| *d != Deputies::default()) {
-        let on: Vec<&str> = [(d.town, "town"), (d.muster, "muster"), (d.battle, "battle")].iter().filter(|d| d.0).map(|d| d.1).collect();
+        let on: Vec<&str> = [(d.town, "town"), (d.muster, "muster"), (d.battle, "battle"), (d.watch, "watch")].iter().filter(|d| d.0).map(|d| d.1).collect();
         let _ = writeln!(out, "In your deputies' hands: {}.", on.join(", "));
     }
     let mut idle: Vec<String> = facts.idle.iter().map(|(why, n)| format!("{n} idle ({why})")).collect();

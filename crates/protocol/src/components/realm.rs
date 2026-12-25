@@ -55,7 +55,7 @@ impl Realm {
     /// What of it a bot decides, and whether that is all of it.
     pub fn duties(&self) -> (bool, Deputies) {
         let whole = self.wholly();
-        (whole, if whole { Deputies { town: true, muster: true, battle: true } } else { self.deputies })
+        (whole, if whole { Deputies { town: true, muster: true, battle: true, watch: true } } else { self.deputies })
     }
 }
 
@@ -68,11 +68,13 @@ pub struct Deputies {
     pub muster: bool,
     /// Companies that are face to face with the enemy.
     pub battle: bool,
+    /// Idle companies near the Keep, when an enemy comes to it.
+    pub watch: bool,
 }
 
 impl Deputies {
     pub fn any(self) -> bool {
-        self.town || self.muster || self.battle
+        self.town || self.muster || self.battle || self.watch
     }
 }
 

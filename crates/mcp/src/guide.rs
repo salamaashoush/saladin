@@ -50,7 +50,7 @@ An opening that holds:
 8. The City has a garrison, and its gates open to claims at minute 8. Whoever holds it wears all others down.
 9. Raise the keep: it lifts the cap on your host.
 
-You may keep to the war and hand the rest to deputies with `delegate`: town, muster and battle, each by itself.
+You may keep to the war and hand the rest to deputies with `delegate`: town, muster, battle and watch (the defence of home), each by itself.
 Pages: start, buildings, companies, economy, war, orders.
 ";
 

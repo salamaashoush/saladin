@@ -96,10 +96,11 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
     let (whole, given) = get::<Realm>(world, player).expect("a minded realm").duties();
     let act = given.battle && due(skill.act, 4);
     let march = whole && due(MARSHAL, 6);
+    let watch = !whole && given.watch && due(MARSHAL, 6);
     let general = whole && due(skill.think, 11);
     let town = (given.town || given.muster) && due(skill.town * TICKS_PER_SECOND, 17);
     let walls = given.town && due(MASON, 29);
-    if !(look || act || march || general || town || walls) && heard.is_empty() {
+    if !(look || act || march || watch || general || town || walls) && heard.is_empty() {
         return;
     }
     let h = Hand::read(world, player);
@@ -127,6 +128,9 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
         ferry::sail(desk, &h, mind);
         fleet::cruise(world, desk, &h, mind);
         envoy::speak(world, desk, &h, mind);
+    }
+    if watch {
+        marshal::watch(desk, &h, mind);
     }
     if act {
         captain::lead(world, desk, &h, mind);
