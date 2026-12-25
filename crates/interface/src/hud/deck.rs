@@ -466,7 +466,7 @@ fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -
     let w = ((INNER - 5. * (kinds.len() as f32 - 1.)) / kinds.len() as f32).min(122.);
     let yard = kinds.into_iter().map(|k| {
         let d = company_def(k);
-        let weight = (d.weight * 100).to_num::<i32>();
+        let weight = (d.weight * 100).round().to_num::<i32>();
         let full = army.strength + weight > town.cap * 100;
         let (line, deep) = words::company_line(k);
         let short = town.goods().lacking(&d.price);

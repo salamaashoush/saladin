@@ -234,7 +234,17 @@ impl GameMap {
 
     /// The nearest open point of `domain` to `p`, searched outward in rings.
     pub fn nearest_open(&self, domain: Domain, p: V2, radius: i32) -> Option<V2> {
-        if self.point_clear(domain, p) {
+        self.nearest(p, radius, |at| self.point_clear(domain, at))
+    }
+
+    /// The same for somebody at `from`, who cannot use what lies over the water.
+    pub fn nearest_reachable(&self, domain: Domain, from: V2, p: V2, radius: i32) -> Option<V2> {
+        let here = self.region(domain, from)?;
+        self.nearest(p, radius, |at| self.region(domain, at) == Some(here) && self.point_clear(domain, at))
+    }
+
+    fn nearest(&self, p: V2, radius: i32, clear: impl Fn(V2) -> bool) -> Option<V2> {
+        if clear(p) {
             return Some(p);
         }
         let home = Tile::under(p);
@@ -246,7 +256,7 @@ impl GameMap {
                         continue;
                     }
                     let t = home.step(dx, dy);
-                    if self.point_clear(domain, t.centre()) {
+                    if clear(t.centre()) {
                         let rank = (dist2(t.centre(), p), t);
                         if best.is_none_or(|b| rank < b) {
                             best = Some(rank);

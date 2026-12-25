@@ -23,9 +23,13 @@ const SIDE: usize = 512;
 /// size with every notch of the wheel would make the grass crawl.
 const SPANS: [f32; 4] = [64.0, 128.0, 256.0, 512.0];
 
+/// Leaves give way this far around a soldier, in tiles.
+const IN_SIGHT: f32 = 1.3;
+
 #[derive(Resource)]
 struct Crowd {
-    texels: Vec<u8>,
+    /// How firmly the ground is trodden, and how near a soldier is.
+    texels: Vec<[u8; 2]>,
     /// Something was drawn last time, so an empty window still has to go out.
     full: bool,
     ready: bool,
@@ -38,8 +42,8 @@ impl Plugin for CrowdPlugin {
         let mut image = Image::new_fill(
             Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 },
             TextureDimension::D2,
-            &[0],
-            TextureFormat::R8Unorm,
+            &[0, 0],
+            TextureFormat::Rg8Unorm,
             RenderAssetUsages::RENDER_WORLD,
         );
         image.sampler = ImageSampler::linear();
@@ -47,7 +51,7 @@ impl Plugin for CrowdPlugin {
             .resource_mut::<Assets<Image>>()
             .insert(&CROWD_MAP, image)
             .expect("a uuid handle always has a slot");
-        app.insert_resource(Crowd { texels: vec![0; SIDE * SIDE], full: false, ready: false })
+        app.insert_resource(Crowd { texels: vec![[0; 2]; SIDE * SIDE], full: false, ready: false })
             .add_systems(Update, stand.after(ActorSystems::Draw).run_if(land_is_drawn));
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         render
@@ -65,7 +69,7 @@ fn window(centre: Vec2, view: f32) -> (Vec2, f32) {
 }
 
 /// Presses one round footprint in, the deepest of any that overlap.
-fn tread(texels: &mut [u8], at: Vec2, radius: f32) {
+fn tread(texels: &mut [[u8; 2]], channel: usize, at: Vec2, radius: f32) {
     let reach = radius.max(0.8);
     let (low, high) = (at - reach, at + reach);
     // The rim stays empty, for whatever is read beyond it repeats it.
@@ -76,7 +80,7 @@ fn tread(texels: &mut [u8], at: Vec2, radius: f32) {
         for x in low.x as usize..=high.x as usize {
             let off = Vec2::new(x as f32 + 0.5, y as f32 + 0.5).distance(at) / reach;
             let deep = ((1.0 - off) * 1.8).clamp(0.0, 1.0) * (radius / reach).powi(2).min(1.0);
-            let texel = &mut texels[y * SIDE + x];
+            let texel = &mut texels[y * SIDE + x][channel];
             *texel = (*texel).max((deep * 255.0) as u8);
         }
     }
@@ -93,19 +97,24 @@ fn stand(
     let scale = SIDE as f32 / span;
     let crowd = &mut *crowd;
     if crowd.full {
-        crowd.texels.fill(0);
+        crowd.texels.fill([0; 2]);
     }
     let was = crowd.full;
     crowd.full = false;
     for (figure, place) in figures.iter().filter(|(figure, _)| !Figure::afloat(figure.draw.look)) {
-        tread(&mut crowd.texels, (place.translation.xz() - corner) * scale, figure.radius() * 1.9 * scale);
+        let at = (place.translation.xz() - corner) * scale;
+        tread(&mut crowd.texels, 0, at, figure.radius() * 1.9 * scale);
+        if figure.draw.look.marches() {
+            tread(&mut crowd.texels, 1, at, IN_SIGHT * scale);
+        }
         crowd.full = true;
     }
     crowd.ready = was || crowd.full;
+    frame.crowd.w = f32::from(crowd.full);
 }
 
 #[derive(Resource, Default)]
-struct Sheet(Option<Vec<u8>>);
+struct Sheet(Option<Vec<[u8; 2]>>);
 
 fn collect(mut main: ResMut<MainWorld>, mut sheet: ResMut<Sheet>) {
     let mut crowd = main.resource_mut::<Crowd>();
@@ -120,8 +129,8 @@ fn send(mut sheet: ResMut<Sheet>, images: Res<RenderAssets<GpuImage>>, queue: Re
     let Some(texels) = sheet.0.take() else { return };
     queue.write_texture(
         image.texture.as_image_copy(),
-        &texels,
-        TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIDE as u32), rows_per_image: None },
+        texels.as_flattened(),
+        TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(2 * SIDE as u32), rows_per_image: None },
         Extent3d { width: SIDE as u32, height: SIDE as u32, depth_or_array_layers: 1 },
     );
 }
@@ -132,13 +141,13 @@ mod tests {
 
     #[test]
     fn a_footprint_is_deepest_in_the_middle_and_never_touches_the_rim() {
-        let mut texels = vec![0; SIDE * SIDE];
-        tread(&mut texels, Vec2::new(100.5, 60.5), 5.0);
-        assert_eq!(texels[60 * SIDE + 100], 255);
-        assert!((1..200).contains(&texels[60 * SIDE + 104]));
-        assert_eq!(texels[60 * SIDE + 107], 0);
-        tread(&mut texels, Vec2::new(1.0, 300.0), 5.0);
-        assert!((295..305).all(|y| texels[y * SIDE] == 0));
+        let mut texels = vec![[0; 2]; SIDE * SIDE];
+        tread(&mut texels, 0, Vec2::new(100.5, 60.5), 5.0);
+        assert_eq!(texels[60 * SIDE + 100], [255, 0]);
+        assert!((1..200).contains(&texels[60 * SIDE + 104][0]));
+        assert_eq!(texels[60 * SIDE + 107], [0, 0]);
+        tread(&mut texels, 0, Vec2::new(1.0, 300.0), 5.0);
+        assert!((295..305).all(|y| texels[y * SIDE] == [0, 0]));
     }
 
     #[test]

@@ -69,7 +69,10 @@ pub fn under(world: &World) -> Option<u64> {
     if let Some(hit) = battered {
         return Some(row_of(hit.1));
     }
-    let hits = [figure, structure, scene.prop_under(ray)];
+    let prop = scene.prop_under(ray);
+    // Leaves make way for the soldier behind them, so he is the one meant.
+    let marches = figure.is_some_and(|(_, id)| company_of(world, row_of(id)).is_some());
+    let hits = [figure, structure, prop.filter(|_| !marches)];
     let hit = hits.into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0))?;
     Some(row_of(hit.1)).filter(|id| *id != 0)
 }

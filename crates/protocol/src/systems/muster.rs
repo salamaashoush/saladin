@@ -6,7 +6,7 @@ use crate::*;
 use saladin_sim::formation::heading_of;
 use saladin_sim::labour::{LAST_HANDS, recruits_for};
 use saladin_sim::structures::BuildingKind;
-use saladin_sim::{Calling, CompanyKind, Domain, Fx, Goods, Order, Task, Tile, company_def, dist2, fx, placement};
+use saladin_sim::{Calling, CompanyKind, Domain, Fx, Goods, NodeKind, Order, Task, Tile, company_def, dist2, fx, placement};
 
 /// A company this far from the hall has marched; those still inside form another.
 const GONE: Fx = fx!("20");
@@ -130,9 +130,8 @@ fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &
             let ahead = V2::new(ahead.x / length, ahead.y / length);
             // Companies raised one after another line up side by side.
             let place = i64::from(get::<Company>(world, m.company).map_or(0, |c| c.number) % 5) - 2;
-            let aside = V2::new(-ahead.y, ahead.x).scale(Fx::from_num(place * 4));
-            let at = flag.unwrap_or(door.add(ahead.scale(fx!("5")))).add(if flag.is_some() { V2::ZERO } else { aside });
-            let at = map.nearest_open(def.domain, at, 8).filter(|&p| map.connected(def.domain, door, p)).unwrap_or(door);
+            let at = flag.unwrap_or_else(|| parade(world, map, door, ahead, place));
+            let at = map.nearest_reachable(def.domain, door, at, 8).unwrap_or(door);
             let issued = world.resource::<Tick>().0;
             let order = Order { task: Task::March, ..Order::stand(at, facing, issued) };
             let e = entity(world, m.company).expect("just raised");
@@ -144,6 +143,27 @@ fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &
     // Of what was really paid: help from outside may have made it cheaper.
     let left = i32::from(def.men - m.out);
     m.paid = m.paid.share(left, left + 1);
+}
+
+/// Where a new company draws up when nobody set a flag: open ground before the
+/// door, on this side of any water and clear of the trees.
+fn parade(world: &mut World, map: &Map, door: V2, ahead: V2, place: i64) -> V2 {
+    let near = |p: V2, reach: i64| dist2(p, door) < Fx::from_num(reach * reach);
+    let trees: Vec<V2> =
+        world.query::<&Node>().iter(world).filter(|n| n.kind == NodeKind::Timber && near(n.at, 24)).map(|n| n.at).collect();
+    let works = world.resource::<Works>();
+    let spot = |deep: i64, aside: i64| {
+        let across = V2::new(-ahead.y, ahead.x).scale(Fx::from_num(aside * 4));
+        door.add(ahead.scale(Fx::from_num(deep))).add(across)
+    };
+    let room = |p: V2| {
+        let under = Tile::under(p);
+        let bare = (-1..=1).all(|dy| (-1..=1).all(|dx| works.cell(under.step(dx, dy)).is_none()));
+        bare && map.segment_clear(Domain::Land, door, p) && !trees.iter().any(|&t| dist2(t, p) < 9)
+    };
+    // Its own place in the row first, then the row's other places, then further out.
+    let places = [5, 8, 11].into_iter().flat_map(|deep| [0, 1, -1, 2, -2, 3, -3].map(|off| spot(deep, place + off)));
+    places.into_iter().find(|&p| room(p)).unwrap_or(spot(5, place))
 }
 
 fn join(world: &mut World, player: u64, company: u64, kind: CompanyKind, at: V2, mail: bool) {

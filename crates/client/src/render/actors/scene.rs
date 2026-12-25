@@ -82,6 +82,11 @@ impl FigureLook {
         })
     }
 
+    /// Belongs to a host rather than a town or the wild.
+    pub fn marches(self) -> bool {
+        (Self::Levy..=Self::Trebuchet).contains(&self)
+    }
+
     /// Fights with something held in the hand.
     pub fn strikes(self) -> bool {
         matches!(

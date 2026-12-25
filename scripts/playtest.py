@@ -172,6 +172,10 @@ def sound(game: Client) -> None:
     drawn = game.query("render")
     if drawn["problems"]:
         raise Refused(f"the picture is wrong: {drawn['problems'][:3]}")
+    # A shader that does not compile leaves its things out of the picture silently.
+    said = (game.out / "client.log").read_text(errors="replace")
+    if "failed to process shader" in said:
+        raise Refused(f"a shader does not compile, see {game.out / 'client.log'}")
 
 
 THEATRES = ["Outremer", "Orontes", "Taurus", "Isles"]

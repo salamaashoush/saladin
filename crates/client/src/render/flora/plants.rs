@@ -15,6 +15,7 @@ use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::noise::{draw, noise, ramp};
 use crate::render::core::sim_source::{APRON, GroundKind, LATTICE, PLAY, TILES, WorldFields, lattice_at};
 use crate::render::ground::beyond;
+use crate::render::stamps::crowd::CROWD_MAP;
 use crate::terrain::{HeightField, bed_height_at, bed_normal_at};
 use saladin_bridge::MatchScoped;
 
@@ -29,6 +30,9 @@ pub struct PlantExtension {
     /// leaves for the sun shining through them, roundness of a crown's light.
     #[uniform(118)]
     habit: Vec4,
+    #[texture(119)]
+    #[sampler(120)]
+    crowd: Handle<Image>,
 }
 
 impl MaterialExtension for PlantExtension {
@@ -42,6 +46,10 @@ impl MaterialExtension for PlantExtension {
 
     fn deferred_vertex_shader() -> ShaderRef {
         Self::vertex_shader()
+    }
+
+    fn deferred_fragment_shader() -> ShaderRef {
+        "embedded://saladin_client/render/flora/plant.wesl".into()
     }
 }
 
@@ -504,7 +512,7 @@ pub fn spawn(
     let mut material = |tint: Color, habit: Vec4| {
         materials.add(PlantMaterial {
             base: StandardMaterial { base_color: tint, perceptual_roughness: 0.9, reflectance: 0.3, ..default() },
-            extension: PlantExtension { frame: FRAME_PARAMS, habit },
+            extension: PlantExtension { frame: FRAME_PARAMS, habit, crowd: CROWD_MAP },
         })
     };
     let tree = material(Color::WHITE, Vec4::new(1.0, 0.26, 1.2, 0.4));
