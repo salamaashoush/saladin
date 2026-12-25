@@ -93,7 +93,7 @@ pub mod cloth {
 
     const BELT: Vec3 = Vec3::new(0.0, 0.54, 0.0);
     const HIPS: Vec2 = Vec2::new(0.124, 0.096);
-    pub const TUNIC: Hanging = Hanging { centre: BELT, ring: HIPS, length: 0.29, flare: 0.15, limb: 0.060, panels: 8 };
+    pub const TUNIC: Hanging = Hanging { centre: BELT, ring: HIPS, length: 0.29, flare: 0.15, limb: 0.060, panels: 12 };
     pub const ROBE: Hanging = Hanging { length: 0.50, flare: 0.11, ..TUNIC };
     pub const CAPARISON: Hanging = Hanging {
         centre: Vec3::new(0.0, 0.84, -0.07),
@@ -326,8 +326,9 @@ mod tests {
         assert!(bound.shape.vertices.iter().any(|v| v.bones[1] as usize == bone::SHIN[0] && (0.1..0.9).contains(&v.weight)));
         let skirt: Vec<_> = bound.shape.vertices.iter().filter(|v| v.bones[0] as usize >= bone::TUNIC).collect();
         assert!(skirt.iter().any(|v| v.position.y < 0.4 * h));
-        // Panel two hangs at +x, panel six at -x.
-        assert!(skirt.iter().all(|v| v.position.x.abs() < 1e-3 || (v.bones[0] as usize - bone::TUNIC < 4) == (v.position.x > 0.0)));
+        // A quarter of the way round hangs at +x, three quarters at -x.
+        let half = cloth::TUNIC.panels / 2;
+        assert!(skirt.iter().all(|v| v.position.x.abs() < 1e-3 || (v.bones[0] as usize - bone::TUNIC < half) == (v.position.x > 0.0)));
     }
 
     #[test]

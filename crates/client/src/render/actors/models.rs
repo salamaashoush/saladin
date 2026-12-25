@@ -482,8 +482,7 @@ fn dress(shape: &mut Shape, spec: &FigureSpec, skeleton: Skeleton, unit: f32) {
         let trim = v.livery > 0.0;
         if skeleton == Skeleton::Mounted && dominant >= bone::MOUNT {
             if v.class == class::CLOTH {
-                v.livery = spec.caparison;
-                v.class = class::CLOTH;
+                v.livery = if trim { 1.0 } else { spec.caparison };
             }
             continue;
         }

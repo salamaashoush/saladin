@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     mesh_view_bindings::view,
+    shadows::fetch_directional_shadow,
     view_transformations::{position_world_to_clip, depth_ndc_to_view_z},
 };
 @if(DEPTH_PREPASS)
@@ -145,6 +146,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let right = view.world_from_view[0].xyz;
     let up = view.world_from_view[1].xyz;
     let back = view.world_from_view[2].xyz;
+    // Dust in the shade of a wall is as dark as the ground it rose from.
+    var sun = in.state.z;
+    if in.kind != FLAME && in.kind != SPARK {
+        sun *= fetch_directional_shadow(0u, vec4<f32>(in.world, 1.0), vec3<f32>(0.0, 1.0, 0.0), depth_ndc_to_view_z(in.position.z), in.position.xy);
+    }
 
     if in.kind == PUFF || in.kind == DUST {
         let coarse = value_noise_gradient(in.corner * 1.7 + seat);
@@ -158,7 +164,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         alpha *= thick * smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.55, 1.0, t));
         let bump = in.corner * 0.9 - coarse.yz * 0.35 + (vec2<f32>(fine, wisps) - 0.5) * 0.55;
         let n = normalize(right * bump.x + up * bump.y + back * sqrt(max(1.0 - radius * radius, 0.05)));
-        color = lit(in.tint, n, 0.55, in.state.z);
+        color = lit(in.tint, n, 0.55, sun);
     } else if in.kind == FLAME {
         let q = vec2<f32>(in.corner.x, in.corner.y * 0.5 + 0.5);
         // Tongues tear off a broad foot and climb faster than the flame does.
@@ -187,17 +193,17 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         }
         alpha = (1.0 - smoothstep(-0.05, 0.08, cut)) * (1.0 - smoothstep(0.85, 1.0, t));
         let n = normalize(right * (in.corner.x + in.seed - 0.5) + up * (in.corner.y + 0.4) + back * 0.6);
-        color = lit(in.tint * (0.75 + 0.5 * value_noise(in.corner * 2.0 + seat)), n, 0.1, in.state.z);
+        color = lit(in.tint * (0.75 + 0.5 * value_noise(in.corner * 2.0 + seat)), n, 0.1, sun);
     } else if in.kind == DROP {
         alpha = (1.0 - smoothstep(0.45, 1.0, radius)) * (1.0 - smoothstep(0.7, 1.0, t)) * 0.85;
-        color = lit(in.tint, normalize(up + back * 0.5), 0.4, in.state.z);
+        color = lit(in.tint, normalize(up + back * 0.5), 0.4, sun);
     } else {
         // Broken froth that thins as it spreads, thickest towards its rim.
         let cells = value_noise(in.world.xz * 7.0 + seat) * 0.6 + value_noise(in.world.xz * 17.0 - seat) * 0.4;
         let body = (1.0 - smoothstep(0.35, 1.0, radius)) * (0.80 + 0.35 * smoothstep(0.15, 0.70, radius));
         let holes = mix(0.34, 0.80, t);
         alpha = smoothstep(holes, holes + 0.16, body * (0.42 + cells)) * (1.0 - t) * 0.60 * smoothstep(0.0, 0.08, t);
-        color = lit(in.tint, vec3<f32>(0.0, 1.0, 0.0), 0.2, in.state.z);
+        color = lit(in.tint, vec3<f32>(0.0, 1.0, 0.0), 0.2, sun);
     }
 
 @if(DEPTH_PREPASS) {

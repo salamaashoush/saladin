@@ -497,8 +497,16 @@ def bedrolls():
     for i, (x, z, tint, open_) in enumerate(((-0.36, 0.0, linear(0x7E6A4E), True), (0.06, 0.05, TEAM, True), (0.40, -0.18, linear(0x6B7F8A), False))):
         kind = CLOTH if tint == TEAM else STONE
         if open_:
-            m.ball((x, 0.02, z), (0.17, 0.045, 0.40), tint, kind, 12, 4, low=-0.4)
-            m.ball((x, 0.055, z - 0.30), (0.12, 0.045, 0.075), CREAM, STONE, 9, 4)
+            m.box((x, 0.012, z), (0.35, 0.024, 0.80), linear(0xB39A62), STONE)
+            m.ball((x, 0.052, z - 0.31), (0.125, 0.036, 0.062), CREAM, STONE, 12, 6)
+
+            def over(u, v, lift=0.0, x=x, z=z, i=i):
+                side = abs(2 * u - 1)
+                crease = 0.007 * math.sin(u * 9 + v * 5 + i * 2) + 0.005 * math.sin(v * 17 - u * 4 + i)
+                return (x + (u - 0.5) * 0.39, 0.004 + lift + (0.058 + crease) * (1 - side**5), z - 0.22 + v * (0.62 + 0.015 * math.sin(u * 5 + i)))
+
+            m.sheet(over, 10, 9, tint, kind, back=scaled(tint, 0.7))
+            m.sheet(lambda u, v, over=over: over(u, v * 0.17, 0.010), 10, 2, scaled(tint, 1.25) if tint != TEAM else CREAM, STONE)
         else:
             m.tube([(x - 0.17, 0.075, z), (x + 0.17, 0.075, z)], 0.075, tint, kind, 10, side=(0, 1, 0))
             for dx in (-0.09, 0.09):

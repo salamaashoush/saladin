@@ -29,6 +29,14 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = inventory(world);
             ask.ok(v);
         }
+        "interface" => {
+            let shown = ask.flag("shown").unwrap_or(true);
+            let mut roots = world.query_filtered::<&mut Visibility, (With<Node>, Without<ChildOf>)>();
+            for mut root in roots.iter_mut(world) {
+                *root = if shown { Visibility::Inherited } else { Visibility::Hidden };
+            }
+            ask.ok(json!({ "shown": shown }));
+        }
         "clock" => {
             let v = clock(world, &ask);
             ask.ok(v);
@@ -61,7 +69,7 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = crate::render::core::memory::report(world);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, client, memory, panels, hand, act, speak, stand)")),
+        other => ask.err(format!("unknown query: {other} (this side answers render, clock, interface, client, memory, panels, hand, act, speak, stand)")),
     }
 }
 

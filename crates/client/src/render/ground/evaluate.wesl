@@ -118,10 +118,7 @@ fn beds_at(world: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) -> Lie {
     let along = normalize(vec2<f32>(frame.wind.x * 0.80 - frame.wind.y * 0.60, frame.wind.x * 0.60 + frame.wind.y * 0.80));
     let dip = vec2<f32>(-along.y, along.x);
     let p = world.xz;
-    // Faults cut across them every few tiles and shift one side along.
-    let block = floor(dot(p, along) / 4.6 + (value_noise(p * 0.12 + 61.0) - 0.5) * 2.2);
-    let bend = (value_noise(p * 0.045 + 27.0) - 0.5) * 4.5 + (value_noise(p * 0.21 + 81.0) - 0.5) * 0.9 + world.y * 0.9
-        + (hash21(vec2<f32>(block, 7.0)) - 0.5) * 2.4;
+    let bend = (value_noise(p * 0.045 + 27.0) - 0.5) * 4.5 + (value_noise(p * 0.21 + 81.0) - 0.5) * 1.7 + world.y * 0.9;
     return Lie(Planar(p + dip * bend, ddx.xz + dip * ddx.y * 0.9, ddy.xz + dip * ddy.y * 0.9), along);
 }
 

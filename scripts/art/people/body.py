@@ -95,11 +95,18 @@ class Person(Sculpt):
             return 1 + depth * hang * math.cos(folds * angle + phase) - gap
 
         inside = scaled(color, 0.35) if surface == CLOTH else SOOT
+        # A long skirt falls straight from the hips and opens low down; a short
+        # one stands off at once. Folds that reach the ground want finer cloth.
+        long = hem < 0.2
+        seg = 32 if long else 22
+        fall = [(middle + 0.05, 0.128 * bulk + flare * 0.10, 0.100 * bulk + flare * 0.10)]
+        if long:
+            fall = [(top - (top - hem) * t, *(b * bulk + (flare * k - b * bulk) * t**1.35 for b, k in ((0.122, 1.0), (0.096, 0.86)))) for t in (0.14, 0.32, 0.52, 0.72)]
         self.trunk_loft([
-            (top, 0.119 * bulk, 0.091 * bulk), (middle + 0.05, 0.128 * bulk + flare * 0.10, 0.100 * bulk + flare * 0.10), *dyed, (hem + 0.035, flare * 0.93, flare * 0.80, 0, 0, low),
+            (top, 0.119 * bulk, 0.091 * bulk), *fall, *dyed, (hem + 0.035, flare * 0.93, flare * 0.80, 0, 0, low),
             (hem + 0.030, flare * 0.95, flare * 0.82, 0, 0, edge), (hem, flare, flare * 0.86, 0, 0, edge),
-        ], color, surface, seg=16, fold=fold, caps=(False, False))
-        self.trunk_loft([(hem, flare * 0.985, flare * 0.845), (hem + 0.09, flare * 0.6, flare * 0.5)], inside, PLAIN, seg=16, fold=lambda a, t: fold(a, 1.0), caps=(False, True))
+        ], color, surface, seg=seg, fold=fold, caps=(False, False))
+        self.trunk_loft([(hem, flare * 0.985, flare * 0.845), (hem + 0.09, flare * 0.6, flare * 0.5)], inside, PLAIN, seg=seg, fold=lambda a, t: fold(a, 1.0), caps=(False, True))
 
     def belt(self, color=HIDE, y=0.60, bulk=1.0, buckle=BRASS, wide=0.034, surface=LEATHER):
         bulk = max(bulk, self.bulk)

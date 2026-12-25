@@ -341,7 +341,7 @@ def settler(faction, sex, n):
     else:
         dress = _of(DYES, n + (0 if crusader else 3))
         m.legs(LINEN, HIDE)
-        m.skirt(0.045, dress, PLAIN, trim=CREAM, flare=0.186, folds=8, depth=0.075)
+        m.skirt(0.045, dress, PLAIN, trim=CREAM, flare=0.168, folds=8, depth=0.085)
         m.torso(dress, PLAIN, 0.94, chest=1.10)
         m.belt(HIDE, bulk=0.94, buckle=None) if crusader else m.sash(TEAM, bulk=0.94)
         m.arms(LINEN if crusader else dress, PLAIN, bulk=0.84, bare=crusader and n % 2 == 0)
