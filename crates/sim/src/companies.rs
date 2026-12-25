@@ -139,7 +139,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     CompanyDef {
         label: "Sergeants",
         side: Some(Faction::Crusader),
-        hp: 92,
+        hp: 88,
         attack: 18,
         damage: DamageType::Slash,
         armor: ArmorClass::Mail,

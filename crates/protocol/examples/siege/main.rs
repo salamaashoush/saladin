@@ -584,10 +584,13 @@ impl Siegeworks {
         }
         // Ladders go up when the gate is about to go, so nobody waits long below.
         let half = get::<Health>(self.app.world(), self.target).is_some_and(|h| h.hp * 2 < h.max);
-        let busy = half && self.spot(ram).is_some_and(|p| dist2(p, gate) < 16);
+        // With the ram lost it is axes for the gate and ladders beside it.
+        let lost = self.steady(&[ram]).is_empty();
+        let busy = half && (lost || self.spot(ram).is_some_and(|p| dist2(p, gate) < 16));
         for (n, &id) in waiting.iter().enumerate() {
             match n {
                 0 if pitch && towers.is_empty() && !fire => self.give(2, &[id], Task::March, 0, back(fx!("3"))),
+                0 if ready && lost => self.give(2, &[id], Task::Attack, self.target, gate),
                 0 if ready && busy => self.give(2, &[id], Task::March, 0, back(fx!("4"))),
                 1 | 2 if busy || !gate_stands => {
                     let x = Tile::under(gate).tx + if n == 1 { -5 } else { 6 };

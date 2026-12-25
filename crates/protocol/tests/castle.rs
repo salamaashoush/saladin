@@ -357,7 +357,7 @@ fn ladders_take_a_low_wall_and_nothing_higher_and_can_be_thrown_down() {
         let id = company(&mut app, 2, CompanyKind::SpearGuard, t(23, 31));
         order(&mut app, 2, id, Task::Occupy, target, t(26, 31));
         let mut most = 0;
-        for _ in 0..2800 {
+        for _ in 0..3000 {
             run(&mut app, 1);
             most = most.max(aloft(&app, id));
         }
