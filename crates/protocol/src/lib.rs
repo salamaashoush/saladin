@@ -145,6 +145,8 @@ pub enum Event {
     Raised { company: u64 },
     Finished { building: u64 },
     /// A great work has reached this stage. Everybody hears of it.
+    /// A host has shut this lord up in his castle, or is gone again.
+    Beset { player: u64, on: bool },
     Hallowed { building: u64, owner: u64, stage: u8 },
     Razed { building: u64, owner: u64 },
     /// Men have begun to force the doors of a Keep.

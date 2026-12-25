@@ -28,6 +28,14 @@ pub const DRAIN_OPEN: i32 = 5;
 /// What a finished great work takes from every enemy of its owner, wherever the
 /// City is: less than half of what the City takes, and it cannot be marched past.
 pub const DRAIN_GREAT: i32 = 8;
+/// A host lying this near a Keep besets it when it weighs as much as this and as
+/// much as everything its lord has there, and has stood for so long.
+pub const BESET_REACH: Fx = crate::fx!("36");
+pub const BESET_LEAST: Fx = crate::fx!("3");
+pub const BESET_AFTER: u64 = 30 * 20;
+/// What a lord shut up in his castle loses every economy tick. While it lasts his
+/// hold on the City wears nobody down.
+pub const DRAIN_SIEGE: i32 = 10;
 /// After this long a war nobody is winning wears everyone down twice as fast.
 pub const WEARY: u64 = 20 * 60 * 20;
 /// Drain one endowment turns away, and the most they turn away together.
@@ -45,7 +53,7 @@ pub const TOLL_KEEP: i32 = 4_000;
 
 u8_enum!(
     /// What Cause was lost to.
-    Toll { City = 0, Country = 1, Open = 2, Dead = 3, Companies = 4, Commander = 5, Keep = 6, Great = 7 } default City
+    Toll { City = 0, Country = 1, Open = 2, Dead = 3, Companies = 4, Commander = 5, Keep = 6, Great = 7, Siege = 8 } default City
 );
 
 pub const TOLLS: usize = Toll::ALL.len();

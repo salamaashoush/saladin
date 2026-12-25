@@ -284,6 +284,16 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
                 return None;
             }
         }
+        Event::Beset { player, on } => {
+            let at = war.banner(player).map(|b| v2(b.home.centre()));
+            match (side(player), on) {
+                (Side::Mine, true) => (Icon::Castle, "You are besieged. Your Cause drains until their host is driven off.".into(), Grave, at),
+                (Side::Mine, false) => (Icon::Castle, "The siege is lifted.".into(), Fair, at),
+                (Side::Ally, true) => (Icon::Castle, format!("{} is besieged and needs help.", name(player)), Warning, at),
+                (_, true) => (Icon::Castle, format!("{} is besieged. Their Cause drains, and the City does them no good.", name(player)), Fair, at),
+                (_, false) => (Icon::Castle, format!("The siege of {} is lifted.", name(player)), Word, at),
+            }
+        }
         Event::Hallowed { building, owner, stage } => {
             let at = rows.at(building);
             let faction = war.banner(owner).map_or(me.faction, |b| b.faction);

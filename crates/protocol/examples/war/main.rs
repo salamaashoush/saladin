@@ -506,6 +506,7 @@ fn ends(matches: u64, minutes: u64) {
                     let mut hallowed: Vec<String> = Vec::new();
                     let (mut taken, mut rode) = (Vec::new(), BTreeMap::<u64, (V2, u64)>::new());
                     let mut homes = BTreeMap::<u64, V2>::new();
+                    let (mut shut, mut lain) = (BTreeMap::<u64, u64>::new(), Vec::<String>::new());
                     while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
                         step(t.world());
                         let w = t.world();
@@ -516,6 +517,18 @@ fn ends(matches: u64, minutes: u64) {
                                 Event::Razed { .. } => razed += 1,
                                 Event::Hallowed { owner, stage, .. } => hallowed.push(format!("{owner}/{stage} {}", clock(tick))),
                                 _ => {}
+                            }
+                        }
+                        for p in 1..=u64::from(players) {
+                            let since = get::<Cause>(w, p).map_or(0, |c| c.besieged);
+                            let was = shut.insert(p, since).unwrap_or(0);
+                            if was != 0 && since == 0 {
+                                let why = (1..=u64::from(players))
+                                    .filter(|&b| b != p)
+                                    .filter_map(|b| Some((b, get::<Mind>(w, b)?.journal.iter().rev().take(3).map(|t| format!("{:?} {:?} {:?} {:?} at {}", t.goal, t.method, t.turn, t.reason, clock(t.tick))).collect::<Vec<_>>())))
+                                    .map(|(b, t)| format!("\n        {b}: {}", t.join(" < ")))
+                                    .collect::<String>();
+                                lain.push(format!("\n    beset {p} for {} s until {}{why}", (tick - was) / 20, clock(tick)));
                             }
                         }
                         loose.look(w, u64::from(players));
@@ -567,6 +580,7 @@ fn ends(matches: u64, minutes: u64) {
                         told += &format!("\n    {p}: Cause {} fallen {} taken {} times | {}", c.left / 10, r.fallen_at.map_or("-".into(), clock), get::<Tally>(w, p).map_or(0, |t| t.captured), paid.join(", "));
                     }
                     told.extend(stuck.spells.iter().map(|s| format!("\n    stuck: {s}")));
+                    told.extend(lain);
                     println!("{told}");
                     done.lock().unwrap().push((over, ended));
                 }

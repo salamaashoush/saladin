@@ -5,6 +5,7 @@ mod war;
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use saladin_protocol::save::{Loaded, save};
+use saladin_protocol::setup::raise_company;
 use saladin_protocol::Event;
 use saladin_protocol::*;
 use saladin_sim::cause::*;
@@ -473,6 +474,38 @@ fn the_city_costs_nobody_anything_before_its_hour() {
     let (mut app, _) = crowned(6);
     secs(&mut app, 60);
     assert_eq!(cause(&app, 2), CAUSE_START);
+}
+
+/// The way back for whoever is losing: go and stand before the holder's Keep.
+#[test]
+fn a_host_before_his_keep_stops_the_drain_and_bleeds_him() {
+    let (mut app, _) = crowned(10);
+    let keep = keep(&mut app, 1);
+    let seat = get::<Building>(app.world(), keep).unwrap().centre();
+    let host: Vec<u64> = (0..8)
+        .map(|n| raise_company(app.world_mut(), 2, CompanyKind::Mamluks, 12, seat.add(V2::new(Fx::from_num(20), Fx::from_num(n * 3 - 9))), 0))
+        .collect();
+    let mut told = secs(&mut app, 1);
+    let before = (cause(&app, 1), cause(&app, 2));
+    told.extend(secs(&mut app, 20));
+    assert!(cause(&app, 2) < before.1, "it counts before it has lasted");
+    told.extend(secs(&mut app, 12));
+    assert_eq!(told.iter().filter(|e| matches!(e, Event::Beset { player: 1, on: true })).count(), 1);
+    let tolls = |app: &App, p: u64| get::<Cause>(app.world(), p).unwrap().tolls;
+    let (ours, theirs) = (tolls(&app, 1), tolls(&app, 2));
+    secs(&mut app, 20);
+    let (now, them) = (tolls(&app, 1), tolls(&app, 2));
+    assert_eq!(now[Toll::Siege as usize] - ours[Toll::Siege as usize], DRAIN_SIEGE * 10);
+    assert_eq!(them[Toll::City as usize], theirs[Toll::City as usize], "the City still wears them down");
+    for h in host {
+        for (id, _) in commands::men_of(app.world_mut(), h) {
+            despawn(app.world_mut(), id);
+        }
+        despawn(app.world_mut(), h);
+    }
+    let told = secs(&mut app, 4);
+    assert!(told.iter().any(|e| matches!(e, Event::Beset { player: 1, on: false })));
+    assert!(!get::<Cause>(app.world(), 1).unwrap().beset(app.world().resource::<Tick>().0));
 }
 
 #[test]

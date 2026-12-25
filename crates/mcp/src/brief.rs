@@ -95,10 +95,11 @@ fn war(world: &World, me: LocalPlayer, out: &mut String) {
     for b in &war.banners {
         let whose = if b.id == me.id { "you" } else if b.team == me.team { "ally" } else { "enemy" };
         let fallen = if b.fallen { ", FALLEN" } else { "" };
+        let beset = if b.beset { ", BESIEGED" } else { "" };
         let drain = if b.drain > 0 { format!(", losing {} a minute", (b.drain * 60 + 50) / 100) } else { String::new() };
         let _ = writeln!(
             out,
-            "- {} ({whose}, {}): Cause {} of 1000{drain}; keep at ({}, {}); holds {}{fallen}",
+            "- {} ({whose}, {}): Cause {} of 1000{drain}; keep at ({}, {}); holds {}{beset}{fallen}",
             b.name,
             words::faction(b.faction),
             b.cause,

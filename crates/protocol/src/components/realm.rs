@@ -146,15 +146,24 @@ pub struct Cause {
     pub taken: Vec<(Call, u64)>,
     /// Last tick he held the City.
     pub city_at: u64,
+    /// Tick a host came to lie before his Keep, or zero.
+    pub besieged: u64,
     /// His hold on the City has been hailed.
     pub hailed: bool,
     /// Lost so far to each `Toll`, in tenths.
     pub tolls: [i32; TOLLS],
 }
 
+impl Cause {
+    /// Whether an enemy has him shut up in his castle.
+    pub fn beset(&self, tick: u64) -> bool {
+        self.besieged != 0 && tick >= self.besieged + saladin_sim::cause::BESET_AFTER
+    }
+}
+
 impl Default for Cause {
     fn default() -> Cause {
-        Cause { left: CAUSE_START, offer: None, answered: None, taken: Vec::new(), city_at: 0, hailed: false, tolls: [0; TOLLS] }
+        Cause { left: CAUSE_START, offer: None, answered: None, taken: Vec::new(), city_at: 0, besieged: 0, hailed: false, tolls: [0; TOLLS] }
     }
 }
 

@@ -740,6 +740,7 @@ mod tests {
             fallen: false,
             cause: 500,
             drain: 0,
+            beset: false,
             calls: 0,
             sites: 0,
         };

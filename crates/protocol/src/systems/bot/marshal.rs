@@ -410,6 +410,19 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     };
     match how {
         How::Going => {}
+        // Walls that held do not end a siege. To lie before them bleeds him too.
+        How::Failed
+            if p.method != Method::Starve
+                && matches!(now.step, Step::Breach { .. } | Step::Storm { .. })
+                && get::<Cause>(world, p.against).is_some_and(|c| c.beset(h.tick)) =>
+        {
+            let at = Tile::under(desk.study.ground().stand_off(p.place.centre(), f.at, fx!("26")));
+            if let Some(p) = mind.plan.as_mut() {
+                p.method = Method::Starve;
+                p.steps = vec![step(Step::Hold { at }, Test::Elapsed, strategist::INVEST)];
+                (p.at, p.since) = (0, h.tick);
+            }
+        }
         How::Failed => {
             strategist::close(h, mind, false, Reason::StepFailed { step: now.step });
         }

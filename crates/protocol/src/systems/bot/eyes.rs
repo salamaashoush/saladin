@@ -40,6 +40,7 @@ pub fn news(world: &World) -> Vec<Event> {
                 | Event::SiteTaken { .. }
                 | Event::RealmFell { .. }
                 | Event::Razed { .. }
+                | Event::Beset { .. }
                 | Event::CommanderDown { .. }
         )
     };
@@ -119,6 +120,7 @@ pub fn hear(world: &World, h: &Hand, mind: &mut Mind, heard: &[Event]) {
                 mind.wits.surprised = true;
             }
             Event::CommanderDown { player, .. } if player == h.player => mind.wits.surprised = true,
+            Event::Beset { player, .. } if player == h.player => mind.wits.surprised = true,
             Event::Razed { owner, .. } if owner == h.player => mind.wits.surprised = true,
             _ => {}
         }

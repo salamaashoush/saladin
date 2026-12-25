@@ -34,6 +34,10 @@ const GRUDGE: u64 = 300 * SECOND;
 const KEEP_GUARD: Fx = fx!("1.2");
 /// Tiles before a castle where a host gathers itself.
 const STAGE: i32 = 30;
+/// Worth, in companies, of a siege that has begun to tell.
+const BESET_WORTH: Fx = fx!("4");
+/// Seconds a host lies before a castle it cannot break into.
+pub const INVEST: u64 = 180;
 /// Seconds men take to get aboard and off again.
 const MOORING: u64 = 25;
 
@@ -178,6 +182,8 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // men on a hill does not turn an army round.
         p.worth = match p.goal {
             Goal::Settle | Goal::Fortify | Goal::Recover | Goal::Learn => Fx::ZERO,
+            // His hold on the City does him no good while we lie here.
+            Goal::Besiege if get::<Cause>(world, p.against).is_some_and(|c| c.beset(h.tick)) => p.worth.max(BESET_WORTH),
             // Already there: what it was worth to come is what it is worth to stay.
             _ if dist2(table.about[usize::from(table.war.ours.at)].at, p.place.centre()) < 200 => p.worth,
             g => worth_of(p.place.centre(), g).map_or(p.worth - fx!("0.5"), |w| (p.worth * 3 + w.clamp(fx!("-20"), fx!("20"))) / 4),
@@ -576,6 +582,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         siege: if walls > 20 { 240 } else { 110 },
         hew: 100,
         guard: spare * quality + KEEP_GUARD,
+        crowned: false,
         toil: Fx::ZERO,
     });
     let shrines = crate::systems::great_works(world);
@@ -614,6 +621,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             siege,
             hew: hew.to_num::<i32>().clamp(30, 900) as u16,
             guard: hidden + KEEP_GUARD,
+            crowned: crowned(mind, r.player),
             toil: Fx::ZERO,
         });
     }
@@ -662,6 +670,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
                 SiteKind::City if s.owner == h.player => held,
                 _ => Fx::ZERO,
             },
+            crowned: false,
             toil: Fx::ZERO,
         });
     }
@@ -675,6 +684,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             siege: 0,
             hew: 0,
             guard: Fx::ZERO,
+            crowned: false,
             toil: Fx::ZERO,
         },
     );
@@ -887,11 +897,11 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
                     let secs = (a.hew * 3 / 2).to_num::<u64>() + 60;
                     p.steps.push(step(Step::Storm { target: a.keep }, Test::Fallen { target: a.keep }, secs));
                 }
-                None if h.ch.patience >= 90 && ours >= theirs.saturating_mul(2).max(4) => {
+                None if (crowned(mind, a.owner) || h.ch.patience >= 90) && ours >= theirs.saturating_mul(2).max(4) => {
                     p.method = Method::Starve;
                     p.reason = Reason::TooStrong;
                     let at = Tile::under(stage);
-                    p.steps.push(step(Step::Hold { at }, Test::Elapsed, 62));
+                    p.steps.push(step(Step::Hold { at }, Test::Elapsed, INVEST));
                     p.steps.push(step(Step::Offer { target: a.keep }, Test::Fallen { target: a.keep }, 150));
                 }
                 None => return None,
@@ -934,6 +944,11 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
         }
     }
     Some(p)
+}
+
+/// Whether the City wears everybody down for this player.
+fn crowned(mind: &Mind, player: u64) -> bool {
+    mind.wits.holdings.iter().any(|s| s.kind == SiteKind::City && s.owner == player)
 }
 
 fn unseen_and_seen(h: &Hand, mind: &Mind, player: u64) -> Fx {

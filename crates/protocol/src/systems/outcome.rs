@@ -60,9 +60,12 @@ pub(super) fn judge(world: &mut World) {
         let mut bill = losses(world, &roll, lay.as_ref());
         bill.extend(lost.iter().map(|&p| (p, Toll::Keep, TOLL_KEEP)));
         if let Some(lay) = lay.as_ref().filter(|_| tick.is_multiple_of(20)) {
+            invest(world, lay);
             keep_city(world, lay);
             if tick.is_multiple_of(40) {
-                bill.extend(drain(lay));
+                let shut = shut_up(world, lay);
+                bill.extend(shut.iter().map(|&p| (p, Toll::Siege, DRAIN_SIEGE)));
+                bill.extend(drain(lay, &shut));
                 bill.extend(outshone(world, lay));
             }
         }
@@ -119,6 +122,49 @@ fn losses(world: &World, roll: &Roll, lay: Option<&Lay>) -> Bill {
     bill
 }
 
+/// Mark whose Keep has a stronger host before it than he and his friends have there.
+fn invest(world: &mut World, lay: &Lay) {
+    for s in lay.sides.iter().filter(|s| !s.fallen) {
+        let keep = s.seat.filter(|seat| lay.posts.iter().any(|p| p.id == seat.id && p.kind == BuildingKind::Keep));
+        let pressed = keep.is_some_and(|seat| {
+            let near = |theirs: bool| -> Fx {
+                lay.near(seat.at, BESET_REACH)
+                    .filter(|b| lay.side(b.owner).is_some_and(|o| hostile(o.team, s.team) == theirs))
+                    .map(|b| b.strength)
+                    .sum()
+            };
+            let (foes, own) = (near(true), near(false));
+            let lies = get::<Cause>(world, s.id).is_some_and(|c| c.besieged != 0);
+            // A host that lies there is not gone when a few of its men step back.
+            if lies { foes * 2 >= BESET_LEAST && foes * 2 > own } else { foes >= BESET_LEAST && foes > own }
+        });
+        let Some(mut c) = get_mut::<Cause>(world, s.id) else { continue };
+        let on = match (pressed, c.besieged) {
+            (true, 0) => {
+                c.besieged = lay.tick;
+                continue;
+            }
+            // Looked at once a second, so this comes true on one look only.
+            (true, since) if lay.tick >= since + BESET_AFTER && lay.tick < since + BESET_AFTER + 20 => true,
+            (false, since) if since != 0 => {
+                let was = c.beset(lay.tick);
+                c.besieged = 0;
+                if !was {
+                    continue;
+                }
+                false
+            }
+            _ => continue,
+        };
+        world.resource_mut::<Chronicle>().0.push(Event::Beset { player: s.id, on });
+    }
+}
+
+fn shut_up(world: &World, lay: &Lay) -> Vec<u64> {
+    let beset = |id: u64| get::<Cause>(world, id).is_some_and(|c| c.beset(lay.tick));
+    lay.sides.iter().filter(|s| !s.fallen && beset(s.id)).map(|s| s.id).collect()
+}
+
 /// Remember who holds the City, and hail him once he has kept it.
 fn keep_city(world: &mut World, lay: &Lay) {
     let Some(&(_, holder, city)) = lay.city().filter(|c| c.1 != 0) else { return };
@@ -132,7 +178,7 @@ fn keep_city(world: &mut World, lay: &Lay) {
 }
 
 /// What the City costs everyone this economy tick.
-fn drain(lay: &Lay) -> Bill {
+fn drain(lay: &Lay, shut: &[u64]) -> Bill {
     let standing = || lay.sides.iter().filter(|s| !s.fallen);
     let contested = standing().any(|s| standing().any(|o| hostile(s.team, o.team)));
     if lay.tick < CITY_OPENS || !contested {
@@ -148,6 +194,9 @@ fn drain(lay: &Lay) -> Bill {
     let Some(&(_, holder, site)) = held else {
         return if lay.tick >= CITY_FORSAKEN { open() } else { Vec::new() };
     };
+    if shut.contains(&holder) {
+        return Vec::new();
+    }
     let ours = lay.team(holder);
     let country = |team: u8| {
         lay.sites.iter().filter(|s| s.1 != 0 && s.2.linked && s.2.kind != SiteKind::City && lay.team(s.1) == team).count()

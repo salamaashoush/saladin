@@ -369,12 +369,14 @@ fn cause_bar(c: &Common, b: &Banner, right: bool, w: f32, h: f32, me: &Banner) -
     let title = if b.id == me.id { format!("{} (you)", b.name) } else { b.name.clone() };
     let state = match b.side {
         _ if b.fallen => "This host has dissolved.".into(),
+        Side::Mine if b.beset => format!("Besieged: you lose 30 a minute and the City works for nobody. {} of 1000 left.", b.cause),
+        _ if b.beset => format!("Besieged: loses 30 a minute, and the City works for nobody while they hold it. {} of 1000 left.", b.cause),
         _ if b.stewarded => "Away. A steward minds the realm.".into(),
         Side::Mine | Side::Ally => format!("{} of 1000 left, losing {}.{:02} a second.", b.cause, b.drain / 100, b.drain % 100),
         _ => format!("{} of 1000 left. {}", b.cause, words::count(b.sites, "place held", "places held")),
     };
     let tip = Tip::new(title, state).deep(
-        "Drained by men lost beyond those slain, by a fallen Keep (400) or commander (250), by an enemy in the City and by his finished great work. At nothing, the host dissolves. Help is offered at 750, 500 and 250.",
+        "Drained by men lost beyond those slain, by a fallen Keep (400) or commander (250), by an enemy in the City, by his finished great work, and by a host before the Keep. At nothing, the host dissolves. Help is offered at 750, 500 and 250.",
     );
     // Whole hundredths and half a pixel: what does not show is not laid out.
     let width = ((w - 4.) * part.clamp(0., 1.)).round();
@@ -400,6 +402,9 @@ fn cause_bar(c: &Common, b: &Banner, right: bool, w: f32, h: f32, me: &Banner) -
     let number = row(0.).w(44.).justify(if right { JustifyContent::FlexStart } else { JustifyContent::FlexEnd }).kid(number);
     // Read outward from the City: the bar empties toward it.
     let mut line = vec![trough, crest, number];
+    if b.beset {
+        line.insert(2, icon(Icon::Castle, 20.).tint(theme::BAD).motion(Motion::Pulse));
+    }
     if !right {
         line.reverse();
     }

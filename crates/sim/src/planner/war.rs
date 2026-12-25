@@ -4,6 +4,7 @@
 //! are in whole companies, so one is a company and a score can be read.
 
 use super::odds::{aftermath, chance};
+use crate::cause::BESET_LEAST;
 use crate::map::SiteKind;
 use crate::math::Fx;
 
@@ -45,6 +46,8 @@ pub struct Place {
     pub hew: u16,
     /// Defenders nobody has to send: guards, militia, men in training.
     pub guard: Fx,
+    /// Its lord has the City, and it wears nobody down while he is shut up here.
+    pub crowned: bool,
     /// Share of our strength that is spent by the road alone.
     pub toil: Fx,
 }
@@ -346,13 +349,19 @@ impl Mind<'_> {
         }
         let before = w.clock;
         w.clock += span;
+        // A host before his Keep bleeds his Cause whether or not it gets in.
+        // Walls do not help against that: only men who come out do.
+        let shut = place.ground == Ground::Seat && place.hold < Fx::ZERO && w.ours.power >= BESET_LEAST;
+        let lain = if shut { chance(war.ours.power, against + defended) * i64::from((span - road).max(0)) } else { Fx::ZERO };
+        w.cause[1] -= lain / 2000;
         for p in &w.places {
             w.banked += p.hold * p.yields * minutes;
             if p.ground == Ground::Site(SiteKind::City) {
                 let counted = (w.clock - before.max(CITY_FROM)).max(0);
                 let drained = Fx::from_num(counted) / 1000;
+                let spared = if place.crowned { lain / 1000 } else { Fx::ZERO };
                 w.cause[1] -= drained * p.hold.max(Fx::ZERO);
-                w.cause[0] -= drained * (-p.hold).max(Fx::ZERO);
+                w.cause[0] -= (drained - spared).max(Fx::ZERO) * (-p.hold).max(Fx::ZERO);
             }
         }
         (w, won)
@@ -414,6 +423,7 @@ mod tests {
             siege: 120,
             hew: 100,
             guard: Fx::ZERO,
+            crowned: false,
             toil: Fx::ZERO,
         }
     }

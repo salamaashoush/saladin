@@ -48,7 +48,9 @@ An opening that holds:
    have in plenty.
 7. Villages near you by minute 6: walk a company in and hold. Each gives goods without end.
 8. The City has a garrison, and its gates open to claims at minute 8. Whoever holds it wears all others down.
-9. Raise the keep: it lifts the cap on your host.
+9. Behind on Cause? Stand before the Keep of whoever has the City with at least 3 strength, and more than he has there.
+   After 30 seconds he is besieged: he loses 30 a minute and the City drains nobody. The same can be done to you: keep walls and men.
+10. Raise the keep: it lifts the cap on your host.
 
 You may keep to the war and hand the rest to deputies with `delegate`: town, muster, battle and watch (the defence of home), each by itself.
 Pages: start, buildings, companies, economy, war, orders.

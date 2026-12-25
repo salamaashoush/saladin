@@ -27,6 +27,8 @@ pub struct Banner {
     pub cause: i32,
     /// Hundredths of a point lost a second, over the last ten seconds.
     pub drain: i32,
+    /// Shut up in his castle by a host.
+    pub beset: bool,
     /// Offers of help already behind them.
     pub calls: u8,
     pub sites: i32,
@@ -178,6 +180,7 @@ fn gather(
                 fallen: r.fallen_at.is_some(),
                 cause: c.left.max(0) / 10,
                 drain: drain.unwrap_or(0),
+                beset: r.fallen_at.is_none() && c.beset(tick.0),
                 calls: CAUSE_CALLS.iter().filter(|&&at| c.left < at).count() as u8,
                 sites: held(id.0),
             }
