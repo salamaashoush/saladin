@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const TOWN_REACH: Fx = crate::fx!("28");
 /// How far a works may stand from the deposit it needs.
 pub const DEPOSIT_REACH: Fx = crate::fx!("8");
-/// Corners in one dragged line, tiles it may cover, and how thick it may be.
+/// Corners in one dragged line, tiles it may run for, and how thick it may be.
 pub const LINE_CORNERS: usize = 16;
 pub const LINE_TILES: usize = 256;
 pub const LINE_THICK: u8 = 3;
@@ -169,12 +169,13 @@ pub fn berth(map: &GameMap, kind: BuildingKind, at: Tile, facing: u8) -> Option<
 pub fn line_tiles(corners: &[Tile], thick: u8) -> Vec<Tile> {
     let mut out: Vec<Tile> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
+    let thick = i32::from(thick.clamp(1, LINE_THICK));
+    let most = LINE_TILES * thick as usize;
     let mut put = |t: Tile, out: &mut Vec<Tile>| {
-        if out.len() < LINE_TILES && seen.insert(t) {
+        if out.len() < most && seen.insert(t) {
             out.push(t);
         }
     };
-    let thick = i32::from(thick.clamp(1, LINE_THICK));
     let mut stamp = |t: Tile, out: &mut Vec<Tile>| {
         for y in 0..thick {
             for x in 0..thick {
@@ -191,7 +192,7 @@ pub fn line_tiles(corners: &[Tile], thick: u8) -> Vec<Tile> {
         let (sx, sy) = ((to.tx - at.tx).signum(), (to.ty - at.ty).signum());
         stamp(at, &mut out);
         let (mut walked_x, mut walked_y) = (0i64, 0i64);
-        while at != to && out.len() < LINE_TILES {
+        while at != to && out.len() < most {
             // Step along whichever axis lags the ideal line.
             if (2 * walked_x + 1) * dy <= (2 * walked_y + 1) * dx && walked_x < dx || walked_y == dy {
                 at.tx += sx;
@@ -293,6 +294,11 @@ mod tests {
         let bent = line_tiles(&[Tile::new(0, 0), Tile::new(5, 0), Tile::new(5, 5)], 3);
         let unique: std::collections::BTreeSet<_> = bent.iter().collect();
         assert_eq!(unique.len(), bent.len());
-        assert!(line_tiles(&[Tile::new(0, 0), Tile::new(9999, 0)], 3).len() <= LINE_TILES);
+        assert!(line_tiles(&[Tile::new(0, 0), Tile::new(9999, 0)], 3).len() <= LINE_TILES * 3);
+        let ring = [(0, 0), (30, 0), (30, 30), (0, 30), (0, 0)].map(|(x, y)| Tile::new(x, y));
+        for thick in 1..=LINE_THICK {
+            let round = line_tiles(&ring, thick);
+            assert!((1..30).all(|y| round.contains(&Tile::new(0, y))), "a ring {thick} thick does not close");
+        }
     }
 }

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use saladin_bridge::{BuildHint, Mode, Notice, Plan};
 use saladin_protocol::commands::{check_build, check_line, prospect};
 use saladin_protocol::{PlayerCommand, Tick, Treasury, Why, Works};
-use saladin_sim::placement::{self, Fault, LINE_CORNERS, LINE_THICK, LINE_TILES, covered, line_tiles};
+use saladin_sim::placement::{self, Fault, LINE_CORNERS, LINE_THICK, covered, line_tiles};
 use saladin_sim::structures::{Pen as PenKind, price_at, structure_def};
 use saladin_sim::{BuildingKind, Goods, Tile, V2};
 
@@ -266,7 +266,7 @@ pub fn measure(world: &mut World, mut read: Local<bevy::ecs::message::MessageCur
     let effects = if lined || refused > 0 { Vec::new() } else { prospect(world, me(world), plan.kind, at, plan.facing) };
     let hint = BuildHint {
         effects,
-        tiles: tiles.len().min(LINE_TILES),
+        tiles: tiles.len(),
         refused,
         cost,
         affordable: stock.covers(&cost),

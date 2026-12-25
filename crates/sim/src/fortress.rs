@@ -163,7 +163,7 @@ pub fn burn_secs(kind: BuildingKind) -> Option<i32> {
     match kind {
         B::Palisade | B::Stakes => Some(16),
         B::Gatehouse => Some(170),
-        B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep | B::Ditch | B::Road | B::PitchTrench => None,
+        B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep | B::Ditch | B::Road | B::PitchTrench | B::Well => None,
         B::Farm | B::House | B::Store | B::Camp => Some(35),
         _ => Some(50),
     }

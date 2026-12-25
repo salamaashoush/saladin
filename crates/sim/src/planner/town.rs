@@ -39,6 +39,7 @@ pub fn favour(effects: &[Effect]) -> i32 {
             Effect::Served(_) => 4,
             Effect::Fouled(_) => -8,
             Effect::Unserved(_) => 0,
+            Effect::Tinder(n) => -n.min(3),
         })
         .sum()
 }
