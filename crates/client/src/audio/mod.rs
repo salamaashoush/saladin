@@ -1,6 +1,8 @@
-//! Recorded score and weapon sounds, unit voices and world ambience.
+//! The score, the sounds of battle, work and weather, and the voices.
 //! Audio observes presentation state without changing the simulation.
 
+pub mod bank;
+pub mod beds;
 pub mod cues;
 pub mod music;
 pub mod sfx;
@@ -41,25 +43,27 @@ pub fn register(app: &mut App) {
     if !app.is_plugin_added::<AudioPlugin>() {
         app.init_asset::<AudioSource>().init_asset_loader::<AudioLoader>().add_systems(Last, hush);
     }
-    app.init_resource::<VoiceQueue>();
-    app.add_systems(Startup, (cues::bake_cues, music::bake_music, sfx::bake_sfx, voice::bake_voices));
+    app.init_resource::<VoiceQueue>().init_resource::<music::Director>().init_resource::<beds::Heard>();
+    app.add_systems(Startup, (cues::bake_cues, bank::open_bank, sfx::grow_ears, voice::bake_voices));
     // music plays everywhere (menu + match); the world sounds only in-game
-    app.add_systems(Update, (music::sequence_music, cues::play_cues));
+    app.add_systems(Update, (music::conduct, cues::play_cues));
     app.add_systems(
         Update,
         (
             voice::play_voices,
             sfx::projectile_sfx,
-            sfx::death_sfx,
+            sfx::loss_sfx,
+            sfx::impact_sfx,
             sfx::combat_sfx,
-            sfx::crowd_sfx,
-            sfx::ambience,
+            sfx::work_sfx,
+            sfx::gull_sfx,
+            beds::play_beds,
         )
             .after(crate::render::actors::ActorSystems::Describe)
             .before(crate::render::actors::ActorSystems::Draw)
             .run_if(in_state(Screen::Playing)),
     );
-    app.add_systems(OnExit(Screen::Playing), sfx::stop_ambience);
+    app.add_systems(OnExit(Screen::Playing), beds::stop_beds);
 }
 
 /// How loud each kind of sound is. Bevy's own global volume acts only when a

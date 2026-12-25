@@ -138,17 +138,6 @@ pub fn echo(buf: &mut Vec<f32>, delay: f32, feedback: f32, taps: usize) {
     }
 }
 
-/// Brown(ish) noise — integrated white, the natural wind/rumble source.
-pub fn brown_noise(secs: f32, rng: &mut Rng32) -> Vec<f32> {
-    let mut acc = 0.0_f32;
-    (0..samples(secs))
-        .map(|_| {
-            acc = (acc + rng.range(-1.0, 1.0) * 0.06).clamp(-1.0, 1.0);
-            acc
-        })
-        .collect()
-}
-
 /// Two-pole resonator with per-sample retuning — the moving vocal-tract
 /// formant. `traj(t) -> (freq, bandwidth)`; gain normalized at the pole.
 pub struct Resonator {

@@ -50,6 +50,7 @@ def main() -> int:
         time.sleep(0.5)
         game.shot(name)
         game.query("clock", pause=False)
+        game.hears()
 
     def place(ship: int) -> list[float]:
         rows = game.rows()

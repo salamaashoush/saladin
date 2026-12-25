@@ -73,6 +73,12 @@ class Client(Line):
         self.ask(**request)
         print(f"  shot {name}.png")
 
+    def hears(self) -> None:
+        """Says what would be playing, were the run not silent."""
+        audio = self.query("render")["audio"]
+        beds = {bed: round(loud, 2) for bed, loud in audio["beds"].items()}
+        print(f"  hears {audio['mood']} {[p['piece'] for p in audio['music']]} {beds}")
+
     def rows(self) -> dict:
         return self.query("state")
 

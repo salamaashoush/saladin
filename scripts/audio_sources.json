@@ -1,34 +1,239 @@
 {
-  "settlement": {
-    "url": "https://opengameart.org/sites/default/files/Loop_The_Old_Tower_Inn.wav",
-    "sha256": "e18b497fb0edde74a745c4b5a0b90b3fc346c44555f33e3a1485411bbcc171bc",
-    "author": "RandomMind",
-    "title": "The Old Tower Inn",
-    "page": "https://opengameart.org/content/medieval-the-old-tower-inn",
-    "license": "CC0-1.0"
+ "samples": {
+  "vcsl": {
+   "by": "Versilian Studios",
+   "page": "https://github.com/sgossner/VCSL",
+   "commit": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+   "folders": [
+    "Darbuka",
+    "Frame Drum",
+    "Finger Cymbals",
+    "Anvil",
+    "Tambourine 1",
+    "Dan Tranh/Normal",
+    "Baroque Tenor Recorder/Sustain",
+    "Baroque Bass Recorder/Sustain",
+    "Psaltery, Bowed and Plucked/LongBow",
+    "Bass Drum 2"
+   ]
+  }
+ },
+ "files": {
+  "exploration": {
+   "url": "https://opengameart.org/sites/default/files/Exploration.wav",
+   "sha256": "a8ccbb94c6aeb92f8106efad4d857e2c595ce66792463c23a48522167e64e2db",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-exploration"
+  },
+  "harvest": {
+   "url": "https://opengameart.org/sites/default/files/harvestseason.wav",
+   "sha256": "f02996ff100a600571d28bd36e7481542378d96b939e42f866673154918c0948",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-harvest-season"
+  },
+  "bard": {
+   "url": "https://opengameart.org/sites/default/files/The_Bards_Tale.mp3",
+   "sha256": "6e93e8e8215bea17a209c321c182111058e024c53e3ad775ce1481ca1d1fcfc2",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-the-bards-tale"
+  },
+  "inn": {
+   "url": "https://opengameart.org/sites/default/files/Loop_The_Old_Tower_Inn.wav",
+   "sha256": "e18b497fb0edde74a745c4b5a0b90b3fc346c44555f33e3a1485411bbcc171bc",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-the-old-tower-inn"
+  },
+  "market": {
+   "url": "https://opengameart.org/sites/default/files/Market_Day.mp3",
+   "sha256": "2ee59b8898adae044f29e490efabe0d5972606f93edceb501f892b3fe6613d49",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-market-day"
+  },
+  "minstrel": {
+   "url": "https://opengameart.org/sites/default/files/Minstrel_Dance_0.mp3",
+   "sha256": "b01ff311b30a6cba5c12220d2171d903c73ba463e2ba45400223175ea00b8296",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-minstrel-dance"
+  },
+  "feast": {
+   "url": "https://opengameart.org/sites/default/files/Kings_Feast_0.mp3",
+   "sha256": "62be996d03d996fb72e2d395613ca3c83851b889fca1b13ecd6bba730ce72a34",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-kings-feast"
   },
   "battle": {
-    "url": "https://opengameart.org/sites/default/files/Eye%20of%20the%20Storm.wav",
-    "sha256": "241b43a53573889bc8fc8743cb862edd006f5baa671c447c8970ec5d2fa5c966",
-    "author": "Indieteur",
-    "title": "Eye of the Storm",
-    "page": "https://opengameart.org/content/eye-of-the-storm-0",
-    "license": "CC0-1.0"
+   "url": "https://opengameart.org/sites/default/files/battle_1.wav",
+   "sha256": "aaef8ad54dde4e5b1a7da1226847eba9b9bbfac5abde94924eb3591a138f888f",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-battle"
+  },
+  "storm": {
+   "url": "https://opengameart.org/sites/default/files/Eye%20of%20the%20Storm.wav",
+   "sha256": "241b43a53573889bc8fc8743cb862edd006f5baa671c447c8970ec5d2fa5c966",
+   "by": "Indieteur",
+   "page": "https://opengameart.org/content/eye-of-the-storm-0"
+  },
+  "victory": {
+   "url": "https://opengameart.org/sites/default/files/victory.wav",
+   "sha256": "91f35879d31091cdeb38721fb4d985a0e7363c0caa97d738ec879bf96e8538f4",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-victory-theme"
+  },
+  "defeat": {
+   "url": "https://opengameart.org/sites/default/files/defeat.wav",
+   "sha256": "832a9062921000cde7044f18838d11682c578067db0c60a124d95473bb122fc8",
+   "by": "RandomMind",
+   "page": "https://opengameart.org/content/medieval-defeat-theme"
   },
   "weapons": {
-    "url": "https://opengameart.org/sites/default/files/medieval_sfx_textures_1_of_2.7z",
-    "sha256": "b5e2b2c86d811d983d15dbf8453df6a25275a2a0dc4e88e0dc5e1cb3046fd4ae",
-    "author": "Ben Jaszczak and Brian Nelson",
-    "title": "Medieval Weapon Textures",
-    "page": "https://opengameart.org/content/medieval-sound-effects-weapon-textures",
-    "license": "CC0-1.0"
+   "url": "https://opengameart.org/sites/default/files/medieval_sfx_textures_1_of_2.7z",
+   "sha256": "b5e2b2c86d811d983d15dbf8453df6a25275a2a0dc4e88e0dc5e1cb3046fd4ae",
+   "by": "Ben Jaszczak and Brian Nelson",
+   "page": "https://opengameart.org/content/medieval-sound-effects-weapon-textures"
   },
   "impacts": {
-    "url": "https://opengameart.org/sites/default/files/medieval_sfx_weapon_on_weapon_1_of_2.7z",
-    "sha256": "27a854442ecfc51102dc023bb3ff462fe1bc6b895b39b2f63a54cccf1e8e6ea9",
-    "author": "Ben Jaszczak and Brian Nelson",
-    "title": "Medieval Weapon Impacts",
-    "page": "https://opengameart.org/content/medieval-sound-effects-weapon-impacts",
-    "license": "CC0-1.0"
+   "url": "https://opengameart.org/sites/default/files/medieval_sfx_weapon_on_weapon_1_of_2.7z",
+   "sha256": "27a854442ecfc51102dc023bb3ff462fe1bc6b895b39b2f63a54cccf1e8e6ea9",
+   "by": "Ben Jaszczak and Brian Nelson",
+   "page": "https://opengameart.org/content/medieval-sound-effects-weapon-impacts"
+  },
+  "clashes": {
+   "url": "https://opengameart.org/sites/default/files/sword_clash_-_starninjas_0.zip",
+   "sha256": "f363c80ea1627548d336370750651b0d2d092978148ecfb3642717c2efb54b6b",
+   "by": "StarNinjas",
+   "page": "https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes"
+  },
+  "thuds": {
+   "url": "https://opengameart.org/sites/default/files/impact_-_starninjas.zip",
+   "sha256": "4592764795344ae010561b0191b059a0e7ed8c2d2e6c0e96171debaa346cf311",
+   "by": "StarNinjas",
+   "page": "https://opengameart.org/content/10-impactshield-blocks"
+  },
+  "crowd": {
+   "url": "https://opengameart.org/sites/default/files/crowd_shouting_0.ogg",
+   "sha256": "a2c23a64c127c77717cbe4abb21f138bac9d9aa6cb3cc89d62bab5d0d96dd7ca",
+   "by": "StarNinjas",
+   "page": "https://opengameart.org/content/crowd-shoutingspeaking-ambience"
+  },
+  "cries": {
+   "url": "https://opengameart.org/sites/default/files/slightscreams.7z",
+   "sha256": "3220b234efed17305bef05fe82c5d2e2b38302ae02b0d188021af9b045499a1e",
+   "by": "qubodup",
+   "page": "https://opengameart.org/content/15-vocal-male-strainhurtpainjump-sounds"
+  },
+  "timber": {
+   "url": "https://opengameart.org/sites/default/files/independent_nu_ljudbank-wood_crack_hit_destruction.7z",
+   "sha256": "2f9723be0147c32ea07db8ef7406229fb8f1a6ce8feabdf0dbf2dc5ee2aacd1a",
+   "by": "Independent.nu",
+   "page": "https://opengameart.org/content/35-wooden-crackshitsdestructions"
+  },
+  "tools": {
+   "url": "https://opengameart.org/sites/default/files/100-CC0-wood-metal-SFX.zip",
+   "sha256": "be6eba63b03409ac0c77787a956b1503a7c186403d04aef9725c52644a4b7878",
+   "by": "rubberduck",
+   "page": "https://opengameart.org/content/100-cc0-metal-and-wood-sfx"
+  },
+  "more": {
+   "url": "https://opengameart.org/sites/default/files/sfx_100_v2.zip",
+   "sha256": "0fc61b4494e2e893c0c015ced4877b3f689c7d84a48cb61daecd7ddb52db797b",
+   "by": "rubberduck",
+   "page": "https://opengameart.org/content/100-cc0-sfx-2"
+  },
+  "rpg": {
+   "url": "https://opengameart.org/sites/default/files/80-CC0-RPG-SFX_0.zip",
+   "sha256": "1c2f06ff4e8563b5b8b745b23cf213c1474142a69bb82bd8f5e10d9b3f7a7bbd",
+   "by": "rubberduck",
+   "page": "https://opengameart.org/content/80-cc0-rpg-sfx"
+  },
+  "splashes": {
+   "url": "https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip",
+   "sha256": "7cd39abb49d4362a37ba18dc0e454c7dc1d08029d4e5b683149046bc237b2eba",
+   "by": "rubberduck",
+   "page": "https://opengameart.org/content/40-cc0-water-splash-slime-sfx"
+  },
+  "fire": {
+   "url": "https://opengameart.org/sites/default/files/fire-1.wav",
+   "sha256": "26702de8a195bcbafeae72034861d875a1b7917168a25106f4e1957ecdddf7e5",
+   "by": "AntumDeluge",
+   "page": "https://opengameart.org/content/fire-crackling"
+  },
+  "flame": {
+   "url": "https://opengameart.org/sites/default/files/flame_0.ogg",
+   "sha256": "c1eaafba3746374c68c30dc8b7ec895dac0e1e66064522f03340dc9b2da4a2cd",
+   "by": "themightyglider",
+   "page": "https://opengameart.org/content/catching-fire"
+  },
+  "birds": {
+   "url": "https://opengameart.org/sites/default/files/birds-isaiah658_0.ogg",
+   "sha256": "359e4e3f9da9d75aac64cede511c7e3ef8b461f9d9f8c230f8f80e44c4b3e35f",
+   "by": "isaiah658",
+   "page": "https://opengameart.org/content/ambient-bird-sounds"
+  },
+  "wind": {
+   "url": "https://opengameart.org/sites/default/files/park_ambience_wind.wav",
+   "sha256": "de71050f599d9bc2edb82bab66ad192b30fe900aee58bab988cc32f923681fa4",
+   "by": "Thimras",
+   "page": "https://opengameart.org/content/park-ambiences"
+  },
+  "river": {
+   "url": "https://opengameart.org/sites/default/files/park_ambience_river.wav",
+   "sha256": "db13476934add55f6e6a20c06fb20b9a4cb131dd9e8beaa8c70a7585b4eedd40",
+   "by": "Thimras",
+   "page": "https://opengameart.org/content/park-ambiences"
+  },
+  "trot": {
+   "url": "https://opengameart.org/sites/default/files/Trot.ogg",
+   "sha256": "0fd1a787f3ebb2c0213de8a807566a4879b659bdf2643c8720d6e1720bb436b9",
+   "by": "EZduzziteh",
+   "page": "https://opengameart.org/content/horse-trotting"
+  },
+  "wave1": {
+   "url": "https://opengameart.org/sites/default/files/wave_01_cc0-18363__jasinski__alkaibeach.flac",
+   "sha256": "fcfca178eca2eac536e8c2a4ed5cf8096e44c921acd587047b3d9f1d7845435c",
+   "by": "jasinski",
+   "page": "https://opengameart.org/content/beach-ocean-waves"
+  },
+  "wave2": {
+   "url": "https://opengameart.org/sites/default/files/wave_02_cc0-18363__jasinski__alkaibeach.flac",
+   "sha256": "53b5c28c0edc36f049e77e65f2cf8a86135103328c44c1507c416e6469d18096",
+   "by": "jasinski",
+   "page": "https://opengameart.org/content/beach-ocean-waves"
+  },
+  "wave3": {
+   "url": "https://opengameart.org/sites/default/files/wave_03_cc0-18363__jasinski__alkaibeach.flac",
+   "sha256": "fc795f95f352b354867d69a587daecb8815334e28e3b56a7798c5f3005349054",
+   "by": "jasinski",
+   "page": "https://opengameart.org/content/beach-ocean-waves"
+  },
+  "wave4": {
+   "url": "https://opengameart.org/sites/default/files/wave_04_cc0-18363__jasinski__alkaibeach.flac",
+   "sha256": "3c490e736365fdd617ce8405470d8878fc6146d9a8dba448d622addb01cfff3b",
+   "by": "jasinski",
+   "page": "https://opengameart.org/content/beach-ocean-waves"
+  },
+  "gull2": {
+   "url": "https://opengameart.org/sites/default/files/Seagull%20Ambient%202.wav",
+   "sha256": "477246beafe31569b5937483b34b97043f4331a0639358fdcb3a55347d3d7a3a",
+   "by": "Rango Mango",
+   "page": "https://opengameart.org/content/solo-seagull-sound-effects"
+  },
+  "gull4": {
+   "url": "https://opengameart.org/sites/default/files/Seagull%20Ambient%204.wav",
+   "sha256": "14b6fcd3f05376a75bb4a01f1cf60ba10499e43e4d62eec59290409a92b93613",
+   "by": "Rango Mango",
+   "page": "https://opengameart.org/content/solo-seagull-sound-effects"
+  },
+  "gull5": {
+   "url": "https://opengameart.org/sites/default/files/Seagull%20Ambient%205.wav",
+   "sha256": "3c8fed4e1f9c43f8a91a4db776fa34e3f7d7c51ea190a18243aeade4b0908cac",
+   "by": "Rango Mango",
+   "page": "https://opengameart.org/content/solo-seagull-sound-effects"
+  },
+  "gull6": {
+   "url": "https://opengameart.org/sites/default/files/Seagull%20Ambient%206.wav",
+   "sha256": "a3accbd61bf8d5b2aca82ef5ca5f3d0b9af66258fa9f27d37f2b5d88b05f0dba",
+   "by": "Rango Mango",
+   "page": "https://opengameart.org/content/solo-seagull-sound-effects"
   }
+ }
 }

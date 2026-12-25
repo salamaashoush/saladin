@@ -52,6 +52,7 @@ class War:
         time.sleep(0.5)
         self.game.shot(name)
         self.game.query("clock", pause=False)
+        self.game.hears()
 
     def aim(self, at: list[float], zoom: float) -> None:
         self.game.ask(screenshot=str(self.game.out / ".aim.png"), camera={"pos": at, "zoom": zoom})
