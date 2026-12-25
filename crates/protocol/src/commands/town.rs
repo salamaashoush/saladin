@@ -263,9 +263,10 @@ pub fn prospect(world: &World, player: u64, kind: BuildingKind, at: Tile, facing
         deposits.extend(q.iter(world).filter(|n| n.left > 0).map(|n| (n.kind, Tile::under(n.at))));
     }
     let team = team_of(world, player);
-    let toll = |t: Tile, service: bool| crate::systems::toll(world, team, t, service);
+    let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
+    let toll = |t: Tile, service: bool| crate::systems::toll(map, works, team, t, service);
     let this = Neighbour { kind, at, facing: facing % 4 };
-    prospect::effects(world.resource::<Map>(), this, &town, &deposits, |t| toll(t, false), |t| toll(t, true))
+    prospect::effects(map, this, &town, &deposits, |t| toll(t, false), |t| toll(t, true))
 }
 
 fn feast(world: &mut World, player: u64) -> Result<(), Why> {

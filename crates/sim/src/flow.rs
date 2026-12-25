@@ -149,6 +149,48 @@ fn passes(piece: Piece, team: u8) -> bool {
     }
 }
 
+/// What a tile costs to cross with nothing on it, zero where nobody walks.
+fn bare(map: &GameMap, t: Tile) -> u32 {
+    if !map.point_clear(Domain::Land, t.centre()) {
+        0
+    } else if map.tile(t).road {
+        PAVED
+    } else {
+        (map.move_cost(Domain::Land, t) * i64::from(TILE)).to_num()
+    }
+}
+
+fn fare(ground: u32, piece: Piece) -> u32 {
+    match piece {
+        _ if ground == 0 => 0,
+        Piece::Solid => 0,
+        Piece::Gate { .. } => GATE,
+        Piece::Road => ROAD,
+        Piece::Ditch => DITCH,
+        Piece::Rubble => RUBBLE,
+        Piece::Open => ground,
+    }
+}
+
+fn charge(fare: u32, ground: u32, piece: Piece, team: u8, service: bool) -> Option<u32> {
+    match fare {
+        0 => None,
+        GATE => passes(piece, team).then_some(ground),
+        ROAD if service => Some(TILE * 3 / 5),
+        ROAD => Some(PAVED),
+        fare => Some(fare),
+    }
+}
+
+/// What a tile costs to cross, for whoever asks without looking for a way.
+pub fn toll(map: &GameMap, t: Tile, piece: Piece, team: u8, service: bool) -> Option<u32> {
+    if t.tx < 0 || t.ty < 0 || t.tx >= map.size() || t.ty >= map.size() {
+        return None;
+    }
+    let ground = bare(map, t);
+    charge(fare(ground, piece), ground, piece, team, service)
+}
+
 impl Flow {
     /// Start over if this is other ground than last time.
     pub fn tread(&mut self, map: &GameMap, now: u64) {
@@ -161,16 +203,7 @@ impl Flow {
         let n = (size * size) as usize;
         *self = Flow { digest: map.digest(), size, now, ..Flow::default() };
         self.ground = (0..n as i32)
-            .map(|i| {
-                let t = Tile::new(i % size, i / size);
-                if !map.point_clear(Domain::Land, t.centre()) {
-                    0
-                } else if map.tile(t).road {
-                    PAVED
-                } else {
-                    (map.move_cost(Domain::Land, t) * i64::from(TILE)).to_num()
-                }
-            })
+            .map(|i| bare(map, Tile::new(i % size, i / size)))
             .collect();
         self.links = vec![0; n];
         self.pieces = vec![Piece::Open; n];
@@ -301,34 +334,15 @@ impl Flow {
     }
 
     fn cost(&self, i: usize, team: u8, service: bool) -> Option<u32> {
-        match self.fare[i] {
-            0 => None,
-            GATE => passes(self.pieces[i], team).then_some(self.ground[i]),
-            ROAD if service => Some(TILE * 3 / 5),
-            ROAD => Some(PAVED),
-            fare => Some(fare),
-        }
+        charge(self.fare[i], self.ground[i], self.pieces[i], team, service)
     }
 
     fn price(&mut self, i: usize) {
-        self.fare[i] = match self.pieces[i] {
-            _ if self.ground[i] == 0 => 0,
-            Piece::Solid => 0,
-            Piece::Gate { .. } => GATE,
-            Piece::Road => ROAD,
-            Piece::Ditch => DITCH,
-            Piece::Rubble => RUBBLE,
-            Piece::Open => self.ground[i],
-        };
+        self.fare[i] = fare(self.ground[i], self.pieces[i]);
     }
 
     pub fn walkable(&self, team: u8, t: Tile) -> bool {
         self.index(t).is_some_and(|i| self.cost(i, team, false).is_some())
-    }
-
-    /// What a tile costs to cross, for whoever asks without looking for a way.
-    pub fn toll(&self, team: u8, t: Tile, service: bool) -> Option<u32> {
-        self.cost(self.index(t)?, team, service)
     }
 
     /// Which neighbours the bare ground lets a walker step to: a curved bank may

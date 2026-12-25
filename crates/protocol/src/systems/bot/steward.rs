@@ -265,13 +265,11 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
 /// For each calling, how many stand about with nothing to do in it and how many
 /// are at work. Those who hide from the enemy are not idle.
 fn idle_hands(world: &World, h: &Hand) -> [(i32, i32); saladin_sim::labour::CALLINGS] {
-    let book = crate::systems::ledger(world, h.player);
-    let mut out = book.callings.map(|n| (0, n));
-    for (id, why) in book.resting {
-        if let Some(s) = get::<Settler>(world, id).filter(|_| why != Wait::Enemy) {
-            let of = &mut out[s.calling as usize];
-            *of = (of.0 + 1, of.1 - 1);
-        }
+    let mut out = [(0, 0); saladin_sim::labour::CALLINGS];
+    let Some(mut all) = world.try_query::<(&Owner, &Settler)>() else { return out };
+    for (_, s) in all.iter(world).filter(|(o, _)| o.0 == h.player) {
+        let of = &mut out[s.calling as usize];
+        if s.wait.is_some_and(|w| w != Wait::Enemy) { of.0 += 1 } else { of.1 += 1 }
     }
     out
 }

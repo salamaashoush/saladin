@@ -426,18 +426,40 @@ fn two_machines_and_a_loaded_save_think_the_same() {
             assert!(now == c.world().resource::<StateHash>().0, "the loaded match left at {tick}: {:?}", apart(a, c));
         }
         if tick == 1150 {
-            let bytes = save(both[0].world_mut());
-            let map = both[0].world().resource::<Map>().0.clone();
-            let mut c = App::new();
-            c.add_plugins(SimPlugin);
-            c.insert_resource(Map(map.clone()));
-            Loaded::read(&bytes).unwrap().restore(c.world_mut(), map).unwrap();
-            third = Some(c);
+            third = Some(reloaded(&mut both[0]));
         }
         changed += u32::from(!both[0].world().resource::<BotOrders>().0.is_empty());
     }
     assert!(changed > 20, "the bots hardly did anything: {changed}");
     assert!(mind(&both[0], 1).journal.len() > 1, "{}", told(&both[0], 1));
+}
+
+fn reloaded(of: &mut App) -> App {
+    let bytes = save(of.world_mut());
+    let map = of.world().resource::<Map>().0.clone();
+    let mut c = App::new();
+    c.add_plugins(SimPlugin);
+    c.insert_resource(Map(map.clone()));
+    Loaded::read(&bytes).unwrap().restore(c.world_mut(), map).unwrap();
+    c
+}
+
+/// A player may come back on any tick, also between two turns of a town.
+#[test]
+fn a_match_may_be_taken_up_on_any_tick() {
+    let bot = |persona, team| (hard(persona), team);
+    let who = [bot(Persona::Steward, 0), bot(Persona::Zealot, 1), bot(Persona::Raider, 0), bot(Persona::Steward, 1)];
+    let mut a = field(GameMap::generate(MapSpec { seed: 8, theatre: Theatre::Outremer, players: 4 }), &who);
+    let mut b = reloaded(&mut a);
+    for tick in 1..1200u64 {
+        step(a.world_mut());
+        step(b.world_mut());
+        let now = a.world().resource::<StateHash>().0;
+        assert!(now == b.world().resource::<StateHash>().0, "apart at {tick}: {:?}", apart(&mut a, &mut b));
+        if tick % 7 == 0 {
+            b = reloaded(&mut a);
+        }
+    }
 }
 
 fn apart(a: &mut App, b: &mut App) -> Vec<String> {

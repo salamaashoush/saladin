@@ -49,6 +49,14 @@ impl Works {
         self.cells.get(inside.then_some((t.ty * self.size + t.tx) as usize)?)?.as_ref()
     }
 
+    /// Every tile something stands on.
+    pub fn taken(&self) -> impl Iterator<Item = (Tile, &Cell)> {
+        let size = self.size;
+        self.taken.iter().filter_map(move |&i| {
+            Some((Tile::new(i as i32 % size, i as i32 / size), self.cells[i as usize].as_ref()?))
+        })
+    }
+
     pub fn plan(&self, owner: u64, t: Tile) -> Option<u64> {
         self.plans.get(&(owner, t)).copied()
     }

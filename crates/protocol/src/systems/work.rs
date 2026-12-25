@@ -2,6 +2,7 @@
 //! people out among the callings; each then finds his own place, does the work
 //! and carries the result where it is wanted. Nobody rests without a `Wait`.
 
+use crate::works::Cell;
 use crate::*;
 use bevy_platform::collections::HashMap;
 use std::collections::VecDeque;
@@ -11,6 +12,7 @@ use saladin_sim::labour::*;
 use saladin_sim::structures::{Footing, Pen, Recipe};
 use saladin_sim::{
     BuildState, BuildingKind, Domain, Fx, Good, Goods, NodeKind, Role, Tile, company_def, dist2, fx, hash2_u32, placement, prospect,
+    structure_def,
 };
 
 pub(super) const WORK_DT: Fx = fx!("0.2");
@@ -304,14 +306,14 @@ pub(super) fn work(world: &mut World) {
     world.insert_resource(town);
 }
 
-fn piece_of(b: &Building, team: u8, open: bool) -> Piece {
-    match (b.state, b.def().footing) {
+fn piece_of(c: &Cell) -> Piece {
+    match (c.state, structure_def(c.kind).footing) {
         (BuildState::Rubble, _) => Piece::Rubble,
         (BuildState::Blueprint | BuildState::Rising, _) => Piece::Open,
-        (_, Footing::Open) if b.kind == BuildingKind::Road => Piece::Road,
+        (_, Footing::Open) if c.kind == BuildingKind::Road => Piece::Road,
         (_, Footing::Open) => Piece::Open,
         (_, Footing::Trench) => Piece::Ditch,
-        (_, Footing::Gate(_)) => Piece::Gate { team, open },
+        (_, Footing::Gate(_)) => Piece::Gate { team: c.team, open: c.open },
         _ => Piece::Solid,
     }
 }
@@ -460,16 +462,10 @@ impl Town {
             });
         }
         self.lords.sort_unstable_by_key(|l| l.id);
-        let version = world.resource::<Works>().version;
-        if self.works != Some(version) {
-            self.works = Some(version);
-            let teams = &self.teams;
-            let team = |o: u64| teams.iter().find(|t| t.0 == o).map_or(works::NEUTRAL, |t| t.1);
-            let mut all = world.query::<(&Owner, &Building, Option<&Gate>)>();
-            self.flow.rebuild(all.iter(world).flat_map(|(o, b, g)| {
-                let piece = piece_of(b, team(o.0), g.is_some_and(|g| g.open));
-                b.tiles().map(move |t| (t, piece))
-            }));
+        let works = world.resource::<Works>();
+        if self.works != Some(works.version) {
+            self.works = Some(works.version);
+            self.flow.rebuild(works.taken().map(|(t, c)| (t, piece_of(c))));
         }
         type Row<'a> = (
             (&'a GameId, Entity, &'a Owner, &'a Building, &'a Health),
@@ -1981,8 +1977,8 @@ fn can_change(s: &Settler) -> bool {
 }
 
 /// What a tile costs to cross for a carrier, or for the reach of a service.
-pub(crate) fn toll(world: &World, team: u8, t: Tile, service: bool) -> Option<u32> {
-    world.get_resource::<Town>()?.flow.toll(team, t, service)
+pub(crate) fn toll(map: &Map, works: &Works, team: u8, t: Tile, service: bool) -> Option<u32> {
+    saladin_sim::flow::toll(map, t, works.cell(t).map_or(Piece::Open, piece_of), team, service)
 }
 
 /// The town as its last turn left it, and its lord in it.
@@ -1992,7 +1988,8 @@ pub(super) fn town_of(world: &World, player: u64) -> Option<(&Town, usize)> {
     now.into_iter().chain(shelf).find_map(|t| Some((t, t.lords.iter().position(|l| l.id == player)?)))
 }
 
-/// How a town stands, for the panel, the bot and a script.
+/// How a town stands, for the panel and a script. A match just loaded has none
+/// to show until its first turn, so nothing that decides anything may ask.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
     pub people: i32,
