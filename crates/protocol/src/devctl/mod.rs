@@ -21,6 +21,7 @@
 mod state;
 mod wire;
 
+pub use state::rows_of;
 pub use wire::{command_from_json, readable};
 
 use crate::{PlayerCommand, Refusals, StateHash, Tick};
@@ -42,6 +43,12 @@ const FEEDBACK_CAP: usize = 256;
 struct Job {
     line: String,
     out: Sender<String>,
+}
+
+/// The rows of a match as `{"query": "state"}` answers them, for a host that
+/// writes them down itself. `request` narrows them the same way.
+pub fn rows(world: &World, request: &Map<String, Value>) -> Result<Value, String> {
+    state::state(world, request)
 }
 
 /// One request's answer. Consuming it sends exactly one line; dropping it
@@ -160,7 +167,12 @@ impl ShotJob {
 pub struct CameraSpec {
     pub pos: Option<(f32, f32)>,
     pub zoom: Option<f32>,
-    pub yaw: Option<i32>,
+    /// Quarter turns.
+    pub yaw: Option<f32>,
+    /// Degrees above the level, for a look from any side.
+    pub pitch: Option<f32>,
+    /// Tiles above the ground that a pitched camera looks at.
+    pub lift: Option<f32>,
 }
 
 /// A query the protocol crate cannot answer, parked for the host.
@@ -461,10 +473,9 @@ fn camera_spec(c: &Map<String, Value>) -> Result<CameraSpec, String> {
     Ok(CameraSpec {
         pos,
         zoom: f32_at("zoom")?,
-        yaw: match c.get("yaw") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(v.as_i64().ok_or("camera.yaw takes quarter turns")? as i32),
-        },
+        yaw: f32_at("yaw")?,
+        pitch: f32_at("pitch")?,
+        lift: f32_at("lift")?,
     })
 }
 

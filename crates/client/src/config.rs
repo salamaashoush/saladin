@@ -116,6 +116,7 @@ mod tests {
             master_volume: 0.4,
             temporal_antialiasing: false,
             graphics: Some(GraphicsQuality::Ultra),
+            inspector: false,
         };
         let s = toml::to_string_pretty(&cfg).unwrap();
         let back: Settings = toml::from_str(&s).unwrap();
@@ -126,6 +127,7 @@ mod tests {
         assert_eq!(back.master_volume, 0.4);
         assert!(!back.temporal_antialiasing);
         assert_eq!(back.graphics, Some(GraphicsQuality::Ultra));
+        assert!(!back.inspector);
     }
 
     #[test]
@@ -145,5 +147,6 @@ mod tests {
         assert_eq!(back.relay_addr, Settings::default().relay_addr);
         assert!(back.edge_scroll);
         assert_eq!(back.graphics, None);
+        assert!(back.inspector);
     }
 }

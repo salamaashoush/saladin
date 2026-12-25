@@ -81,6 +81,21 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     unbind(&bytes).map(|(_, body)| body.to_vec()).ok_or_else(|| "This is not a match of this game".into())
 }
 
+/// The running match as a file that `shell::open` takes up again. Looks only.
+pub fn sealed_save(world: &mut World) -> Vec<u8> {
+    bind(&describe(world), &saladin_protocol::save::save(world))
+}
+
+#[cfg(test)]
+pub fn unsealed(bytes: &[u8]) -> Option<&[u8]> {
+    unbind(bytes).map(|(_, body)| body)
+}
+
+/// A recording as such a file.
+pub fn sealed_recording(title: &str, detail: &str, replay: &saladin_protocol::Replay) -> Vec<u8> {
+    bind(&Cover { title: title.into(), detail: detail.into() }, &replay.encode())
+}
+
 fn describe(world: &mut World) -> Cover {
     let me = world.resource::<LocalPlayer>().id;
     let mut realms: Vec<(u64, String, u8)> =

@@ -69,6 +69,8 @@ pub enum UiAction {
     Open(String),
     Playback(PlaybackAsk),
 
+    Bench(Bench),
+
     Set(Setting),
     /// Hear one of the sounds.
     Hear(crate::state::Cue),
@@ -183,6 +185,33 @@ pub enum PlaybackAsk {
     Follow(Option<u64>),
 }
 
+/// What is asked at the inspector's bench. The client owns the bench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bench {
+    Close,
+    /// To the other side of the screen.
+    Swap,
+    /// Everything of the bench out of the way, to reach what is under it.
+    Aside,
+    /// Draw freely, or in boxes.
+    Pen(bool),
+    /// Take the last mark back.
+    Undo,
+    /// Pick this one of all that lies under the pointer.
+    Pick(usize),
+    /// Tell about this one of the things picked, or let it go.
+    Tell(usize),
+    Drop(usize),
+    Fold(String),
+    Copy,
+    Wish(usize),
+    Record,
+    Send,
+    /// Read what became of this report, or put it away.
+    Report(String),
+    PutAway(String),
+}
+
 /// Values set along a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dial {
@@ -205,6 +234,8 @@ pub enum Field {
     Code,
     Seed,
     Chat,
+    /// What is wrong, in as many lines as it takes.
+    Note,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

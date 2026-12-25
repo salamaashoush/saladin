@@ -40,6 +40,14 @@ pub struct Moves {
     pub since: f32,
 }
 
+/// Where in the source an element was made.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MadeAt(pub &'static std::panic::Location<'static>);
+
+/// On the topmost element of a view: the slot it is mounted under.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct View(pub &'static str);
+
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark(pub &'static str);
 
@@ -105,11 +113,16 @@ pub fn mount<Slot: 'static>(In(next): In<Option<El>>, world: &mut World) {
     hands.work.drawn += 1;
     match (stage.views.remove(&id), next) {
         (Some(old), Some(next)) => {
+            let before = old.entity;
             let now = hands.patch(old, next, root);
+            if now.entity != before {
+                hands.world.entity_mut(now.entity).insert(View(std::any::type_name::<Slot>()));
+            }
             stage.views.insert(id, now);
         }
         (None, Some(next)) => {
             let now = hands.make(next);
+            hands.world.entity_mut(now.entity).insert(View(std::any::type_name::<Slot>()));
             hands.world.entity_mut(root).add_child(now.entity);
             stage.views.insert(id, now);
         }
@@ -244,6 +257,9 @@ impl Hands<'_> {
             Painted::Image(node)
         });
         let mut e = self.world.entity_mut(entity);
+        if old.is_none_or(|o| !std::ptr::eq(o.built.0, el.built.0)) {
+            e.insert(MadeAt(el.built.0));
+        }
         if let Some(o) = old
             && o.node != el.node
         {
@@ -316,13 +332,17 @@ impl Hands<'_> {
         {
             e.insert(over);
         }
+        if old.map_or(0., |o| o.turn) != el.turn {
+            e.insert(UiTransform::from_rotation(Rot2::radians(el.turn)));
+        }
         if let Some(s) = &el.slide
             && old.and_then(|o| o.slide.as_ref()) != Some(s)
         {
             write_slide(&mut e, s, new);
         }
         if let Some(entry) = &el.entry
-            && (new || e.get::<EditableText>().is_none_or(|t| t.value() != entry.text.as_str()))
+            && (e.get::<EditableText>().is_none_or(|t| t.value() != entry.text.as_str())
+                || old.and_then(|o| o.entry.as_ref()).is_none_or(|was| was.lines != entry.lines))
         {
             write_entry(&mut e, entry);
         }
@@ -360,7 +380,11 @@ fn write_words(e: &mut EntityWorldMut, w: &Words, font: TextFont) {
     if e.get::<TextColor>().is_none_or(|c| c.0 != w.colour) {
         e.insert(TextColor(w.colour));
     }
-    let layout = TextLayout { justify: w.justify, linebreak: if w.wrap { LineBreak::WordBoundary } else { LineBreak::NoWrap } };
+    let layout = TextLayout { justify: w.justify, linebreak: match (w.wrap, w.split) {
+        (false, _) => LineBreak::NoWrap,
+        (true, false) => LineBreak::WordBoundary,
+        (true, true) => LineBreak::WordOrCharacter,
+    } };
     if e.get::<TextLayout>().is_none_or(|l| l.justify != layout.justify || l.linebreak != layout.linebreak) {
         e.insert(layout);
     }
@@ -408,21 +432,24 @@ fn write_entry(e: &mut EntityWorldMut, entry: &Entry) {
     let font = e.world().resource::<Art>().font(theme::Type::Strong, 20.);
     let mut text = EditableText::new(&entry.text);
     text.max_characters = Some(entry.limit);
-    text.allow_newlines = false;
-    text.visible_lines = Some(1.);
+    let several = entry.lines > 1;
+    text.allow_newlines = several;
+    text.visible_lines = Some(f32::from(entry.lines));
     e.insert((
         TextInput,
         text,
         TextFont { font_size: FontSize::Px(entry.px), ..font },
         LetterSpacing::Px(entry.spacing),
         TextColor(theme::PEARL),
-        TextLayout { justify: Justify::Left, linebreak: LineBreak::NoWrap },
+        TextLayout { justify: Justify::Left, linebreak: if several { LineBreak::WordOrCharacter } else { LineBreak::NoWrap } },
         TextCursorStyle { color: theme::BRASS_LIGHT, selection_color: theme::BRASS.with_alpha(0.4), ..default() },
-        SelectAllOnFocus,
         Writes(entry.field),
         TabIndex(0),
         Hovered::default(),
     ));
+    if !several {
+        e.insert(SelectAllOnFocus);
+    }
 }
 
 enum Painted {

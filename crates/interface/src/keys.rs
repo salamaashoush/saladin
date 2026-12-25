@@ -23,17 +23,19 @@ pub enum Binding {
     Help,
     /// Take the keyboard into the panels.
     Reach,
+    /// Look into whatever is on the screen, and report it.
+    Inspect,
 }
 
 impl Binding {
     pub fn all() -> impl Iterator<Item = Binding> {
         use Binding::{
-            Allies, Atlas, Build, Chat, Chronicle, Council, Help, PanDown, PanLeft, PanRight, PanUp, Reach, Town,
+            Allies, Atlas, Build, Chat, Chronicle, Council, Help, Inspect, PanDown, PanLeft, PanRight, PanUp, Reach, Town,
             TurnLeft, TurnRight,
         };
         Verb::ALL.into_iter().map(Binding::Verb).chain([
             PanUp, PanLeft, PanDown, PanRight, TurnLeft, TurnRight, Build, Town, Chronicle, Council, Allies, Atlas,
-            Chat, Help, Reach,
+            Chat, Help, Reach, Inspect,
         ])
     }
 
@@ -55,6 +57,7 @@ impl Binding {
             Binding::Chat => KeyCode::Enter,
             Binding::Help => KeyCode::F1,
             Binding::Reach => KeyCode::F6,
+            Binding::Inspect => KeyCode::F12,
         }
     }
 
@@ -76,6 +79,7 @@ impl Binding {
             Binding::Chat => "Speak",
             Binding::Help => "Help",
             Binding::Reach => "Keyboard into the panels",
+            Binding::Inspect => "Inspect and report",
         }
     }
 

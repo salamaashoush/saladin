@@ -16,6 +16,7 @@ use saladin_bridge::{FrameSet, LocalPlayer, Screen};
 use saladin_protocol::{GameIndex, Member, Owner, PlayerCommand, Realm};
 
 use crate::game::LocalInput;
+use crate::inspector::panel::hands_free;
 use crate::render::actors::{ActorSystems, showcase};
 
 pub struct ControlPlugin;
@@ -34,7 +35,12 @@ impl Plugin for ControlPlugin {
             .add_systems(Startup, select::spawn_box)
             .add_systems(
                 Update,
-                (keys::keep, pointer::read, keys::acts, keys::press, pointer::drive, build::measure)
+                (
+                    keys::keep,
+                    pointer::read,
+                    keys::acts,
+                    (keys::press, pointer::drive, build::measure).chain().run_if(hands_free),
+                )
                     .chain()
                     .in_set(FrameSet::Control)
                     .before(crate::game::shell::carry_out)
@@ -42,7 +48,7 @@ impl Plugin for ControlPlugin {
             )
             .add_systems(
                 Update,
-                (select::prune, select::adopt, keys::hear, pointer::hover)
+                (select::prune, select::adopt, keys::hear, pointer::hover.run_if(hands_free))
                     .chain()
                     .in_set(FrameSet::Publish)
                     .run_if(in_state(Screen::Playing)),

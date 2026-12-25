@@ -57,7 +57,7 @@ fn number(req: &Json<String, Value>, key: &str) -> Result<Option<u64>, String> {
 
 /// Every row by type and id. `types` narrows to some, `player` to what one owns,
 /// `ids` to a few.
-fn state(world: &World, req: &Json<String, Value>) -> Answer {
+pub(super) fn state(world: &World, req: &Json<String, Value>) -> Answer {
     let rows = &world.resource::<Rows>().0;
     let wanted: Option<Vec<&str>> = match req.get("types") {
         None | Some(Value::Null) => None,
@@ -88,6 +88,12 @@ fn state(world: &World, req: &Json<String, Value>) -> Answer {
     }
     out.insert("tick".into(), json!(world.resource::<Tick>().0));
     Ok(out.into())
+}
+
+/// Every row one id has, by type, written as `state` writes them.
+pub fn rows_of(world: &World, id: u64) -> Json<String, Value> {
+    let rows = world.get_resource::<Rows>().map_or(&[][..], |rows| &rows.0);
+    rows.iter().filter_map(|r| Some((r.name.to_string(), readable((r.one)(world, id)?)))).collect()
 }
 
 fn parsed<T: serde::de::DeserializeOwned>(req: &Json<String, Value>, key: &str) -> Result<T, String> {

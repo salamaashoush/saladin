@@ -135,9 +135,15 @@ pub struct Forms {
     pub code: String,
     pub seed: String,
     pub chat: String,
+    pub note: String,
     /// The room and token of a match this player may return to.
     pub absent: Option<(String, u64)>,
 }
+
+/// Something laid over the whole interface has the hands: its panels stand as
+/// they were, and neither their keys nor their buttons answer.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lent(pub bool);
 
 /// The skirmish being set up. The first seat is the player's.
 #[derive(Resource, Clone, Debug, PartialEq)]

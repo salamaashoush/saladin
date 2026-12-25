@@ -164,8 +164,8 @@ const DECK: Vec2 = Vec2::new(420., 460.);
 
 struct Slot;
 
-fn due(at: Res<At>, hover: Res<Hover>, hint: Res<BuildHint>, mode: Res<Mode>, focus: Res<InterfaceFocus>) -> bool {
-    at.is_changed() || hover.is_changed() || hint.is_changed() || mode.is_changed() || focus.is_changed()
+fn due(lent: Res<crate::state::Lent>, at: Res<At>, hover: Res<Hover>, hint: Res<BuildHint>, mode: Res<Mode>, focus: Res<InterfaceFocus>) -> bool {
+    !lent.0 && (lent.is_changed() || at.is_changed() || hover.is_changed() || hint.is_changed() || mode.is_changed() || focus.is_changed())
 }
 
 pub(super) fn plugin(app: &mut App) {

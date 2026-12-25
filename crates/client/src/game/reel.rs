@@ -57,6 +57,10 @@ impl Reel {
         Ok(Reel { replay, map, at, marks: Vec::new(), owed: Duration::ZERO, target: None, told: Vec::new(), drifted: false })
     }
 
+    pub fn replay(&self) -> &Replay {
+        &self.replay
+    }
+
     pub fn over(&self) -> bool {
         self.at >= self.replay.ticks || self.drifted
     }

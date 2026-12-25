@@ -7,7 +7,7 @@ use crate::facts::tell::Tidings;
 use crate::facts::war::WarFacts;
 use crate::keys::{self, Binding};
 use crate::mount::{Acts, Dials, Mark, Writes};
-use crate::state::{Cue, Drafted, Forms, Nav, Playback, Preferences, lord};
+use crate::state::{Cue, Drafted, Forms, Lent, Nav, Playback, Preferences, lord};
 use crate::teach::Lessons;
 use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigation, TabNavigationError};
 use bevy::input_focus::{FocusCause, InputFocus, InputFocusVisible};
@@ -123,6 +123,7 @@ impl Forms {
             Field::Code => &mut self.code,
             Field::Seed => &mut self.seed,
             Field::Chat => &mut self.chat,
+            Field::Note => &mut self.note,
         }
     }
 }
@@ -264,6 +265,7 @@ fn read_keys(
                 Field::Address => {
                     out.write(UiAction::JoinAddress);
                 }
+                Field::Note => {}
                 _ => hands.step(NavAction::Next),
             }
         }
@@ -593,6 +595,8 @@ fn carry_out(
                 }
                 (settings != *m.settings).then_some(Shell::Settings(settings))
             }
+            // Heard by the client, whose bench it is.
+            A::Bench(_) => None,
             A::Listen(b) => {
                 m.nav.listening = Some(b);
                 None
@@ -688,10 +692,17 @@ fn publish_focus(
     (hover, focus, visible): (Res<HoverMap>, Res<InputFocus>, Res<InputFocusVisible>),
     nodes: Query<(), With<Node>>,
     fields: Query<(), With<Writes>>,
-    nav: Res<Nav>,
+    marks: Query<&Mark>,
+    (nav, lent): (Res<Nav>, Res<Lent>),
     screen: Res<State<Screen>>,
     mut out: ResMut<InterfaceFocus>,
 ) {
+    if lent.0 {
+        let glass = |e: &Entity| marks.get(*e).is_ok_and(|m| m.0 == mark::GLASS);
+        let over = hover.get(&PointerId::Mouse).is_some_and(|m| m.keys().any(|e| nodes.contains(*e) && !glass(e)));
+        out.set_if_neq(InterfaceFocus { pointer: over, typing: focus.get().is_some_and(|e| fields.contains(e)) });
+        return;
+    }
     let covered = nav.overlay.is_some() || *screen.get() != Screen::Playing;
     let over = hover.get(&PointerId::Mouse).is_some_and(|m| m.keys().any(|e| nodes.contains(*e)));
     let typing = nav.listening.is_some()
@@ -744,6 +755,9 @@ pub mod mark {
     pub const BUILD: &str = "build";
     pub const CHAT: &str = "chat";
     pub const KEY: &str = "key";
+    /// Lies over everything and takes every press, though what is seen through
+    /// it is still the field.
+    pub const GLASS: &str = "inspector glass";
 }
 
 /// A button pressed on the field must not go on listening for Space.
@@ -834,6 +848,7 @@ pub struct Hear;
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<Nav>()
+        .init_resource::<Lent>()
         .init_resource::<Preferences>()
         .init_resource::<Forms>()
         .init_resource::<Drafted>()
@@ -855,7 +870,7 @@ pub(crate) fn plugin(app: &mut App) {
             Update,
             (
                 let_go,
-                read_keys,
+                read_keys.run_if(|lent: Res<Lent>| !lent.0),
                 read_seed.run_if(resource_changed::<Forms>),
                 crown.run_if(resource_changed::<saladin_bridge::Outcome>),
                 carry_out,

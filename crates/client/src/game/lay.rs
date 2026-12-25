@@ -31,8 +31,9 @@ const DELAY_WIRE: u64 = 3;
 pub enum Opening {
     Skirmish(MatchSetup),
     Networked(MatchSetup, TcpTransport),
-    /// A save and its bytes, which a recording of what follows starts from.
-    Restored(Loaded, Vec<u8>),
+    /// A save and its bytes, which a recording of what follows starts from, and
+    /// the player to sit down as, if not the first human one.
+    Restored(Loaded, Vec<u8>, Option<u64>),
     Recorded(Replay),
 }
 
@@ -40,7 +41,7 @@ impl Opening {
     fn spec(&self) -> MapSpec {
         match self {
             Self::Skirmish(setup) | Self::Networked(setup, _) => setup.map,
-            Self::Restored(loaded, _) => loaded.map(),
+            Self::Restored(loaded, ..) => loaded.map(),
             Self::Recorded(replay) => replay.map,
         }
     }
@@ -172,18 +173,24 @@ fn open(world: &mut World, map: Arc<GameMap>, opening: Opening, past: (u64, Opti
             driver.record(recording);
             world.insert_resource(Session::new(driver, Line::Wire(line)));
         }
-        Opening::Restored(loaded, bytes) => {
+        Opening::Restored(loaded, bytes, seat) => {
             loaded.restore(world, map).map_err(|error| error.to_string())?;
             let mut realms = world.query::<(&saladin_protocol::GameId, &saladin_protocol::Realm)>();
             let human = realms
                 .iter(world)
-                .filter(|(_, realm)| realm.control == saladin_protocol::Control::Human)
+                .filter(|(id, realm)| match seat {
+                    Some(seat) => id.0 == seat,
+                    None => realm.control == saladin_protocol::Control::Human,
+                })
                 .map(|(id, realm)| LocalPlayer { id: id.0, team: realm.team })
                 .min_by_key(|local| local.id);
-            let local = human.ok_or("Nobody was playing in the saved game")?;
+            let watching = seat == Some(0);
+            let first = realms.iter(world).map(|(id, _)| id.0).min().filter(|_| watching);
+            let local = if watching { LocalPlayer::default() } else { human.ok_or("Nobody was playing in the saved game")? };
             world.insert_resource(local);
-            let line = MemTransport::new(local_relay(&[local.id], None), local.id);
-            let mut driver = LockstepDriver::new(local.id, DELAY_ALONE);
+            let clock = first.unwrap_or(local.id);
+            let line = MemTransport::new(local_relay(&[clock], None), clock);
+            let mut driver = LockstepDriver::new(clock, DELAY_ALONE);
             driver.record(Replay::after(bytes, 0).map_err(|error| error.to_string())?);
             world.insert_resource(Session::new(driver, Line::Alone(line)));
         }

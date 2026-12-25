@@ -24,6 +24,8 @@ pub struct Words {
     pub colour: Color,
     pub justify: Justify,
     pub wrap: bool,
+    /// Words too long for a line, such as paths, go on in the next.
+    pub split: bool,
     pub spacing: f32,
     pub shadow: Option<(Vec2, Color)>,
 }
@@ -94,13 +96,27 @@ pub struct Entry {
     pub field: crate::action::Field,
     pub text: String,
     pub limit: usize,
+    /// More than one, and Enter begins the next.
+    pub lines: u8,
     pub hint: String,
     pub px: f32,
     pub spacing: f32,
 }
 
+/// The line of source that made an element. Two of them never tell elements
+/// apart: what is drawn is the same wherever it was written.
+#[derive(Clone, Copy, Debug)]
+pub struct Built(pub &'static std::panic::Location<'static>);
+
+impl PartialEq for Built {
+    fn eq(&self, _: &Built) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct El {
+    pub built: Built,
     pub key: Option<u64>,
     pub node: Node,
     pub surface: Option<Surface>,
@@ -123,6 +139,8 @@ pub struct El {
     pub locates: bool,
     /// Hangs over this place on the ground.
     pub over: Option<Over>,
+    /// Radians it is turned about its middle, clockwise.
+    pub turn: f32,
     /// Stops the pointer from reaching the world behind.
     pub solid: bool,
     pub scrolls: bool,
@@ -134,8 +152,10 @@ pub struct El {
 }
 
 impl Default for El {
+    #[track_caller]
     fn default() -> El {
         El {
+            built: Built(std::panic::Location::caller()),
             key: None,
             node: Node::default(),
             surface: None,
@@ -155,6 +175,7 @@ impl Default for El {
             mark: None,
             locates: false,
             over: None,
+            turn: 0.,
             solid: false,
             scrolls: false,
             modal: false,
@@ -165,10 +186,12 @@ impl Default for El {
     }
 }
 
+#[track_caller]
 pub fn el() -> El {
     El::default()
 }
 
+#[track_caller]
 pub fn row(gap: f32) -> El {
     let mut e = El::default();
     e.node.column_gap = px(gap);
@@ -176,6 +199,7 @@ pub fn row(gap: f32) -> El {
     e
 }
 
+#[track_caller]
 pub fn col(gap: f32) -> El {
     let mut e = El::default();
     e.node.flex_direction = FlexDirection::Column;
@@ -184,6 +208,7 @@ pub fn col(gap: f32) -> El {
 }
 
 /// Things laid in rows that wrap.
+#[track_caller]
 pub fn flow(gap: f32) -> El {
     let mut e = row(gap);
     e.node.flex_wrap = FlexWrap::Wrap;
@@ -191,6 +216,7 @@ pub fn flow(gap: f32) -> El {
     e
 }
 
+#[track_caller]
 pub fn text(words: impl Into<String>, kind: Type) -> El {
     let colour = match kind {
         Type::Small => theme::PEARL_DIM,
@@ -205,6 +231,7 @@ pub fn text(words: impl Into<String>, kind: Type) -> El {
             colour,
             justify: Justify::Left,
             wrap: false,
+            split: false,
             spacing: if kind == Type::Heading { 0.6 } else { 0. },
             shadow: None,
         }),
@@ -213,6 +240,7 @@ pub fn text(words: impl Into<String>, kind: Type) -> El {
 }
 
 /// Text that breaks into lines.
+#[track_caller]
 pub fn prose(words: impl Into<String>, kind: Type) -> El {
     // No least width here: the text measure takes it for the width itself.
     let mut e = text(words, kind);
@@ -222,24 +250,29 @@ pub fn prose(words: impl Into<String>, kind: Type) -> El {
     e
 }
 
+#[track_caller]
 pub fn icon(icon: Icon, size: f32) -> El {
     let tint = if (icon as u8) <= Icon::Pitch as u8 { Color::WHITE } else { theme::PEARL };
     El { picture: Some((Picture::Icon(icon), tint)), ..El::default() }.size(size, size).rigid()
 }
 
+#[track_caller]
 pub fn image(image: Handle<Image>, w: f32, h: f32) -> El {
     El { picture: Some((Picture::Image(image), Color::WHITE)), ..El::default() }.size(w, h).rigid()
 }
 
+#[track_caller]
 pub fn chart(chart: Handle<ChartMaterial>, side: f32) -> El {
     El { picture: Some((Picture::Chart(chart), Color::WHITE)), ..El::default() }.size(side, side).rigid()
 }
 
+#[track_caller]
 pub fn spacer() -> El {
     el().grow()
 }
 
 /// A brass thread between two parts of a panel.
+#[track_caller]
 pub fn rule() -> El {
     let mut e = el().h(1.).fill(theme::BRASS.with_alpha(0.32));
     e.node.align_self = AlignSelf::Stretch;
@@ -434,6 +467,13 @@ impl El {
         self
     }
 
+    pub fn split(mut self) -> El {
+        if let Some(w) = &mut self.words {
+            w.split = true;
+        }
+        self
+    }
+
     pub fn spaced(mut self, by: f32) -> El {
         if let Some(w) = &mut self.words {
             w.spacing = by;
@@ -515,6 +555,11 @@ impl El {
 
     pub fn over(mut self, at: Vec2, around: f32) -> El {
         self.over = Some(Over { at, around });
+        self
+    }
+
+    pub fn turn(mut self, by: f32) -> El {
+        self.turn = by;
         self
     }
 

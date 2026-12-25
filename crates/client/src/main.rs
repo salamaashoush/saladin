@@ -15,6 +15,7 @@ mod dev;
 mod devctl_client;
 mod environment;
 mod game;
+mod inspector;
 mod over_field;
 mod perf;
 mod render;
@@ -58,8 +59,11 @@ fn main() {
     let connect = args.iter().position(|a| a == "connect").and_then(|i| args.get(i + 1)).cloned();
     let settings = config::load();
     let mut app = App::new();
+    // Known before the log begins, for it is one of the things that can be off.
+    app.insert_resource(settings);
     app.add_plugins(audio::output(dev::windowing(
         DefaultPlugins
+            .set(bevy::log::LogPlugin { custom_layer: inspector::trail::listen, ..default() })
             .set(AssetPlugin { file_path: asset_root().to_string_lossy().into_owned(), ..default() })
             .set(RenderPlugin {
                 render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
@@ -88,7 +92,6 @@ fn main() {
     .insert_resource(bevy::pbr::DefaultOpaqueRendererMethod::deferred())
     .insert_resource(ClearColor(Color::srgb(0.05, 0.06, 0.09)))
     .add_plugins((BridgePlugin, saladin_protocol::SimPlugin))
-    .insert_resource(settings)
     .insert_resource(config::load_preferences())
     .add_plugins(saladin_interface::InterfacePlugin)
     .add_systems(Update, (config::keep_preferences, copy_text))
@@ -120,6 +123,7 @@ fn main() {
     camera::spawn_camera(app.world_mut());
     audio::register(&mut app);
     devctl_client::register(&mut app);
+    app.add_plugins(inspector::InspectorPlugin);
     dev::setup(&mut app);
     if let Some(address) = connect {
         let intent = saladin_protocol::JoinIntent::Direct;

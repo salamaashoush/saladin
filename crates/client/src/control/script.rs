@@ -49,6 +49,8 @@ fn key(name: &str) -> Option<KeyCode> {
         return match one {
             b'a'..=b'z' => Some(LETTERS[usize::from(one - b'a')]),
             b'0'..=b'9' => Some(DIGITS[usize::from(one - b'0')]),
+            b'[' => Some(BracketLeft),
+            b']' => Some(BracketRight),
             _ => None,
         };
     }
@@ -73,6 +75,7 @@ fn key(name: &str) -> Option<KeyCode> {
         "f5" => F5,
         "f6" => F6,
         "f11" => F11,
+        "f12" => F12,
         _ => return None,
     })
 }
@@ -108,7 +111,10 @@ pub fn take(world: &mut World, steps: &Value) -> Result<Value, String> {
             }
             "hold" => beats.push(Beat::Key(named(value).ok_or_else(bad)?, true)),
             "release" => beats.push(Beat::Key(named(value).ok_or_else(bad)?, false)),
-            "type" => beats.extend(value.as_str().ok_or_else(bad)?.chars().map(Beat::Letter)),
+            "type" => beats.extend(value.as_str().ok_or_else(bad)?.chars().flat_map(|letter| match letter {
+                '\n' => vec![Beat::Key(KeyCode::Enter, true), Beat::Key(KeyCode::Enter, false)],
+                letter => vec![Beat::Letter(letter)],
+            })),
             "wheel" => beats.push(Beat::Wheel(value.as_f64().ok_or_else(bad)? as f32)),
             "wait" => beats.extend(std::iter::repeat_n(Beat::Wait, value.as_u64().ok_or_else(bad)?.min(600) as usize)),
             _ => return Err(bad()),
@@ -186,6 +192,9 @@ impl Desk<'_, '_> {
             _ if letter.is_some() => Key::Character(letter.expect("checked").to_string().into()),
             KeyCode::Enter => Key::Enter,
             KeyCode::Escape => Key::Escape,
+            KeyCode::ShiftLeft => Key::Shift,
+            KeyCode::ControlLeft => Key::Control,
+            KeyCode::AltLeft => Key::Alt,
             KeyCode::Tab => Key::Tab,
             KeyCode::Space => Key::Space,
             KeyCode::Backspace => Key::Backspace,

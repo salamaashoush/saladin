@@ -409,6 +409,7 @@ fn help(c: &Common) -> El {
             .kid(line(Binding::Town, "The town and its labour."))
             .kid(line(Binding::Atlas, "The campaign map."))
             .kid(line(Binding::Reach, "Take the keyboard into these panels."))
+            .kid(line(Binding::Inspect, "Point at anything and report it."))
             .kid(kit::section("How a war is won").rigid())
             .kid(prose("Every side fights on its Cause. Men lost beyond those you slay, a fallen Keep and an enemy in the City drain it. At nothing the host dissolves.", Type::Body).rigid())
             .kid(prose("Stay with the pointer on anything and it tells you more.", Type::Voice).px(17.).rigid())

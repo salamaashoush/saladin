@@ -11,6 +11,7 @@ use saladin_protocol::{Building, Owner};
 use saladin_sim::{BuildingKind, WORLD_SIZE};
 
 use crate::control::{build, keys::Kept, pointer::Pointer};
+use crate::render::actors::scene::ActorScene;
 use crate::render::core::sim_source::flat;
 
 #[derive(Component)]
@@ -18,6 +19,20 @@ pub struct GameCamera;
 
 const CAMERA_FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
 const CAMERA_FAR: f32 = 6000.0;
+/// Half the height of the picture at the nearest and the farthest: a man fills a
+/// good part of the one, a whole realm lies in the other.
+pub const FARTHEST: f32 = 85.0;
+const OPENING: f32 = 14.0;
+/// How much of the view one notch of the wheel leaves.
+const NOTCH: f32 = 0.86;
+/// Nearer than this the camera sinks toward the eyes of those on the ground.
+const LOW_VIEW: f32 = 10.0;
+/// Room the camera keeps to a wall, and to the ground.
+const CLEARANCE: f32 = 0.3;
+
+pub fn nearest_view() -> f32 {
+    crate::render::actors::catalogue::man() * 2.0
+}
 /// The title scene is lit for this; a match sets its own from the light rig.
 pub const TITLE_EXPOSURE: f32 = 9.8;
 
@@ -34,7 +49,24 @@ pub struct CameraState {
     pub target_yaw: f32,
     pub framed: bool,
     pub zoom_anchor: Option<(Vec2, Vec3)>,
+    /// How far the rig stands steeper than it would, to see over what is before it.
+    pub steeper: f32,
+    /// While the inspector looks about, the rig stands at any height and slope.
+    pub free: Option<Free>,
 }
+
+/// A rig that is not bound to the ground: its slope, and where the player had
+/// the camera, for it to go back to.
+#[derive(Clone, Copy, Debug)]
+pub struct Free {
+    /// Radians above the level; under it the camera looks up.
+    pub pitch: f32,
+    pub target_pitch: f32,
+    pub home: (Vec3, f32, f32),
+}
+
+/// As near to straight down as still has a way up in the picture.
+pub const STEEPEST: f32 = 1.569;
 
 impl Default for CameraState {
     fn default() -> Self {
@@ -42,12 +74,14 @@ impl Default for CameraState {
         CameraState {
             center: Vec3::new(c, 0.0, c),
             target_center: Vec3::new(c, 0.0, c),
-            view_size: 20.0,
-            target_view: 20.0,
+            view_size: OPENING,
+            target_view: OPENING,
             yaw: 0.0,
             target_yaw: 0.0,
             framed: false,
             zoom_anchor: None,
+            steeper: 0.0,
+            free: None,
         }
     }
 }
@@ -67,7 +101,50 @@ impl CameraState {
     }
 
     pub fn rig_offset(&self) -> Vec3 {
-        rig_offset(self.view_size, self.yaw)
+        arm(self.view_size, self.yaw, self.pitch())
+    }
+
+    pub fn pitch(&self) -> f32 {
+        self.free.map_or_else(|| slope(self.view_size) + self.steeper, |free| free.pitch)
+    }
+
+    /// Lets go of the ground, from where the camera stands now.
+    pub fn set_free(&mut self) {
+        if self.free.is_none() {
+            let pitch = self.pitch();
+            self.free = Some(Free { pitch, target_pitch: pitch, home: (self.target_center, self.target_view, self.target_yaw) });
+        }
+    }
+
+    /// Back over the ground it was taken from.
+    pub fn set_down(&mut self) {
+        let Some(free) = self.free.take() else { return };
+        self.steeper = free.pitch - slope(self.view_size);
+        (self.target_center, self.target_view, self.target_yaw) = free.home;
+        self.zoom_anchor = None;
+    }
+
+    /// Which way the camera looks from, as a turn of the whole picture.
+    pub fn facing(&self) -> Quat {
+        Transform::IDENTITY.looking_to(-self.rig_offset(), Vec3::Y).rotation
+    }
+
+    /// Goes round a place that stays where it is in the picture.
+    pub fn turn_about(&mut self, pivot: Vec3, yaw: f32, pitch: f32) {
+        let was = self.facing();
+        let Some(free) = &mut self.free else { return };
+        free.pitch = pitch.clamp(-STEEPEST, STEEPEST);
+        free.target_pitch = free.pitch;
+        self.yaw = yaw;
+        let turned = self.facing() * was.inverse();
+        self.center = pivot + turned * (self.center - pivot);
+        self.stay();
+    }
+
+    /// Ends every glide where it is.
+    pub fn stay(&mut self) {
+        (self.target_center, self.target_view, self.target_yaw) = (self.center, self.view_size, self.yaw);
+        self.zoom_anchor = None;
     }
 
     /// Camera-forward projected on the ground (pan basis), from yaw.
@@ -77,13 +154,53 @@ impl CameraState {
     }
 }
 
-fn rig_offset(view_size: f32, yaw: f32) -> Vec3 {
-    let t = ((view_size - 10.0) / 75.0).clamp(0.0, 1.0);
-    let pitch = (48.0 + t * 12.0).to_radians();
-    let distance = view_size / (CAMERA_FOV * 0.5).tan();
+/// How steeply the rig looks down on the ground at this view.
+pub fn slope(view_size: f32) -> f32 {
+    let high = ((view_size - LOW_VIEW) / (FARTHEST - LOW_VIEW)).clamp(0.0, 1.0);
+    let low = ((LOW_VIEW - view_size) / (LOW_VIEW - nearest_view())).clamp(0.0, 1.0);
+    (48.0 + high * 12.0 - low * 22.0).to_radians()
+}
+
+fn rig_offset(view_size: f32, yaw: f32, steeper: f32) -> Vec3 {
+    arm(view_size, yaw, slope(view_size) + steeper)
+}
+
+fn arm(view_size: f32, yaw: f32, pitch: f32) -> Vec3 {
+    let distance = view_size / half_view();
     let horizontal = distance * pitch.cos();
     let angle = std::f32::consts::FRAC_PI_4 + yaw;
     Vec3::new(horizontal * angle.cos(), distance * pitch.sin(), horizontal * angle.sin())
+}
+
+/// How much steeper the rig has to stand, close to the ground, to see its focus
+/// over the walls and the hillside before it.
+fn clear_rise(state: &CameraState, scene: &ActorScene, field: Option<&HeightField>) -> f32 {
+    const STEPS: u8 = 12;
+    if state.target_view >= LOW_VIEW {
+        return 0.0;
+    }
+    let foot = rig_offset(state.target_view, state.target_yaw, 0.0);
+    let room = 80f32.to_radians() - (foot.y / foot.length()).asin();
+    let rise = |step: u8| room * f32::from(step) / f32::from(STEPS);
+    let clear = |rise: &f32| {
+        let arm = rig_offset(state.target_view, state.target_yaw, *rise);
+        let eye = state.target_center + arm;
+        let above = field.is_none_or(|field| {
+            (1..=4).all(|n| {
+                let p = state.target_center + arm * (n as f32 / 4.0);
+                p.y > height_at(field, p.x, p.z) + CLEARANCE * n as f32 / 4.0
+            })
+        });
+        let from = state.target_center + Vec3::Y * CLEARANCE;
+        let Ok(way) = Dir3::new(eye - from) else { return above };
+        above && !scene.stands_between(Ray3d::new(from, way), from.distance(eye) + CLEARANCE)
+    };
+    (0..=STEPS).map(rise).find(clear).unwrap_or(room)
+}
+
+/// Half the height of the picture one tile away.
+pub fn half_view() -> f32 {
+    (CAMERA_FOV * 0.5).tan()
 }
 
 fn perspective_projection() -> Projection {
@@ -113,24 +230,37 @@ pub struct DragPan(pub Option<Vec3>);
 
 /// Ease the live camera toward its targets and write transform + frustum.
 pub fn smooth_camera(
-    time: Res<Time>,
+    // The world may stand still, or run at many times its pace. The camera does not.
+    time: Res<Time<Real>>,
+    (scene, field): (Res<ActorScene>, Option<Res<HeightField>>),
     mut state: ResMut<CameraState>,
     mut q: Query<(&Camera, &mut Transform), With<GameCamera>>,
 ) {
     let dt = time.delta_secs();
+    if state.free.is_some() {
+        glide(&mut state, 1.0 - (-14.0 * dt).exp(), field.as_deref());
+        if let Ok((_, mut tf)) = q.single_mut() {
+            let mut stand = *tf;
+            aim(&state, &mut stand);
+            tf.set_if_neq(stand);
+        }
+        return;
+    }
     let k_pan = 1.0 - (-12.0 * dt).exp();
     let k_zoom = 1.0 - (-10.0 * dt).exp();
     let k_rot = 1.0 - (-9.0 * dt).exp();
     let dc = state.target_center - state.center;
     let dv = state.target_view - state.view_size;
     let dy = state.target_yaw - state.yaw;
-    if dc.length_squared() < 1e-6 && dv.abs() < 1e-4 && dy.abs() < 1e-5 {
+    let ds = clear_rise(&state, &scene, field.as_deref()) - state.steeper;
+    if dc.length_squared() < 1e-6 && dv.abs() < 1e-4 && dy.abs() < 1e-5 && ds.abs() < 1e-3 {
         state.zoom_anchor = None;
         return;
     }
     state.center += dc * k_pan;
     state.view_size += dv * k_zoom;
     state.yaw += dy * k_rot;
+    state.steeper += ds * k_rot;
     if dc.length_squared() < 4e-4 {
         state.center = state.target_center;
     }
@@ -144,7 +274,7 @@ pub fn smooth_camera(
     state.center = clamp_center(state.center, state.view_size);
     if let Ok((camera, mut tf)) = q.single_mut() {
         if let Some((cursor, anchor)) = state.zoom_anchor
-            && let Some(center) = anchored_center(camera, cursor, anchor, state.center, state.view_size, state.yaw)
+            && let Some(center) = anchored_center(camera, cursor, anchor, state.center, state.view_size, (state.yaw, state.steeper))
         {
             state.center = clamp_center(center, state.view_size);
         }
@@ -152,15 +282,38 @@ pub fn smooth_camera(
     }
 }
 
+/// A free rig comes to its targets all at one pace, so that what the wheel goes
+/// toward keeps its place in the picture. It stays out of the ground.
+fn glide(state: &mut CameraState, k: f32, field: Option<&HeightField>) {
+    let come = |now: f32, to: f32| if (to - now).abs() < 1e-4 * now.abs().max(0.1) { to } else { now + (to - now) * k };
+    state.center = if state.center.distance_squared(state.target_center) < 1e-8 { state.target_center } else { state.center.lerp(state.target_center, k) };
+    state.view_size = come(state.view_size, state.target_view);
+    state.yaw = come(state.yaw, state.target_yaw);
+    if let Some(free) = &mut state.free {
+        free.pitch = come(free.pitch, free.target_pitch);
+    }
+    let Some(field) = field else { return };
+    let sunk = |state: &CameraState| {
+        let eye = state.center + state.rig_offset();
+        eye.y < height_at(field, eye.x, eye.z) + CLEARANCE * 0.3
+    };
+    while sunk(state) && state.pitch() < STEEPEST {
+        let Some(free) = &mut state.free else { return };
+        free.pitch = (free.pitch + 0.01).min(STEEPEST);
+        free.target_pitch = free.target_pitch.max(free.pitch);
+    }
+}
+
 /// Jump the rig onto its targets in one frame. `smooth_camera` early-returns
 /// once live == target, so setting both without re-aiming leaves the transform
 /// exactly where it was — which is why devctl cannot simply assign and shoot.
 pub fn snap_to_targets(state: &mut CameraState, tf: &mut Transform, proj: &mut Projection) {
-    state.center = clamp_center(state.target_center, state.target_view);
+    state.center = if state.free.is_some() { state.target_center } else { clamp_center(state.target_center, state.target_view) };
     state.target_center = state.center;
     state.view_size = state.target_view;
     state.yaw = state.target_yaw;
     state.zoom_anchor = None;
+    state.steeper = 0.0;
     aim(state, tf);
     if !matches!(proj, Projection::Perspective(_)) {
         *proj = perspective_projection();
@@ -189,7 +342,7 @@ fn aim(state: &CameraState, tf: &mut Transform) {
 pub fn pan_camera(
     keys: Res<ButtonInput<KeyCode>>,
     windows: Query<&Window>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     user: Res<saladin_bridge::Settings>,
     (kept, bound): (Res<Kept>, Res<Preferences>),
     field: Option<Res<HeightField>>,
@@ -211,7 +364,8 @@ pub fn pan_camera(
         dx += 1.0;
     }
     // edge scroll (toggle in settings)
-    if user.edge_scroll && let Ok(window) = windows.single()
+    // The panels of the inspector lie along the edges, and boxes are drawn up to them.
+    if user.edge_scroll && state.free.is_none() && let Ok(window) = windows.single()
         && let Some(c) = window.cursor_position() {
             const EDGE: f32 = 10.0;
             if c.x <= EDGE {
@@ -235,25 +389,24 @@ pub fn pan_camera(
     let right = Vec2::new(-fwd.y, fwd.x);
     let m = (right * dx - fwd * dz) * state.view_size * 2.5 * time.delta_secs();
     let mut t = state.target_center + Vec3::new(m.x, 0.0, m.y);
-    if let Some(field) = field {
+    if let Some(field) = field.filter(|_| state.free.is_none()) {
         t.y = height_at(&field, t.x, t.z);
     }
     state.zoom_anchor = None;
-    state.target_center = clamp_center(t, state.target_view);
+    state.target_center = if state.free.is_some() { t } else { clamp_center(t, state.target_view) };
 }
 
 /// Wheel zoom toward the CURSOR: the ground point under the mouse stays put
-/// while the camera dollies (clamped 10..85 world half-height).
+/// while the camera dollies (from the size of a man to the size of a realm).
 pub fn zoom_camera(
     mut wheel: MessageReader<MouseWheel>,
-    pointer: Res<Pointer>,
-    mode: Res<Mode>,
+    (pointer, mode): (Res<Pointer>, Res<Mode>),
     keys: Res<ButtonInput<KeyCode>>,
     cam: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
     field: Option<Res<HeightField>>,
     mut state: ResMut<CameraState>,
 ) {
-    if pointer.covered || build::thickens(&mode, &keys) {
+    if pointer.covered || state.free.is_some() || build::thickens(&mode, &keys) {
         wheel.clear();
         return;
     }
@@ -263,13 +416,13 @@ pub fn zoom_camera(
             MouseScrollUnit::Line => e.y,
             MouseScrollUnit::Pixel => e.y / 40.0,
         };
-        delta -= step.signum() * 2.5;
+        delta += step;
     }
     if delta == 0.0 {
         return;
     }
     let old = state.target_view;
-    let new = (old + delta).clamp(10.0, 85.0);
+    let new = (old * NOTCH.powf(delta)).clamp(nearest_view(), FARTHEST);
     if new == old {
         return;
     }
@@ -278,7 +431,7 @@ pub fn zoom_camera(
     if let Ok((camera, cam_tf)) = cam.single()
         && let Some(cursor) = pointer.screen
         && let Some(p) = pick_ground(camera, cam_tf, cursor, field.as_deref())
-        && let Some(center) = anchored_center(camera, cursor, p, state.target_center, new, state.target_yaw) {
+        && let Some(center) = anchored_center(camera, cursor, p, state.target_center, new, (state.target_yaw, state.steeper)) {
             state.target_center = clamp_center(center, new);
             state.zoom_anchor = Some((cursor, p));
         }
@@ -293,8 +446,8 @@ fn plane_hit(ray: Ray3d, height: f32) -> Option<Vec3> {
     (distance >= 0.0).then_some(ray.origin + direction * distance)
 }
 
-fn anchored_center(camera: &Camera, cursor: Vec2, anchor: Vec3, center: Vec3, view_size: f32, yaw: f32) -> Option<Vec3> {
-    let pose = Transform::from_translation(center + rig_offset(view_size, yaw)).looking_at(center, Vec3::Y);
+fn anchored_center(camera: &Camera, cursor: Vec2, anchor: Vec3, center: Vec3, view_size: f32, (yaw, steeper): (f32, f32)) -> Option<Vec3> {
+    let pose = Transform::from_translation(center + rig_offset(view_size, yaw, steeper)).looking_at(center, Vec3::Y);
     let ray = camera.viewport_to_world(&GlobalTransform::from(pose), cursor).ok()?;
     let next = plane_hit(ray, anchor.y)?;
     Some(center + Vec3::new(anchor.x - next.x, 0.0, anchor.z - next.z))
@@ -309,7 +462,7 @@ pub fn drag_pan(
     mut grab: ResMut<DragPan>,
     mut state: ResMut<CameraState>,
 ) {
-    if !mouse.pressed(MouseButton::Middle) {
+    if !mouse.pressed(MouseButton::Middle) || state.free.is_some() {
         grab.0 = None;
         return;
     }
@@ -478,7 +631,7 @@ mod tests {
         for size in [Vec2::new(1600.0, 900.0), Vec2::new(900.0, 1600.0), Vec2::new(3200.0, 720.0)] {
             for scale in [1.0, 1.5] {
                 for yaw in 0..4 {
-                    for view_size in [4.0, 10.0, 22.0, 85.0] {
+                    for view_size in [nearest_view(), 4.0, 10.0, 22.0, FARTHEST] {
                         let state = CameraState {
                             yaw: yaw as f32 * std::f32::consts::FRAC_PI_2,
                             view_size,
@@ -516,7 +669,7 @@ mod tests {
         };
         for size in [Vec2::new(1600.0, 900.0), Vec2::new(900.0, 1600.0), Vec2::new(3200.0, 720.0)] {
             for yaw in 0..4 {
-                for view_size in [4.0, 10.0, 22.0, 85.0] {
+                for view_size in [nearest_view(), 4.0, 10.0, 22.0, FARTHEST] {
                     let state = CameraState {
                         center: Vec3::new(192.0, height_at(&field, 192.0, 192.0), 192.0),
                         yaw: yaw as f32 * std::f32::consts::FRAC_PI_2,
@@ -526,7 +679,11 @@ mod tests {
                     let (camera, transform) = view(&state, size, 1.0);
                     let corners = ground_footprint(&camera, &transform, Some(&field)).unwrap();
                     for world in corners {
-                        assert!((world.y - height_at(&field, world.x, world.z)).abs() < 0.005);
+                        // Water stands in a small step at its edge, and a low ray can meet the step.
+                        let round = [Vec2::ZERO, Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                            .map(|way| height_at(&field, world.x + way.x * 0.01, world.z + way.y * 0.01));
+                        let (low, high) = round.iter().fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(*y), h.max(*y)));
+                        assert!((low - 0.005..high + 0.005).contains(&world.y), "{world} is not on {low}..{high}, view {view_size}");
                         let screen = camera.world_to_viewport(&transform, world).unwrap();
                         let restored = pick_ground(&camera, &transform, screen, Some(&field)).unwrap();
                         assert!(restored.distance(world) < 0.005,
@@ -560,6 +717,24 @@ mod tests {
     }
 
     #[test]
+    fn a_low_view_climbs_over_the_wall_before_it_and_a_high_one_need_not() {
+        use crate::render::actors::scene::{Livery, StructureDraw, StructureLook};
+        let mut state = CameraState { target_view: nearest_view(), ..default() };
+        let mut scene = ActorScene::default();
+        assert_eq!(clear_rise(&state, &scene, None), 0.0);
+        let before = Vec3::new(1.0, 0.0, 1.0).normalize();
+        let tower = |away: f32| StructureDraw::new(1, StructureLook::Tower, Livery::default(), state.target_center + before * away, 0.0);
+        scene.structures = vec![tower(2.8)];
+        let near = clear_rise(&state, &scene, None);
+        assert!(near > 0.2, "{near}");
+        scene.structures = vec![tower(-6.0)];
+        assert_eq!(clear_rise(&state, &scene, None), 0.0, "what stands behind the focus hides nothing");
+        scene.structures = vec![tower(2.8)];
+        state.target_view = LOW_VIEW;
+        assert_eq!(clear_rise(&state, &scene, None), 0.0);
+    }
+
+    #[test]
     fn dolly_zoom_keeps_the_cursor_ground_anchor_through_pitch_changes() {
         for size in [Vec2::new(1600.0, 900.0), Vec2::new(900.0, 1600.0)] {
             for yaw in 0..4 {
@@ -571,7 +746,7 @@ mod tests {
                 let cursor = size * Vec2::new(0.68, 0.27);
                 let anchor = pick_ground(&camera, &transform, cursor, None).unwrap();
                 for view_size in [4.0, 10.0, 40.0, 85.0] {
-                    let center = anchored_center(&camera, cursor, anchor, state.center, view_size, state.yaw).unwrap();
+                    let center = anchored_center(&camera, cursor, anchor, state.center, view_size, (state.yaw, 0.0)).unwrap();
                     let next = CameraState { center, view_size, yaw: state.yaw, ..default() };
                     let (camera, transform) = view(&next, size, 1.0);
                     let projected = camera.world_to_viewport(&transform, anchor).unwrap();
@@ -585,6 +760,8 @@ mod tests {
     fn wheel_over_hud_neither_zooms_nor_leaks_into_the_next_frame() {
         let mut app = App::new();
         app.add_message::<MouseWheel>()
+            .init_resource::<Time>()
+            .init_resource::<Time<Real>>()
             .init_resource::<Mode>()
             .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(CameraState { view_size: 22.0, target_view: 22.0, ..default() })
@@ -603,6 +780,6 @@ mod tests {
         assert_eq!(app.world().resource::<CameraState>().target_view, 22.0);
         app.world_mut().write_message(turn);
         app.update();
-        assert_eq!(app.world().resource::<CameraState>().target_view, 24.5);
+        assert_eq!(app.world().resource::<CameraState>().target_view, 22.0 / NOTCH);
     }
 }

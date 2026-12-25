@@ -70,12 +70,20 @@ pub struct Session {
     pub first: u64,
     owed: Duration,
     waiting: Duration,
+    /// Plays no tick, whatever the clock says.
+    pub held: bool,
 }
 
 impl Session {
     pub fn new(driver: LockstepDriver, line: Line) -> Self {
         let first = driver.tick;
-        Self { driver, line: Mutex::new(line), began: super::shelf::stamp(), first, owed: Duration::ZERO, waiting: Duration::ZERO }
+        Self { driver, line: Mutex::new(line), began: super::shelf::stamp(), first, owed: Duration::ZERO, waiting: Duration::ZERO, held: false }
+    }
+
+    /// How much of the next tick has already gone by, for a match taken up
+    /// between two ticks.
+    pub fn stand_at(&mut self, overstep: Duration) {
+        self.owed = overstep.min(TICK);
     }
 
     pub fn networked(&self) -> bool {
@@ -87,7 +95,7 @@ pub fn advance(world: &mut World) {
     let commands = std::mem::take(&mut world.resource_mut::<LocalInput>().0);
     *world.resource_mut::<Happenings>() = Happenings::default();
     let mut session = world.remove_resource::<Session>().expect("the run condition asked for it");
-    let Session { driver, line, owed, waiting, first, .. } = &mut session;
+    let Session { driver, line, owed, waiting, first, held, .. } = &mut session;
     let returning = world.contains_resource::<CatchingUp>();
     let line = line.get_mut().expect("the line is only used on this thread");
     for command in commands {
@@ -100,7 +108,7 @@ pub fn advance(world: &mut World) {
     // to look at.
     if alone && !ready && world.resource::<Tick>().0 > 0 {
         *owed = Duration::ZERO;
-    } else {
+    } else if !*held {
         *owed = (*owed + delta).min(TICK * CATCH_UP);
     }
     if alone && !ready && world.resource::<Tick>().0 == 0 {
@@ -110,7 +118,7 @@ pub fn advance(world: &mut World) {
     let mut stalled = false;
     loop {
         let replayed = !alone && driver.behind(line.transport()) > FAR_BEHIND && started.elapsed() < if returning { RETURN_BUDGET } else { REPLAY_BUDGET };
-        if !replayed && *owed < TICK {
+        if *held || !replayed && *owed < TICK {
             break;
         }
         if !driver.advance(world, line.transport()) {

@@ -110,11 +110,16 @@ fn join(world: &mut World, address: &str, intent: JoinIntent) -> Result<(), Stri
 
 /// Takes up a save, or plays a recording.
 pub fn open(world: &mut World, path: &Path) -> Result<(), String> {
+    open_as(world, path, None)
+}
+
+/// The same, taking a save up as this player.
+pub fn open_as(world: &mut World, path: &Path, seat: Option<u64>) -> Result<(), String> {
     let bytes = shelf::read(path)?;
     let opening = match Replay::decode(&bytes) {
         Ok(replay) => Opening::Recorded(replay),
         Err(saladin_protocol::replay::ReplayError::NotAReplay) => {
-            Opening::Restored(Loaded::read(&bytes).map_err(|error| error.to_string())?, bytes)
+            Opening::Restored(Loaded::read(&bytes).map_err(|error| error.to_string())?, bytes, seat)
         }
         Err(error) => return Err(error.to_string()),
     };

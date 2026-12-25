@@ -29,6 +29,10 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             let v = inventory(world);
             ask.ok(v);
         }
+        "inspect" => match pointed(world, &ask) {
+            Ok(v) => ask.ok(v),
+            Err(why) => ask.err(why),
+        },
         "interface" => {
             let shown = ask.flag("shown").unwrap_or(true);
             let mut roots = world.query_filtered::<&mut Visibility, (With<Node>, Without<ChildOf>)>();
@@ -65,11 +69,58 @@ pub fn answer(world: &mut World, ask: ClientAsk) {
             Ok(v) => ask.ok(v),
             Err(why) => ask.err(why),
         },
+        "film" => crate::inspector::film::answer(world, ask),
+        "reports" => crate::inspector::report::answer(world, ask),
         "memory" => {
             let v = crate::render::core::memory::report(world);
             ask.ok(v);
         }
-        other => ask.err(format!("unknown query: {other} (this side answers render, clock, interface, client, memory, panels, hand, act, speak, stand)")),
+        other => ask.err(format!("unknown query: {other} (this side answers render, inspect, clock, interface, client, memory, panels, hand, act, speak, stand, film, reports)")),
+    }
+}
+
+/// Everything under a pixel of the picture, or everything known of one id.
+fn pointed(world: &mut World, ask: &ClientAsk) -> Result<Value, String> {
+    use crate::inspector::{Found, Subject, pick, tell};
+    let brief = |found: &Found| {
+        let Rect { min, max } = found.frame;
+        json!({
+            "subject": format!("{:?}", found.subject),
+            "name": found.name,
+            "depth": found.depth,
+            "at": found.at.map(|p| p.to_array()),
+            "frame": [min.x, min.y, max.x, max.y],
+        })
+    };
+    if let Some(at) = ask.req.get("at") {
+        let [x, y]: [f32; 2] = serde_json::from_value(at.clone()).map_err(|_| "at is [x, y] in pixels of the picture")?;
+        let under = pick::under(world, Vec2::new(x, y));
+        let told = match ask.req.get("deep").map(|deep| deep.as_u64().ok_or("deep is a place in the list")) {
+            Some(deep) => {
+                let deep = deep? as usize;
+                let meant = under.get(deep).ok_or_else(|| format!("only {} things lie there", under.len()))?;
+                Some(tell::tell(world, &meant.subject))
+            }
+            None => None,
+        };
+        return Ok(json!({ "under": under.iter().map(brief).collect::<Vec<_>>(), "told": told }));
+    }
+    let id = ask.req.get("id").and_then(Value::as_u64).ok_or("inspect needs at or id")?;
+    let subjects = [Subject::Figure(id), Subject::Structure(id), Subject::Prop(id)];
+    let found: Vec<Found> = subjects.iter().filter_map(|subject| pick::again(world, subject)).collect();
+    let told: Vec<Value> = found.iter().map(|found| tell::tell(world, &found.subject)).collect();
+    let rows = saladin_protocol::devctl::rows_of(world, row_of(id));
+    if found.is_empty() && rows.is_empty() {
+        return Err(format!("nothing is known of {id}"));
+    }
+    Ok(json!({ "drawn": found.iter().map(brief).collect::<Vec<_>>(), "told": told, "rows": rows }))
+}
+
+/// What is wrong with the picture as a whole, each with the id it is about.
+pub fn problems(world: &mut World) -> Vec<Value> {
+    match inventory(world).get_mut("problems").map(Value::take) {
+        Some(Value::Array(all)) => all,
+        _ => Vec::new(),
     }
 }
 
@@ -114,6 +165,11 @@ fn act(world: &mut World, ask: &ClientAsk) -> Result<Value, String> {
         "load" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Load)),
         "pause" => Act::Shell(Shell::Match(saladin_bridge::MatchCommand::Pause(ask.flag("on").unwrap_or(true)))),
         "quit" => Act::Shell(Shell::Quit),
+        "report" => {
+            let folder = word("folder").ok_or("report needs a folder")?;
+            crate::inspector::report::open(world, std::path::Path::new(folder))?;
+            return Ok(json!({}));
+        }
         "build" => {
             let kind = word("kind").unwrap_or_default();
             let found = saladin_sim::BuildingKind::ALL.iter().find(|k| format!("{k:?}").eq_ignore_ascii_case(kind));
@@ -252,7 +308,7 @@ struct Placed {
     shown: bool,
 }
 
-fn inventory(world: &mut World) -> Value {
+pub fn inventory(world: &mut World) -> Value {
     use bevy::ecs::system::SystemState;
     use saladin_protocol::{Body, Building, GameId, Housed, Node, Owner, Realm, Soldier};
     if !world.contains_resource::<saladin_protocol::Map>() {

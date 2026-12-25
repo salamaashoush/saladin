@@ -259,9 +259,11 @@ fn word(words: &str, act: UiAction) -> El {
 #[derive(Component)]
 struct Halo;
 
-fn hang_halo(mut commands: Commands) {
+fn hang_halo(mut commands: Commands, stage: Res<crate::mount::Stage>) {
+    let Some(root) = stage.root else { return };
     commands.spawn((
         Halo,
+        ChildOf(root),
         bevy::picking::Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
@@ -270,7 +272,8 @@ fn hang_halo(mut commands: Commands) {
             display: Display::None,
             ..default()
         },
-        GlobalZIndex(5),
+        // Over the panels it points at, and under whatever covers those.
+        ZIndex(30),
         BorderColor::all(theme::BRASS_LIGHT),
     ));
 }
@@ -308,7 +311,7 @@ fn forget(mut lessons: ResMut<Lessons>) {
 
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<Lessons>()
-        .add_systems(Startup, hang_halo)
+        .add_systems(PostStartup, hang_halo)
         .add_systems(OnEnter(Screen::Loading), forget)
         .add_systems(OnExit(Screen::Playing), forget)
         .add_systems(Update, teach.after(Gather).before(crate::Draw).run_if(in_state(Screen::Playing)))

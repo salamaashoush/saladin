@@ -16,6 +16,8 @@ pub struct Settings {
     pub temporal_antialiasing: bool,
     /// `None` follows the graphics adapter.
     pub graphics: Option<GraphicsQuality>,
+    /// Whether the inspector answers its key and keeps the last seconds.
+    pub inspector: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             master_volume: 1.0,
             temporal_antialiasing: !cfg!(target_arch = "wasm32"),
             graphics: None,
+            inspector: true,
         }
     }
 }

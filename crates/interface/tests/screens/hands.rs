@@ -638,3 +638,93 @@ fn enter_and_space_do_what_the_left_button_does() {
         assert!(matches!(&asked[..], [Act::Select { what, add: false }] if what.companies == [id]), "{key:?}: {asked:?}");
     }
 }
+
+struct Bench;
+
+/// Lays an element of a test's own over whatever is on screen.
+fn lay_over(t: &mut Table, view: saladin_interface::el::El) {
+    let world = t.world();
+    let mount = world.register_system(saladin_interface::mount::mount::<Bench>);
+    world.run_system_with(mount, Some(view)).expect("it can be drawn");
+    t.frames(3);
+}
+
+fn write(t: &mut Table, words: &str) {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    for letter in words.chars() {
+        let (key_code, logical_key) =
+            if letter == '\n' { (KeyCode::Enter, Key::Enter) } else { (KeyCode::KeyB, Key::Character(letter.to_string().into())) };
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            let text = (letter != '\n').then(|| letter.to_string().into());
+            t.world().write_message(KeyboardInput { key_code, logical_key: logical_key.clone(), state, text, repeat: false, window: Entity::PLACEHOLDER });
+        }
+        t.frames(1);
+    }
+    t.frames(2);
+}
+
+#[test]
+fn a_page_takes_several_lines_and_a_field_only_one() {
+    use saladin_interface::action::Field;
+    use saladin_interface::state::Forms;
+    let mut t = Table::new(DESK);
+    t.show("field");
+    let l = saladin_interface::theme::Livery::default();
+    for (view, field, meant) in [
+        (saladin_interface::kit::page(&l, Field::Note, "", 400, "", 4), Field::Note, "one\ntwo"),
+        (saladin_interface::kit::field(&l, Field::Relay, "", 400, "", 300.), Field::Relay, "onetwo"),
+    ] {
+        t.world().resource_mut::<Forms>().slot(field).clear();
+        lay_over(&mut t, view.w(300.).pin(Some(700.), Some(400.), None, None).z(90));
+        let world = t.world();
+        let mut q = world.query::<(Entity, &saladin_interface::mount::Writes, &ComputedNode)>();
+        let (e, height) = q.iter(world).find(|(_, w, _)| w.0 == field).map(|(e, _, n)| (e, n.size().y)).expect("a place to write");
+        assert_eq!(height > 60., field == Field::Note, "{field:?} is {height} high");
+        world.insert_resource(InputFocus::from_entity(e));
+        t.frames(2);
+        // Enter never breaks the only line.
+        write(&mut t, "one\ntwo");
+        assert_eq!(t.world().resource_mut::<Forms>().slot(field), meant);
+    }
+}
+
+#[test]
+fn a_lent_interface_hears_neither_keys_nor_presses() {
+    use saladin_interface::state::Lent;
+    let mut t = Table::new(DESK);
+    t.show("field");
+    let (_, card) = company_card(&mut t);
+    t.world().resource_mut::<Lent>().0 = true;
+    lay_over(&mut t, saladin_interface::el::el().cover().solid().mark(saladin_interface::interact::mark::GLASS).z(90));
+    t.press(card, PointerButton::Primary);
+    assert!(t.asked().is_empty());
+    let focus = *t.world().resource::<InterfaceFocus>();
+    assert!(!focus.pointer && !focus.typing, "what is seen through the glass is the field: {focus:?}");
+    let before = t.world().resource::<Nav>().clone();
+    for key in [KeyCode::KeyB, KeyCode::F2, KeyCode::KeyM, KeyCode::Escape] {
+        t.key(key);
+    }
+    assert!(*t.world().resource::<Nav>() == before);
+    t.world().resource_mut::<Lent>().0 = false;
+    t.key(KeyCode::KeyB);
+    assert!(t.world().resource::<Nav>().building);
+}
+
+#[test]
+fn a_tip_that_was_up_stays_while_the_interface_is_lent() {
+    use saladin_interface::state::Lent;
+    let mut t = Table::new(DESK);
+    t.show("field");
+    let (_, card) = company_card(&mut t);
+    t.hover(card);
+    t.frames(12);
+    let tip = t.world().resource::<Tips>().says().expect("a tip").0.clone();
+    t.world().resource_mut::<Lent>().0 = true;
+    t.hover(Vec2::new(960., 500.));
+    t.frames(12);
+    assert_eq!(t.world().resource::<Tips>().says().map(|(t, _)| t.clone()), Some(tip));
+    t.world().resource_mut::<Lent>().0 = false;
+    t.frames(2);
+    assert!(t.world().resource::<Tips>().says().is_none());
+}

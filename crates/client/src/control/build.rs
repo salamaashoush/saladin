@@ -38,6 +38,13 @@ pub struct Pen {
     laid: Vec<Tile>,
 }
 
+impl Pen {
+    /// Forgets a button that is held down, but not where a line goes on from.
+    pub fn lift(&mut self) {
+        (self.pressed, self.held) = (None, None);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Presses {
     pub down: bool,

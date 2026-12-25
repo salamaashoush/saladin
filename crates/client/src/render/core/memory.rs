@@ -249,6 +249,7 @@ fn on_error(error: &RenderError, main: &mut World, _: &mut World) -> RenderError
     let since = shortage.since;
     let Some(verdict) = verdict(error.ty, since, now) else {
         error!("the renderer failed: {:?} {}", error.ty, error.description);
+        crate::inspector::trail::crash(&format!("the renderer failed: {:?} {}", error.ty, error.description));
         main.write_message(AppExit::error());
         return RenderErrorPolicy::StopRendering;
     };

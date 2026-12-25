@@ -105,10 +105,18 @@ fn aim_camera(world: &mut World, spec: &CameraSpec) {
             state.framed = true;
         }
         if let Some(zoom) = spec.zoom {
-            state.target_view = zoom.max(4.0);
+            state.target_view = zoom.clamp(camera::nearest_view(), camera::FARTHEST);
         }
         if let Some(yaw) = spec.yaw {
-            state.target_yaw = yaw as f32 * std::f32::consts::FRAC_PI_2;
+            state.target_yaw = yaw * std::f32::consts::FRAC_PI_2;
+        }
+        state.free = spec.pitch.map(|degrees| {
+            let pitch = degrees.to_radians().clamp(-camera::STEEPEST, camera::STEEPEST);
+            let home = (state.target_center, state.target_view, state.target_yaw);
+            camera::Free { pitch, target_pitch: pitch, home }
+        });
+        if state.free.is_some() {
+            state.target_center.y += spec.lift.unwrap_or(0.0);
         }
         let mut q = world.query_filtered::<(
             &mut Transform,

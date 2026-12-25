@@ -7,7 +7,7 @@ use crate::facts::Me;
 use crate::kit;
 use crate::layout::Canvas;
 use crate::mount::{Tipped, mount};
-use crate::state::Preferences;
+use crate::state::{Lent, Preferences};
 use crate::theme::{self, Type, space};
 use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::hover::HoverMap;
@@ -31,6 +31,8 @@ pub struct Tips {
     over: Option<Entity>,
     since: f32,
     shown: Option<Shown>,
+    /// It was up when the interface was lent out, and stands as it was.
+    kept: bool,
 }
 
 impl Tips {
@@ -63,15 +65,19 @@ impl Pointed<'_, '_> {
     }
 }
 
-fn watch(pointed: Pointed, keys: Res<ButtonInput<KeyCode>>, time: Res<Time<Real>>, prefs: Res<Preferences>, mut tips: ResMut<Tips>) {
+fn watch(pointed: Pointed, keys: Res<ButtonInput<KeyCode>>, time: Res<Time<Real>>, prefs: Res<Preferences>, lent: Res<Lent>, mut tips: ResMut<Tips>) {
     let now = time.elapsed_secs();
     let over = pointed.over();
+    if lent.0 && tips.kept && over.is_none() {
+        return;
+    }
     if over != tips.over {
         // Going from one to its neighbour does not begin the wait anew.
         let warm = tips.shown.is_some() && over.is_some();
         tips.since = if warm { now - prefs.tip_delay } else { now };
         tips.over = over;
         tips.shown = None;
+        tips.kept = !lent.0;
     }
     let Some(e) = over else { return };
     let waited = now - tips.since;
@@ -136,8 +142,11 @@ fn view(tips: Res<Tips>, canvas: Res<Canvas>, me: Res<Me>) -> Option<El> {
         (top, bottom) = (Some(h * 0.3), None);
         (left, right) = if at.x < w * 0.5 { (Some(s.about.max.x + gap), None) } else { (None, Some(w - s.about.min.x + gap)) };
     }
-    Some(draw(&me.livery, &s.tip, s.deep).pin(left, top, right, bottom).z(100))
+    Some(draw(&me.livery, &s.tip, s.deep).pin(left, top, right, bottom).z(100).mark(TIP))
 }
+
+/// What the note beside the pointer is marked with.
+pub const TIP: &str = "tip";
 
 pub(crate) struct Slot;
 

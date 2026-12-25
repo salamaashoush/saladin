@@ -25,6 +25,10 @@ wgpu-types = "30"
 serde.workspace = true
 serde_json.workspace = true
 toml = "1.2.3"
+# Pictures kept by the inspector. The features are the ones Bevy asks for.
+image = { version = "0.25", default-features = false, features = ["png"] }
+jpeg-encoder = "0.7.1"
+zune-jpeg = "0.5.19"
 gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
