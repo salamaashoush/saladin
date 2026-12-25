@@ -193,6 +193,8 @@ struct Field {
 }
 
 const NEUTRAL: usize = usize::MAX;
+/// Tiles from the sea within which an islander settles.
+const COASTAL: Fx = fx!("19");
 
 fn field(crew: Crew, l: &Layout, dry: &[bool], isle: &[u8], step: &[u32], players: usize, dice: &mut Dice) -> Option<Field> {
     let lake = distance(crew, &l.lake);
@@ -232,6 +234,8 @@ fn field(crew: Crew, l: &Layout, dry: &[bool], isle: &[u8], step: &[u32], player
         let (coast, ease) = if group == NEUTRAL { (fx!("7"), Fx::ZERO) } else { (coast, Fx::ONE) };
         let room: Vec<usize> = (0..COARSE * COARSE)
             .filter(|&b| home.is_none_or(|h| isle[middle(b)] == h) && roomy(b, coast, ease))
+            // Whoever lives on an isle needs a harbour, and that beside his town.
+            .filter(|&b| !afloat || group == NEUTRAL || l.shore[middle(b)] < COASTAL)
             .collect();
         if room.len() < share.max(1) {
             if share > 0 {

@@ -53,6 +53,20 @@ fn the_same_spec_lays_the_same_ground_and_another_does_not() {
     assert_ne!(a.digest(), GameMap::generate(MapSpec { players: 3, ..spec }).digest());
 }
 
+/// Nobody on an isle can be left without a way off it.
+#[test]
+fn every_islander_has_a_harbour_in_reach_of_his_keep() {
+    for (players, seed) in [2, 4, 8].into_iter().flat_map(|p| (1..=12).map(move |s| (p, s))) {
+        let map = GameMap::generate(MapSpec { seed, theatre: Theatre::Isles, players });
+        for seat in &map.seats()[..usize::from(players)] {
+            let town = Fresh(vec![seat.keep.centre()]);
+            let near = (-27..=27).flat_map(|y| (-27..=27).map(move |x| (x, y))).map(|(x, y)| seat.keep.step(x, y));
+            let fits = near.filter(|&t| map.contains(t)).any(|t| check(&map, &town, BuildingKind::Harbour, t, 0).is_ok());
+            assert!(fits, "{:?}: no quay for the Keep at {:?}", map.spec(), seat.keep);
+        }
+    }
+}
+
 /// Hundred worlds, eight seats each: a Keep that fits, and the same promise of
 /// timber, stone, food, iron and pitch on ground the seat can walk to.
 #[test]

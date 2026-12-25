@@ -67,6 +67,8 @@ pub enum Flaw {
     Uneven,
     /// Seats cut off on the finished ground.
     CutOff,
+    /// An islander's Keep has no shore near it to build a harbour on.
+    Landlocked,
     /// A barrier that lets people through.
     Leak,
     /// A gate nobody can walk through.

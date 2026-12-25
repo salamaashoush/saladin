@@ -14,7 +14,7 @@ use crate::map::{GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist, dist2};
 use crate::placement::{self, Site};
 use crate::prospect::Effect;
-use crate::structures::{BuildingKind, structure_def};
+use crate::structures::{BuildingKind, Need, structure_def};
 
 pub const KINDS: usize = BuildingKind::ALL.len();
 /// How far the high street runs from the Keep both ways.
@@ -372,8 +372,10 @@ impl<S: Site> Town<'_, S> {
     pub fn lots(&self, kind: BuildingKind, most: usize) -> Vec<(Fx, Tile)> {
         let works = self.loose(kind);
         let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((LOOK + 1) * (LOOK + 1)) as usize);
-        for dy in (-LOOK..=LOOK).step_by(2) {
-            for dx in (-LOOK..=LOOK).step_by(2) {
+        // A quay has to touch the water, which leaves no tile to spare.
+        let stride = if structure_def(kind).needs == Need::SeaBerth { 1 } else { 2 };
+        for dy in (-LOOK..=LOOK).step_by(stride) {
+            for dx in (-LOOK..=LOOK).step_by(stride) {
                 let t = self.keep.step(dx, dy);
                 if self.map.contains(t) && self.map.buildable(t) {
                     spots.push((self.score(kind, t, placement::centre(kind, t, 0), &works), t));

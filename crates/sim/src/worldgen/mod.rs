@@ -160,6 +160,16 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
         trips = from(&seats, ways.between_seats());
     }
     let seats = seats;
+    if !l.plan.isles.is_empty() {
+        // Isles strung from edge to edge part the sea, and only its larger piece
+        // leads anywhere.
+        let wet: Vec<bool> = (0..CELLS).map(|i| l.sea[i] && in_play(i, 0)).collect();
+        let (id, sizes) = pieces(SIDE, &wet);
+        let main = (1..sizes.len()).max_by_key(|&k| (sizes[k], std::cmp::Reverse(k))).unwrap_or(0) as u32;
+        if !seats.iter().all(|&s| cove(|i| id[i] == main, &ground, s)) {
+            return Err(Flaw::Landlocked);
+        }
+    }
     places::clear_camps(&seats, &t, &c, &mut m.cover);
     let from_seats = |step: &[u32]| from(&seats, step);
     // Roads even out a little, never this much.
@@ -213,6 +223,13 @@ fn shares_evenly(l: &Layout) -> bool {
     let mut counts = homes.into_values();
     let first = counts.next();
     counts.all(|n| Some(n) == first)
+}
+
+/// Whether a harbour can stand near enough to a Keep to belong to its town.
+fn cove(sea: impl Fn(usize) -> bool, ground: &[bool], seat: usize) -> bool {
+    disc(seat, 24).any(|(i, _)| {
+        in_play(i, 4) && room(ground, i, 1) == 9 && [i + 2, i - 2, i + 2 * SIDE, i - 2 * SIDE].iter().any(|&j| sea(j))
+    })
 }
 
 fn in_reach(seats: &[usize], trips: &[Vec<u32>]) -> bool {
