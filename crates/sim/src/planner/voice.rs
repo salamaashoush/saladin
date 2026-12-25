@@ -106,6 +106,7 @@ pub fn why(r: &Reason, against: u64, n: &Names) -> String {
         Reason::CityBleeds => "every day he holds the City costs us".into(),
         Reason::CityOpen => "the war is decided there, and only townsmen hold it".into(),
         Reason::Riches => "it will feed and pay us".into(),
+        Reason::SeaHeld => "his ships hold the sea, and I need more of my own first".into(),
         Reason::WaterOnTheWay => "there is water on that road".into(),
         Reason::NarrowGround { width } => format!("the way is only {} wide there", count(width, "man", "men")),
         Reason::Bait => "it looks like bait, with more of them close behind".into(),

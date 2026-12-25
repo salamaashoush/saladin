@@ -465,6 +465,24 @@ fn it_ships_its_host_over_the_strait_and_lands_it_together() {
 }
 
 #[test]
+fn it_keeps_its_transports_in_while_warships_hold_the_strait() {
+    let mut app = field(meadow(&[(0, 50, SIDE, 14, '~')]), &[(hard(Persona::Zealot), 0), (Control::Human, 1)]);
+    let host = army(&mut app, 1, CompanyKind::Sergeants, 7, 20, 26);
+    for x in [14, 20, 26] {
+        raise_company(app.world_mut(), 1, CompanyKind::Barge, 1, t(x, 54).centre(), 0);
+    }
+    let galleys: Vec<u64> = [54, 57, 60].map(|y| raise_company(app.world_mut(), 2, CompanyKind::Galley, 1, t(37, y).centre(), 0)).into();
+    look_at_castle(&mut app);
+    let over = |a: &App, id: u64| at(a, id).is_some_and(|p| p.y > 64);
+    let sailed = within(&mut app, 90, |a| host.iter().any(|&c| over(a, c) || get::<Orders>(a.world(), c).is_some_and(|o| o.now.task == Task::Occupy)));
+    assert_eq!(sailed, None, "{}", told(&app, 1));
+    let gone = Intent::to(Task::March, t(110, 57).centre());
+    push(&mut app, 2, C::Order { companies: galleys, intent: gone, queued: false });
+    let landed = within(&mut app, 500, |a| host.iter().any(|&c| over(a, c)));
+    assert!(landed.is_some(), "nobody came once they were gone: {}", told(&app, 1));
+}
+
+#[test]
 fn it_goes_past_the_yards_and_storms_the_keep() {
     let mut app = against(hard(Persona::Zealot));
     let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);

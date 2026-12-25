@@ -183,6 +183,8 @@ pub enum Reason {
     /// Something else promises more.
     Better,
     StepFailed { step: Step },
+    /// His ships would sink ours on the way over.
+    SeaHeld,
 }
 
 /// What would change its mind.

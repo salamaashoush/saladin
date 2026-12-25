@@ -284,8 +284,9 @@ fn ships(world: &World, desk: &mut Desk, h: &Hand, mind: &Mind, free: &Goods, wa
     let Some(&(queue, at)) = yards.iter().min().filter(|y| wanted && y.0 == 0) else { return false };
     let most = if h.skill.arts == 0 { 2 } else { 1 + h.bands.len().div_ceil(2) }.min(4);
     let guard = super::fleet::wanted(h, mind);
+    let open = super::fleet::open_sea(h, mind);
     let kind = match (h.hulls.len(), h.fleet.len()) {
-        (carriers, fighters) if carriers < most && (carriers < 2 || fighters >= guard) => CompanyKind::Barge,
+        (carriers, fighters) if carriers < most && (carriers < 2 && (carriers == 0 || open) || fighters >= guard) => CompanyKind::Barge,
         (_, fighters) if fighters < guard => super::fleet::next(h),
         _ => return false,
     };

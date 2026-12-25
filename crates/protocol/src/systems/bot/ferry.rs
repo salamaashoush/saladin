@@ -4,6 +4,7 @@
 
 use super::Desk;
 use super::eyes::{FRESH, HOME, foes_near};
+use super::fleet;
 use super::hand::{Hand, Own};
 use super::marshal::{duty, unsettle};
 use crate::*;
@@ -125,6 +126,7 @@ pub fn sail(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         waiting.push((p, dist(b.at, p.quay.centre()), b.id));
     }
     waiting.sort_unstable();
+    let open = fleet::open_sea(h, mind);
     let mut idle: Vec<&Own> = Vec::new();
     for ship in &h.hulls {
         let mut aboard = h.bands.iter().filter(|b| b.host == ship.id);
@@ -165,7 +167,8 @@ pub fn sail(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     used.dedup();
     mind.wits.passages = used;
     while let Some(&(p, ..)) = waiting.first() {
-        let near = idle.iter().enumerate().min_by_key(|(_, s)| (dist(s.at, p.berth.centre()), s.id)).map(|(i, _)| i);
+        // An empty ship does not run past those who would sink her.
+        let near = idle.iter().enumerate().filter(|(_, s)| open || dist(s.at, p.berth.centre()) <= CLOSE_BEHIND).min_by_key(|(_, s)| (dist(s.at, p.berth.centre()), s.id)).map(|(i, _)| i);
         let Some(i) = near else { break };
         let ship = idle.remove(i);
         load(desk, h, ship, p, usize::from(company_def(ship.kind).cargo), &mut waiting);
@@ -189,7 +192,7 @@ fn look_out(desk: &mut Desk, h: &Hand, mind: &Mind, idle: &[&Own]) {
     let asked = mind.wits.question;
     let next = coasts.filter(|c| old(c.1) || asked == Some(c.0)).min_by_key(|c| (asked != Some(c.0), c.1, c.0));
     let safe = points(&foes_near(h, mind, h.seat, HOME, FRESH)) == Fx::ZERO;
-    if let Some((seat, _)) = next.filter(|_| safe)
+    if let Some((seat, _)) = next.filter(|_| safe && fleet::open_sea(h, mind))
         && let Some(ship) = free.next()
         && let Some(start) = ground.afloat(ship.at)
     {

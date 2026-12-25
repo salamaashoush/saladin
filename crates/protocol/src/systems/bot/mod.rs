@@ -103,7 +103,9 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
     if h.keep.is_none() && h.bands.is_empty() {
         return;
     }
-    desk.sails = !h.hulls.is_empty();
+    // Nobody plans a crossing while the sea is another's, unless to fetch his men home.
+    let abroad = h.bands.iter().any(|b| b.host != 0 || h.overseas(b.at, h.seat));
+    desk.sails = !h.hulls.is_empty() && (abroad || fleet::open_sea(&h, mind));
     if mind.wits.rivals.is_empty() {
         eyes::wake(world, desk.map, &h, mind);
     }

@@ -148,6 +148,12 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         return;
     }
+    // Men do not stand on a shore no ship of theirs can come to.
+    if !desk.sails && !h.hulls.is_empty() && mind.plan.as_ref().is_some_and(|p| h.overseas(f.at, p.place.centre())) {
+        drop_plan(h, mind, Reason::SeaHeld);
+        take_up(h, mind, settle(h, Reason::SeaHeld));
+        return;
+    }
     for r in &mut mind.wits.rivals {
         // His yards make good what he has lost.
         r.slain = (r.slain - Fx::from_num(h.skill.think) / (150 * SECOND) as i64).max(Fx::ZERO);

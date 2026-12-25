@@ -26,6 +26,9 @@ const OFF: Fx = fx!("14");
 const HOLED: Fx = fx!("0.4");
 const SOUND: Fx = fx!("0.85");
 
+/// Ticks for which a warship once seen is reckoned to be still about.
+const PROWLING: u64 = 200 * TICKS_PER_SECOND;
+
 struct Sail {
     id: u64,
     kind: CompanyKind,
@@ -39,6 +42,28 @@ fn worth(kind: CompanyKind, sound: Fx) -> Fx {
     let d = company_def(kind);
     let bite = Fx::from_num(d.attack + saladin_sim::ships::ram(kind) / 6);
     Fx::from_num(d.hp) / 100 * bite / 40 * sound
+}
+
+/// Whether his transports may put out: nobody has been seen of late who would sink
+/// them, or his own ships are a match for whoever was.
+pub fn open_sea(h: &Hand, mind: &Mind) -> bool {
+    let theirs: Fx = mind
+        .sightings
+        .iter()
+        .filter(|s| h.tick - s.tick < PROWLING)
+        .filter_map(|s| match s.what {
+            Seen::Company { kind, .. } if is_warship(kind) => Some(worth(kind, Fx::ONE)),
+            _ => None,
+        })
+        .sum();
+    let ours: Fx = h.fleet.iter().map(|s| worth(s.kind, s.sound)).sum();
+    h.skill.arts == 0 || ours >= theirs * fx!("0.8")
+}
+
+/// A transport on her way to where men wait for her, as easy to sink as a full one.
+fn bound(h: &Hand, home: V2) -> Option<&Own> {
+    let away = |s: &&Own| s.order.task == Task::March && dist(s.order.at, home) > WATCH;
+    h.hulls.iter().filter(away).min_by_key(|s| (dist(s.at, home), s.id))
 }
 
 /// Warships he has reason to build: a pair to cover the crossing, and never fewer
@@ -90,7 +115,7 @@ pub fn cruise(world: &World, desk: &mut Desk, h: &Hand, mind: &Mind) {
     let water = sea(flag.at);
     let ours = |at: V2| fit.iter().filter(|s| dist(s.at, at) <= TOGETHER * 2).map(|s| worth(s.kind, s.sound)).sum::<Fx>();
     let theirs = |at: V2| sails.iter().filter(|s| dist(s.at, at) <= TOGETHER).map(|s| worth(s.kind, Fx::ONE)).sum::<Fx>();
-    let laden = h.hulls.iter().find(|s| h.bands.iter().any(|b| b.host == s.id));
+    let laden = h.hulls.iter().find(|s| h.bands.iter().any(|b| b.host == s.id)).or_else(|| bound(h, home));
 
     let prey = sails.iter().filter(|s| sea(s.at) == water).filter_map(|s| {
         let far = dist(s.at, flag.at);
