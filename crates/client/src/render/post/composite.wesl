@@ -45,6 +45,85 @@ fn parchment(world: vec2<f32>, footprint: f32) -> vec3<f32> {
     return PARCHMENT * tone * paper_light();
 }
 
+// One mark of the map-maker's to a cell of ground `cell` tiles wide: where it
+// stands, and where this pixel is on it, upright to whoever reads the map.
+struct Mark {
+    at: vec2<f32>,
+    on: vec2<f32>,
+    own: f32,
+}
+
+fn mark(world: vec2<f32>, cell: f32) -> Mark {
+    // Every other row steps aside, or the marks would stand in ranks.
+    let row = floor(world.y / cell);
+    let shifted = vec2<f32>(world.x + (fract(row * 0.5) * 1.0) * cell, world.y);
+    let c = floor(shifted / cell);
+    let own = hash21(c + cell * 13.0);
+    let stray = (vec2<f32>(own, hash21(c + 71.0)) - 0.5) * 0.30;
+    let off = (fract(shifted / cell) - 0.5 - stray) * cell;
+    let right = normalize(view.world_from_view[0].xz);
+    let up = vec2<f32>(right.y, -right.x);
+    return Mark(world - off, vec2<f32>(dot(off, right), dot(off, up)) / (cell * 0.36), own);
+}
+
+// `soft` is the size of a pixel in the units of the other two.
+fn stroke(away: f32, width: f32, soft: f32) -> f32 {
+    return 1.0 - smoothstep(width - soft, width + soft, abs(away));
+}
+
+// A crown on a stem, shaded on the side away from the light.
+fn drawn_tree(on: vec2<f32>, soft: f32) -> f32 {
+    let crown = length((on - vec2<f32>(0.0, 0.18)) * vec2<f32>(1.0, 1.15)) - 0.52 + (value_noise(on * 4.0) - 0.5) * 0.18;
+    let stem = stroke(on.x, 0.07, soft) * step(-0.85, on.y) * step(on.y, -0.30);
+    let shade = step(crown, 0.0) * smoothstep(-0.05, 0.45, on.x - on.y * 0.35) * 0.55;
+    return max(max(stroke(crown, 0.075, soft), stem), max(shade, step(crown, 0.0) * 0.16));
+}
+
+// Two flanks and a peak, hatched down the far one.
+fn drawn_peak(on: vec2<f32>, own: f32, soft: f32) -> f32 {
+    let lean = (own - 0.5) * 0.4;
+    let x = on.x - lean * 0.5;
+    let brow = 0.62 - abs(x) * (1.25 + lean * sign(x)) + (value_noise(vec2<f32>(on.x * 3.0, own * 40.0)) - 0.5) * 0.24;
+    let foot = step(-0.62, on.y) * step(abs(on.x), 0.98);
+    let line = stroke((on.y - brow) * 0.62, 0.065, soft) * foot;
+    let inside = step(on.y, brow) * foot * step(0.02, x);
+    let hatch = stroke(fract((on.x * 1.0 + on.y * 0.45) * 5.0) - 0.5, 0.14, soft * 5.0) * smoothstep(-0.62, 0.1, on.y);
+    return max(line, inside * hatch * 0.60);
+}
+
+// The country as somebody drew it who had only heard of it: coasts, rivers and
+// lakes, the lie of the hills and where the woods are.
+fn drawn_map(world: vec2<f32>, water: Water, ground: f32, paper: vec3<f32>, size: f32, footprint: f32) -> vec3<f32> {
+    let light = paper_light();
+    let wet = smoothstep(0.12, -0.12, water.shore);
+    let wash = mix(1.0, 0.62, exp(water.shore * 0.45));
+    var sheet = mix(paper, paper * vec3<f32>(0.62, 0.78, 0.86) * wash, wet * 0.85);
+
+    let rise = ground / 1.5;
+    let contour = 1.0 - smoothstep(0.6, 1.6, abs(fract(rise + 0.5) - 0.5) / max(fwidth(rise), 0.0001));
+    let coast = 1.0 - smoothstep(0.10, 0.30, abs(water.shore));
+    // Lines run along the shore on the water side, each fainter than the last.
+    let lap = -water.shore;
+    let ripples = stroke(lap - 1.1, 0.07, footprint) * 0.40 + stroke(lap - 2.3, 0.06, footprint) * 0.26 + stroke(lap - 3.8, 0.05, footprint) * 0.16;
+
+    let peak = mark(world, 9.0);
+    let e = 3.0;
+    let slope = vec2<f32>(
+        world_heights(height_map, peak.at + vec2<f32>(e, 0.0), size).x - world_heights(height_map, peak.at - vec2<f32>(e, 0.0), size).x,
+        world_heights(height_map, peak.at + vec2<f32>(0.0, e), size).x - world_heights(height_map, peak.at - vec2<f32>(0.0, e), size).x,
+    ) / (2.0 * e);
+    let height = smoothstep(0.16, 0.50, length(slope));
+    let dry_peak = step(1.5, world_water(water_field, map_sampler, peak.at, size).shore);
+    let peaks = drawn_peak(peak.on / max(0.55 + height * 0.55, 0.1), peak.own, footprint / 3.2) * step(0.05, height) * dry_peak;
+
+    let tree = mark(world + 3.7, 2.9);
+    let stand = world_site(site_map, map_sampler, tree.at - 3.7, size).wood;
+    let trees = drawn_tree(tree.on, footprint / 1.04) * step(0.5, stand) * (1.0 - peaks);
+
+    let ink = max(max(contour * 0.20 * (1.0 - wet), coast * 0.80), max(max(peaks * 0.92, trees * 0.80), ripples * wet));
+    return mix(sheet, INK * light, ink);
+}
+
 // At first light thin wisps lie in the wet hollows. They stay low enough and
 // faint enough that a man standing in one is still plain to see.
 fn mist(world: vec3<f32>, ray: vec3<f32>, water: Water, level: f32) -> f32 {
@@ -94,12 +173,12 @@ fn inspect(kind: i32, world: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
         }
         case 3: { return a.rgb + a.a * vec3<f32>(0.8, 0.8, 0.3); }
         case 4: { return b.rgb + b.a; }
-        case 5: { return vec3<f32>(site.moisture, site.fertility, site.slope); }
+        case 5: { return vec3<f32>(site.wood, site.fertility, site.verge * 0.5 + 0.5); }
         case 6: { return vec3<f32>(water.depth / 8.0); }
         case 7: { return vec3<f32>(water.flow * 0.5 + 0.5, 0.0); }
         case 8: { return world_normal(height_map, p, size) * 0.5 + 0.5; }
         case 9: { return ground_tint(frame, a, b); }
-        case 10: { return vec3<f32>(site.ore); }
+        case 10: { return vec3<f32>(site.furrow / 3.14159265); }
         default: { return lit; }
     }
 }
@@ -149,13 +228,19 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     if frame.overlay.y > 0.0 {
         let seen = textureSampleLevel(vision_map, map_sampler, world.xz / size, 0.0).rg;
-        let memory = mix(color, vec3<f32>(luminance(color)), 0.55) * 0.75;
+        // Remembered country keeps its colours. It lies in a softer light, and
+        // what is lost to it is brightness and contrast, not the green.
+        let still = mix(color, vec3<f32>(luminance(color)), 0.10);
+        let memory = still * vec3<f32>(0.60, 0.61, 0.66);
         let known = mix(memory, color, smoothstep(0.25, 0.75, seen.r));
-        let paper = parchment(world.xz, footprint);
-        let rise = heights.x / 1.5;
-        let contour = 1.0 - smoothstep(0.6, 1.6, abs(fract(rise + 0.5) - 0.5) / max(fwidth(rise), 0.0001));
-        let coast = 1.0 - smoothstep(0.10, 0.28, abs(water.shore));
-        let drawing = mix(paper, INK * paper_light(), max(contour * 0.22, coast * 0.55));
+        // The sheet lies on the ground itself, under whatever stands there.
+        var sheet = world;
+        for (var k = 0; k < 4; k += 1) {
+            let level = max(world_heights(height_map, sheet.xz, size).x, 0.0);
+            sheet = view.world_position + ray * ((view.world_position.y - level) / max(-ray.y, 0.02));
+        }
+        let drawing = drawn_map(sheet.xz, world_water(water_field, map_sampler, sheet.xz, size), sheet.y,
+            parchment(sheet.xz, footprint), size, footprint);
         let ragged = seen.g + (value_noise(world.xz * 1.3) - 0.5) * 0.35;
         let unexplored = mix(drawing, known, smoothstep(0.35, 0.65, ragged));
         let rim = smoothstep(0.30, 0.46, ragged) * (1.0 - smoothstep(0.46, 0.66, ragged));
