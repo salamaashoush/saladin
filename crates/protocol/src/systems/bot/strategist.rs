@@ -464,6 +464,11 @@ fn at_post(h: &Hand, mind: &Mind, post: Post) -> Vec<Band> {
     h.bands.iter().filter(|b| marshal::duty(mind, b.id).is_some_and(|d| d.post == post)).map(Own::band).collect()
 }
 
+/// How near the enemy comes to a place before its lord calls for the host, and
+/// how far off he must be before the host may leave it.
+const ALARM: Fx = fx!("24");
+pub const SAVED: Fx = fx!("30");
+
 /// Our own men in the City cannot hold it alone, and the host can still help.
 fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Plan> {
     let city = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player)?;
@@ -478,7 +483,7 @@ fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Pla
     if storming || beaten || spent {
         return None;
     }
-    let foes = foes_near(h, mind, at, fx!("32"), FRESH * 3);
+    let foes = foes_near(h, mind, at, ALARM, FRESH * 3);
     let garrison = at_post(h, mind, Post::Wall);
     if foes.is_empty() || f.bands.is_empty() || pct(&garrison, &foes) > 70 {
         return None;

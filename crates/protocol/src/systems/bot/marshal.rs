@@ -4,7 +4,7 @@
 
 use super::eyes::{self, FRESH, HOME, foes_near};
 use super::hand::{Hand, Own};
-use super::strategist::{self, chance_now, force, pct, step, take_up};
+use super::strategist::{self, SAVED, chance_now, force, pct, step, take_up};
 use super::{Desk, ferry, note};
 use crate::*;
 use saladin_sim::companies::{COMPANY_MIN, Role};
@@ -478,8 +478,10 @@ fn tested(world: &World, h: &Hand, mind: &Mind, p: &Plan, test: Test, late: bool
         Test::Cleared { .. } if p.method == Method::Stand => {
             h.tick - p.since > 20 * SECOND && foes_near(h, mind, h.seat, HOME, FRESH * 4).is_empty()
         }
+        // A place is saved once nobody is left who would raise the alarm again.
         Test::Cleared { at } => {
-            h.tick - p.since > 4 * SECOND && foes_near(h, mind, at.centre(), fx!("18"), FRESH * 2).is_empty()
+            let (reach, fresh) = if p.goal == Goal::Relieve { (SAVED, FRESH * 3) } else { (fx!("18"), FRESH * 2) };
+            h.tick - p.since > 4 * SECOND && foes_near(h, mind, at.centre(), reach, fresh).is_empty()
         }
     };
     match () {
