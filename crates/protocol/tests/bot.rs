@@ -444,3 +444,70 @@ fn apart(a: &mut App, b: &mut App) -> Vec<String> {
     let (x, y) = (digests(a.world_mut()), digests(b.world_mut()));
     x.iter().zip(&y).filter(|(p, q)| p != q).map(|(p, _)| p.0.to_string()).collect()
 }
+
+#[test]
+fn it_ships_its_host_over_the_strait_and_lands_it_together() {
+    let mut app = field(meadow(&[(0, 50, SIDE, 14, '~')]), &[(hard(Persona::Zealot), 0), (Control::Human, 1)]);
+    let host = army(&mut app, 1, CompanyKind::Sergeants, 7, 20, 26);
+    for x in [14, 20, 26] {
+        raise_company(app.world_mut(), 1, CompanyKind::Barge, 1, t(x, 54).centre(), 0);
+    }
+    look_at_castle(&mut app);
+    let over = |a: &App, id: u64| at(a, id).is_some_and(|p| p.y > 64);
+    let landed = within(&mut app, 300, |a| {
+        // Nobody goes for the castle while friends are still on the other side.
+        let across = host.iter().filter(|&&c| over(a, c)).count();
+        let ahead = host.iter().filter_map(|&c| at(a, c)).any(|p| dist(p, t(95, 95).centre()) < 24);
+        assert!(!ahead || across == host.len(), "{across} went on alone: {}", told(a, 1));
+        across == host.len()
+    });
+    assert!(landed.is_some(), "{}", told(&app, 1));
+}
+
+#[test]
+fn it_razes_the_yards_before_the_keep() {
+    let mut app = against(hard(Persona::Zealot));
+    let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);
+    army(&mut app, 1, CompanyKind::Sergeants, 8, 74, 80);
+    look_at_castle(&mut app);
+    let keep = {
+        let w = app.world_mut();
+        w.query::<(&GameId, &Owner, &Building)>().iter(w).find(|(_, o, b)| o.0 == 2 && b.kind == BuildingKind::Keep).unwrap().0.0
+    };
+    let whole = get::<Health>(app.world(), keep).unwrap().hp;
+    let razed = within(&mut app, 180, |a| get::<Building>(a.world(), yard).is_none_or(|b| !b.standing()));
+    assert!(razed.is_some(), "{}", told(&app, 1));
+    let left = get::<Health>(app.world(), keep).unwrap().hp;
+    assert!(left * 10 > whole * 9, "the Keep had {left} of {whole} left when the yard fell");
+}
+
+#[test]
+fn it_does_not_run_after_a_patrol() {
+    let mut app = against(hard(Persona::Zealot));
+    let host = army(&mut app, 1, CompanyKind::Sergeants, 4, 24, 24);
+    let riders = raise_company(app.world_mut(), 2, CompanyKind::Turkmens, 2, t(38, 36).centre(), 0);
+    for n in 0..40 {
+        // They show themselves at one side and then at the other.
+        let to = if n / 10 % 2 == 0 { t(60, 30) } else { t(30, 60) };
+        push(&mut app, 2, C::Order { companies: vec![riders], intent: Intent::to(Task::March, to.centre()), queued: false });
+        run(&mut app, SECOND);
+        let chasing = host.iter().filter(|&&c| order(&app, c).task == Task::Attack && order(&app, c).subject == riders).count();
+        assert!(chasing <= 1, "{chasing} companies chase two riders: {}", told(&app, 1));
+    }
+}
+
+#[test]
+fn a_bell_that_calls_people_in_does_not_ring_for_ever() {
+    let mut app = against(hard(Persona::Steward));
+    for i in 0..12 {
+        spawn_settler(app.world_mut(), 1, t(12 + i % 6, 24 + i / 6).centre());
+    }
+    let foes = army(&mut app, 2, CompanyKind::SpearGuard, 3, 34, 34);
+    push(&mut app, 2, C::Order { companies: foes, intent: Intent::to(Task::Hold, t(34, 34).centre()), queued: false });
+    let mut shut = 0;
+    for _ in 0..150 {
+        run(&mut app, SECOND);
+        shut += u64::from(get::<Policy>(app.world(), 1).unwrap().alarm);
+    }
+    assert!(shut < 90, "nobody worked for {shut} of 150 seconds: {}", told(&app, 1));
+}

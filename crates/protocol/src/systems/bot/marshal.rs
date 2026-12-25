@@ -315,7 +315,8 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             if here >= usize::from(strength).min(all) || late { How::Done } else { How::Going }
         }
         Step::Move { to } | Step::Drink { at: to } => {
-            let there = near_all(h, &f.ids, to.centre(), spread(all)) * 3 >= all * 2;
+            let split = ferry::beach(h, mind, &f.ids, to.centre()).is_some();
+            let there = !split && near_all(h, &f.ids, to.centre(), spread(all)) * 3 >= all * 2;
             let drinks = matches!(now.step, Step::Drink { .. });
             let watered = !drinks || f.thirst < 15;
             if there && !watered {
@@ -946,6 +947,8 @@ fn raid(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         let caught = pct(&[b.band()], &foes) < h.ch.nerve;
         if gone || caught || b.thirst > 75 || h.tick - d.since.max(1) > 90 * SECOND {
             mind.wits.duties.retain(|o| o.company != d.company);
+            // What has been dealt with is no longer looked for.
+            mind.sightings.retain(|s| !gone || s.id != d.subject);
             if !gone {
                 let place = Tile::under(d.at);
                 mind.wits.lessons.push(Lesson { goal: Goal::Raid, method: Method::Direct, place, tick: h.tick });

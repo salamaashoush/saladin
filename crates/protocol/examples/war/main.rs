@@ -42,7 +42,7 @@ struct Table {
 }
 
 impl Table {
-    fn set(seed: u64, players: u8, levels: &[u8], personas: &[u8]) -> Table {
+    fn set(seed: u64, players: u8, levels: &[u8], personas: &[u8], side: u64) -> Table {
         let theatre = Theatre::ALL[number("THEATRE", seed % 4) as usize % Theatre::ALL.len()];
         let map = MapSpec { seed, theatre, players };
         let ground = Arc::new(GameMap::generate(map));
@@ -51,7 +51,7 @@ impl Table {
             .map(|n| SeatSetup {
                 player: u64::from(n) + 1,
                 name: format!("Salama {}", n + 1),
-                faction: if n % 2 == 0 { Faction::Crusader } else { Faction::Ayyubid },
+                faction: if side.min(2) == 2 && n % 2 == 0 || side == 0 { Faction::Crusader } else { Faction::Ayyubid },
                 team: n % number("TEAMS", 4) as u8,
                 control: if u64::from(n) + number("IDLE", 0) >= u64::from(players) { Control::Human } else { Control::Bot {
                     difficulty: Difficulty::from_u8(pick(levels, usize::from(n), 2)).unwrap(),
@@ -186,7 +186,7 @@ fn clock(tick: u64) -> String {
 
 fn tell(seed: u64, minutes: u64) {
     let players = number("PLAYERS", 2) as u8;
-    let mut t = Table::set(seed, players, &digits("LEVELS"), &digits("PERSONAS"));
+    let mut t = Table::set(seed, players, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
     let mut log = Log::default();
     for tick in 0..minutes * 1200 {
         step(t.world());
@@ -229,7 +229,7 @@ fn tell(seed: u64, minutes: u64) {
 fn cost(seed: u64, minutes: u64, rounds: u64) {
     let mut least: Vec<Duration> = Vec::new();
     for round in 0..rounds {
-        let mut t = Table::set(seed, 7, &[2], &[0, 1, 2, 3]);
+        let mut t = Table::set(seed, 7, &[2], &[0, 1, 2, 3], 2);
         for _ in 0..minutes * 1200 {
             step(t.world());
         }
@@ -279,8 +279,9 @@ struct Result {
     growth: Vec<[u32; 7]>,
 }
 
-fn play(seed: u64, minutes: u64, levels: &[u8], personas: &[u8], players: u8) -> Result {
-    let mut t = Table::set(seed, players, levels, personas);
+fn play(seed: u64, minutes: u64, levels: &[u8], personas: &[u8], side: u64) -> Result {
+    let players = levels.len() as u8;
+    let mut t = Table::set(seed, players, levels, personas, side);
     let mut log = Log::default();
     let mut out = Result::default();
     let mut last: BTreeMap<u64, (Goal, u64, Option<Goal>)> = BTreeMap::new();
@@ -355,15 +356,15 @@ fn lands(seeds: u64) {
 
 /// Six matches at a time. Each pairing is played from both seats.
 fn duel(seeds: u64, minutes: u64) {
-    let pairs: [(u8, u8); 3] = [(2, 0), (2, 1), (1, 0)];
-    let only = digits("LEVELS");
+    let pairs = match digits("LEVELS")[..] {
+        [a, b] => vec![(a, b)],
+        _ => vec![(2, 0), (2, 1), (1, 0)],
+    };
     let mut jobs = Vec::new();
-    for (a, b) in pairs {
-        if only.len() == 2 && (only[0], only[1]) != (a, b) {
-            continue;
-        }
+    for &(a, b) in &pairs {
         for n in 0..seeds {
-            jobs.push((a, b, 11 + n * 7, n % 2 == 1, ((n / 2) % 4) as u8));
+            // The same people on both sides, so that only the commanders differ.
+            jobs.push((a, b, 11 + n * 7, (n + n / 4) % 2 == 1, ((n / 2) % 4) as u8, number("SIDE", (n / 2 + n / 8) % 2)));
         }
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -371,14 +372,15 @@ fn duel(seeds: u64, minutes: u64) {
     std::thread::scope(|s| {
         for _ in 0..6 {
             s.spawn(|| {
-                while let Some(&(a, b, seed, swap, persona)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                while let Some(&(a, b, seed, swap, persona, side)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                     let levels = if swap { [b, a] } else { [a, b] };
-                    let r = play(seed, minutes, &levels, &[persona, persona], 2);
+                    let r = play(seed, minutes, &levels, &[persona, persona], side);
                     let strong = usize::from(swap);
                     let (us, them) = (r.left[strong], r.left[1 - strong]);
                     let won = r.winner.map(|w| usize::from(w) == strong);
                     println!(
-                        "{a} v {b} seed {seed:3} {:?}: {} at {}, cause {us} to {them}, blow {}, plans {:?} swaps {} idle {}% | {:?} to {:?}",
+                        "{a} v {b} seed {seed:3} {} {:?}: {} at {}, cause {us} to {them}, blow {}, plans {:?} swaps {} idle {}% | {:?} to {:?}",
+                        ["Crusader", "Ayyubid", "against"][side.min(2) as usize],
                         Persona::from_u8(persona).unwrap(),
                         match won { Some(true) => "won ", Some(false) => "LOST", None => "open" },
                         clock(r.ended),
@@ -433,7 +435,7 @@ fn ends(matches: u64, minutes: u64) {
                     if n >= matches {
                         break;
                     }
-                    let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"));
+                    let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
                     let (mut blow, mut holders, mut razed) = (None, BTreeMap::<u64, u64>::new(), 0);
                     let (mut loose, mut stormed) = (Loose::default(), Vec::new());
                     let (mut taken, mut rode) = (Vec::new(), BTreeMap::<u64, (V2, u64)>::new());

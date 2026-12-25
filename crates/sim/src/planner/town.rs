@@ -145,6 +145,10 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     if !s.stone && have(Market) == 0 && have(Farm) > 1 {
         ask(if have(Store) == 0 { Store } else { Market });
     }
+    // Few can be led, so whoever knows his trade arms them well from the start.
+    if s.arts > 1 && s.iron && have(Smithy) == 0 && have(Farm) > 1 && have(House) > 1 && s.led > 1 {
+        ask(Smithy);
+    }
     // A barracks without arms is an empty hall.
     if have(Barracks) > 0 && s.arms < 24 && have(Farm) > 1
         && let Some(yard) = plain_yard(s.side).filter(|&y| have(y) == 0)
@@ -400,7 +404,7 @@ impl<S: Site> Town<'_, S> {
                 let t = at.step(x, y);
                 let core = (0..d).contains(&y) && (0..w).contains(&x);
                 let built = self.site.piece(t).is_some_and(|(k, _)| k != Road);
-                !(built || core && street(self.keep, self.front, t) || self.wall.binary_search(&t).is_ok())
+                !(built || core && (street(self.keep, self.front, t) || self.map.tile(t).road) || self.wall.binary_search(&t).is_ok())
             })
         });
         roomy

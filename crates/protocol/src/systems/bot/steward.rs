@@ -442,7 +442,8 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
             return;
         }
     }
-    let calm = danger == Fx::ZERO && h.tick > mind.wits.fought + 60 * SECOND && h.tick > mind.wits.levied + 90 * SECOND;
+    // Every hour a farmer stands under arms is a field nobody works.
+    let calm = danger == Fx::ZERO && h.tick > mind.wits.levied + 40 * SECOND;
     if calm && mind.wits.levied > 0 && let Some(b) = h.bands.iter().find(|b| b.kind == CompanyKind::Levy && !b.broken) {
         desk.orders.push(PlayerCommand::Dismiss { company: b.id });
         return;
@@ -452,7 +453,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     }
     // Every company takes hands from the fields and bread from the store: a town
     // carries only so many before it is a village with an army.
-    let carries = fx!("1.2") + Fx::from_num(h.heads) / 11;
+    let carries = fx!("1.2") + Fx::from_num(h.heads) / i64::from(h.skill.hands_each);
     if led >= carries && danger <= home {
         return;
     }
@@ -463,6 +464,15 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     };
     let (foot, shot, horse, engines) = (men(Role::Foot), men(Role::Missile), men(Role::Horse), men(Role::Engine));
     let queued = |id: u64| get::<Yard>(world, id).map_or(9, |y| y.queue.len());
+    // With room for few more banners, or more in store than he can spend, a wise
+    // lord asks who is best and no longer who is cheapest.
+    let rich = h.has(Good::Food) > 500 && h.has(Good::Gold) > 300;
+    let few = h.skill.arts > 1 && cap - led < 4 && danger == Fx::ZERO;
+    let dear = match h.skill.arts {
+        _ if few => Fx::ZERO,
+        1.. if cap - led < 3 || rich => fx!("0.2"),
+        _ => Fx::ONE,
+    };
     let walls = walls_known(world, h);
     let mut best: Option<(Fx, u64, CompanyKind)> = None;
     let mut wish: Option<(Fx, CompanyKind)> = None;
@@ -477,7 +487,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
             with.push(whole);
             let gain = power(&with, &foes) - power(&mine, &foes);
             let price = Fx::from_num(cost(&def.price)) / 100;
-            let mut worth = gain / (price + fx!("1.2"));
+            let mut worth = gain / (price * dear + fx!("1.2"));
             worth *= match def.role {
                 Role::Foot if foot < fx!("1.5") => fx!("1.6"),
                 Role::Missile if shot * 2 > foot + horse => fx!("0.4"),
@@ -514,7 +524,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     // What no workshop of his makes will not come by waiting.
     let smith = h.standing(BuildingKind::Smithy).next().is_some();
     let comes = |k: CompanyKind| smith && free.get(Good::Iron) > 0 || free.get(Good::Arms) >= company_def(k).price.get(Good::Arms);
-    let saving = wish.is_some_and(|(w, k)| k != kind && w > worth * 2 && comes(k)) && danger == Fx::ZERO && ours >= 1;
+    let saving = wish.is_some_and(|(w, k)| k != kind && w > worth * if few { fx!("1.15") } else { fx!("2") } && comes(k)) && danger == Fx::ZERO && ours >= 1;
     if !saving {
         desk.orders.push(PlayerCommand::Raise { at, kind, count: 1 });
     }

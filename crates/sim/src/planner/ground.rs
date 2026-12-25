@@ -153,13 +153,19 @@ impl Ground {
             let Some(spot) = tiles().filter(|&t| afloat(t)).min_by_key(|t| (dist2(t.centre(), middle), *t)) else { continue };
             (self.cost[cells + c], self.foot[cells + c], self.room[cells + c]) = (AFLOAT, spot, u8::MAX);
             region[cells + c] = sea;
+        }
+        for c in (0..cells).filter(|&c| region[c].is_some()) {
+            let corner = Tile::new(c as i32 % self.side * CELL, c as i32 / self.side * CELL);
+            // The water may begin just where the cell ends.
+            let round = |over: i32| {
+                let n = CELL + over * 2;
+                (0..n * n).map(move |i| corner.step(i % n - over, i / n - over)).filter(|&t| map.contains(t))
+            };
             let ashore = |t: &Tile| map.region(Domain::Land, t.centre()) == region[c] && map.point_clear(Domain::Land, t.centre());
-            if region[c].is_none() {
-                continue;
-            }
-            self.quays[c] = tiles()
+            let water: Vec<Tile> = round(1).filter(|&w| afloat(w)).collect();
+            self.quays[c] = round(0)
                 .filter(ashore)
-                .flat_map(|t| tiles().filter(|&w| afloat(w)).map(move |w| (dist2(t.centre(), w.centre()), t, w)))
+                .flat_map(|t| water.iter().map(move |&w| (dist2(t.centre(), w.centre()), t, w)))
                 .min()
                 .filter(|q| q.0 <= 5)
                 .map(|q| (q.1, q.2));
@@ -215,10 +221,13 @@ impl Ground {
         ((0..self.side).contains(&x) && (0..self.side).contains(&y)).then(|| sea + (y * self.side + x) as usize)
     }
 
-    /// The same cell on the other side of the waterline, where there is a quay.
-    fn across(&self, c: usize) -> Option<usize> {
+    /// Cells on the other side of the waterline that a quay joins to this one.
+    fn across(&self, c: usize) -> impl Iterator<Item = usize> + '_ {
         let cells = self.cells();
-        self.quays[c % cells].map(|_| if c < cells { c + cells } else { c - cells })
+        let berth = move |n: usize| self.quays[n].map(|q| self.cell(q.1.centre()) + cells);
+        let out = if c < cells { berth(c) } else { None };
+        let back = (c >= cells).then(|| self.beside(c - cells, 1).map(|n| n.0).filter(move |&n| berth(n) == Some(c)));
+        out.into_iter().chain(back.into_iter().flatten())
     }
 
     /// The cell of open water a ship at `p` is in, or one close by.
@@ -325,7 +334,7 @@ impl Ground {
                 if u32::from(out[c]) != d {
                     continue;
                 }
-                if by_sea && let Some(n) = self.across(c) {
+                for n in self.across(c).take(if by_sea { usize::MAX } else { 0 }) {
                     let there = (d + BOARDING).min(u32::from(FAR) - 1);
                     if there < u32::from(out[n]) {
                         out[n] = there as u16;
@@ -613,6 +622,22 @@ mod tests {
         let field = measured(&g, v(4, 20));
         assert_eq!(g.walk(&field, v(40, 20)), None);
         assert!(g.way(&field, v(40, 20)).is_empty());
+    }
+
+    #[test]
+    fn ships_make_a_way_over_the_sea_with_a_quay_on_either_shore() {
+        for wide in 12..18 {
+            let row = format!("....C{}{}V{}\n", ".".repeat(15), "~".repeat(wide), ".".repeat(43 - wide));
+            let g = Ground::lay(&GameMap::from_ascii(&row.repeat(64)));
+            assert!(g.parted);
+            assert_eq!(g.walk(&measured(&g, v(4, 20)), v(60, 40)), None);
+            let mut field = Vec::new();
+            g.measure(&[v(4, 20)], None, true, |_| 0, &mut field, &mut Scratch::default());
+            let way = g.way(&field, v(60, 40));
+            let [(quay, berth), (beach, off)] = g.passage(&way).unwrap();
+            let east = 20 + wide as i32;
+            assert!(quay.tx < 20 && berth.tx >= 20 && off.tx < east && beach.tx >= east, "{quay:?} {berth:?} {off:?} {beach:?}");
+        }
     }
 
     #[test]

@@ -918,10 +918,12 @@ fn unseen_and_seen(h: &Hand, mind: &Mind, player: u64) -> Fx {
     seen + unseen(h, mind, player) / 2
 }
 
-/// The last place on the road that is still out of reach of his walls.
+/// The last place on the road that is still out of reach of his walls, or where
+/// the ships land when that is nearer.
 fn stage(ground: &saladin_sim::planner::Ground, field: &[u16], road: &[u16], goal: V2) -> V2 {
     let far = (STAGE * 10) as u16;
-    road.iter().rev().find(|&&c| field[usize::from(c)] >= far).map_or(goal, |&c| ground.at(usize::from(c)))
+    let ashore = || road.iter().rev().map(|&c| usize::from(c)).take_while(|&c| c < ground.cells());
+    ashore().find(|&c| field[c] >= far).or(ashore().last()).map_or(goal, |c| ground.at(c))
 }
 
 /// Water that costs the least to go round by.
