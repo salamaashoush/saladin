@@ -55,7 +55,7 @@ pub(super) fn holds(world: &World, player: u64, boon: Boon) -> bool {
 pub(super) fn longer_throw(world: &World, player: u64, kind: CompanyKind) -> Fx {
     let boon = match kind {
         CompanyKind::Mangonel => Boon::GreatEngines,
-        CompanyKind::Naffatun => Boon::FireMasters,
+        CompanyKind::Naffatun | CompanyKind::FireGalley => Boon::FireMasters,
         _ => return Fx::ZERO,
     };
     if holds(world, player, boon) { fx!("2") } else { Fx::ZERO }

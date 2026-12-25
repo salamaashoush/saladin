@@ -7,11 +7,10 @@ use super::eyes::{FRESH, HOME, foes_near};
 use super::hand::{Hand, Own};
 use super::marshal::{duty, unsettle};
 use crate::*;
-use saladin_sim::companies::Role;
 use saladin_sim::map::RegionId;
 use saladin_sim::mind::{Passage, Seen};
 use saladin_sim::planner::odds::points;
-use saladin_sim::{Fx, Intent, SiteKind, Task, Tile, V2, company_def, dist, fx};
+use saladin_sim::{Fx, Intent, SiteKind, Task, V2, dist, fx};
 
 /// Tiles from the quay within which men are at hand to go aboard, and from its
 /// place within which a ship is there.
@@ -57,7 +56,7 @@ fn chart(desk: &mut Desk, h: &Hand, mind: &Mind, start: usize, to: V2) -> Option
     Some(Passage { from: h.land(quay.centre())?, to: landed, quay, berth, off, beach })
 }
 
-fn go(desk: &mut Desk, b: &Own, task: Task, at: V2, subject: u64) {
+pub fn go(desk: &mut Desk, b: &Own, task: Task, at: V2, subject: u64) {
     let told = b.order.task == task && b.order.subject == subject && dist(b.order.at, at) < 5;
     if !told {
         let intent = Intent { subject, ..Intent::to(task, at) };
@@ -157,8 +156,7 @@ fn look_out(desk: &mut Desk, h: &Hand, mind: &Mind, idle: &[&Own]) {
             go(desk, ship, Task::March, ground.at(c), 0);
         }
     }
-    let yard = h.buildings.iter().filter(|p| p.b.standing()).find(|p| p.b.def().raises.iter().any(|&k| company_def(k).role == Role::Hull));
-    let home = yard.and_then(|p| saladin_sim::placement::berth(desk.map, p.b.kind, p.b.at, p.b.facing)).map(Tile::centre);
+    let home = h.berth(desk.map);
     for ship in free {
         if let Some(at) = home.filter(|&at| dist(at, ship.at) > 6) {
             go(desk, ship, Task::March, at, 0);

@@ -5,7 +5,7 @@ use super::*;
 use saladin_sim::battle_line::{self, pitch, slot_at, slot_offset, spare_at};
 use saladin_sim::steer::{Trail, press, turn, unit};
 use saladin_sim::companies::COMPANY_MAX;
-use saladin_sim::{combat, step_toward};
+use saladin_sim::{combat, ships, step_toward};
 
 /// Men may outpace the standard to come up with it, more the further behind.
 const HURRY: Fx = fx!("1.25");
@@ -26,6 +26,8 @@ const SHOVE: Fx = fx!("0.07");
 const HORSE_SHOVE: Fx = fx!("0.14");
 /// Two companies this near each other may be told to stand in the same place.
 const NEIGHBOURS: Fx = fx!("8");
+/// Tiles within which two ships may touch.
+const HULLS: i32 = 4;
 /// Men closer than this stand in one another.
 const ELBOWS: Fx = fx!("0.48");
 
@@ -51,7 +53,7 @@ impl Gait {
     pub fn of(kind: CompanyKind, now: &Affairs, layer: Layer, tick: u64) -> Gait {
         let flees = now.nerve.broken;
         let runs_off = now.orders.task == Task::Withdraw || now.drill.drill == Drill::Feign;
-        let charges = !flees && now.drill.drill == Drill::Charge;
+        let charges = !flees && (now.drill.drill == Drill::Charge || now.closes);
         let mut speed = company_def(kind).speed;
         if flees {
             speed *= fx!("1.15");
@@ -72,7 +74,7 @@ impl Gait {
             routs: flees,
             rooted: !flees
                 && (now.drill.drill == Drill::Brace || (now.drill.drill == Drill::None && tick < now.drill.until)),
-            halted: now.meets() && now.contact.locked && layer == Layer::Ground,
+            halted: now.meets() && !now.closes && now.contact.locked && layer == Layer::Ground,
             looses: !flees && !runs_off && now.contact.foe != 0,
         }
     }
@@ -238,8 +240,9 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
         if gait.looses
             && let Some(foe) = get::<Body>(world, m.soldier.target)
         {
-            let closes = get::<Soldier>(world, m.soldier.target).is_some_and(|f| def.rides_down(f.kind));
-            let range = if closes { fx!("1.2") } else { range };
+            let alongside = def.role == Role::Hull && gait.charges && get::<Member>(world, m.soldier.target).is_some_and(|t| t.0 == order.subject);
+            let closes = alongside || get::<Soldier>(world, m.soldier.target).is_some_and(|f| def.rides_down(f.kind));
+            let range = if closes && !alongside { fx!("1.2") } else if alongside { Fx::ZERO } else { range };
             let reach = range + fx!("0.3");
             let gap = dist(foe.pos, m.body.pos);
             let near = gap <= reach;
@@ -563,12 +566,19 @@ fn crowd(roster: &Roster, i: usize, goal: &Goal) -> (V2, Option<V2>) {
     let mut block: Option<(Fx, V2)> = None;
     let mounted = m.company != 0 && company_def(m.soldier.kind).role == Role::Horse;
     let rides_through = goal.charges && m.soldier.run >= combat::RUN_UP;
-    for j in roster.near.near(m.body.pos, 1) {
+    let hull = |m: &Man| m.company != 0 && company_def(m.soldier.kind).role == Role::Hull;
+    let ship = hull(m);
+    for j in roster.near.near(m.body.pos, if ship { HULLS } else { 1 }) {
         let o = &roster.men[j];
         if j == i || o.body.layer != m.body.layer || o.soldier.down > 0 {
             continue;
         }
-        let room = m.radius + o.radius;
+        let room = if ship && hull(o) {
+            let way = o.body.pos.sub(m.body.pos);
+            ships::touching((m.soldier.kind, m.body.heading), (o.soldier.kind, o.body.heading), way)
+        } else {
+            m.radius + o.radius
+        };
         let gap = dist2(m.body.pos, o.body.pos);
         if o.team == m.team {
             let to_him = o.body.pos.sub(m.body.pos);

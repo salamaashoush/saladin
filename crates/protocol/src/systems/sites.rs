@@ -12,7 +12,7 @@ const TOKEN: Fx = saladin_sim::fx!("0.3");
 const QUIET: u64 = 5 * TICKS_PER_SECOND;
 
 pub(super) fn add(schedule: &mut Schedule) {
-    schedule.add_systems(hold.in_set(SimSet::Campaign));
+    schedule.add_systems((super::sea::blockade, hold).chain().in_set(SimSet::Campaign));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,7 +340,7 @@ fn link(world: &mut World, lay: &mut Lay) {
             .posts
             .iter()
             .filter(|p| p.owner == side.id && p.kind != BuildingKind::Market)
-            .map(|p| (p.at, p.kind == BuildingKind::Harbour, None))
+            .map(|p| (p.at, p.kind == BuildingKind::Harbour && get::<Blockaded>(world, p.id).is_none(), None))
             .collect();
         nodes.extend(
             lay.sites.iter().enumerate().filter(|(_, s)| s.1 == side.id).map(|(i, s)| (s.2.at.centre(), false, Some(i))),

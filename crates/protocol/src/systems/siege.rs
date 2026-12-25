@@ -337,10 +337,10 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     let def = company_def(band.kind);
     let beat = tick / 4;
     let afoot = |m: &&Man| m.host == 0 && m.layer == Layer::Ground;
-    if band.kind == CompanyKind::Naffatun {
+    if matches!(band.kind, CompanyKind::Naffatun | CompanyKind::FireGalley) {
         let throw = def.range + council::longer_throw(world, band.owner, band.kind);
         let crew = field.of(band).iter().filter(afoot).filter(|m| within(&b, m.pos, throw)).count();
-        if crew >= 3
+        if crew >= usize::from(def.men.min(3))
             && burn_secs(b.kind).is_some()
             && (beat + band.id).is_multiple_of(TORCH_BEATS)
             && let Some(e) = entity(world, id)
@@ -349,7 +349,7 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
         }
         return;
     }
-    if def.role == Role::Missile || (def.role == Role::Horse && joins_walls(b.kind)) {
+    if matches!(def.role, Role::Missile | Role::Hull) || (def.role == Role::Horse && joins_walls(b.kind)) {
         return;
     }
     if b.kind == BuildingKind::Keep {

@@ -70,7 +70,7 @@ impl Shocks {
 }
 
 pub(super) fn add(schedule: &mut Schedule) {
-    schedule.add_systems(fight.in_set(super::Blows::Men));
+    schedule.add_systems((super::sea::grapple, fight).chain().in_set(super::Blows::Men));
 }
 
 /// What a company's orders let it do about an enemy.
@@ -359,10 +359,17 @@ pub(super) fn walled_off(world: &World, team: u8, a: V2, b: V2) -> bool {
     !clear_straight_line(&open, a, b)
 }
 
+/// How high he shoots from: a deck rides on the water, not on the bed.
+fn height(map: &Map, m: &Man) -> Fx {
+    let deck = m.company != 0 && company_def(m.soldier.kind).role == Role::Hull;
+    let water = map.water(m.body.pos).filter(|_| deck).map(|w| w + Fx::ONE);
+    water.unwrap_or_else(|| map.ground(m.body.pos))
+}
+
 /// Extra reach of a bowman from where he stands.
 fn vantage(world: &World, map: &Map, m: &Man, foe: V2) -> Fx {
     world.resource::<Works>().vantage(Tile::under(m.body.pos), m.body.layer).range
-        + combat::height_reach(map.ground(m.body.pos) - map.ground(foe))
+        + combat::height_reach(height(map, m) - map.ground(foe).max(map.water(foe).unwrap_or(Fx::MIN)))
 }
 
 /// Whether two men at arm's length can get at each other.
@@ -521,7 +528,8 @@ fn strike(world: &mut World, map: &Map, s: &mut Scratch, wounds: &mut Vec<Wound>
         let arms = arms_of(&m);
         let t = s.tempers.get(m.band).copied().flatten();
         let steady = t.is_none_or(|t| t.steady);
-        let close = arms.missile && within && distance_to(s, target, m.body.pos).is_some_and(|d| d < fx!("1.4"));
+        let hull = m.company != 0 && company_def(m.soldier.kind).role == Role::Hull;
+        let close = arms.missile && !hull && within && distance_to(s, target, m.body.pos).is_some_and(|d| d < fx!("1.4"));
         let looses = arms.missile && !close;
         if new && looses && m.soldier.cooldown == 0 {
             // Bowmen who find a mark together do not all loose together.
@@ -681,6 +689,9 @@ fn throw_down(world: &mut World, map: &Map, s: &mut Scratch, m: &Man, j: usize) 
 /// Note on the struck man's company from which side it came.
 fn felt(world: &mut World, s: &Scratch, from: usize, foe: &Man, ridden: bool) {
     let (Some(theirs), true) = (s.tempers.get(foe.band).copied().flatten(), foe.company != 0) else { return };
+    if company_def(foe.soldier.kind).role == Role::Hull {
+        return;
+    }
     let mut shocks = world.resource_mut::<Shocks>();
     let shock = shocks.on(foe.company);
     shock.struck = true;
@@ -710,11 +721,16 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
     let engine = m.soldier.kind == CompanyKind::Mangonel;
     let burst = match m.soldier.kind {
         CompanyKind::Mangonel => fx!("1.3"),
-        CompanyKind::Naffatun => fx!("0.9"),
+        CompanyKind::Naffatun | CompanyKind::FireGalley => fx!("0.9"),
         _ => Fx::ZERO,
     };
     let by = m.company;
     world.resource_mut::<Chronicle>().0.push(Event::Shot { by, from: m.body.pos, to: at, engine });
+
+    if m.company != 0 && company_def(m.soldier.kind).role == Role::Hull && burst == Fx::ZERO {
+        volley(world, map, s, m, arms, (mark, at), wounds);
+        return;
+    }
 
     let luck = |salt: u32| (luck(m.id, tick, salt) % 100) as i32;
     let near = |j: &usize, reach: Fx| dist2(s.roster.men[*j].body.pos, at) <= reach * reach;
@@ -788,6 +804,56 @@ fn loose(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, steady
         // Arrows from the side hurt more, but only men who come from there turn
         // a flank.
         world.resource_mut::<Shocks>().on(foe.company).struck = true;
+    }
+}
+
+/// Bows a ship's deck looses at once, and how far round the mark they fall.
+const DECK: u32 = 6;
+const SPREAD: Fx = fx!("2.2");
+
+/// A deck full of bowmen shoots at everybody round the mark. Against another ship
+/// they do little to her timbers and more to whoever she carries.
+fn volley(world: &mut World, map: &Map, s: &Scratch, m: &Man, arms: &Arms, (mark, at): (Option<Man>, V2), wounds: &mut Vec<Wound>) {
+    let tick = world.resource::<Tick>().0;
+    let by = m.company;
+    let aim = combat::aim(dist(at, m.body.pos), arms.range, false);
+    let hits = |n: u32| (luck(m.id, tick, 20 + n) % 100) as i32 <= aim;
+    let wound = |to: u64, armor: ArmorClass, much: Fx| Wound { to, by, hurt: blow(arms.attack, arms.damage, armor, much) };
+    let Some(mark) = mark else {
+        wounds.extend((0..2).filter(|&n| hits(n)).map(|_| wound(m.soldier.target, ArmorClass::Unarmored, Fx::ONE)));
+        return;
+    };
+    let ship = mark.company != 0 && company_def(mark.soldier.kind).role == Role::Hull;
+    if ship {
+        wounds.push(wound(mark.id, arms_of(&mark).armor, Fx::from_num(DECK)));
+        let mut deck: Vec<(u64, ArmorClass)> = world
+            .query::<(&GameId, &Housed, &Soldier)>()
+            .iter(world)
+            .filter(|(_, h, _)| h.host == mark.company)
+            .map(|(id, _, c)| (id.0, company_def(c.kind).armor))
+            .collect();
+        deck.sort_unstable_by_key(|d| d.0);
+        if !deck.is_empty() && hits(0) {
+            let (to, armor) = deck[(luck(m.id, tick, 19) as usize) % deck.len()];
+            wounds.push(wound(to, armor, Fx::ONE));
+        }
+        return;
+    }
+    let near: Vec<usize> = s
+        .roster
+        .bands
+        .iter()
+        .filter(|b| b.team != m.team && dist(b.middle, at) <= b.spread + SPREAD)
+        .flat_map(|b| b.men())
+        .filter(|&j| s.roster.men[j].body.layer == mark.body.layer && dist2(s.roster.men[j].body.pos, at) <= SPREAD * SPREAD)
+        .collect();
+    for n in (0..DECK).filter(|&n| hits(n)) {
+        let foe = if near.is_empty() { mark } else { s.roster.men[near[(luck(m.id, tick, 30 + n) as usize) % near.len()]] };
+        let lift = combat::height_edge(height(map, m) - height(map, &foe));
+        wounds.push(wound(foe.id, arms_of(&foe).armor, lift * cover(world, &foe, m)));
+        if foe.company != 0 {
+            world.resource_mut::<Shocks>().on(foe.company).struck = true;
+        }
     }
 }
 

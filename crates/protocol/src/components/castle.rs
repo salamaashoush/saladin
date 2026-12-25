@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub(super) fn rows(r: &mut Rows) {
     r.component::<Struck>();
     r.component::<Mine>();
+    r.component::<Boarded>();
+    r.component::<Blockaded>();
     r.component::<Ladder>();
     r.component::<Filling>();
 }
@@ -22,6 +24,22 @@ pub struct Mine {
     pub done: Fx,
     /// Whether whoever it is done to has been told.
     pub told: bool,
+}
+
+/// On a ship whose deck another is clearing.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Boarded {
+    /// The ship alongside.
+    pub by: u64,
+    /// Share of the deck they hold.
+    pub done: Fx,
+}
+
+/// On a harbour that enemy warships lie off, with none of its own side's to
+/// drive them away: nothing goes over the sea by it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blockaded {
+    pub by: u64,
 }
 
 /// A ladder against a wall, usable once it is up.

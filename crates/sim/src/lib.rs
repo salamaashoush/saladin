@@ -29,6 +29,7 @@ pub mod planner;
 pub mod rng;
 pub mod rules;
 pub mod sight;
+pub mod ships;
 pub mod spatial;
 pub mod steer;
 pub mod structures;

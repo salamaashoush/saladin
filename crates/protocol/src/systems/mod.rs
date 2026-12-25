@@ -14,6 +14,7 @@ mod muster;
 mod nerve;
 mod outcome;
 mod roster;
+mod sea;
 mod scene;
 mod siege;
 pub use saladin_sim::fortress::LADDER_SECS;

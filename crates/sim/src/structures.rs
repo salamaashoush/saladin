@@ -297,7 +297,7 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         labour: crate::fx!("50"),
         needs: Need::SeaBerth,
         store: true,
-        raises: &[CompanyKind::Barge],
+        raises: &[CompanyKind::Barge, CompanyKind::Galley, CompanyKind::RoundShip, CompanyKind::FireGalley],
         ..PLAIN
     },
     StructureDef {

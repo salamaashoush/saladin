@@ -9,6 +9,7 @@ mod captain;
 mod envoy;
 mod eyes;
 mod ferry;
+mod fleet;
 mod hand;
 mod marshal;
 mod steward;
@@ -119,6 +120,7 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
     if march {
         marshal::march(world, desk, &h, mind);
         ferry::sail(desk, &h, mind);
+        fleet::cruise(world, desk, &h, mind);
         envoy::speak(world, desk, &h, mind);
     }
     if act {

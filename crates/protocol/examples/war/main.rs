@@ -88,6 +88,7 @@ impl Table {
 /// What one match came to.
 #[derive(Default)]
 struct Log {
+    sea: BTreeMap<&'static str, u32>,
     refused: BTreeMap<String, u32>,
     first_blow: Option<u64>,
     /// By player: plans begun, dropped, failed, won.
@@ -102,6 +103,15 @@ impl Log {
         let tick = w.resource::<Tick>().0;
         for r in &w.resource::<Refusals>().0 {
             *self.refused.entry(format!("{r:?}").chars().take(150).collect()).or_default() += 1;
+        }
+        for e in &w.resource::<Chronicle>().0 {
+            let name = match e {
+                Event::Rammed { .. } => "rammings",
+                Event::ShipTaken { .. } => "ships taken",
+                Event::HarbourShut { .. } => "harbours shut",
+                _ => continue,
+            };
+            *self.sea.entry(name).or_default() += 1;
         }
         let shed = w.resource::<Chronicle>().0.iter().any(|e| matches!(e, Event::Fell { .. }));
         if shed && self.first_blow.is_none() {
@@ -217,7 +227,8 @@ fn tell(seed: u64, minutes: u64) {
     for (tick, p, says) in lines {
         println!("{} {p}: {says}", clock(tick));
     }
-    println!("\nplans begun/dropped/failed/won: {:?}", log.plans);
+    println!("\nat sea: {:?}", log.sea);
+    println!("plans begun/dropped/failed/won: {:?}", log.plans);
     let mut refused: Vec<_> = log.refused.into_iter().collect();
     refused.sort_by_key(|r| std::cmp::Reverse(r.1));
     println!("refused orders:");

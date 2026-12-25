@@ -7,7 +7,7 @@ use saladin_sim::map::{Domain, RegionId};
 use saladin_sim::planner::odds::Band;
 use saladin_sim::planner::{Character, Skill, character, skill};
 use saladin_sim::{
-    BuildingKind, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Order, Persona, Standard, Trait, V2, company_def,
+    BuildingKind, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Order, Persona, Standard, Tile, Trait, V2, company_def,
     fx,
 };
 
@@ -33,6 +33,8 @@ pub struct Own {
     pub trait_: Option<Trait>,
     pub standard: Standard,
     pub refilling: bool,
+    /// Share of their health the men, or the timbers of a ship, still have.
+    pub sound: Fx,
 }
 
 impl Own {
@@ -73,8 +75,10 @@ pub struct Hand {
     pub seat: V2,
     pub buildings: Vec<Piece>,
     pub bands: Vec<Own>,
-    /// His ships, which are no part of the host.
+    /// His ships that carry people, which are no part of the host.
     pub hulls: Vec<Own>,
+    /// His ships that fight.
+    pub fleet: Vec<Own>,
     pub map: Map,
     pub heads: i32,
     pub commander: Option<(u64, V2, Commander)>,
@@ -125,8 +129,9 @@ impl Hand {
             .map(|(id, _)| id.0)
             .collect();
         ids.sort_unstable();
-        let (hulls, bands) =
+        let (hulls, bands): (Vec<Own>, Vec<Own>) =
             ids.into_iter().filter_map(|id| own(world, id, tick)).partition(|b| company_def(b.kind).role == Role::Hull);
+        let (fleet, hulls) = hulls.into_iter().partition(|b| saladin_sim::ships::is_warship(b.kind));
         let heads =
             world.query_filtered::<&Owner, With<Settler>>().iter(world).filter(|o| o.0 == player).count() as i32;
         let commander = world
@@ -160,6 +165,7 @@ impl Hand {
             buildings,
             bands,
             hulls,
+            fleet,
             map: world.resource::<Map>().clone(),
             heads,
             commander,
@@ -171,6 +177,12 @@ impl Hand {
     /// the land round it.
     pub fn land(&self, at: V2) -> Option<RegionId> {
         self.map.region(Domain::Land, at).or_else(|| self.map.region(Domain::Land, self.map.nearest_open(Domain::Land, at, 8)?))
+    }
+
+    /// Where the ships of his first harbour lie.
+    pub fn berth(&self, map: &Map) -> Option<V2> {
+        let port = self.standing(BuildingKind::Harbour).next()?;
+        saladin_sim::placement::berth(map, port.b.kind, port.b.at, port.b.facing).map(Tile::centre)
     }
 
     /// Whether water lies between two places.
@@ -216,12 +228,16 @@ fn own(world: &World, id: u64, tick: u64) -> Option<Own> {
     let c = get::<Company>(world, id)?;
     let men = get::<Men>(world, id)?;
     let (mut sum, mut n, mut host) = (V2::ZERO, 0, 0);
+    let (mut hp, mut whole) = (0, 0);
     for e in men.iter() {
         if let Some(b) = world.get::<Body>(e) {
             sum = sum.add(b.pos);
             n += 1;
         }
         host = world.get::<Housed>(e).map_or(host, |h| h.host);
+        if let Some(h) = world.get::<Health>(e) {
+            (hp, whole) = (hp + h.hp.max(0), whole + h.max);
+        }
     }
     if n == 0 {
         return None;
@@ -247,6 +263,7 @@ fn own(world: &World, id: u64, tick: u64) -> Option<Own> {
         trait_: c.trait_,
         standard: c.standard,
         refilling: c.refilling,
+        sound: Fx::from_num(hp) / i64::from(whole.max(1)),
     })
 }
 

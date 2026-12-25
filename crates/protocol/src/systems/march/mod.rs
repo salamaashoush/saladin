@@ -63,6 +63,13 @@ struct Scratch {
     spent: usize,
 }
 
+/// Whether a ship was sent against another by name: she rows at her, ram first,
+/// and lies alongside. Whoever only meets one stands off and shoots.
+fn closes_in(world: &World, kind: CompanyKind, order: &Order) -> bool {
+    let hull = |k: CompanyKind| company_def(k).role == Role::Hull;
+    order.task == Task::Attack && hull(kind) && get::<Company>(world, order.subject).is_some_and(|c| hull(c.kind))
+}
+
 fn march(world: &mut World, mut scratch: Local<Scratch>) {
     let s = &mut *scratch;
     world.init_resource::<Paths>();
@@ -90,14 +97,18 @@ struct Affairs {
     supply: Supply,
     /// Bows or engines sent against a building: they stay at that.
     bombards: bool,
+    /// A ship that rows at another to ram and board her.
+    closes: bool,
 }
 
 impl Affairs {
     fn of(world: &World, company: Entity) -> Option<Affairs> {
         let orders = world.get::<Orders>(company)?.now;
-        let role = company_def(world.get::<Company>(company)?.kind).role;
+        let kind = world.get::<Company>(company)?.kind;
+        let role = company_def(kind).role;
         Some(Affairs {
             orders,
+            closes: closes_in(world, kind, &orders),
             bombards: orders.task == Task::Attack
                 && matches!(role, Role::Missile | Role::Engine)
                 && get::<Building>(world, orders.subject).is_some(),

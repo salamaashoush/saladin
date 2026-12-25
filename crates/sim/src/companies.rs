@@ -26,6 +26,9 @@ u8_enum!(CompanyKind {
     Ram = 10,
     Mangonel = 11,
     Barge = 12,
+    Galley = 13,
+    RoundShip = 14,
+    FireGalley = 15,
 } default Levy);
 
 u8_enum!(Role { Foot = 0, Missile = 1, Horse = 2, Engine = 3, Hull = 4 } default Foot);
@@ -120,6 +123,17 @@ const ENGINE: CompanyDef = CompanyDef {
     damage: DamageType::Siege,
     armor: ArmorClass::Unarmored,
     radius: crate::fx!("0.5"),
+    ..FOOT
+};
+
+const HULL: CompanyDef = CompanyDef {
+    role: Role::Hull,
+    domain: Domain::Sea,
+    men: 1,
+    damage: DamageType::Pierce,
+    armor: ArmorClass::Stone,
+    radius: crate::fx!("0.8"),
+    sight: crate::fx!("16"),
     ..FOOT
 };
 
@@ -281,14 +295,55 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Barge",
-        role: Role::Hull,
-        domain: Domain::Sea,
         hp: 260,
         attack: 0,
         speed: crate::fx!("3"),
+        armor: ArmorClass::Leather,
+        radius: crate::fx!("0.5"),
+        sight: crate::fx!("12"),
         price: Goods::of(&[(Good::Wood, 120)]),
         cargo: 1,
-        ..ENGINE
+        ..HULL
+    },
+    CompanyDef {
+        label: "War galley",
+        hp: 560,
+        attack: 13,
+        strike_ticks: 9,
+        speed: crate::fx!("3.8"),
+        range: crate::fx!("7"),
+        price: Goods::of(&[(Good::Food, 60), (Good::Wood, 180), (Good::Gold, 40)]),
+        cargo: 1,
+        raise_secs: crate::fx!("35"),
+        ..HULL
+    },
+    CompanyDef {
+        label: "Round ship",
+        side: Some(Faction::Crusader),
+        hp: 1100,
+        attack: 26,
+        damage: DamageType::Bolt,
+        strike_ticks: 16,
+        speed: crate::fx!("2.5"),
+        range: crate::fx!("9"),
+        radius: Fx::ONE,
+        price: Goods::of(&[(Good::Food, 80), (Good::Wood, 280), (Good::Gold, 110)]),
+        cargo: 2,
+        raise_secs: crate::fx!("50"),
+        ..HULL
+    },
+    CompanyDef {
+        label: "Fire galley",
+        side: Some(Faction::Ayyubid),
+        hp: 420,
+        attack: 34,
+        damage: DamageType::Siege,
+        strike_ticks: 14,
+        speed: crate::fx!("4"),
+        range: crate::fx!("4"),
+        price: Goods::of(&[(Good::Food, 40), (Good::Wood, 180), (Good::Gold, 60), (Good::Pitch, 6)]),
+        raise_secs: crate::fx!("40"),
+        ..HULL
     },
 ];
 
@@ -299,10 +354,13 @@ pub fn company_def(kind: CompanyKind) -> &'static CompanyDef {
 /// Strength points `men` of this kind take up. Splitting never changes the sum
 /// for a realm because it is counted over men, not banners.
 pub fn strength_of(kind: CompanyKind, men: i32) -> Fx {
-    if kind == CompanyKind::Barge {
-        return Fx::ZERO;
-    }
-    Fx::from_num(men.max(0)) / Fx::from_num(company_def(kind).men)
+    let whole = match kind {
+        CompanyKind::Barge => Fx::ZERO,
+        // A fleet is kept beside an army, and costs only half a place in it.
+        _ if company_def(kind).role == Role::Hull => crate::fx!("0.5"),
+        _ => Fx::ONE,
+    };
+    whole * i64::from(men.max(0)) / i64::from(company_def(kind).men)
 }
 
 #[cfg(test)]

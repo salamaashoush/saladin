@@ -251,7 +251,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     }
     policy(desk, h, bread, beds);
     alarm(desk, h, mind);
-    if !ships(world, desk, h, &free, isle || strait) {
+    if !ships(world, desk, h, mind, &free, isle || strait) {
         muster(world, desk, h, mind, &free);
     }
     honours(desk, h);
@@ -274,16 +274,20 @@ fn idle_hands(world: &World, h: &Hand) -> [(i32, i32); saladin_sim::labour::CALL
     out
 }
 
-/// Ships enough to bring the host over in a few trips. True while the next one is
-/// being saved for.
-fn ships(world: &World, desk: &mut Desk, h: &Hand, free: &Goods, wanted: bool) -> bool {
-    let kind = CompanyKind::Barge;
-    let yards = h.buildings.iter().filter(|p| p.b.standing() && p.b.def().raises.contains(&kind));
-    let yards: Vec<(usize, u64)> = yards.map(|p| (get::<Yard>(world, p.id).map_or(0, |y| y.queue.len()), p.id)).collect();
-    let rising: usize = yards.iter().map(|y| y.0).sum();
+/// Ships enough to bring the host over in a few trips, and others to see them safe.
+/// True while the next one is being saved for.
+fn ships(world: &World, desk: &mut Desk, h: &Hand, mind: &Mind, free: &Goods, wanted: bool) -> bool {
+    let yards: Vec<(usize, u64)> =
+        h.standing(BuildingKind::Harbour).map(|p| (get::<Yard>(world, p.id).map_or(0, |y| y.queue.len()), p.id)).collect();
+    let Some(&(queue, at)) = yards.iter().min().filter(|y| wanted && y.0 == 0) else { return false };
     let most = if h.skill.arts == 0 { 2 } else { 1 + h.bands.len().div_ceil(2) }.min(4);
-    let Some(&(queue, at)) = yards.iter().min().filter(|_| wanted && h.hulls.len() + rising < most) else { return false };
-    if queue == 0 && free.covers(&company_def(kind).price) {
+    let guard = super::fleet::wanted(h, mind);
+    let kind = match (h.hulls.len(), h.fleet.len()) {
+        (carriers, fighters) if carriers < most && (carriers < 2 || fighters >= guard) => CompanyKind::Barge,
+        (_, fighters) if fighters < guard => super::fleet::next(h),
+        _ => return false,
+    };
+    if free.covers(&company_def(kind).price) {
         desk.orders.push(PlayerCommand::Raise { at, kind, count: 1 });
         return false;
     }
