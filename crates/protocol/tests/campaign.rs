@@ -844,8 +844,8 @@ fn two_machines_agree_through_a_whole_campaign() {
 /// Two islands: a seat and a well on one, a village on the other.
 fn strait() -> Arc<GameMap> {
     Country::of('.', 200)
-        .fill('~', 90..108, 0..200)
-        .put(&[('1', 40, 100), ('2', 180, 20), ('W', 70, 60), ('V', 125, 100)])
+        .fill('~', 90..128, 0..200)
+        .put(&[('1', 40, 100), ('2', 180, 20), ('W', 70, 60), ('V', 175, 150)])
         .map()
 }
 
@@ -992,7 +992,7 @@ fn a_city_given_up_on_terms_has_to_be_kept_like_any_other() {
     cede(&mut app, city, 1);
     get_mut::<Site>(app.world_mut(), city).unwrap().grant = Grant::Fief;
     host(&mut app, 1, CompanyKind::Sergeants, 2, 100, 100);
-    for (dx, dy) in [(13, 0), (-13, 0), (0, 13), (0, -13), (9, 9)] {
+    for (dx, dy) in [(12, 0), (-12, 0), (0, 12), (0, -12), (8, 8)] {
         host(&mut app, 2, CompanyKind::SpearGuard, 1, 100 + dx, 100 + dy);
     }
     secs(&mut app, 3);

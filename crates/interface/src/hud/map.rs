@@ -193,7 +193,7 @@ fn atlas(c: Common, war: Res<WarFacts>, ground: Res<Ground>, places: Res<Places>
                 .kid(prose(format!("{n} {name}: {line}"), Type::Small).tint(theme::SCRIPT_DIM))
         }))
         .kid(kit::vellum_rule())
-        .kid(kit::ink("A place pays while a chain of your places, 70 tiles a link at most, joins it to the Keep.", Type::Small));
+        .kid(kit::ink("A place pays while a chain of your places, 70 tiles a link at most, joins it to the Keep. A Harbour joins what lies over the water.", Type::Small));
     Some(
         row(18.)
             .centred()

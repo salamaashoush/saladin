@@ -334,7 +334,8 @@ fn link(world: &mut World, lay: &mut Lay) {
     let mut linked = vec![false; lay.sites.len()];
     for side in lay.sides.iter().filter(|s| !s.fallen) {
         let Some(seat) = side.seat else { continue };
-        // A harbour joins its realm's shores to one another.
+        // A harbour joins whatever its realm holds that no road leads to,
+        // however far over the water.
         let mut nodes: Vec<(V2, bool, Option<usize>)> = lay
             .posts
             .iter()
@@ -349,8 +350,12 @@ fn link(world: &mut World, lay: &mut Lay) {
             let mut i = 0;
             while i < nodes.len() {
                 let (at, harbour, site) = nodes[i];
-                let joined = port || harbour || map.connected(Domain::Land, from, at);
-                if joined && dist2(from, at) <= LINK_REACH * LINK_REACH {
+                let joined = if map.connected(Domain::Land, from, at) {
+                    dist2(from, at) <= LINK_REACH * LINK_REACH
+                } else {
+                    port || harbour
+                };
+                if joined {
                     if let Some(site) = site {
                         linked[site] = true;
                     }
