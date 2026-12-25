@@ -59,6 +59,9 @@ pub enum FigureLook {
     Ox,
     Cart,
     Barge,
+    Galley,
+    RoundShip,
+    FireGalley,
     Skiff,
     Deer,
     Boar,
@@ -66,6 +69,18 @@ pub enum FigureLook {
 }
 
 impl FigureLook {
+    /// Half the width and length of a ship and the height of her side, in tiles.
+    pub fn hull(self) -> Option<(Vec2, f32)> {
+        Some(match self {
+            Self::Skiff => (Vec2::new(0.35, 0.8), 0.9),
+            Self::Barge => (Vec2::new(0.5, 1.2), 1.1),
+            Self::Galley => (Vec2::new(0.65, 1.9), 1.2),
+            Self::FireGalley => (Vec2::new(0.6, 1.7), 1.2),
+            Self::RoundShip => (Vec2::new(0.75, 1.9), 1.7),
+            _ => return None,
+        })
+    }
+
     /// Fights with something held in the hand.
     pub fn strikes(self) -> bool {
         matches!(

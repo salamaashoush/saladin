@@ -213,6 +213,27 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
             (_, Side::Mine) => (Icon::Seat, format!("{} has stormed your Keep.", name(by)), Grave, rows.at(place)),
             _ => (Icon::Seat, format!("{} has stormed {}'s Keep.", name(by), name(from)), Warning, rows.at(place)),
         },
+        Event::Rammed { ship, by, .. } => match mine(ship) {
+            Some((n, at)) => (Icon::Galley, format!("{n} has been rammed."), Warning, at),
+            None => {
+                let (n, at) = mine(by)?;
+                (Icon::Galley, format!("{n} drives her ram home."), Word, at)
+            }
+        },
+        Event::ShipTaken { ship, from, by, at } => {
+            let what = army.get(ship).map_or("a ship".to_string(), |c| c.name());
+            match (side(by), side(from)) {
+                (Side::Mine, _) => (Icon::Galley, format!("Boarded and taken from {}: {what}.", name(from)), Fair, Some(v2(at))),
+                (_, Side::Mine) => (Icon::Galley, format!("{} has boarded and taken one of your ships.", name(by)), Grave, Some(v2(at))),
+                (_, Side::Ally) => (Icon::Galley, format!("{} lost a ship to {}.", name(from), name(by)), Word, Some(v2(at))),
+                _ => return None,
+            }
+        }
+        Event::HarbourShut { harbour, by } => match (side(rows.owner(harbour)), side(by)) {
+            (Side::Mine, _) => (Icon::Galley, format!("{} lies off your harbour and has shut it.", name(by)), Grave, rows.at(harbour)),
+            (_, Side::Mine) => (Icon::Galley, format!("Your ships have shut {}'s harbour.", name(rows.owner(harbour))), Fair, rows.at(harbour)),
+            _ => return None,
+        },
         Event::SiteTaken { site, by } => {
             let s = war.site(site)?;
             let (icon, ..) = words::site(s.kind);

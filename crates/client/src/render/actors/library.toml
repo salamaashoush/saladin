@@ -116,6 +116,18 @@ files = ["models_v2/units/barge_{side}"]
 motion = "hull"
 tunic = 0.8
 
+[figures.galley]
+files = ["models_v2/units/galley_{side}"]
+motion = "hull"
+
+[figures.round_ship]
+files = ["models_v2/units/round_ship_{side}"]
+motion = "hull"
+
+[figures.fire_galley]
+files = ["models_v2/units/fire_galley_{side}"]
+motion = "hull"
+
 [figures.skiff]
 files = ["models_v2/units/skiff_{side}"]
 motion = "hull"

@@ -12,7 +12,7 @@ fn figure_size(draw: &FigureDraw) -> (Vec2, f32) {
         Skeleton::Foot => (Vec2::new(0.17, 0.17), 0.95),
         Skeleton::Mounted => (Vec2::new(0.24, 0.55), 1.45),
         Skeleton::Cart => (Vec2::new(0.45, 0.8), 1.2),
-        Skeleton::Hull => (Vec2::new(0.5, 1.2), 1.1),
+        Skeleton::Hull => draw.look.hull().unwrap_or_default(),
         Skeleton::Beast => (Vec2::new(0.24, 0.55), 0.95),
         Skeleton::Still | Skeleton::Bird => (Vec2::ZERO, 0.0),
     }

@@ -49,6 +49,9 @@ pub enum Icon {
     Naffatun,
     Ram,
     Mangonel,
+    Galley,
+    RoundShip,
+    FireGalley,
     Barge,
     Commander,
     Emir,
@@ -149,7 +152,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 140] = [
+    pub const ALL: [Icon; 143] = [
         Icon::Wood,
         Icon::Stone,
         Icon::Iron,
@@ -193,6 +196,9 @@ impl Icon {
         Icon::Naffatun,
         Icon::Ram,
         Icon::Mangonel,
+        Icon::Galley,
+        Icon::RoundShip,
+        Icon::FireGalley,
         Icon::Barge,
         Icon::Commander,
         Icon::Emir,

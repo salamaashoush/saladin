@@ -22,7 +22,7 @@ use saladin_sim::sight::Memory;
 use saladin_sim::structures::hp_at;
 use saladin_sim::{
     ArmorClass, Biome, BuildState, BuildingKind, Calling, CompanyKind, Domain, Drill, Faction, GameMap, Layer, NodeKind,
-    Tile, V2, company_def,
+    Tile, V2, company_def, hash2_u32,
 };
 
 use super::actors::catalogue::CATALOGUE;
@@ -242,6 +242,9 @@ pub fn figure_look(kind: CompanyKind) -> FigureLook {
         CompanyKind::Ram => FigureLook::Ram,
         CompanyKind::Mangonel => FigureLook::Mangonel,
         CompanyKind::Barge => FigureLook::Barge,
+        CompanyKind::Galley => FigureLook::Galley,
+        CompanyKind::RoundShip => FigureLook::RoundShip,
+        CompanyKind::FireGalley => FigureLook::FireGalley,
     }
 }
 
@@ -709,9 +712,9 @@ impl Describer<'_> {
                 ladder: ladder.map(|l| l.id),
             };
             if let Some(before) = before {
-                if health.hp < before.hp && def.role != Role::Hull {
+                if health.hp < before.hp {
                     let look = match def.role {
-                        Role::Engine => BurstLook::Chips,
+                        Role::Engine | Role::Hull => BurstLook::Chips,
                         _ if matches!(def.armor, ArmorClass::Mail | ArmorClass::Stone) && (health.hp + self.tick as i32) % 2 == 0 => {
                             BurstLook::Sparks
                         }
@@ -727,6 +730,12 @@ impl Describer<'_> {
                 if soldier.cooldown > before.cooldown && draw.activity == Activity::Fight {
                     self.blow(soldier, &draw);
                 }
+            }
+            // A ship half beaten to pieces burns until she is mended or goes down.
+            if def.role == Role::Hull && draw.health < 0.45 && (self.tick + id.0) % 7 == 0 {
+                let amid = foot + Vec3::new(0.0, 0.7, 0.0);
+                self.burst(BurstLook::Smoke, amid, Vec3::Y, 1.6);
+                self.burst(BurstLook::Fire, amid, Vec3::Y, 0.8);
             }
             if self.tick < man.reels_until && draw.activity == Activity::Idle && still {
                 draw.activity = Activity::Stagger;
@@ -746,6 +755,14 @@ impl Describer<'_> {
             {
                 let at = self.ground(flat(*at));
                 self.burst(BurstLook::Dust, at + Vec3::Y * 0.4, Vec3::Y, 2.4);
+            }
+            if let Event::Rammed { at, .. } = event
+                && self.eyes.sees(*at)
+            {
+                let at = flat(*at);
+                let at = Vec3::new(at.x, water_height_at(self.field, at.x, at.y), at.y);
+                self.burst(BurstLook::Splash, at, Vec3::Y, 3.0);
+                self.burst(BurstLook::Chips, at + Vec3::Y * 0.4, Vec3::Y, 3.0);
             }
         }
         self.memory.men = men;
@@ -1216,6 +1233,11 @@ impl Describer<'_> {
         }
     }
 
+    /// How far the water stands over the bed at a place.
+    fn draught(&self, at: Vec2) -> f32 {
+        (water_height_at(self.field, at.x, at.y) - self.ground(at).y).max(0.0)
+    }
+
     fn shots(&mut self, rows: &SimRows, happened: &Happenings) {
         for event in &happened.events {
             let Event::Shot { by, from, to, engine } = *event else { continue };
@@ -1231,6 +1253,9 @@ impl Describer<'_> {
                 + match (kind, self.memory.standing.get(&by)) {
                     (Some(CompanyKind::Turcopoles | CompanyKind::Turkmens), _) => reach(0.3, 1.15),
                     (Some(CompanyKind::Mangonel), _) => reach(0.1, 1.5),
+                    (Some(CompanyKind::Galley), _) => reach(0.9, 0.9 + self.draught(ends[0])),
+                    (Some(CompanyKind::RoundShip), _) => reach(0.8, 1.7 + self.draught(ends[0])),
+                    (Some(CompanyKind::FireGalley), _) => reach(1.7, 0.8 + self.draught(ends[0])),
                     (None, Some(tower)) => {
                         let spec = CATALOGUE.structure(tower.look);
                         reach(spec.size * 0.45, spec.deck.max(spec.height * 0.5) + 0.6)
@@ -1239,12 +1264,25 @@ impl Describer<'_> {
                 };
             let (look, pace) = match kind {
                 _ if engine => (ShotLook::Stone, 9.0),
-                Some(CompanyKind::Naffatun) => (ShotLook::FirePot, 8.0),
-                Some(CompanyKind::Crossbows) => (ShotLook::Bolt, 24.0),
+                Some(CompanyKind::Naffatun | CompanyKind::FireGalley) => (ShotLook::FirePot, 8.0),
+                Some(CompanyKind::Crossbows | CompanyKind::RoundShip) => (ShotLook::Bolt, 24.0),
                 _ => (ShotLook::Arrow, 15.0),
             };
-            let to = self.ground(ends[1]) + Vec3::Y * 0.45;
-            self.scene.shots.push(ShotDraw { look, from, to, seconds: 0.12 + from.distance(to) / pace });
+            let to = self.ground(ends[1]) + Vec3::Y * (0.45 + self.draught(ends[1]));
+            let deck = match kind {
+                Some(CompanyKind::Galley | CompanyKind::RoundShip) => 6,
+                Some(CompanyKind::FireGalley) => 3,
+                _ => 1,
+            };
+            for n in 0..deck {
+                // A deck of bowmen looses along her whole side and not as one man.
+                let part = |salt: u32| hash2_u32(by as i32, self.tick as i32, salt * 7 + n) as f32 / u32::MAX as f32 - 0.5;
+                let wide = if deck > 1 { 1.0 } else { 0.0 };
+                let from = from + Vec3::new(part(1), 0.0, part(2)) * wide;
+                let to = to + Vec3::new(part(3), 0.0, part(4)) * 2.4 * wide;
+                let seconds = 0.12 + from.distance(to) / pace * (1.0 + part(5) * 0.3 * wide);
+                self.scene.shots.push(ShotDraw { look, from, to, seconds });
+            }
         }
     }
 }

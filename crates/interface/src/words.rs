@@ -9,7 +9,7 @@ use saladin_sim::prospect::Effect;
 use saladin_sim::{
     NodeKind,
     BuildingKind, Call, Calling, Choice, CompanyKind, Difficulty, Drill, Faction, GateStance, Good, Grant, Moment,
-    Persona, Ration, Shape, SiteKind, Task, Tax, Theatre, Trait, company_def, structure_def,
+    Persona, Ration, Role, Shape, SiteKind, Task, Tax, Theatre, Trait, company_def, structure_def,
 };
 
 pub fn faction(f: Faction) -> &'static str {
@@ -81,7 +81,7 @@ pub fn company_name(kind: CompanyKind, number: u16) -> String {
         "Tikrit", "Erbil",
     ];
     let label = company_def(kind).label;
-    if matches!(kind, CompanyKind::Ram | CompanyKind::Mangonel | CompanyKind::Barge) {
+    if matches!(company_def(kind).role, Role::Engine | Role::Hull) {
         return format!("{label} {}", roman(number.max(1)));
     }
     let i = usize::from(number.saturating_sub(1));
@@ -126,6 +126,9 @@ pub fn company_icon(k: CompanyKind) -> Icon {
         CompanyKind::Ram => Icon::Ram,
         CompanyKind::Mangonel => Icon::Mangonel,
         CompanyKind::Barge => Icon::Barge,
+        CompanyKind::Galley => Icon::Galley,
+        CompanyKind::RoundShip => Icon::RoundShip,
+        CompanyKind::FireGalley => Icon::FireGalley,
     }
 }
 
@@ -145,6 +148,9 @@ pub fn company_line(k: CompanyKind) -> (&'static str, &'static str) {
         CompanyKind::Ram => ("Opens gates.", "Its hides turn arrows. Men with axes stop it, and so does a ditch."),
         CompanyKind::Mangonel => ("Breaks walls and nerve from afar.", "Slow and nearly helpless. Leave a company with it."),
         CompanyKind::Barge => ("Carries one company over water.", "It cannot fight. What it carries drowns with it."),
+        CompanyKind::Galley => ("Oars, bows and a ram.", "Send it at a ship to ram and board her. Soldiers aboard decide the boarding. Off a beach it shoots what stands there."),
+        CompanyKind::RoundShip => ("A castle that sails. Carries two companies.", "Hard to board and slow to turn. Fire is what it fears."),
+        CompanyKind::FireGalley => ("Throws fire over ships and quays.", "Burns timber fast and a harbour with it. Few hands aboard, so never let it be boarded."),
     }
 }
 
@@ -164,7 +170,7 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::Barracks => ("Raises companies on foot.", "Townsmen enlist, one for every four men who march out."),
         BuildingKind::Stable => ("Raises companies on horse.", "Fast, dear and decisive."),
         BuildingKind::Workshop => ("Builds rams and mangonels.", "Nothing else opens a stone wall quickly."),
-        BuildingKind::Harbour => ("Launches barges, and is a store.", "Needs the open sea beside it."),
+        BuildingKind::Harbour => ("Launches ships, mends them, and is a store.", "Needs the open sea beside it. Enemy warships close by shut it until yours drive them off."),
         BuildingKind::Camp => ("A store, water and shelter in the field.", "The only thing you may build far from home. Holds two companies. It is what your enemy will raid."),
         BuildingKind::Road => ("Carriers and companies move a third faster.", "Bakery, shrine and market reach further along it."),
         BuildingKind::Palisade => ("A quick line of stakes.", "Stops horse and buys time. Any foot with axes goes through, and it burns."),

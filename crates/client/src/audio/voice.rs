@@ -275,7 +275,12 @@ fn register(speaker: Speaker) -> (f32, f32, f32) {
         CompanyKind::Mamluks => (120.0, 0.6, 0.95),
         CompanyKind::Naffatun => (152.0, 0.5, 1.08),
         // vessels and engines creak instead of speaking
-        CompanyKind::Ram | CompanyKind::Mangonel | CompanyKind::Barge => (0.0, 0.0, 1.0),
+        CompanyKind::Ram
+        | CompanyKind::Mangonel
+        | CompanyKind::Barge
+        | CompanyKind::Galley
+        | CompanyKind::RoundShip
+        | CompanyKind::FireGalley => (0.0, 0.0, 1.0),
     }
 }
 
@@ -410,7 +415,7 @@ fn voice_name(speaker: Speaker) -> &'static str {
         CompanyKind::Naffatun => "naffatun",
         CompanyKind::Ram => "ram",
         CompanyKind::Mangonel => "mangonel",
-        CompanyKind::Barge => "barge",
+        CompanyKind::Barge | CompanyKind::Galley | CompanyKind::RoundShip | CompanyKind::FireGalley => "barge",
     }
 }
 

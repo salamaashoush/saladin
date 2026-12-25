@@ -537,7 +537,7 @@ pub mod tests {
             FigureLook::Turcopole, FigureLook::Turkmen, FigureLook::Mamluk, FigureLook::Ram, FigureLook::Mangonel,
             FigureLook::Trebuchet, FigureLook::Captain, FigureLook::Bearer, FigureLook::Commander, FigureLook::Camel,
             FigureLook::Ox, FigureLook::Cart,
-            FigureLook::Barge, FigureLook::Skiff, FigureLook::Deer, FigureLook::Boar, FigureLook::Gull,
+            FigureLook::Barge, FigureLook::Galley, FigureLook::RoundShip, FigureLook::FireGalley, FigureLook::Skiff, FigureLook::Deer, FigureLook::Boar, FigureLook::Gull,
         ];
         let mut models = app.world_mut().resource_mut::<Models>();
         for look in figures {

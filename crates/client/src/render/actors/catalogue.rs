@@ -149,7 +149,7 @@ impl FigureSpec {
 mod tests {
     use super::*;
 
-    const FIGURES: [FigureLook; 26] = [
+    const FIGURES: [FigureLook; 29] = [
         FigureLook::Settler,
         FigureLook::Levy,
         FigureLook::Sergeant,
@@ -172,6 +172,9 @@ mod tests {
         FigureLook::Ox,
         FigureLook::Cart,
         FigureLook::Barge,
+        FigureLook::Galley,
+        FigureLook::RoundShip,
+        FigureLook::FireGalley,
         FigureLook::Skiff,
         FigureLook::Deer,
         FigureLook::Boar,

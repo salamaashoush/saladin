@@ -424,7 +424,7 @@ impl Figure {
         self.swell * match self.motion.skeleton() {
             Skeleton::Mounted => 0.52 * self.unit,
             Skeleton::Cart => 0.72,
-            Skeleton::Hull => 1.25,
+            Skeleton::Hull => self.draw.look.hull().map_or(1.25, |h| h.0.y),
             Skeleton::Beast => 0.4,
             _ => 0.30 * self.unit,
         }
@@ -434,7 +434,7 @@ impl Figure {
         self.swell * match self.motion.skeleton() {
             Skeleton::Mounted => 1.78 * self.unit,
             Skeleton::Cart => 1.25,
-            Skeleton::Hull => 1.5,
+            Skeleton::Hull => self.draw.look.hull().map_or(1.5, |h| h.1 + 0.4),
             Skeleton::Beast => 0.9,
             _ => 1.12 * self.unit,
         }
@@ -455,7 +455,7 @@ impl Figure {
     }
 
     pub fn is_ship(look: FigureLook) -> bool {
-        matches!(look, FigureLook::Barge | FigureLook::Skiff)
+        look.hull().is_some()
     }
 
     pub fn afloat(look: FigureLook) -> bool {

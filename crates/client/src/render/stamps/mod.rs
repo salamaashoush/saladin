@@ -160,7 +160,7 @@ struct Walker {
 fn girth(look: FigureLook) -> Option<f32> {
     use FigureLook::*;
     match look {
-        Barge | Skiff | Gull => None,
+        Barge | Galley | RoundShip | FireGalley | Skiff | Gull => None,
         Knight | Turcopole | Turkmen | Mamluk => Some(0.38),
         Ram | Mangonel => Some(0.5),
         _ => Some(0.26),

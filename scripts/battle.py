@@ -344,13 +344,13 @@ def main() -> int:
     return 0
 
 
-def make_stage(out: pathlib.Path) -> dict:
+def make_stage(out: pathlib.Path, example: str = "castle_save", title: str = "The castle on the shore", detail: str = "Salama against the Castellan") -> dict:
     """A saved game on the shelf, with its cover, as the client would bind it."""
     raw = out / "stage.bin"
-    make = ["cargo", "run", "-q", "--release", "-p", "saladin-protocol", "--example", "castle_save", "--", str(raw)]
+    make = ["cargo", "run", "-q", "--release", "-p", "saladin-protocol", "--example", example, "--", str(raw)]
     told = subprocess.run(make, cwd=ROOT, check=True, capture_output=True, text=True).stdout
     stage = json.loads(next(line for line in told.splitlines() if line.startswith("{")))
-    cover = json.dumps({"title": "The castle on the shore", "detail": "Salama against the Castellan"}).encode()
+    cover = json.dumps({"title": title, "detail": detail}).encode()
     shelf = out / "data/saladin/saves"
     shelf.mkdir(parents=True, exist_ok=True)
     (shelf / "1.war").write_bytes(b"SLDC" + struct.pack("<I", len(cover)) + cover + raw.read_bytes())
