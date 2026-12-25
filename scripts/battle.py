@@ -345,10 +345,10 @@ def main() -> int:
     return 0
 
 
-def make_stage(out: pathlib.Path, example: str = "castle_save", title: str = "The castle on the shore", detail: str = "Salama against the Castellan") -> dict:
+def make_stage(out: pathlib.Path, example: str = "castle_save", title: str = "The castle on the shore", detail: str = "Salama against the Castellan", *more: str) -> dict:
     """A saved game on the shelf, with its cover, as the client would bind it."""
     raw = out / "stage.bin"
-    make = ["cargo", "run", "-q", "--release", "-p", "saladin-protocol", "--example", example, "--", str(raw)]
+    make = ["cargo", "run", "-q", "--release", "-p", "saladin-protocol", "--example", example, "--", str(raw), *more]
     told = subprocess.run(make, cwd=ROOT, check=True, capture_output=True, text=True).stdout
     stage = json.loads(next(line for line in told.splitlines() if line.startswith("{")))
     cover = json.dumps({"title": title, "detail": detail}).encode()
