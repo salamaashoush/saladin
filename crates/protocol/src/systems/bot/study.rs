@@ -73,4 +73,11 @@ impl Study {
         g.measure(&[from], goal, by_sea, toll, &mut out, &mut self.scratch);
         out
     }
+
+    pub fn sail(&mut self, from: &[V2]) -> Vec<u16> {
+        let g = self.ground();
+        let mut out = Vec::new();
+        g.sail(from, &mut out, &mut self.scratch);
+        out
+    }
 }

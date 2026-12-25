@@ -34,6 +34,7 @@ pub const ENDOWMENT_MAX_PCT: i32 = 30;
 /// What the men of a host cost at home, for every point of strength they weighed.
 /// Dying in sight of home counts for half.
 pub const TOLL_POINT: i32 = 120;
+/// For a company that weighs one point in the host.
 pub const TOLL_COMPANY: i32 = 150;
 pub const TOLL_TERMS: i32 = 100;
 pub const TOLL_COMMANDER: i32 = 800;
@@ -78,6 +79,11 @@ pub fn boon(side: Faction, moment: Moment, choice: Choice) -> Boon {
 pub fn toll_man(kind: CompanyKind, home: bool) -> i32 {
     let of = crate::companies::strength_of(kind, 1) * i64::from(TOLL_POINT);
     (if home { of / 2 } else { of }).round().to_num()
+}
+
+/// What the end of a whole company takes.
+pub fn toll_company(kind: CompanyKind) -> i32 {
+    (crate::companies::company_def(kind).weight * i64::from(TOLL_COMPANY)).round().to_num()
 }
 
 /// Drain per economy tick on a rival of the City's holder, for the City and for

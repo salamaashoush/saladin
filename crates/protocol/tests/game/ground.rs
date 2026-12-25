@@ -129,6 +129,7 @@ fn hulls_keep_to_the_water_and_men_to_the_shore() {
          ................
          ................",
     );
+    disarm(&mut app, 2);
     let hull = saladin_protocol::setup::raise_company(
         app.world_mut(), 1, CompanyKind::Barge, 1, Tile::new(1, 5).centre(), 0,
     );

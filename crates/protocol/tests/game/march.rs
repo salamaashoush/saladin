@@ -261,6 +261,7 @@ fn a_barge_takes_a_company_across() {
     }
     (rows[2], rows[17]) = ("..1.................".into(), ".................2..".into());
     let mut app = drawn(&rows.join("\n"));
+    disarm(&mut app, 2);
     let hull = setup::raise_company(app.world_mut(), 1, CompanyKind::Barge, 1, Tile::new(10, 9).centre(), 0);
     let foot = raise(&mut app, 1, CompanyKind::Sergeants, (10, 5), 4);
     let intent = Intent { subject: hull, ..Intent::to(Task::Occupy, Tile::new(10, 9).centre()) };

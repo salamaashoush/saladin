@@ -77,6 +77,17 @@ pub fn companies(app: &mut App, player: u64) -> Vec<u64> {
     ids
 }
 
+/// Sends a player's soldiers off the map, where his bows would only disturb.
+pub fn disarm(app: &mut App, player: u64) {
+    for id in companies(app, player) {
+        let w = app.world_mut();
+        for (man, _) in commands::men_of(w, id) {
+            despawn(w, man);
+        }
+        despawn(w, id);
+    }
+}
+
 pub fn men(app: &App, company: u64) -> Vec<(u64, V2)> {
     commands::men_of(app.world(), company)
         .into_iter()

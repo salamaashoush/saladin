@@ -57,6 +57,23 @@ fn a_galley_sent_at_a_barge_rams_her_and_she_goes_down_or_changes_hands() {
 }
 
 #[test]
+fn men_go_aboard_a_ship_that_lies_nearer_a_rock_than_the_shore() {
+    let mut rows = vec![vec!['.'; 90]; 90];
+    for row in &mut rows {
+        row[40..].fill('~');
+    }
+    (rows[8][8], rows[81][8], rows[40][43]) = ('1', '2', '.');
+    let art: Vec<String> = rows.into_iter().map(|r| r.into_iter().collect()).collect();
+    let mut app = drawn(&art.join("\n"));
+    let barge = raise(&mut app, 1, CompanyKind::Barge, (42, 40), 0);
+    let foot = raise(&mut app, 1, CompanyKind::Sergeants, (34, 40), 0);
+    let aboard = Intent { subject: barge, ..Intent::to(Task::Occupy, at(42, 40)) };
+    assert_eq!(ask(&mut app, 1, PlayerCommand::Order { companies: vec![foot], intent: aboard, queued: false }), Ok(()));
+    let men = commands::men_of(app.world(), foot);
+    until(&mut app, 600, |a| men.iter().all(|m| a.world().get::<Housed>(m.1).is_some_and(|h| h.host == barge))).expect("nobody went aboard");
+}
+
+#[test]
 fn soldiers_on_deck_decide_who_takes_whom() {
     let mut taken = Vec::new();
     for laden in [false, true] {

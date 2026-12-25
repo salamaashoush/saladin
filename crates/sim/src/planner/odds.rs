@@ -21,6 +21,23 @@ impl Band {
     }
 }
 
+/// What a man of each kind proved to be worth in thousands of fights beyond what
+/// his numbers say, against a sergeant. `scripts/odds.py` finds these.
+fn proven(kind: CompanyKind) -> Fx {
+    match kind {
+        CompanyKind::Levy => crate::fx!("1.74"),
+        CompanyKind::Sergeants => Fx::ONE,
+        CompanyKind::Crossbows => crate::fx!("2.03"),
+        CompanyKind::Knights => crate::fx!("1.62"),
+        CompanyKind::Turcopoles => crate::fx!("1.92"),
+        CompanyKind::SpearGuard => crate::fx!("1.15"),
+        CompanyKind::Archers => crate::fx!("3.07"),
+        CompanyKind::Turkmens => crate::fx!("1.69"),
+        CompanyKind::Mamluks => crate::fx!("1.82"),
+        _ => crate::fx!("1.7"),
+    }
+}
+
 /// Weight of one man of `kind` against the average of `foes`.
 fn man(kind: CompanyKind, foes: &[Band], friends: &[Band]) -> Fx {
     let def = company_def(kind);
@@ -58,7 +75,7 @@ fn man(kind: CompanyKind, foes: &[Band], friends: &[Band]) -> Fx {
         Role::Engine => worth /= 4,
         _ => {}
     }
-    worth
+    worth * proven(kind)
 }
 
 /// Fighting power of one side against the other.
@@ -83,7 +100,7 @@ pub fn chance(ours: Fx, theirs: Fx) -> Fx {
         () => ours / theirs,
     };
     let cube = r * r * r;
-    cube / (Fx::ONE + cube)
+    cube * cube / (Fx::ONE + cube * cube)
 }
 
 /// Chance of beating them on open ground.

@@ -3,6 +3,7 @@
 
 use crate::biomes::Biome;
 use crate::map::{GameMap, RegionId, Tile};
+use crate::water::Springs;
 use crate::math::{Fx, V2, dist2};
 use crate::sight::covers;
 use crate::map::Domain;
@@ -37,7 +38,8 @@ pub struct Ground {
     links: Vec<u8>,
     foot: Vec<Tile>,
     dry: Vec<u8>,
-    wet: Vec<bool>,
+    /// Where men who stand in a cell drink, if they can there.
+    drink: Vec<Option<Tile>>,
     hides: Vec<bool>,
     /// Tiles from the middle of the widest gap in the cell to its sides.
     room: Vec<u8>,
@@ -80,7 +82,7 @@ impl Ground {
             links: vec![0; cells * 2],
             foot: vec![Tile::new(0, 0); cells * 2],
             dry: vec![0; cells * 2],
-            wet: vec![false; cells * 2],
+            drink: vec![None; cells * 2],
             hides: vec![false; cells * 2],
             room: vec![0; cells * 2],
             ford: vec![false; cells * 2],
@@ -94,16 +96,15 @@ impl Ground {
             }
         }
         let mut region: Vec<Option<RegionId>> = vec![None; cells * 2];
-        let mut springs = Vec::new();
+        let springs = Springs::of(map);
         for c in 0..cells {
             let corner = Tile::new(c as i32 % side * CELL, c as i32 / side * CELL);
             let middle = corner.step(CELL / 2, CELL / 2).centre();
             let (mut sum, mut open, mut dry, mut trees) = (Fx::ZERO, 0i32, 0i32, 0i32);
             let mut best: Option<(Fx, Tile)> = None;
-            let mut fresh = false;
+            let mut pool: Option<(Fx, Tile)> = None;
             for t in (0..CELL * CELL).map(|n| corner.step(n % CELL, n / CELL)).filter(|&t| map.contains(t)) {
                 let info = map.tile(t);
-                fresh |= map.is_fresh_water(t) || matches!(info.cover, Biome::Ford | Biome::Oasis);
                 g.ford[c] |= info.cover == Biome::Ford;
                 if !map.passable(Domain::Land, t) {
                     continue;
@@ -117,9 +118,9 @@ impl Ground {
                 if best.is_none_or(|b| rank < b) {
                     best = Some(rank);
                 }
-            }
-            if fresh {
-                springs.push(c);
+                if springs.near(t.centre()) && pool.is_none_or(|b| rank < b) {
+                    pool = Some(rank);
+                }
             }
             let Some((_, foot)) = best else { continue };
             // A cell half shut is slower going than its open tiles say.
@@ -129,11 +130,7 @@ impl Ground {
             g.dry[c] = ((dry * 2 + open) / (2 * open)) as u8;
             g.hides[c] = trees * 2 >= open;
             region[c] = map.region(Domain::Land, foot.centre());
-        }
-        for c in springs {
-            for (n, _) in g.beside(c, 1) {
-                g.wet[n] = true;
-            }
+            g.drink[c] = pool.map(|p| p.1).filter(|t| map.region(Domain::Land, t.centre()) == region[c]);
         }
         if g.parted {
             g.launch(map, &mut region);
@@ -267,8 +264,8 @@ impl Ground {
         self.dry[self.cell(p)]
     }
 
-    pub fn wet(&self, p: V2) -> bool {
-        self.wet[self.cell(p)]
+    pub fn drink(&self, c: usize) -> Option<V2> {
+        self.drink[c].map(Tile::centre)
     }
 
     pub fn ford(&self, c: usize) -> bool {
@@ -298,7 +295,44 @@ impl Ground {
         s: &mut Scratch,
     ) {
         let by_sea = by_sea && self.parted;
-        let nodes = if by_sea { self.cost.len() } else { self.cells() };
+        let ashore = |p: &V2| {
+            let c = self.cell(*p);
+            let near = self.beside(c, 2).filter(|&(n, _)| self.open(n));
+            if self.open(c) { Some(c) } else { near.min_by_key(|&(n, (x, y))| (x * x + y * y, n)).map(|n| n.0) }
+        };
+        let starts: Vec<usize> = from.iter().filter_map(ashore).collect();
+        // A goal nobody can stand on is reached beside it, so go on a little.
+        let goal = goal.map(|p| self.cell(p)).filter(|&c| self.open(c));
+        self.flood(&starts, goal, by_sea, toll, out, s);
+    }
+
+    /// How far every cell of the sea is for the nearest of these ships.
+    pub fn sail(&self, from: &[V2], out: &mut Vec<u16>, s: &mut Scratch) {
+        let starts: Vec<usize> = from.iter().filter_map(|&p| self.afloat(p)).collect();
+        self.flood(&starts, None, false, |_| 0, out, s);
+    }
+
+    /// The best shore for men at `walk` to meet a ship at `sail` on the way that
+    /// `field` measures: whoever is there first waits for the other.
+    pub fn meeting(&self, walk: &[u16], sail: &[u16], field: &[u16]) -> Option<(usize, usize)> {
+        let cells = self.cells();
+        (0..cells)
+            .filter(|&c| walk[c] != FAR)
+            .filter_map(|c| {
+                let sea = cells + self.cell(self.quays[c]?.1.centre());
+                let (came, goes) = (*sail.get(sea)?, *field.get(sea)?);
+                (came != FAR && goes != FAR).then(|| (u32::from(walk[c].max(came)) + u32::from(goes), c, sea))
+            })
+            .min()
+            .map(|(_, c, sea)| (c, sea))
+    }
+
+    pub fn quay(&self, c: usize) -> Option<(Tile, Tile)> {
+        self.quays[c]
+    }
+
+    fn flood(&self, starts: &[usize], goal: Option<usize>, by_sea: bool, toll: impl Fn(usize) -> u32, out: &mut Vec<u16>, s: &mut Scratch) {
+        let nodes = if by_sea || starts.iter().any(|&c| c >= self.cells()) { self.cost.len() } else { self.cells() };
         out.clear();
         out.resize(nodes, FAR);
         s.lanes.resize_with(LANES, Vec::new);
@@ -306,23 +340,11 @@ impl Ground {
         s.tolls.clear();
         s.tolls.resize(nodes, UNASKED);
         let mut waiting = 0usize;
-        for &p in from {
-            let c = self.cell(p);
-            let c = if self.open(c) {
-                c
-            } else {
-                let near = self.beside(c, 2).filter(|&(n, _)| self.open(n));
-                match near.min_by_key(|&(n, (x, y))| (x * x + y * y, n)) {
-                    Some((n, _)) => n,
-                    None => continue,
-                }
-            };
+        for &c in starts {
             out[c] = 0;
             s.lanes[0].push(c as u16);
             waiting += 1;
         }
-        // A goal nobody can stand on is reached beside it, so go on a little.
-        let goal = goal.map(|p| self.cell(p)).filter(|&c| self.open(c));
         let side = self.side as isize;
         let hops = AROUND.map(|(x, y)| y as isize * side + x as isize);
         let mut d = 0u32;
@@ -466,8 +488,8 @@ impl Ground {
         for w in way.windows(2) {
             let (a, b) = (self.at(usize::from(w[0])), self.at(usize::from(w[1])));
             let c = usize::from(w[1]);
-            if self.wet[c] {
-                (now, spring) = (Fx::ZERO, Some(b));
+            if let Some(pool) = self.drink(c) {
+                (now, spring) = (Fx::ZERO, Some(pool));
                 continue;
             }
             let secs = b.sub(a).len() * i64::from(self.cost[c]) / TENTHS as i64 / speed.max(Fx::ONE);
@@ -509,9 +531,10 @@ impl Ground {
     /// The cell with water nearest by `field`.
     pub fn spring(&self, field: &[u16]) -> Option<(V2, Fx)> {
         (0..self.cells())
-            .filter(|&c| self.wet[c] && self.open(c) && field[c] != FAR)
-            .min_by_key(|&c| (field[c], c))
-            .map(|c| (self.at(c), Fx::from_num(field[c]) / TENTHS as i64))
+            .filter(|&c| field[c] != FAR)
+            .filter_map(|c| Some((field[c], c, self.drink(c)?)))
+            .min_by_key(|&(far, c, _)| (far, c))
+            .map(|(far, _, at)| (at, Fx::from_num(far) / TENTHS as i64))
     }
 
     /// An open place about `r` tiles from `centre` on the side of `toward`.
@@ -637,6 +660,39 @@ mod tests {
             let [(quay, berth), (beach, off)] = g.passage(&way).unwrap();
             let east = 20 + wide as i32;
             assert!(quay.tx < 20 && berth.tx >= 20 && off.tx < east && beach.tx >= east, "{quay:?} {berth:?} {off:?} {beach:?}");
+        }
+    }
+
+    #[test]
+    fn whoever_is_sent_to_drink_stands_where_he_can() {
+        let mut art = vec![vec!['.'; 80]; 80];
+        for (y, row) in art.iter_mut().enumerate() {
+            row[37 + y / 20] = '=';
+        }
+        let map = GameMap::from_ascii(&art.iter().map(|r| r.iter().collect::<String>() + "\n").collect::<String>());
+        let (g, springs) = (Ground::lay(&map), Springs::of(&map));
+        let pools: Vec<V2> = (0..g.cells()).filter_map(|c| g.drink(c)).collect();
+        assert!(pools.len() > 40 && pools.iter().all(|&p| springs.near(p)));
+        let (at, _) = g.spring(&measured(&g, v(4, 40))).unwrap();
+        assert!(springs.near(at));
+    }
+
+    #[test]
+    fn men_go_aboard_where_their_ship_can_meet_them() {
+        // A spit of land with sea on either side, and the far country beyond both.
+        let row = |y: usize| {
+            let land = |mark: &str, wide: usize| if (8..92).contains(&y) { mark.repeat(wide) } else { "~".repeat(wide) };
+            let (home, there) = if y == 50 { ("C", "V") } else { (".", ".") };
+            format!("{0}{1}{2}{0}{3}{4}\n", "~".repeat(20), land(home, 1), land(".", 19), land(there, 1), land(".", 39))
+        };
+        let g = Ground::lay(&GameMap::from_ascii(&(0..100).map(row).collect::<String>()));
+        let mut s = Scratch::default();
+        let (walk, mut sail, mut field) = (measured(&g, v(30, 40)), Vec::new(), Vec::new());
+        g.measure(&[v(80, 40)], None, true, |_| 0, &mut field, &mut s);
+        for (ship, east) in [(v(50, 40), true), (v(10, 40), false)] {
+            g.sail(&[ship], &mut sail, &mut s);
+            let (c, sea) = g.meeting(&walk, &sail, &field).unwrap();
+            assert_eq!(g.at(sea).x > 36, east, "{c} {:?}", g.at(sea));
         }
     }
 

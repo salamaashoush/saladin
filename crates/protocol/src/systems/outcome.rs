@@ -105,7 +105,7 @@ fn losses(world: &World, roll: &Roll, lay: Option<&Lay>) -> Bill {
                 let home = seat.is_some_and(|s| dist2(s.at, at) <= SUPPLY_RADIUS * SUPPLY_RADIUS);
                 bill.push((p, Toll::Dead, toll_man(kind, home)));
             }
-            Event::Shattered { company } => bill.extend(owner(company).map(|(p, _)| (p, Toll::Companies, TOLL_COMPANY))),
+            Event::Shattered { company } => bill.extend(owner(company).map(|(p, kind)| (p, Toll::Companies, toll_company(kind)))),
             Event::CommanderDown { player, .. } => {
                 let relic = get::<Council>(world, player)
                     .zip(get::<Realm>(world, player))

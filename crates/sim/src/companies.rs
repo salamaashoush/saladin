@@ -72,7 +72,7 @@ pub struct CompanyDef {
     /// Price of a full company.
     pub price: Goods,
     pub raise_secs: Fx,
-    /// Companies carried across water.
+    /// Companies carried across water. Ships outrun any march: the sea is a road.
     pub cargo: u8,
 }
 
@@ -201,7 +201,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Turcopoles",
-        weight: crate::fx!("0.75"),
+        weight: crate::fx!("0.65"),
         side: Some(Faction::Crusader),
         hp: 95,
         speed: crate::fx!("3.9"),
@@ -220,13 +220,13 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         hp: 95,
         attack: 12,
         braces: true,
-        price: Goods::of(&[(Good::Food, 110), (Good::Wood, 40), (Good::Gold, 25)]),
+        price: Goods::of(&[(Good::Food, 110), (Good::Wood, 20), (Good::Gold, 30)]),
         range: crate::fx!("1.5"),
         ..FOOT
     },
     CompanyDef {
         label: "Foot archers",
-        weight: crate::fx!("0.75"),
+        weight: crate::fx!("0.95"),
         side: Some(Faction::Ayyubid),
         role: Role::Missile,
         men: 15,
@@ -236,20 +236,20 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         armor: ArmorClass::Unarmored,
         speed: crate::fx!("2.4"),
         range: crate::fx!("8.5"),
-        price: Goods::of(&[(Good::Food, 110), (Good::Wood, 50), (Good::Gold, 15)]),
+        price: Goods::of(&[(Good::Food, 120), (Good::Wood, 45), (Good::Gold, 30)]),
         sight: crate::fx!("14"),
         ..FOOT
     },
     CompanyDef {
         label: "Turkmen horse",
-        weight: crate::fx!("0.75"),
+        weight: crate::fx!("0.6"),
         side: Some(Faction::Ayyubid),
         men: 10,
         hp: 90,
         attack: 10,
         speed: crate::fx!("4"),
         range: crate::fx!("6"),
-        price: Goods::of(&[(Good::Food, 100), (Good::Wood, 40), (Good::Gold, 60)]),
+        price: Goods::of(&[(Good::Food, 100), (Good::Wood, 30), (Good::Gold, 60)]),
         strike_ticks: 10,
         ..HORSE
     },
@@ -309,12 +309,12 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         weight: Fx::ZERO,
         hp: 260,
         attack: 0,
-        speed: crate::fx!("3"),
+        speed: crate::fx!("4"),
         armor: ArmorClass::Leather,
         radius: crate::fx!("0.5"),
         sight: crate::fx!("12"),
         price: Goods::of(&[(Good::Wood, 120)]),
-        cargo: 1,
+        cargo: 2,
         ..HULL
     },
     CompanyDef {
@@ -322,7 +322,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         hp: 560,
         attack: 13,
         strike_ticks: 9,
-        speed: crate::fx!("3.8"),
+        speed: crate::fx!("5"),
         range: crate::fx!("7"),
         price: Goods::of(&[(Good::Food, 60), (Good::Wood, 180), (Good::Gold, 40)]),
         cargo: 1,
@@ -336,11 +336,11 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         attack: 26,
         damage: DamageType::Bolt,
         strike_ticks: 16,
-        speed: crate::fx!("2.5"),
+        speed: crate::fx!("3.3"),
         range: crate::fx!("9"),
         radius: Fx::ONE,
         price: Goods::of(&[(Good::Food, 80), (Good::Wood, 280), (Good::Gold, 110)]),
-        cargo: 2,
+        cargo: 3,
         raise_secs: crate::fx!("50"),
         ..HULL
     },
@@ -351,7 +351,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         attack: 34,
         damage: DamageType::Siege,
         strike_ticks: 14,
-        speed: crate::fx!("4"),
+        speed: crate::fx!("5.2"),
         range: crate::fx!("4"),
         price: Goods::of(&[(Good::Food, 40), (Good::Wood, 180), (Good::Gold, 60), (Good::Pitch, 6)]),
         raise_secs: crate::fx!("40"),

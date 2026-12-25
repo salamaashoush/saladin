@@ -138,7 +138,7 @@ mod tests {
     fn a_misjudgement_is_steady_and_bounded() {
         for salt in 0..200 {
             let v = misjudge(Fx::from_num(10), 40, salt);
-            assert!(v >= 6 && v <= 14 && v == misjudge(Fx::from_num(10), 40, salt));
+            assert!((6..=14).contains(&v) && v == misjudge(Fx::from_num(10), 40, salt));
         }
     }
 }

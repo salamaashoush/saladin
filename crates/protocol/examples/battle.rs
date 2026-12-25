@@ -2,6 +2,8 @@
 //!
 //! cargo run --release -p saladin-protocol --example battle [runs] [name]
 //!
+//! cargo run --release -p saladin-protocol --example battle draws [fights]
+//!
 //! With a name only the matchups that contain it are fought, and the first run of
 //! each is told second by second.
 
@@ -401,8 +403,65 @@ fn header(title: &str) {
     println!("{:52} {:>5} {:>5} {:>9} {:>7} {:>10} {:>9} {:>7}", "", "win A", "win B", "lost A", "lost B", "at break", "length", "held");
 }
 
+/// Fights between hosts drawn by lot, one line each: what either side brought and
+/// who won. `scripts/odds.py` fits the bots' judgement of a fight to them.
+fn draws(fights: u32) {
+    use CompanyKind::*;
+    let art = meadow(72);
+    for kind in [Levy, Sergeants, Crossbows, Knights, Turcopoles, SpearGuard, Archers, Turkmens, Mamluks] {
+        let d = company_def(kind);
+        let (bite, armor) = (saladin_sim::combat::DAMAGE_MATRIX[d.damage as usize], d.armor as usize);
+        println!(
+            "# {kind:?} {:?} {} {} {} {} {} {} {} {}",
+            d.role, d.hp, d.attack, d.strike_ticks, d.charge, u8::from(d.braces), d.men, d.weight, armor
+        );
+        println!("% {kind:?} {} {} {} {}", bite[0], bite[1], bite[2], bite[3]);
+    }
+    let next = std::sync::atomic::AtomicU32::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..16 {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n >= fights {
+                        break;
+                    }
+                    let roll = |salt: u32, of: u32| hash2_u32(n as i32, 0x51, salt) % of;
+                    let points = 2.0 + f64::from(roll(1, 60)) / 10.0;
+                    let sides: [Side; 2] = std::array::from_fn(|side| {
+                        let own = 100 * (side as u32 + 1);
+                        let kinds = if roll(own, 2) == 0 {
+                            [Sergeants, Sergeants, Knights, Crossbows, Turcopoles, Levy]
+                        } else {
+                            [SpearGuard, SpearGuard, Mamluks, Archers, Turkmens, Levy]
+                        };
+                        let mut left = points * (0.75 + f64::from(roll(own + 1, 50)) / 100.0);
+                        let mut army = Vec::new();
+                        while left > 0.3 && army.len() < 14 {
+                            let kind = kinds[roll(own + 2 + army.len() as u32, if points > 3.0 { 11 } else { 10 }) as usize / 2];
+                            let def = company_def(kind);
+                            let weight: f64 = def.weight.to_num();
+                            let share = (left / weight).min(1.0);
+                            army.push((kind, ((share * f64::from(def.men)) as usize).max(3)));
+                            left -= weight * share;
+                        }
+                        Side { army, plan: vec![(0, Plan::Captain)], place: (0, 0), facing: None }
+                    });
+                    let mut out = Result::default();
+                    trial(&art, &sides, n % 23, &mut out);
+                    let says = |s: &Side| s.army.iter().map(|(k, m)| format!("{k:?}:{m}")).collect::<Vec<_>>().join(",");
+                    println!("{} {} {} {:.3} {:.3}", says(&sides[0]), says(&sides[1]), out.wins[0], out.lost[0], out.lost[1]);
+                }
+            });
+        }
+    });
+}
+
 fn main() {
     use CompanyKind::*;
+    if std::env::args().nth(1).as_deref() == Some("draws") {
+        return draws(std::env::args().nth(2).and_then(|n| n.parse().ok()).unwrap_or(2000));
+    }
     let runs = std::env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(10);
     let field = meadow(72);
 

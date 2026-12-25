@@ -525,8 +525,9 @@ pub fn step(step: Step, test: Test, secs: u64) -> PlannedStep {
 /// Seconds until its ships have brought the last of so many companies over, beyond
 /// what the way of so many tiles takes the first.
 fn ferried(h: &Hand, companies: usize, way: Fx) -> u64 {
-    let trips = companies.div_ceil(h.hulls.len().max(1)) as u64;
-    let there = (way / company_def(saladin_sim::CompanyKind::Barge).speed).to_num::<u64>();
+    let barge = company_def(saladin_sim::CompanyKind::Barge);
+    let trips = companies.div_ceil(h.hulls.len().max(1) * usize::from(barge.cargo)) as u64;
+    let there = (way / barge.speed).to_num::<u64>();
     trips * MOORING + trips.saturating_sub(1) * there * 2
 }
 
@@ -816,11 +817,11 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
         p.steps.push(step(Step::Muster { at: Tile::under(f.at), strength: f.ids.len() as u8 }, Test::Arrived, 60));
     }
     let (dry, spring) = ground.thirst(&road, PACE, f.thirst);
-    if h.rules.has(saladin_sim::Rules::WATER) && dry > 55 {
-        if let Some(at) = spring.or_else(|| detour(desk, f.at, &fields, far)) {
-            p.steps.push(step(Step::Drink { at: Tile::under(at) }, Test::Arrived, travel(far) + over + 20));
+    if h.rules.has(saladin_sim::Rules::WATER) && dry > 55
+        && let Some(at) = spring.or_else(|| detour(desk, f.at, &fields, far)) {
+            let way = ground.walk(&desk.study.measure(f.at, None, desk.sails, |_| 0), at).unwrap_or(far);
+            p.steps.push(step(Step::Drink { at: Tile::under(at) }, Test::Arrived, travel(way) + over + 20));
         }
-    }
     match goal {
         Goal::Claim => {
             p.reason = match a.owner {
@@ -945,10 +946,10 @@ fn detour(desk: &mut Desk, from: V2, field: &[u16], far: Fx) -> Option<V2> {
     let ground = desk.study.ground();
     let here = desk.study.measure(from, None, false, |_| 0);
     let best = (0..ground.cells())
-        .filter(|&c| here[c] != u16::MAX && field[c] != u16::MAX && ground.wet(ground.at(c)) && ground.open(c))
+        .filter(|&c| here[c] != u16::MAX && field[c] != u16::MAX && ground.drink(c).is_some())
         .min_by_key(|&c| (u32::from(here[c]) + u32::from(field[c]), c))?;
     let round = Fx::from_num(u32::from(here[best]) + u32::from(field[best])) / 10;
-    (round < far * fx!("1.5")).then(|| ground.at(best))
+    ground.drink(best).filter(|_| round < far * fx!("1.5"))
 }
 
 /// A hiding place beside a narrow stretch of the road he is on, that we reach

@@ -8,6 +8,9 @@
 //!                                         last IDLE of them empty: how each ended
 //!   war cost  [seed] [minutes]            the price of seven bots, tick by tick
 //!
+//!   war gap   [seeds] [minutes]           the two sides under equal bots, each
+//!                                         in either seat: who is ahead, and at what
+//!
 //! `WATCH`, `FROM` and `STEP` follow one player's companies in `tell`.
 //! Without a `THEATRE` the seed picks one.
 //! `PLAYERS`, `THEATRE`, `LEVELS` (e.g. 210) and `PERSONAS` (e.g. 0123) set the table.
@@ -19,6 +22,7 @@ use saladin_protocol::systems::bot;
 use saladin_protocol::*;
 use saladin_sim::mind::{Goal, Turn};
 use saladin_sim::*;
+use bevy_ecs::relationship::RelationshipTarget;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -449,7 +453,7 @@ fn ends(matches: u64, minutes: u64) {
                     }
                     let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
                     let (mut blow, mut holders, mut razed) = (None, BTreeMap::<u64, u64>::new(), 0);
-                    let (mut loose, mut stormed) = (Loose::default(), Vec::new());
+                    let (mut loose, mut stuck, mut stormed) = (Loose::default(), Stuck::default(), Vec::new());
                     let (mut taken, mut rode) = (Vec::new(), BTreeMap::<u64, (V2, u64)>::new());
                     let mut homes = BTreeMap::<u64, V2>::new();
                     while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
@@ -464,6 +468,7 @@ fn ends(matches: u64, minutes: u64) {
                             }
                         }
                         loose.look(w, u64::from(players));
+                        stuck.look(w, u64::from(players));
                         if tick == 1 {
                             homes = w.query::<(&Owner, &Building)>().iter(w).filter(|(_, b)| b.kind == BuildingKind::Keep).map(|(o, b)| (o.0, b.centre())).collect();
                         }
@@ -509,6 +514,7 @@ fn ends(matches: u64, minutes: u64) {
                         let paid: Vec<String> = Toll::ALL.iter().filter(|t| c.tolls[**t as usize] > 0).map(|t| format!("{t:?} {}", c.tolls[*t as usize] / 10)).collect();
                         told += &format!("\n    {p}: Cause {} fallen {} taken {} times | {}", c.left / 10, r.fallen_at.map_or("-".into(), clock), get::<Tally>(w, p).map_or(0, |t| t.captured), paid.join(", "));
                     }
+                    told.extend(stuck.spells.iter().map(|s| format!("\n    stuck: {s}")));
                     println!("{told}");
                     done.lock().unwrap().push((over, ended));
                 }
@@ -550,6 +556,118 @@ impl Loose {
     }
 }
 
+/// How two seats of different sides compare while a match runs: the first side of
+/// `Faction` less the second, averaged over many matches.
+fn gap(matches: u64, minutes: u64) {
+    let next = std::sync::atomic::AtomicU64::new(0);
+    let done = std::sync::Mutex::new(Vec::<(u64, [f64; 14])>::new());
+    std::thread::scope(|s| {
+        for _ in 0..number("THREADS", 16) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n >= matches * 2 {
+                        break;
+                    }
+                    let mut t = Table::set(11 + n / 2 * 7, 2, &digits("LEVELS"), &digits("PERSONAS"), 2 + n % 2);
+                    let mut held = [0.0; 2];
+                    while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
+                        step(t.world());
+                        let w = t.world();
+                        let tick = w.resource::<Tick>().0;
+                        if tick.is_multiple_of(200) {
+                            let city = w.query::<(&Owner, &Site)>().iter(w).find(|(_, s)| s.kind == SiteKind::City).map(|(o, _)| o.0);
+                            if let Some(p @ 1..=2) = city {
+                                held[p as usize - 1] += 1.0 / 6.0;
+                            }
+                        }
+                        if !tick.is_multiple_of(5 * 1200) {
+                            continue;
+                        }
+                        let mut of = [[0.0; 14]; 2];
+                        for p in 1..=2u64 {
+                            let side = get::<Realm>(w, p).unwrap().faction as usize;
+                            let (led, cap) = commands::strength_led(w, p);
+                            let tally = get::<Tally>(w, p).unwrap();
+                            let (slain, lost) = (f64::from(tally.slain), f64::from(tally.lost));
+                            let cause = get::<Cause>(w, p).unwrap();
+                            let left = f64::from(cause.left) / 10.0;
+                            let tolls = cause.tolls.map(|t| f64::from(t) / 10.0);
+                            let people = count::<Settler>(w, p, |_| true) as f64;
+                            let own = [left, people, led.to_num(), cap.to_num(), held[p as usize - 1], slain, lost];
+                            of[side][..7].copy_from_slice(&own);
+                            of[side][7..].copy_from_slice(&tolls);
+                        }
+                        done.lock().unwrap().push((tick / 1200, std::array::from_fn(|i| of[0][i] - of[1][i])));
+                    }
+                }
+            });
+        }
+    });
+    let done = done.into_inner().unwrap();
+    println!("{:?} less {:?}: mean gap and its error", Faction::ALL[0], Faction::ALL[1]);
+    for minute in (5..=minutes).step_by(5) {
+        let of: Vec<_> = done.iter().filter(|d| d.0 == minute).map(|d| d.1).collect();
+        let n = of.len() as f64;
+        let line: Vec<String> = ["cause", "people", "led", "cap", "city", "slain", "lost", "tolls: city", "country", "open", "dead", "companies", "commander", "keep"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mean = of.iter().map(|v| v[i]).sum::<f64>() / n;
+                let spread = (of.iter().map(|v| (v[i] - mean).powi(2)).sum::<f64>() / n / n).sqrt();
+                format!("{name} {mean:+.1}~{spread:.1}")
+            })
+            .collect();
+        println!("minute {minute:2}, {n} matches: {}", line.join("  "));
+    }
+}
+
+/// Hosts that stood still far from where their plan takes them.
+#[derive(Default)]
+struct Stuck {
+    since: BTreeMap<u64, (u64, V2)>,
+    spells: Vec<String>,
+}
+
+impl Stuck {
+    fn look(&mut self, w: &mut World, players: u64) {
+        let tick = w.resource::<Tick>().0;
+        if !tick.is_multiple_of(100) {
+            return;
+        }
+        for p in 1..=players {
+            let plan = get::<Mind>(w, p).and_then(|m| m.plan.clone()).filter(|p| {
+                matches!(p.goal, Goal::Claim | Goal::Besiege | Goal::Meet | Goal::Relieve) && p.method != saladin_sim::mind::Method::Stand
+            });
+            let sent: Vec<u64> = get::<Mind>(w, p)
+                .map(|m| m.wits.duties.iter().filter(|d| d.post == saladin_sim::mind::Post::Host).map(|d| d.company).collect())
+                .unwrap_or_default();
+            let at: Vec<(i32, V2)> = w
+                .query::<(&GameId, &Route, &Men)>()
+                .iter(w)
+                .filter(|(id, ..)| sent.contains(&id.0))
+                .map(|(_, r, m)| (m.iter().count() as i32, r.anchor))
+                .collect();
+            let men: i32 = at.iter().map(|a| a.0).sum();
+            let body = at.iter().max_by_key(|a| at.iter().filter(|b| dist(a.1, b.1) < 20).map(|b| b.0).sum::<i32>()).map(|a| a.1);
+            let (Some(plan), Some(body)) = (plan, body.filter(|_| men > 0)) else {
+                self.since.remove(&p);
+                continue;
+            };
+            let held = *self.since.entry(p).or_insert((tick, body));
+            if dist(held.1, body) > 6 || dist(body, plan.place.centre()) < 40 {
+                self.since.insert(p, (tick, body));
+            } else if tick - held.0 == 1600 {
+                let t = |v: V2| format!("{},{}", v.x.to_num::<i32>(), v.y.to_num::<i32>());
+                self.spells.push(format!(
+                    "{p} from {} at {}: {:?} {:?} at {}, step {:?}",
+                    clock(held.0), t(body), plan.goal, plan.spot, t(plan.place.centre()), plan.step().map(|s| s.step)
+                ));
+            }
+        }
+    }
+}
+
 fn city(w: &mut World) -> String {
     let city = w.query::<(&Owner, &Site)>().iter(w).find(|(_, s)| s.kind == SiteKind::City).map(|(o, s)| (o.0, *s));
     let Some((owner, s)) = city else { return String::new() };
@@ -576,6 +694,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("cost") => cost(arg(1, 4), arg(2, 20), arg(3, 3)),
         Some("ends") => ends(arg(1, 8), arg(2, 45)),
+        Some("gap") => gap(arg(1, 32), arg(2, 20)),
         Some("lands") => lands(arg(1, 8)),
         Some("duel") => duel(arg(1, 4), arg(2, 40)),
         _ => tell(arg(1, 4), arg(2, 20)),

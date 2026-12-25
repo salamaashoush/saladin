@@ -9,13 +9,17 @@ use super::marshal::{duty, unsettle};
 use crate::*;
 use saladin_sim::map::RegionId;
 use saladin_sim::mind::{Passage, Seen};
+use saladin_sim::planner::Ground;
 use saladin_sim::planner::odds::points;
-use saladin_sim::{Fx, Intent, SiteKind, Task, V2, dist, fx};
+use saladin_sim::{Fx, Intent, SiteKind, Task, V2, company_def, dist, fx};
 
 /// Tiles from the quay within which men are at hand to go aboard, and from its
 /// place within which a ship is there.
 const AT_HAND: Fx = fx!("10");
 const MOORED: Fx = fx!("2.5");
+/// Tiles from the quay within which a company is still waited for by a ship that
+/// has others aboard.
+const CLOSE_BEHIND: Fx = fx!("40");
 /// Tiles from an enemy castle nobody lands or sails in unless he has to.
 const BATTERED: Fx = fx!("24");
 /// Tiles off his shore from which a ship looks at a rival's seat.
@@ -39,20 +43,41 @@ fn leads(p: &Passage, from: RegionId, to: RegionId) -> bool {
     p.from == from && p.to == to
 }
 
-/// The shortest way over for somebody at `start`, by shores nobody defends.
-fn chart(desk: &mut Desk, h: &Hand, mind: &Mind, start: usize, to: V2) -> Option<Passage> {
+/// How far everything is from where he is going, by shores nobody defends. The
+/// land he is leaving is no way there: whoever is afloat would be set down on it
+/// again.
+fn chart(desk: &mut Desk, h: &Hand, mind: &Mind, leaving: Option<RegionId>, to: V2) -> Vec<u16> {
     let ground = desk.study.ground();
-    let goal = h.land(to)?;
     let foes = mind.sightings.iter().filter(|s| matches!(s.what, Seen::Company { .. }) && h.tick - s.tick < FRESH * 6);
     let shun: Vec<V2> = mind.wits.rivals.iter().map(|r| r.seat.centre()).chain(foes.map(|s| s.at)).collect();
-    let field = desk.study.measure(to, None, true, |c| {
+    desk.study.measure(to, None, true, |c| {
         let p = ground.at(c);
+        if c < ground.cells() && leaving.is_some() && h.land(p) == leaving {
+            return u32::MAX;
+        }
         if shun.iter().any(|&s| dist(s, p) <= BATTERED) { 400 } else { 0 }
-    });
-    let way = ground.way_from(&field, start);
-    let [(quay, berth), (beach, off)] = ground.passage(&way)?;
+    })
+}
+
+/// The way over for men on this shore: they are met where they and a ship can
+/// both be soonest.
+fn crossing(desk: &mut Desk, h: &Hand, mind: &Mind, from: V2, to: V2) -> Option<Passage> {
+    let ground = desk.study.ground();
+    let field = chart(desk, h, mind, h.land(from), to);
+    let walk = desk.study.measure(from, None, false, |_| 0);
+    let ships: Vec<V2> = h.hulls.iter().map(|s| s.at).collect();
+    let sail = desk.study.sail(&ships);
+    let (shore, sea) = ground.meeting(&walk, &sail, &field)?;
+    let p = landing(h, &ground, &field, sea, to)?;
+    let (quay, berth) = ground.quay(shore)?;
+    Some(Passage { from: h.land(quay.centre())?, quay, berth, ..p })
+}
+
+/// Where a ship on this cell of the sea sets its men down.
+fn landing(h: &Hand, ground: &Ground, field: &[u16], sea: usize, to: V2) -> Option<Passage> {
+    let [(quay, berth), (beach, off)] = ground.passage(&ground.way_from(field, sea))?;
     // Where the way leads over a third country, the first landing is there.
-    let landed = h.land(beach.centre()).unwrap_or(goal);
+    let landed = h.land(beach.centre()).or(h.land(to))?;
     Some(Passage { from: h.land(quay.centre())?, to: landed, quay, berth, off, beach })
 }
 
@@ -64,6 +89,24 @@ pub fn go(desk: &mut Desk, b: &Own, task: Task, at: V2, subject: u64) {
     }
 }
 
+/// Bring a ship to the quay and as many as it has room for aboard, those at hand
+/// first. They are taken off the list of those who wait.
+fn load(desk: &mut Desk, h: &Hand, ship: &Own, p: Passage, room: usize, waiting: &mut Vec<(Passage, Fx, u64)>) {
+    go(desk, ship, Task::March, p.berth.centre(), 0);
+    let moored = dist(ship.at, p.berth.centre()) <= MOORED;
+    let mut left = room;
+    waiting.retain(|&(way, far, id)| {
+        let Some(b) = h.band(id).filter(|_| way == p && left > 0) else { return true };
+        left -= 1;
+        if far > AT_HAND {
+            go(desk, b, Task::March, p.quay.centre(), 0);
+        } else if moored {
+            go(desk, b, Task::Occupy, ship.at, ship.id);
+        }
+        false
+    });
+}
+
 pub fn sail(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if h.hulls.is_empty() {
         mind.wits.passages.clear();
@@ -71,16 +114,44 @@ pub fn sail(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     }
     let ground = desk.study.ground();
     let mut used: Vec<Passage> = Vec::new();
+    let mut waiting: Vec<(Passage, Fx, u64)> = Vec::new();
+    for d in mind.wits.duties.clone() {
+        let Some(b) = h.band(d.company).filter(|b| b.host == 0 && !b.broken) else { continue };
+        let Some((from, to)) = h.land(b.at).zip(h.land(d.at)).filter(|(a, b)| a != b) else { continue };
+        let known = used.iter().chain(&mind.wits.passages).find(|p| leads(p, from, to)).copied();
+        let way = known.or_else(|| crossing(desk, h, mind, b.at, d.at));
+        let Some(p) = way else { continue };
+        used.push(p);
+        waiting.push((p, dist(b.at, p.quay.centre()), b.id));
+    }
+    waiting.sort_unstable();
     let mut idle: Vec<&Own> = Vec::new();
     for ship in &h.hulls {
-        let Some(cargo) = h.bands.iter().find(|b| b.host == ship.id) else {
-            idle.push(ship);
+        let mut aboard = h.bands.iter().filter(|b| b.host == ship.id);
+        let boards = |id: u64| h.band(id).is_some_and(|b| b.order.task == Task::Occupy && b.order.subject == ship.id);
+        let called = waiting.iter().find(|w| boards(w.2)).map(|w| w.0);
+        let Some(cargo) = aboard.next() else {
+            match called {
+                Some(p) => load(desk, h, ship, p, usize::from(company_def(ship.kind).cargo), &mut waiting),
+                None => idle.push(ship),
+            }
             continue;
         };
+        let room = usize::from(company_def(ship.kind).cargo).saturating_sub(1 + aboard.count());
         let to = duty(mind, cargo.id).map_or(h.seat, |d| d.at);
         let Some(land) = h.land(to) else { continue };
+        // Whoever is close behind is waited for: the way is long and the hold is not full.
+        let here = waiting.iter().find(|w| w.0.to == land && w.1 <= CLOSE_BEHIND && dist(ship.at, w.0.berth.centre()) <= MOORED);
+        if let Some(p) = here.map(|w| w.0).filter(|_| room > 0) {
+            load(desk, h, ship, p, room, &mut waiting);
+            continue;
+        }
         let known = mind.wits.passages.iter().filter(|p| p.to == land).min_by_key(|p| dist(p.off.centre(), ship.at)).copied();
-        let way = known.or_else(|| chart(desk, h, mind, ground.afloat(ship.at)?, to));
+        let way = known.or_else(|| {
+            let home = h.land(h.seat).filter(|&l| l != land);
+            let field = chart(desk, h, mind, home, to);
+            landing(h, &ground, &field, ground.afloat(ship.at)?, to)
+        });
         let Some(p) = way else { continue };
         if dist(ship.at, p.off.centre()) <= MOORED {
             desk.orders.push(PlayerCommand::Unload { host: ship.id, to: p.beach.centre() });
@@ -90,43 +161,17 @@ pub fn sail(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         used.push(p);
     }
-    let mut waiting: Vec<(Passage, u64)> = Vec::new();
-    for d in mind.wits.duties.clone() {
-        let Some(b) = h.band(d.company).filter(|b| b.host == 0 && !b.broken) else { continue };
-        let Some((from, to)) = h.land(b.at).zip(h.land(d.at)).filter(|(a, b)| a != b) else { continue };
-        let known = used.iter().chain(&mind.wits.passages).find(|p| leads(p, from, to)).copied();
-        let way = known.or_else(|| chart(desk, h, mind, ground.cell(b.at), d.at));
-        let Some(p) = way else { continue };
-        used.push(p);
-        waiting.push((p, b.id));
-    }
     used.sort_unstable();
     used.dedup();
     mind.wits.passages = used;
-    let boards = |id: u64, ship: u64| {
-        h.band(id).is_some_and(|b| b.order.task == Task::Occupy && b.order.subject == ship)
-    };
-    // Whoever has been told to go aboard is waited for.
-    idle.retain(|ship| {
-        let Some(i) = waiting.iter().position(|w| boards(w.1, ship.id)) else { return true };
-        let (p, _) = waiting.remove(i);
-        go(desk, ship, Task::March, p.berth.centre(), 0);
-        false
-    });
-    waiting.sort_by_key(|(p, id)| (*p, h.band(*id).map_or(Fx::MAX, |b| dist(b.at, p.quay.centre())), *id));
-    for (p, id) in waiting {
-        let Some(b) = h.band(id) else { continue };
-        let ship = idle.iter().enumerate().min_by_key(|(_, s)| (dist(s.at, p.berth.centre()), s.id)).map(|(i, s)| (i, *s));
-        let near = dist(b.at, p.quay.centre()) <= AT_HAND;
-        if let Some((i, ship)) = ship {
-            idle.remove(i);
-            go(desk, ship, Task::March, p.berth.centre(), 0);
-            if near && dist(ship.at, p.berth.centre()) <= MOORED {
-                go(desk, b, Task::Occupy, ship.at, ship.id);
-                continue;
-            }
-        }
-        if !near {
+    while let Some(&(p, ..)) = waiting.first() {
+        let near = idle.iter().enumerate().min_by_key(|(_, s)| (dist(s.at, p.berth.centre()), s.id)).map(|(i, _)| i);
+        let Some(i) = near else { break };
+        let ship = idle.remove(i);
+        load(desk, h, ship, p, usize::from(company_def(ship.kind).cargo), &mut waiting);
+    }
+    for (p, far, id) in waiting {
+        if let Some(b) = h.band(id).filter(|_| far > AT_HAND) {
             go(desk, b, Task::March, p.quay.centre(), 0);
         }
     }

@@ -129,14 +129,17 @@ fn found_town(world: &mut World, map: &Map, seat: &SeatSetup, keep: Tile) {
     let stand = Route { anchor: spot.centre(), arrived: true, ..Route::default() };
     spawn(world, (Owner(player), Body::at(spot.centre(), 0), Health::full(COMMANDER_HP), Commander::default(), stand));
 
-    let kind = match seat.faction {
-        Faction::Ayyubid => CompanyKind::SpearGuard,
-        Faction::Crusader => CompanyKind::Sergeants,
+    // Both sides begin with as much strength, whatever their first company weighs.
+    let escort: &[(CompanyKind, usize)] = match seat.faction {
+        Faction::Ayyubid => &[(CompanyKind::SpearGuard, 14), (CompanyKind::Archers, 5)],
+        Faction::Crusader => &[(CompanyKind::Sergeants, 12)],
     };
     let middle = map.size() / 2;
     let facing = saladin_sim::formation::heading_of(Tile::new(middle, middle).centre().sub(keep.centre()));
-    let muster = spots.nth(12).unwrap_or(keep).centre();
-    raise_company(world, player, kind, usize::from(company_def(kind).men), muster, facing);
+    for &(kind, men) in escort {
+        let muster = spots.nth(12).unwrap_or(keep).centre();
+        raise_company(world, player, kind, men, muster, facing);
+    }
 }
 
 pub fn spawn_settler(world: &mut World, player: u64, at: V2) -> u64 {

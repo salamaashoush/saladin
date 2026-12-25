@@ -201,7 +201,7 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
         let domain = company_def(m.kind).domain;
         // Each company keeps its own place in the line where the ground allows,
         // and otherwise closes on the point that was clicked.
-        let reach = |p: V2, r: i32| map.nearest_open(domain, p, r).filter(|&p| map.connected(domain, m.pos, p));
+        let reach = |p: V2, r: i32| map.nearest_reachable(domain, m.pos, p, r);
         let refuge = (intent.task == Task::Withdraw).then(|| refuge(world, player, m.pos)).flatten();
         if domain == Domain::Land
             && let Some(ward) = &mut ward

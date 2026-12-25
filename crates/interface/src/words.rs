@@ -147,9 +147,9 @@ pub fn company_line(k: CompanyKind) -> (&'static str, &'static str) {
         CompanyKind::Naffatun => ("Throws fire at engines and gates.", "It must come very close. Fire shakes men and lights dry grass."),
         CompanyKind::Ram => ("Opens gates.", "Its hides turn arrows. Men with axes stop it, and so does a ditch."),
         CompanyKind::Mangonel => ("Breaks walls and nerve from afar.", "Slow and nearly helpless. Leave a company with it."),
-        CompanyKind::Barge => ("Carries one company over water.", "It cannot fight. What it carries drowns with it."),
+        CompanyKind::Barge => ("Carries two companies over water.", "It cannot fight. What it carries drowns with it."),
         CompanyKind::Galley => ("Oars, bows and a ram.", "Send it at a ship to ram and board her. Soldiers aboard decide the boarding. Off a beach it shoots what stands there."),
-        CompanyKind::RoundShip => ("A castle that sails. Carries two companies.", "Hard to board and slow to turn. Fire is what it fears."),
+        CompanyKind::RoundShip => ("A castle that sails. Carries three companies.", "Hard to board and slow to turn. Fire is what it fears."),
         CompanyKind::FireGalley => ("Throws fire over ships and quays.", "Burns timber fast and a harbour with it. Few hands aboard, so never let it be boarded."),
     }
 }

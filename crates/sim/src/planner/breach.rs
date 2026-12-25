@@ -111,7 +111,7 @@ pub fn fastest(m: &Memory, means: &Means) -> Option<(Method, Fx)> {
     ];
     if hands >= CREW / 2 {
         ways.push(sap_secs(m.kind, m.level).map(|s| (Method::Sap, s * CREW / hands)));
-        ways.push(ladders_reach(m.kind, m.level).then(|| (Method::Escalade, LADDER_SECS)));
+        ways.push(ladders_reach(m.kind, m.level).then_some((Method::Escalade, LADDER_SECS)));
     }
     let narrow = structure_def(m.kind).size == (1, 1);
     let through = |(how, secs): (Method, Fx)| (how, if narrow && how != Method::Escalade { secs * FILE } else { secs });

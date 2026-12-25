@@ -958,8 +958,8 @@ fn behind_a_closed_wall_the_work_goes_on() {
         let hold = Intent::to(Task::Hold, Tile::new(51, 32).centre());
         give(app.world_mut(), 2, C::Order { companies: vec![camp], intent: hold, queued: false });
         run(&mut app, 20 * TICKS_PER_SECOND);
-        let busy = mine(app.world_mut()).iter().filter(|s| s.1.x > 34 && s.2.errand == Errand::Working).count();
-        busy
+        
+        mine(app.world_mut()).iter().filter(|s| s.1.x > 34 && s.2.errand == Errand::Working).count()
     };
     assert!(at_work(true) >= 2, "they hid behind their own wall");
     assert_eq!(at_work(false), 0);

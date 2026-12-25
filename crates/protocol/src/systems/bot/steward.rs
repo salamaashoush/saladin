@@ -429,7 +429,7 @@ fn alarm(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
 
 /// People a town needs at work before it can spare any for a second company.
 /// Whoever drafts them earlier stays the smaller town for the whole war.
-const FIRST_HANDS: i32 = 6;
+const FIRST_HANDS: i32 = 13;
 
 /// What to raise next: whatever adds most, for its price, to the host as it
 /// stands against the enemy as he is known.
@@ -461,7 +461,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     }
     // Every company takes hands from the fields and bread from the store: a town
     // carries only so many before it is a village with an army.
-    let carries = (Fx::from_num(h.heads - FIRST_HANDS) / i64::from(h.skill.hands_each)).max(fx!("1.2"));
+    let carries = (Fx::from_num(h.heads - FIRST_HANDS) / i64::from(h.skill.hands_each)).max(fx!("0.6"));
     if led >= carries && danger <= home {
         return;
     }
