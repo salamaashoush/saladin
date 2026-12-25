@@ -1,4 +1,4 @@
-"""Rock broken along its beds: cliffs, fallen blocks, scree and river gravel."""
+"""Rock broken along its beds: fallen blocks, scree and river gravel."""
 
 import math
 
@@ -132,49 +132,6 @@ def mound(s, rx, rz, height, color, seg=14, back=False):
     s.add(points, faces, colors, STONE)
 
 
-def buttress(n, low):
-    """Pillars of sound rock standing out of a cliff, jointed upright and bedded level. Its back (-z) goes into the face."""
-    s = Sculpt("cliff_buttress", n)
-    tall = (3.0, 2.3, 3.7)[n - 1]
-    # x, z, width, depth, share of the height
-    pillars = [(0.05, 0.12, 0.95, 1.15, 1.0), (-0.66, -0.10, 0.80, 0.95, 0.80), (0.70, -0.06, 0.74, 0.95, 0.62), (-0.24, 0.52, 0.72, 0.62, 0.50), (0.42, 0.50, 0.60, 0.60, 0.33), (-0.98, 0.18, 0.52, 0.60, 0.30)]
-    if n == 2:
-        pillars = [(-x, z, w, d, h) for x, z, w, d, h in pillars[:5]]
-    for index, (x, z, w, d, share) in enumerate(pillars[: 4 if low else 6]):
-        high, y = tall * share * s.random.uniform(0.94, 1.06), -0.30
-        turn = x * 0.45 + s.random.uniform(-0.08, 0.08)
-        beds = 1 if low else max(1, round(high / 0.85))
-        tint = mixed(PALE, WARM, s.random.uniform(0.1, 0.7))
-        for bed in range(beds):
-            h = (high + 0.30) / beds
-            k = 1 - 0.13 * bed / max(1, beds - 1) if beds > 1 else 0.94
-            slip = s.random.uniform(-0.035, 0.035) if bed else 0.0
-            block(s, (x + slip, y + h / 2, z - 0.10 * bed / beds + slip), (w * k * 1.12, h * 1.09, d * k * 1.08), turn=turn + slip * 2, tilt=(-0.05, 0.0), cuts=3 if low else 4, rough=0.085, bevel=0 if low else 0.05, tint=scaled(tint, s.random.uniform(0.92, 1.06)), moss=0.75 if bed == beds - 1 else 0.3)
-            if bed and not low and s.random.random() < 0.6:
-                block(s, (x + s.random.uniform(-0.1, 0.1), y + 0.02, z + d * 0.10), (w * 1.22, 0.10, d * 1.02), turn=turn, cuts=2, rough=0.10, bevel=0.10, tint=scaled(tint, 1.05), moss=0.6)
-            y += h
-    for i in range(0 if low else 8):
-        size = s.random.uniform(0.12, 0.36)
-        block(s, (s.random.uniform(-1.15, 1.15), size * 0.25, s.random.uniform(0.72, 1.15)), (size * 1.3, size * 0.8, size), turn=s.random.uniform(0, 3), cuts=4, bevel=0.07)
-    return s
-
-
-def ledge(n, low):
-    """Shelf of thin beds along a slope or a cliff's lip."""
-    s = Sculpt("cliff_ledge", n)
-    for bed in range(3):
-        count = 2 if low else (4, 3, 2)[bed]
-        wide = 2.7 - bed * (0.55 if n != 2 else 0.25)
-        shift = (0, 0.18, -0.2)[n - 1] * bed
-        x = -wide / 2
-        for i in range(count):
-            w = wide / count * s.random.uniform(0.8, 1.2)
-            deep = (1.15 - bed * 0.27) * s.random.uniform(0.86, 1.1)
-            block(s, (x + w / 2 + shift, -0.05 + bed * 0.24, deep / 2 - 0.5), (w * 1.08, 0.30, deep), turn=s.random.uniform(-0.10, 0.10), tilt=(s.random.uniform(-0.03, 0.05), 0), cuts=3, rough=0.10, bevel=0 if low else 0.07, tint=mixed(PALE, WARM, (0.7, 0.2, 0.45)[bed]), moss=0.75)
-            x += w
-    return s
-
-
 def fallen(n, low):
     """Blocks that came off a cliff, split where they landed."""
     s = Sculpt("rock_fallen", n)
@@ -256,6 +213,6 @@ def _levels(build, n):
 
 
 ROCKS = {}
-for build, name, count in ((buttress, "cliff_buttress", 3), (ledge, "cliff_ledge", 3), (fallen, "rock_fallen", 4), (talus, "talus", 3), (gravel, "gravel_bar", 3), (boulder, "prop_boulder", 3), (rock, "prop_rock", 3), (pebbles, "prop_pebbles", 2)):
+for build, name, count in ((fallen, "rock_fallen", 4), (talus, "talus", 3), (gravel, "gravel_bar", 3), (boulder, "prop_boulder", 3), (rock, "prop_rock", 3), (pebbles, "prop_pebbles", 2)):
     for n in range(1, count + 1):
         ROCKS[f"{name}_{n}"] = (_levels(build, n), 2)
