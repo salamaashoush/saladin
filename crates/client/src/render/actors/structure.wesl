@@ -151,7 +151,10 @@ fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> b
         return cell.x == 0u && cell.y == 0u;
     }
     if (row.flags & FLAG_LAID) != 0u {
-        return height > COURSE;
+        // The rest stands over its first course as a thin veil, so that a wall
+        // yet to be built is still seen among trees.
+        let cell = vec2<u32>(pixel);
+        return height > COURSE && (cell.x + cell.y) % 2u == 0u;
     }
     if row.built < 1.0 {
         // Courses go up a few stones at a time, never as a level cut.
@@ -231,7 +234,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         color = mix(color, vec3<f32>(0.022, 0.018, 0.016), char_ * 0.85);
         glow = mix(vec3<f32>(1.0, 0.12, 0.01), vec3<f32>(1.0, 0.30, 0.04), vein) * vein * smoothstep(0.35, 0.9, char_) * breath * 1300.0 * (1.0 - pale);
     }
-    if (row.flags & FLAG_PLAN) != 0u {
+    let veiled = (row.flags & FLAG_LAID) != 0u && height > COURSE;
+    if (row.flags & FLAG_PLAN) != 0u || veiled {
         // An architect's drawing: walls, roofs and openings keep their light
         // and shade, lit from one side whatever the hour, in a single ink.
         let paint = dot(pbr.material.base_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -240,11 +244,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let edge = pow(1.0 - clamp(dot(pbr.N, pbr.V), 0.0, 1.0), 3.0);
         let ink = mix(team * 0.10, mix(team, vec3<f32>(1.0, 0.97, 0.86), 0.22), smoothstep(0.10, 1.05, tone));
         color = vec3<f32>(0.0);
-        plan = ink * 1.1 + team * edge * 0.35;
+        plan = ink * select(1.1, 1.6, veiled) + team * edge * 0.35;
         roughness = 1.0;
     }
 
-    if (row.flags & FLAG_LAID) != 0u {
+    if (row.flags & FLAG_LAID) != 0u && !veiled {
         // Limewash over the first course, with a line of the owner's dye on it.
         let dyed = smoothstep(COURSE - 0.05, COURSE - 0.03, height);
         color = mix(vec3<f32>(0.70, 0.66, 0.57) * (0.80 + 0.25 * mid), team, dyed * 0.85);

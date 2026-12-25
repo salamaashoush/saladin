@@ -170,9 +170,9 @@ fn plan_panel(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
     let set = |p: Plan| UiAction::Mode(Mode::Build(p));
     let price = price_at(p.kind, p.level);
     let hands: &[(&str, &str)] = if lined {
-        &[("Enter", "build"), ("Back", "undo a bend"), ("Esc", "leave")]
+        &[("R", "bend"), ("Ctrl", "freehand"), ("Back", "undo"), ("Esc", "leave")]
     } else {
-        &[("R", "turn"), ("Shift", "place another"), ("Esc", "leave")]
+        &[("R", "or pull, to turn"), ("Shift", "another"), ("Esc", "leave")]
     };
     kit::titled(l, words::building_name(p.kind, l.faction), Icon::Building, Some(kit::close(l, UiAction::Mode(Mode::Select))))
         .w(WIDE)
@@ -192,6 +192,12 @@ fn plan_panel(c: &Common, art: &Renders, f: &TownFacts, p: &Plan) -> El {
             e.kid(row(space::SMALL).kid(text("Thick", Type::Small).w(48.)).kids((1..=3u8).map(|n| {
                 kit::choice(l, &n.to_string(), p.thick == n, set(Plan { thick: n, ..*p }))
                     .tip(Tip::new(words::count(i32::from(n), "tile", "tiles"), "Each layer must be breached before the next. Three hold longest and cost three times as much."))
+            })))
+        })
+        .when(p.kind == BuildingKind::Wall, |e| {
+            e.kid(row(space::SMALL).kid(text("Towers", Type::Small).w(48.)).kids([false, true].map(|on| {
+                kit::choice(l, if on { "Along it" } else { "None" }, p.towers == on, set(Plan { towers: on, ..*p }))
+                    .tip(Tip::new("Towers along the wall", "One at every end and bend, and one every ten tiles between. From each, bows sweep the foot of the wall.").keys("T"))
             })))
         })
         .when(def.levels > 1 && lined, |e| {

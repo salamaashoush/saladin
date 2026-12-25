@@ -40,7 +40,7 @@ pub struct Works {
     /// Which cells are taken, in the order they were entered.
     taken: Vec<u32>,
     /// Blueprints block nobody, but a player may not draw over his own.
-    plans: HashMap<(u64, Tile), u64>,
+    plans: HashMap<(u64, Tile), (u64, BuildingKind)>,
     /// Grows with every refresh, so cached routes know when to look again.
     pub version: u32,
 }
@@ -82,7 +82,17 @@ impl Works {
     }
 
     pub fn plan(&self, owner: u64, t: Tile) -> Option<u64> {
-        self.plans.get(&(owner, t)).copied()
+        self.plans.get(&(owner, t)).map(|p| p.0)
+    }
+
+    /// What this player has drawn on a tile.
+    pub fn planned(&self, owner: u64, t: Tile) -> Option<BuildingKind> {
+        self.plans.get(&(owner, t)).map(|p| p.1)
+    }
+
+    /// Every tile this player has drawn on, in no order.
+    pub fn plans_of(&self, owner: u64) -> impl Iterator<Item = Tile> {
+        self.plans.keys().filter(move |(whose, _)| *whose == owner).map(|(_, tile)| *tile)
     }
 
     /// The tile as a mover of `team` meets it. A gate passes its own side
@@ -108,7 +118,7 @@ impl Works {
     /// Enter one building, so the next command of the same tick sees it.
     pub fn put(&mut self, id: u64, owner: u64, team: u8, b: &Building, open: bool) {
         if b.state == BuildState::Blueprint {
-            self.plans.extend(b.tiles().map(|t| ((owner, t), id)));
+            self.plans.extend(b.tiles().map(|t| ((owner, t), (id, b.kind))));
             return;
         }
         let great = b.kind == BuildingKind::GreatTower && b.standing();

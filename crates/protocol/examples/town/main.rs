@@ -267,7 +267,7 @@ fn walls() {
             if t == 8 * MINUTE && thick > 0 {
                 let keep = map.seats()[0].keep;
                 let corners = [(-15, -15), (15, -15), (15, 15), (-15, 15), (-15, -15)].map(|(x, y)| keep.step(x, y)).to_vec();
-                give(w, 1, PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick, level: 1 });
+                give(w, 1, PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick, level: 1, towers: false });
             }
             step(w);
             if t == 8 * MINUTE + 1 {

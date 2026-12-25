@@ -27,6 +27,7 @@ fn whim(app: &mut bevy_app::App, player: u64, t: u64) -> Option<PlayerCommand> {
             kind: BuildingKind::Palisade,
             corners: vec![Tile::new(12, 12), Tile::new(20, 14 + (t % 9) as i32)],
             thick: 1,
+            towers: false,
             level: 1,
         },
         44 => PlayerCommand::Merge { into: first, from: ids },

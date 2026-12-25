@@ -114,7 +114,7 @@ pub fn drive(world: &mut World) {
             if covered && !up {
                 return;
             }
-            let presses = build::Presses { down, up, back: alt_down, twice };
+            let presses = build::Presses { down, up, back: alt_down };
             build::pointer(world, plan, presses);
         }
         Mode::Target(verb) => {

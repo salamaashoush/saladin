@@ -15,10 +15,11 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
         C::Build { kind, at, facing } => {
             check_build(world, player, kind, at, facing % 4).map_err(Why::Place)?;
             let facing = saladin_sim::placement::fronting(world.resource::<Map>(), kind, at, facing);
+            rub_out(world, player, kind, at, facing);
             blueprint(world, player, kind, at, facing, 1, None);
             Ok(())
         }
-        C::Draw { kind, corners, thick, level } => draw(world, player, kind, &corners, thick, level),
+        C::Draw { kind, corners, thick, level, towers } => draw(world, player, kind, &corners, thick, level, towers),
         C::Cancel { building, whole } => cancel(world, player, building, whole),
         C::Upgrade { building } => {
             let e = own(world, player, building)?;
@@ -148,9 +149,8 @@ impl<'w> Plot<'w> {
 
 impl Ground for Plot<'_> {
     fn piece(&self, t: Tile) -> Option<(BuildingKind, bool)> {
-        if self.works.plan(self.player, t).is_some() {
-            // His own drawing: never drawn over, whatever it is.
-            return Some((BuildingKind::Keep, true));
+        if let Some(kind) = self.works.planned(self.player, t) {
+            return Some((kind, true));
         }
         let c = self.works.cell(t)?;
         (c.state != BuildState::Rubble).then_some((c.kind, c.owner == self.player))
@@ -207,7 +207,88 @@ fn blueprint(
     id
 }
 
-fn draw(world: &mut World, player: u64, kind: BuildingKind, corners: &[Tile], thick: u8, level: u8) -> Result<(), Why> {
+/// Drawings of his own that a new one takes the place of are called off.
+fn rub_out(world: &mut World, player: u64, kind: BuildingKind, at: Tile, facing: u8) {
+    let works = world.resource::<Works>();
+    let mut ids: Vec<u64> = placement::covered(kind, at, facing).filter_map(|t| works.plan(player, t)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return;
+    }
+    for id in ids {
+        let paid = get::<Raising>(world, id).map_or(Goods::NONE, |r| r.paid);
+        refund(world, player, &paid);
+        despawn(world, id);
+    }
+    Works::rebuild(world);
+}
+
+fn home(world: &World, player: u64) -> V2 {
+    let Some(mut q) = world.try_query::<(&Owner, &Building)>() else { return V2::ZERO };
+    q.iter(world).find(|(o, b)| o.0 == player && b.kind == BuildingKind::Keep).map_or(V2::ZERO, |(_, b)| b.centre())
+}
+
+/// Where a piece held at `at` belongs, as the hand that holds it means it.
+pub fn fit(world: &World, player: u64, kind: BuildingKind, at: V2, facing: u8) -> Option<(Tile, u8)> {
+    placement::fit(world.resource::<Map>(), &Plot::read(world, player), kind, at, facing, home(world, player))
+}
+
+/// Towers a drawn curtain would get.
+pub fn towers_along(world: &World, player: u64, corners: &[Tile]) -> Vec<Tile> {
+    placement::towers_along(world.resource::<Map>(), &Plot::read(world, player), corners, home(world, player))
+}
+
+/// Tiles from the Keep a wall is looked for round it.
+const RING: i32 = 48;
+
+/// Whether his curtain, drawn pieces included, would close round his Keep with
+/// these tiles added, and how many gates it has. `None` while it is open: one can
+/// walk far off, or to the Keep of another.
+pub fn ring(world: &World, player: u64, added: &[Tile]) -> Option<usize> {
+    let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
+    let from = Tile::under(home(world, player));
+    let side = 2 * RING + 1;
+    let slot = |t: Tile| ((t.ty - from.ty + RING) * side + t.tx - from.tx + RING) as usize;
+    let mut seen = vec![false; (side * side) as usize];
+    added.iter().filter(|t| (t.tx - from.tx).abs() <= RING && (t.ty - from.ty).abs() <= RING).for_each(|&t| seen[slot(t)] = true);
+    let strange = |t: Tile| works.cell(t).is_some_and(|c| c.kind == BuildingKind::Keep && c.owner != player);
+    let mut gates: Vec<u64> = Vec::new();
+    let mut open = vec![from];
+    seen[slot(from)] = true;
+    while let Some(t) = open.pop() {
+        for (dx, dy) in saladin_sim::fortress::STAIR_FOOT {
+            let n = t.step(dx, dy);
+            if (n.tx - from.tx).abs() > RING || (n.ty - from.ty).abs() > RING || strange(n) {
+                return None;
+            }
+            if std::mem::replace(&mut seen[slot(n)], true) || !map.contains(n) {
+                continue;
+            }
+            let stands = works.cell(n).filter(|c| c.owner == player && c.state != BuildState::Rubble).map(|c| (c.id, c.kind));
+            let piece = stands.or_else(|| Some((works.plan(player, n)?, works.planned(player, n)?)));
+            match piece.filter(|p| placement::is_curtain(p.1)) {
+                Some((id, BuildingKind::Gatehouse)) => gates.push(id),
+                Some(_) => {}
+                None if map.passable(saladin_sim::Domain::Land, n) => open.push(n),
+                None => {}
+            }
+        }
+    }
+    gates.sort_unstable();
+    gates.dedup();
+    Some(gates.len())
+}
+
+fn draw(
+    world: &mut World,
+    player: u64,
+    kind: BuildingKind,
+    corners: &[Tile],
+    thick: u8,
+    level: u8,
+    towers: bool,
+) -> Result<(), Why> {
     let def = structure_def(kind);
     if def.pen != Pen::Line || !(1..=def.levels).contains(&level) {
         return Err(Why::WrongKind);
@@ -216,16 +297,23 @@ fn draw(world: &mut World, player: u64, kind: BuildingKind, corners: &[Tile], th
     if corners.is_empty() || corners.len() > placement::LINE_CORNERS || corners.iter().any(|&t| !map.contains(t)) {
         return Err(Why::TooMany);
     }
+    let towers = if towers && kind == BuildingKind::Wall { towers_along(world, player, corners) } else { Vec::new() };
     let tiles = placement::line_tiles(corners, thick);
     let verdicts = check_line(world, player, kind, &tiles);
     let fault = verdicts.iter().find_map(|v| v.err());
     // A gap where a cliff or an older wall already stands is the wish.
     let fits: Vec<Tile> = tiles.into_iter().zip(&verdicts).filter(|(_, v)| v.is_ok()).map(|(t, _)| t).collect();
-    if fits.is_empty() {
+    if fits.is_empty() && towers.is_empty() {
         return Err(fault.map_or(Why::Nothing, Why::Place));
     }
     let batch = world.resource::<NextEntityId>().0;
-    for t in fits {
+    for &at in &towers {
+        rub_out(world, player, BuildingKind::Tower, at, 0);
+        blueprint(world, player, BuildingKind::Tower, at, 0, 1, Some(batch));
+    }
+    let covered = |t: &Tile| towers.iter().any(|&at| placement::covered(BuildingKind::Tower, at, 0).any(|c| c == *t));
+    for t in fits.into_iter().filter(|t| !covered(t)) {
+        rub_out(world, player, kind, t, 0);
         blueprint(world, player, kind, t, 0, level, Some(batch));
     }
     Ok(())

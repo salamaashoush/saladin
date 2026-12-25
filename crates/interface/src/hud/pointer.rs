@@ -96,12 +96,21 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
                 let text_ = if h.refused < h.tiles && h.tiles > 1 { format!("{} of {} tiles: {f}", h.refused, h.tiles) } else { f.to_string() };
                 row(6.).kid(icon(Icon::Close, 15.).tint(theme::BAD)).kid(text(text_, Type::Strong).tint(theme::BAD))
             });
-            let count = (h.tiles > 1).then(|| text(format!("{} tiles", h.tiles), Type::Small));
+            let count = (h.tiles > 1).then(|| {
+                let towers = if h.towers > 0 { format!(", {}", words::count(h.towers as i32, "tower", "towers")) } else { String::new() };
+                text(format!("{} tiles{towers}", h.tiles), Type::Small)
+            });
+            let ring = h.ring.map(|gates| {
+                let (line, tint) = if gates > 0 { ("This closes the wall", theme::GOOD) } else { ("This closes the wall. It still needs a gate", theme::WARN) };
+                row(6.).kid(icon(Icon::Building, 16.).tint(tint)).kid(text(line, Type::Strong).tint(tint))
+            });
             let poor = (!h.affordable && h.fault.is_none()).then(|| text("The plan waits until it can be paid.", Type::Small).tint(theme::WARN));
             col(4.)
                 .kid(row(8.).kid(text(words::building_name(p.kind, c.me.faction), Type::Strong)).maybe(count))
-                .kid(kit::price(&h.cost, Some(&stock), 16.))
+                .when(!h.joins, |e| e.kid(kit::price(&h.cost, Some(&stock), 16.)))
+                .when(h.joins, |e| e.kid(text("Drag from here to build on.", Type::Small).tint(theme::GOOD)))
                 .maybe(fault)
+                .maybe(ring)
                 .maybe(poor)
                 .when(!worth.is_empty(), |e| {
                     e.kid(rule().margin(0., 3., 0., 1.)).kids(worth.iter().map(|w| {
@@ -143,11 +152,15 @@ fn label(c: Common, at: Res<At>, u: Under) -> Option<El> {
         }
     };
     let size = c.canvas.size;
-    // Never under the hand, and never past the edge.
-    let (left, right) = if here.x < size.x - 390. { (Some(here.x + 22.), None) } else { (None, Some(size.x - here.x + 14.)) };
+    // Never under the hand, past the edge, or over the deck in the corner.
+    let room = if here.y > size.y - DECK.y { size.x - DECK.x } else { size.x };
+    let (left, right) = if here.x < room - 390. { (Some(here.x + 22.), None) } else { (None, Some(size.x - here.x + 14.)) };
     let (top, bottom) = if here.y < size.y - 130. - 26. * worth.len() as f32 { (Some(here.y + 20.), None) } else { (None, Some(size.y - here.y + 14.)) };
     Some(plaque(body).pin(left, top, right, bottom).z(60))
 }
+
+/// The corner the deck takes while a plan is in hand.
+const DECK: Vec2 = Vec2::new(420., 460.);
 
 struct Slot;
 

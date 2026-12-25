@@ -142,14 +142,20 @@ pub fn draw(world: &mut World) {
     let tint = |good: bool| Livery { colour: if good { ALLOWED } else { REFUSED }, ..side };
 
     if let Mode::Build(plan) = *world.resource::<Mode>() {
-        let tiles = &world.resource::<Pen>().tiles;
+        let pen = world.resource::<Pen>();
+        let (tiles, plan) = (&pen.tiles, saladin_bridge::Plan { facing: pen.facing, ..plan });
+        let tower = saladin_bridge::Plan::of(BuildingKind::Tower);
+        for at in &pen.towers {
+            sketch.piece(map, field, tower, *at, tint(true), 0);
+        }
+        let hidden = |t: Tile| pen.towers.iter().any(|at| covered(BuildingKind::Tower, *at, 0).any(|c| c == t));
         for (tile, fault) in tiles {
             sketch.stroke(if fault.is_none() { ALLOWED } else { REFUSED }, outline(*tile));
         }
         if structure_def(plan.kind).pen == PenKind::Line {
             let line: std::collections::HashSet<Tile> = tiles.iter().filter(|t| t.1.is_none()).map(|t| t.0).collect();
             let palisade = plan.kind == BuildingKind::Palisade;
-            for (tile, fault) in tiles {
+            for (tile, fault) in tiles.iter().filter(|t| !hidden(t.0)) {
                 let joined = links(*tile, palisade, |t| line.contains(&t));
                 sketch.piece(map, field, plan, *tile, tint(fault.is_none()), joined);
             }
@@ -163,13 +169,17 @@ pub fn draw(world: &mut World) {
         }
     }
 
-    let planned: std::collections::HashSet<(i32, i32)> = match world.resource::<Mode>() {
+    let mut planned: std::collections::HashSet<(i32, i32)> = match world.resource::<Mode>() {
         Mode::Build(plan) => {
-            let tiles = world.resource::<Pen>().tiles.iter();
-            tiles.flat_map(|(tile, _)| covered(plan.kind, *tile, plan.facing)).map(|t| (t.tx, t.ty)).collect()
+            let pen = world.resource::<Pen>();
+            let lined = structure_def(plan.kind).pen == PenKind::Line;
+            let under = pen.tiles.iter().take(if lined { usize::MAX } else { 1 });
+            let towers = pen.towers.iter().flat_map(|at| covered(BuildingKind::Tower, *at, 0));
+            under.flat_map(|(tile, _)| covered(plan.kind, *tile, pen.facing)).chain(towers).map(|t| (t.tx, t.ty)).collect()
         }
         _ => Default::default(),
     };
+    planned.extend(world.resource::<saladin_protocol::Works>().plans_of(mine).map(|t| (t.tx, t.ty)));
 
     let echo = world.resource::<Echo>();
     for laid in &echo.laid {

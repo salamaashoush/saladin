@@ -56,9 +56,11 @@ pub fn quotas(shares: [u8; CALLINGS], people: i32) -> [i32; CALLINGS] {
 
 /// The same shares where each calling has only so many places. Whoever finds no
 /// place in his own calling is offered to the others, never to one the player
-/// has set to nothing.
+/// has set to nothing. Sites come and go, and are wanted soon: while there is
+/// something to raise, twice the usual share goes to it.
 pub fn placed(mut shares: [u8; CALLINGS], room: [i32; CALLINGS], people: i32) -> [i32; CALLINGS] {
     let mut out = [0; CALLINGS];
+    shares[Calling::Building as usize] *= 2;
     for _ in 0..CALLINGS {
         let left = people - out.iter().sum::<i32>();
         for i in 0..CALLINGS {

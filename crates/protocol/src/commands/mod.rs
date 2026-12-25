@@ -56,7 +56,7 @@ pub enum PlayerCommand {
 
     // Town
     Build { kind: BuildingKind, at: Tile, facing: u8 },
-    Draw { kind: BuildingKind, corners: Vec<Tile>, thick: u8, level: u8 },
+    Draw { kind: BuildingKind, corners: Vec<Tile>, thick: u8, level: u8, towers: bool },
     /// Undo a blueprint or a site; `whole` takes everything drawn with it.
     Cancel { building: u64, whole: bool },
     Upgrade { building: u64 },
@@ -321,4 +321,4 @@ fn team_of(world: &World, player: u64) -> u8 {
 
 pub use army::{men_of, place_of_subject, stations, strength_led};
 pub(crate) use army::{HONOURS_AT, dress, refuge, turn_out};
-pub use town::{check_build, check_line, prospect, raze};
+pub use town::{check_build, check_line, fit, prospect, raze, ring, towers_along};

@@ -248,11 +248,12 @@ pub fn zoom_camera(
     mut wheel: MessageReader<MouseWheel>,
     pointer: Res<Pointer>,
     mode: Res<Mode>,
+    keys: Res<ButtonInput<KeyCode>>,
     cam: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
     field: Option<Res<HeightField>>,
     mut state: ResMut<CameraState>,
 ) {
-    if pointer.covered || matches!(*mode, Mode::Build(plan) if build::thickens(plan)) {
+    if pointer.covered || build::thickens(&mode, &keys) {
         wheel.clear();
         return;
     }
@@ -585,6 +586,7 @@ mod tests {
         let mut app = App::new();
         app.add_message::<MouseWheel>()
             .init_resource::<Mode>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(CameraState { view_size: 22.0, target_view: 22.0, ..default() })
             .insert_resource(Pointer { covered: true, ..default() })
             .add_systems(Update, zoom_camera);

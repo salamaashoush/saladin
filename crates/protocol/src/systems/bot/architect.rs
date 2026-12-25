@@ -137,7 +137,7 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
     if let Some((first, corners, bricks)) = gap {
         let each = structure_def(BuildingKind::Wall).price.get(Good::Stone);
         if stone >= (bricks as i32 * each).min(120) {
-            desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1 });
+            desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1, towers: false });
             let t = &mut mind.wits.town;
             t.drawn += 1;
             let times = t.asked.filter(|a| a.0 == first).map_or(1, |a| a.1 + 1);
@@ -250,7 +250,7 @@ fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone:
         }
         _ => {
             let Some((corners, _)) = next_stretch(&plan, works, h.player, |_| true) else { return false };
-            desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1 });
+            desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1, towers: false });
             true
         }
     }

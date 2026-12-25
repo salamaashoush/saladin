@@ -509,7 +509,7 @@ fn a_walled_in_town_says_there_is_no_way_out() {
     grant(&mut app, &EVERYTHING);
     let at = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
     let ring = vec![at.step(-6, -6), at.step(9, -6), at.step(9, 9), at.step(-6, 9), at.step(-6, -6)];
-    ask(&mut app, C::Draw { kind: BuildingKind::Palisade, corners: ring, thick: 1, level: 1 }).unwrap();
+    ask(&mut app, C::Draw { kind: BuildingKind::Palisade, corners: ring, thick: 1, level: 1, towers: false }).unwrap();
     until(&mut app, 420, "the ring is closed", |w| w.query::<&Raising>().iter(w).count() == 0);
     let mut watch = Watch::default();
     for _ in 0..MINUTE {

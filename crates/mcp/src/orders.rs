@@ -303,7 +303,7 @@ impl Room<'_> {
                 if corners.is_empty() {
                     return Err("Give at least one corner.".into());
                 }
-                one(C::Draw { kind, corners, thick: thick.unwrap_or(1).clamp(1, 3), level: 1 })
+                one(C::Draw { kind, corners, thick: thick.unwrap_or(1).clamp(1, 3), level: 1, towers: false })
             }
             Order::Upgrade { building } => one(C::Upgrade { building: self.mine(*building)? }),
             Order::First { building } => one(C::Prioritise { building: self.mine(*building)?, first: true }),

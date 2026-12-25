@@ -132,7 +132,7 @@ def site(game: Client, kind: str, near: tuple[float, float], taken: set, reach: 
     raise Refused(f"no room for a {kind}")
 
 
-TABS = {"House": "Hearth", "Farm": "Food", "Barracks": "War", "Palisade": "Castle"}
+TABS = {"House": "Hearth", "Farm": "Food", "Barracks": "War", "Palisade": "Castle", "Wall": "Castle", "Tower": "Castle", "Gatehouse": "Castle", "Stair": "Castle"}
 
 
 def pick_up(game: Client, kind: str) -> None:

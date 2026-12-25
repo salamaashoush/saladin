@@ -309,6 +309,7 @@ fn place(world: &mut World, kind: BuildingKind, effects: &[Effect]) {
         affordable: true,
         fault: None,
         at: Some(Tile::new(100, 100)),
+        ..Default::default()
     });
     point(world, Vec2::new(0.52, 0.45));
 }
@@ -323,6 +324,7 @@ fn place_wall(world: &mut World) {
         affordable: false,
         fault: None,
         at: Some(Tile::new(100, 100)),
+        ..Default::default()
     });
     point(world, Vec2::new(0.52, 0.45));
 }
@@ -337,6 +339,7 @@ fn place_mill(world: &mut World) {
         affordable: true,
         fault: Some(saladin_sim::placement::Fault::BadGround),
         at: Some(Tile::new(100, 100)),
+        ..Default::default()
     });
     point(world, Vec2::new(0.52, 0.45));
 }

@@ -240,6 +240,29 @@ fn one_order_raises_the_curtain_from_tower_to_tower() {
 }
 
 #[test]
+fn a_castle_is_drawn_whole_before_a_stone_is_laid() {
+    let mut app = field();
+    let corners = vec![t(2, 2), t(16, 2), t(16, 16), t(2, 16), t(2, 2)];
+    let line = placement::line_tiles(&corners, 1);
+    let gap: Vec<Tile> = line.iter().copied().filter(|&at| at != t(9, 2)).collect();
+    assert_eq!(commands::ring(app.world(), 1, &[]), None);
+    assert_eq!(commands::ring(app.world(), 1, &line), Some(0), "shown before it is drawn");
+    assert_eq!(commands::ring(app.world(), 1, &gap), None, "one tile is enough to walk through");
+    ask(&mut app, 1, C::SetLabour { shares: [1, 1, 1, 1, 0] }).unwrap();
+    ask(&mut app, 1, C::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1, towers: true }).unwrap();
+    let count = |app: &mut App, kind| app.world_mut().query::<&Building>().iter(app.world()).filter(|b| b.kind == kind).count();
+    assert_eq!(count(&mut app, BuildingKind::Tower), 8, "at each bend and halfway between");
+    // The gate goes into the wall while that is still a drawing, turned with it.
+    let hand = V2::new(Fx::from_num(12), Fx::from_num(17));
+    let (at, facing) = commands::fit(app.world(), 1, BuildingKind::Gatehouse, hand, 1).expect("a wall is right there");
+    assert_eq!((at.ty, facing), (16, 0));
+    let before = count(&mut app, BuildingKind::Wall);
+    ask(&mut app, 1, C::Build { kind: BuildingKind::Gatehouse, at, facing }).unwrap();
+    assert_eq!(count(&mut app, BuildingKind::Wall), before - 2);
+    assert_eq!(commands::ring(app.world(), 1, &[]), Some(1));
+}
+
+#[test]
 fn a_thick_wall_holds_three_times_as_long_under_one_order() {
     let took = |thick: i32| {
         let mut app = field();

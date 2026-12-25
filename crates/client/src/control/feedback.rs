@@ -49,7 +49,7 @@ impl Echo {
 
     pub fn lay(&mut self, plan: Plan, tiles: &[Tile]) {
         // A long wall raises a little dust all along, not a storm.
-        let every = tiles.len().div_ceil(24);
+        let every = tiles.len().div_ceil(24).max(1);
         self.dust.extend(tiles.iter().step_by(every).map(|t| placement::centre(plan.kind, *t, plan.facing)));
         self.laid.extend(tiles.iter().map(|&at| Laid { plan, at, age: 0.0 }));
     }
@@ -172,6 +172,7 @@ pub fn fade(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use saladin_sim::BuildingKind;
     use saladin_sim::{Fx, Task};
 
     #[test]
@@ -193,5 +194,14 @@ mod tests {
         assert!(!echo.repeats(&[1, 2], &to(8), 0.2), "somewhere else");
         assert!(!echo.repeats(&[1, 2], &to(8), 0.9), "long after");
     }
-}
 
+    #[test]
+    fn a_wall_drawn_without_towers_raises_dust_only_for_itself() {
+        let mut echo = Echo::default();
+        let wall: Vec<Tile> = (0..60).map(|x| Tile::new(x, 9)).collect();
+        echo.lay(Plan::of(BuildingKind::Wall), &wall);
+        echo.lay(Plan::of(BuildingKind::Tower), &[]);
+        assert_eq!(echo.laid.len(), 60);
+        assert!((12..=24).contains(&echo.dust.len()), "{} puffs", echo.dust.len());
+    }
+}

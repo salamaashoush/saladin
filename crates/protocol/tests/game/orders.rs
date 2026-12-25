@@ -140,7 +140,8 @@ fn a_blueprint_costs_nothing_blocks_nobody_and_is_undone_whole() {
         kind: BuildingKind::Palisade,
         corners: vec![Tile::new(x, 2), Tile::new(x, 20), Tile::new(x + 6, 20)],
         thick: 1,
-        level: 1,
+        towers: false,
+            level: 1,
     };
     ask(&mut app, 1, line(14)).unwrap();
     ask(&mut app, 1, line(18)).unwrap();

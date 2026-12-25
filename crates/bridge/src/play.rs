@@ -88,11 +88,13 @@ pub struct Plan {
     /// For pieces drawn in lines.
     pub thick: u8,
     pub level: u8,
+    /// Towers along a wall, at its bends and between them.
+    pub towers: bool,
 }
 
 impl Plan {
     pub fn of(kind: BuildingKind) -> Self {
-        Self { kind, facing: 0, thick: 1, level: 1 }
+        Self { kind, facing: 0, thick: 1, level: 1, towers: false }
     }
 }
 
@@ -101,11 +103,17 @@ impl Plan {
 pub struct BuildHint {
     /// Tiles this press would mark out, and how many of them are refused.
     pub tiles: usize,
+    /// The pointer is on a piece the line can be carried on from.
+    pub joins: bool,
     pub refused: usize,
     pub cost: Goods,
     /// The stock covers it now. A plan may be laid regardless.
     pub affordable: bool,
     pub fault: Option<Fault>,
+    /// Towers the wall would get.
+    pub towers: usize,
+    /// Set when this would close the wall round the Keep: the gates it then has.
+    pub ring: Option<usize>,
     /// What this place would bring with it, good and bad.
     pub effects: Vec<Effect>,
     /// Where the plan ends, for a label beside it.

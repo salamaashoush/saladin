@@ -256,7 +256,7 @@ impl Steward {
         let goal = hubs.iter().filter(|b| b.0 != new.0 && (b.1.kind == Keep || self.paved.contains(&b.0)));
         let goals: Vec<Tile> = goal.flat_map(|b| placement::border(b.1.kind, b.1.at, b.1.facing)).collect();
         if let Some(corners) = street(w, self.player, &placement::border(new.1.kind, new.1.at, new.1.facing), &goals) {
-            give(w, self.player, PlayerCommand::Draw { kind: Road, corners, thick: 1, level: 1 });
+            give(w, self.player, PlayerCommand::Draw { kind: Road, corners, thick: 1, level: 1, towers: false });
         }
     }
 
