@@ -263,7 +263,7 @@ fn it_falls_on_half_of_a_divided_army_and_not_on_the_whole() {
     let mut app = against(hard(Persona::Raider));
     let host = army(&mut app, 1, CompanyKind::Sergeants, 5, 28, 34);
     let half = army(&mut app, 2, CompanyKind::SpearGuard, 2, 62, 48);
-    army(&mut app, 2, CompanyKind::SpearGuard, 4, 40, 96);
+    army(&mut app, 2, CompanyKind::SpearGuard, 7, 40, 96);
     company(&mut app, 1, CompanyKind::Turcopoles, 44, 86);
     company(&mut app, 1, CompanyKind::Turcopoles, 56, 62);
     let struck = within(&mut app, 60, |a| {
