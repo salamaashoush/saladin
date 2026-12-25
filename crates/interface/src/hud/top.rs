@@ -227,22 +227,24 @@ fn mood_cell(c: &Common, f: &TownFacts) -> El {
 }
 
 fn strength_cell(f: &TownFacts, a: &ArmyFacts) -> El {
-    let led = a.strength.div_euclid(100) + i32::from(a.strength % 100 >= 50);
+    let led = (f.led + 50).div_euclid(100);
+    let pay = f.pay_with(0);
     row(6.)
         .pad(7., 4.)
         .rigid()
         .round(4.)
         .hover_fill(theme::PEARL.with_alpha(0.07))
         .tip(
-            Tip::new("Host", format!("Your companies weigh {}.{:02} of {} you can lead. {} men.", a.strength / 100, a.strength % 100, f.cap, a.men))
-                .deep("Most companies weigh one. Archers, spear guard and light horse weigh less, so more of them can be led. Raise the Keep for two more, and settle fiefs for one each."),
+            Tip::new("Host", format!("Your companies weigh {}.{:02} of {} you can lead. {} men.", f.led / 100, f.led % 100, f.cap, a.men))
+                .deep("Most companies weigh one, spear guard and light horse less. Raise the Keep for two more, and settle fiefs for one each. Half as many again serve for gold, and each asks more than the last. Unpaid, they go home.")
+                .fault(if pay > 0 { format!("Those beyond your strength cost {pay} gold a minute.") } else { String::new() }),
         )
         .kid(icon(Icon::Standard, 28.))
         .kid(
             col(0.)
                 .min_w(44.)
-                .kid(text(format!("{led}/{}", f.cap), Type::Figure).tint(if led >= f.cap { theme::WARN } else { theme::PEARL }))
-                .kid(text(format!("{} men", a.men), Type::Small).px(14.5)),
+                .kid(text(format!("{led}/{}", f.cap), Type::Figure).tint(if pay > 0 { theme::WARN } else { theme::PEARL }))
+                .kid(text(if pay > 0 { format!("{pay} gold/min") } else { format!("{} men", a.men) }, Type::Small).px(14.5)),
         )
 }
 

@@ -85,11 +85,12 @@ pub struct Muster {
     /// The company they form up in, or zero while nobody has come out.
     pub company: u64,
     pub out: u8,
+    pub hired: bool,
 }
 
 impl Muster {
     pub fn new(kind: CompanyKind, paid: Goods) -> Muster {
-        Muster { kind, done: Fx::ZERO, paid, company: 0, out: 0 }
+        Muster { kind, done: Fx::ZERO, paid, company: 0, out: 0, hired: false }
     }
 }
 

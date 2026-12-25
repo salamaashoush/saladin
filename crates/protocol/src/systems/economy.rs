@@ -4,6 +4,7 @@
 use super::work::{Dest, Town};
 use super::{every, running};
 use crate::*;
+use saladin_sim::companies::{hire_pay, strength_of};
 use saladin_sim::constants::FARM_RIPE_GRACE;
 use saladin_sim::farming::{field_growth, lodge_loss};
 use saladin_sim::flow::{Aim, TILE};
@@ -116,6 +117,7 @@ fn live(world: &mut World) {
         if let Some(mut t) = get_mut::<Treasury>(world, player).filter(|t| **t != stock) {
             *t = stock;
         }
+        serve_for_pay(world, player, n);
         let ration = if larder == 0 && policy.ration != Ration::None && hungry > 0 { Ration::None } else { policy.ration };
 
         let was = get::<Mood>(world, player).map_or(MOOD_START, |m| m.0);
@@ -156,6 +158,52 @@ fn live(world: &mut World) {
         }
     }
     world.insert_resource(town);
+}
+
+/// The companies that serve this realm for gold, oldest first, and how much of
+/// their strength has to be paid for: no more than it is over what it may lead.
+pub fn hired(world: &mut World, player: u64) -> (Vec<u64>, Fx) {
+    let mut all = world.query::<(&GameId, &Owner, &Company)>();
+    let mut ids: Vec<u64> = all.iter(world).filter(|(_, o, c)| o.0 == player && c.hired).map(|(id, ..)| id.0).collect();
+    if ids.is_empty() {
+        return (ids, Fx::ZERO);
+    }
+    ids.sort_unstable();
+    let mut men = world.query::<(&Member, &Soldier)>();
+    let theirs: Fx = men.iter(world).filter(|(m, _)| ids.contains(&m.0)).map(|(_, s)| strength_of(s.kind, 1)).sum();
+    let (led, cap) = commands::strength_led(world, player);
+    (ids, theirs.min(led - cap).max(Fx::ZERO))
+}
+
+/// Pays the companies raised beyond a realm's strength. When the gold runs out
+/// the newest go home, a man at every beat; once there is room they are his own.
+fn serve_for_pay(world: &mut World, player: u64, beat: u64) {
+    let (companies, weight) = hired(world, player);
+    let Some(&newest) = companies.last() else { return };
+    if weight == Fx::ZERO {
+        for id in companies {
+            if let Some(mut c) = get_mut::<Company>(world, id) {
+                c.hired = false;
+            }
+        }
+        return;
+    }
+    let owed = due(hire_pay(weight), beat, MINUTE);
+    let Some(mut purse) = get_mut::<Treasury>(world, player) else { return };
+    let held = purse.0.get(Good::Gold);
+    purse.0.add(Good::Gold, -owed.min(held));
+    if held >= owed {
+        return;
+    }
+    let men = commands::men_of(world, newest);
+    if let Some(&(man, _)) = men.last() {
+        despawn(world, man);
+    }
+    if men.len() <= 1 {
+        despawn(world, newest);
+    } else if beat.is_multiple_of(8) {
+        world.resource_mut::<Chronicle>().0.push(Event::Unpaid { player, company: newest });
+    }
 }
 
 /// What reaches the homes of each lord, as his town last felt it. Kept for

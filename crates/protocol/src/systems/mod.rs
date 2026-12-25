@@ -26,7 +26,7 @@ mod work;
 pub use castle::{CastleWork, REST_BEFORE_MENDING, may_mend, seals_in};
 pub(crate) use council::enlist;
 pub use council::{may_raise, price_now};
-pub use economy::comfort;
+pub use economy::{comfort, hired};
 pub use fight::{Shocks, Wound, Wounds};
 pub use march::path_between;
 pub use outcome::{Standing, standings};

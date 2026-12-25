@@ -177,8 +177,10 @@ fn raising_is_paid_whole_capped_and_refunded() {
     rich(&mut app, 1);
     let before = stock(&app, 1);
     assert_eq!(ask(&mut app, 1, raise(CompanyKind::Sergeants, 9)), Err(Why::StrengthCap));
-    assert_eq!(get::<Yard>(app.world(), hall).unwrap().queue.len(), 3, "one company already stands");
-    for _ in 0..3 {
+    assert_eq!(get::<Yard>(app.world(), hall).unwrap().queue.len(), 5, "one company stands, four may be led and two for pay");
+    let hired: Vec<bool> = get::<Yard>(app.world(), hall).unwrap().queue.iter().map(|m| m.hired).collect();
+    assert_eq!(hired, [false, false, false, true, true]);
+    for _ in 0..5 {
         ask(&mut app, 1, C::CancelRaise { at: hall, index: 0 }).unwrap();
     }
     assert_eq!(stock(&app, 1), before);
@@ -247,4 +249,32 @@ fn allies_share_sight_and_rivals_do_not() {
     let v = app.world().resource::<Vision>();
     let (mine, his) = (Tile::new(8, 8).centre(), Tile::new(51, 51).centre());
     assert!(v.sees(0, mine) && !v.sees(0, his) && v.sees(1, his) && !v.sees(1, mine));
+}
+
+#[test]
+fn companies_beyond_the_strength_of_a_realm_serve_until_the_gold_is_gone() {
+    let mut app = field();
+    for n in 0..6 {
+        let id = raise(&mut app, 1, CompanyKind::Sergeants, (14 + n * 4, 20), 0);
+        get_mut::<Company>(app.world_mut(), id).unwrap().hired = n >= 3;
+    }
+    let gold = |app: &bevy_app::App| stock(app, 1).get(Good::Gold);
+    let led = |app: &mut bevy_app::App| commands::strength_led(app.world_mut(), 1);
+    get_mut::<Treasury>(app.world_mut(), 1).unwrap().0.add(Good::Gold, 400);
+    let (over, had) = (led(&mut app), gold(&app));
+    let owed = saladin_sim::companies::hire_pay(over.0 - over.1);
+    assert!(owed > 0, "{over:?}");
+    tick(&mut app, 60 * TICKS_PER_SECOND);
+    let paid = had - gold(&app);
+    assert!((owed - 25..=owed + 5).contains(&paid), "{paid} of {owed} gold, and some tax came in");
+    assert_eq!(led(&mut app).0, over.0, "nobody leaves while he is paid");
+    let left = gold(&app);
+    get_mut::<Treasury>(app.world_mut(), 1).unwrap().0.add(Good::Gold, -left);
+    get_mut::<Policy>(app.world_mut(), 1).unwrap().tax = Tax::None;
+    let companies = companies(&mut app, 1);
+    tick(&mut app, 120 * TICKS_PER_SECOND);
+    let (now, cap) = led(&mut app);
+    assert!(now < over.0 && now > cap - Fx::ONE, "{now} men's strength of {cap}");
+    assert_eq!(men(&app, companies[0]).len(), 12, "the oldest company was never touched");
+    assert!(companies.iter().all(|&id| get::<Company>(app.world(), id).is_none_or(|c| !c.hired)), "there is room for those who stayed");
 }

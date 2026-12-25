@@ -457,7 +457,7 @@ fn wait_row(why: String) -> El {
         .kid(prose(why, Type::Strong).tint(theme::WARN).grow())
 }
 
-fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -> Vec<El> {
+fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts) -> Vec<El> {
     let kinds: Vec<CompanyKind> =
         structure_def(b.kind).raises.iter().copied().filter(|k| company_def(*k).side.is_none_or(|s| s == l.faction)).collect();
     if kinds.is_empty() {
@@ -467,7 +467,8 @@ fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -
     let yard = kinds.into_iter().map(|k| {
         let d = company_def(k);
         let weight = (d.weight * 100).round().to_num::<i32>();
-        let full = army.strength + weight > town.cap * 100;
+        let full = town.too_many(weight);
+        let pay = town.pay_with(weight);
         let (line, deep) = words::company_line(k);
         let short = town.goods().lacking(&d.price);
         let raise = |count| UiAction::Command(PlayerCommand::Raise { at: b.id, kind: k, count });
@@ -478,14 +479,16 @@ fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -
         .deep(deep)
         .price(kit::price_list(&d.price, &town.goods()))
         .fault(if full {
-            "You lead as much as you can. Raise the Keep or settle a fief.".to_string()
+            "Not even gold holds more together. Raise the Keep or settle a fief.".to_string()
         } else if let Some((g, n)) = short {
             format!("{n} {} short.", words::good(g).to_lowercase())
+        } else if pay > 0 {
+            format!("Beyond your strength: your host will ask {pay} gold a minute.")
         } else {
             String::new()
         });
         el().centred()
-            .size(w, 106.)
+            .size(w, 118.)
             .rigid()
             .surface(Surface::button(l))
             .shut(full || short.is_some())
@@ -722,7 +725,7 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
                     .kid(text(if open { "open" } else { "shut" }, Type::Small)),
             );
         }
-        body = body.kids(raise_row(l, b, town, army));
+        body = body.kids(raise_row(l, b, town));
         if keep {
             let n = 10;
             body = body.kid(

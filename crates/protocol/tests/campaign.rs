@@ -713,7 +713,7 @@ fn every_ayyubid_call_does_what_it_promises() {
     order(&mut app, 2, PlayerCommand::Raise { at: hall, kind: CompanyKind::SpearGuard, count: 5 });
     tick(&mut app, 1);
     let queued = get::<Yard>(app.world(), hall).unwrap().queue.len();
-    assert_eq!(5000 - stock(&app, 2, Good::Gold), (queued as i32 - 4).max(0) * 20);
+    assert_eq!(5000 - stock(&app, 2, Good::Gold), (queued as i32 - 4).max(0) * company_def(CompanyKind::SpearGuard).price.get(Good::Gold));
 
     let him = commander(&mut app, 1);
     let far = at(100, 160);

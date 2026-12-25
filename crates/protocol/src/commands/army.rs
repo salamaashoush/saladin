@@ -381,6 +381,7 @@ fn part(world: &mut World, player: u64, company: u64, leaving: Vec<u64>) -> Resu
     let share = |n: usize| (usize::from(old.size) * n / (staying + leaving.len())) as u8;
     let mut fresh = get_mut::<Company>(world, id).ok_or(Why::Gone)?;
     fresh.size = share(leaving.len());
+    fresh.hired = old.hired;
     let to_new = leaving.len() > staying;
     if to_new {
         (fresh.honours, fresh.trait_, fresh.kills, fresh.standard) = (old.honours, old.trait_, old.kills, old.standard);
@@ -444,6 +445,7 @@ fn merge(world: &mut World, player: u64, into: u64, from: Vec<u64>) -> Result<()
         let mut c = get_mut::<Company>(world, into).ok_or(Why::Gone)?;
         c.size = (usize::from(c.size) + usize::from(other.size)).min(COMPANY_MAX) as u8;
         c.kills = c.kills.max(other.kills);
+        c.hired |= other.hired;
         c.honours = HONOURS_AT.iter().filter(|&&n| c.kills >= n).count() as u8;
         let base = men_of(world, into).len() as u8;
         for (n, (_, e)) in joining.into_iter().enumerate() {
@@ -517,7 +519,7 @@ fn raise(world: &mut World, player: u64, at: u64, kind: CompanyKind, count: u8) 
     for _ in 0..count {
         let paid = systems::price_now(world, player, kind);
         let (led, cap) = strength_led(world, player);
-        raised = if led + strength_of(kind, i32::from(def.men)) > cap {
+        raised = if led + strength_of(kind, i32::from(def.men)) > hire_cap(cap) {
             Err(Why::StrengthCap)
         } else if world.get::<Yard>(e).is_none_or(|y| y.queue.len() >= YARD_QUEUE) {
             Err(Why::QueueFull)
@@ -529,7 +531,7 @@ fn raise(world: &mut World, player: u64, at: u64, kind: CompanyKind, count: u8) 
         }
         let done = systems::enlist(world, player, kind);
         if let Some(mut yard) = world.get_mut::<Yard>(e) {
-            yard.queue.push(Muster { done, ..Muster::new(kind, paid) });
+            yard.queue.push(Muster { done, hired: led + def.weight > cap, ..Muster::new(kind, paid) });
         }
     }
     raised
@@ -561,7 +563,7 @@ fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
         return Err(Why::TooFew);
     }
     let (led, cap) = strength_led(world, player);
-    if led + strength_of(kind, men as i32) > cap {
+    if led + strength_of(kind, men as i32) > hire_cap(cap) {
         return Err(Why::StrengthCap);
     }
     pay(world, player, &company_def(kind).price.share(men as i32, full as i32))?;

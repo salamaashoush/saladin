@@ -96,6 +96,7 @@ pub const ALL: &[Scene] = &[
     Scene { then: |w| { calm(w); place(w, BuildingKind::Store, &[Effect::Deposits { good: Good::Stone, count: 4, pct: 30 }, Effect::Deposits { good: Good::Wood, count: 11, pct: 0 }]); }, ..scene("place_store", play) },
     Scene { then: |w| { calm(w); let id = w.resource::<Troupe>().0.great; edit::<Building>(w, id, |b| b.level = 2); hold(w, |t| t.great); }, ..scene("great_work", play) },
     Scene { then: |w| { calm(w); hold(w, |t| t.barracks); }, ..scene("barracks", play) },
+    Scene { then: |w| { calm(w); rest_on(w, |a| matches!(a, UiAction::Command(PlayerCommand::Raise { .. }))); let mut p = w.resource_mut::<Preferences>(); (p.tip_delay, p.hold_tips) = (0., false); }, ..scene("hired", |w| { play(w); hold(w, |t| t.barracks); hired(w); }) },
     Scene { then: |w| { calm(w); hold(w, |t| t.smithy); }, ..scene("smithy", play) },
     Scene { then: |w| { calm(w); hold(w, |t| t.market); }, ..scene("market", play) },
     Scene { then: |w| { calm(w); hold(w, |t| t.gate); }, ..scene("gate", play) },
@@ -131,6 +132,16 @@ pub const ALL: &[Scene] = &[
     Scene { then: |w| { later(w); companies(w, &[1]); }, ..scene("crusader", |w| war(w, Faction::Crusader, 4)) },
     Scene { then: later, ..scene("eight", |w| war(w, Faction::Ayyubid, 8)) },
 ];
+
+/// A host larger than the realm can lead, serving for gold.
+fn hired(world: &mut World) {
+    let keep = mock::keep_of(world, ME);
+    let at = get::<Building>(world, keep).expect("a keep").centre();
+    edit::<Treasury>(world, ME, |t| t.0 = Goods([900; 9]));
+    while saladin_protocol::commands::strength_led(world, ME).0 < saladin_protocol::commands::strength_led(world, ME).1 + saladin_sim::Fx::ONE {
+        saladin_protocol::setup::raise_company(world, ME, saladin_sim::CompanyKind::Mamluks, 8, at, 0);
+    }
+}
 
 /// Back to nothing, between one picture and the next.
 pub fn clear(world: &mut World) {

@@ -181,6 +181,9 @@ pub enum Event {
     CommanderHome { player: u64, ransom: i32 },
     /// Something built bars the way to where this company was sent.
     NoWay { company: u64 },
+    /// The pay for a host beyond this realm's strength has run out, and men of
+    /// this company are going home.
+    Unpaid { player: u64, company: u64 },
 }
 
 pub struct SimPlugin;

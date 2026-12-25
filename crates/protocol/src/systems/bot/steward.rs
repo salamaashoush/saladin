@@ -5,7 +5,7 @@ use super::eyes::{FRESH, HOME, foes_near, weigh};
 use super::hand::{Hand, Own, Piece};
 use super::strategist::{force, pct};
 use crate::*;
-use saladin_sim::companies::Role;
+use saladin_sim::companies::{Role, hire_cap, hire_pay};
 use saladin_sim::mind::{Goal, Seen};
 use saladin_sim::placement::Site as Plot;
 use saladin_sim::planner::castle::{self, Piece as Lot};
@@ -431,6 +431,12 @@ fn alarm(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
 /// Whoever drafts them earlier stays the smaller town for the whole war.
 const FIRST_HANDS: i32 = 13;
 
+/// Half his Cause is gone and somebody hostile has much more of it left.
+fn losing(world: &World, h: &Hand, mind: &Mind) -> bool {
+    let theirs = |r: u64| get::<Cause>(world, r).map_or(0, |c| c.left);
+    h.cause.left < 5_000 && mind.wits.rivals.iter().any(|r| h.hostile(r.player) && theirs(r.player) > h.cause.left + 1_500)
+}
+
 /// What to raise next: whatever adds most, for its price, to the host as it
 /// stands against the enemy as he is known.
 fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &Goods) {
@@ -456,6 +462,11 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
         desk.orders.push(PlayerCommand::Dismiss { company: b.id });
         return;
     }
+    // A full chest is worth nothing after the war: a lord who can pay a larger
+    // host for ten minutes leads one, and stakes everything when he is losing.
+    let (spare, minutes) = if losing(world, h, mind) { (free.get(Good::Gold) - 100, 3) } else { (free.get(Good::Gold) - 300, 6) };
+    let hired = (1..=7).map(Fx::from_num).rfind(|&over| h.skill.arts > 0 && cap + over <= hire_cap(cap) && hire_pay(over) * minutes <= spare);
+    let cap = cap + hired.unwrap_or(Fx::ZERO);
     if led + fx!("0.6") > cap {
         return;
     }
@@ -625,10 +636,12 @@ fn trade(desk: &mut Desk, h: &Hand, mind: &mut Mind, short: &[i32; saladin_sim::
         .into_iter()
         .filter(|&g| g != sell && lack(g) >= 10)
         .max_by_key(|&g| (lack(g), std::cmp::Reverse(g)));
-    let rich = spare(sell) > 250 && sell != Good::Gold && h.has(Good::Gold) < 900;
+    let rich = spare(sell) > 250 && sell != Good::Gold && h.has(Good::Gold) < 2_500;
     if let Some(buy) = buy.or(rich.then_some(Good::Gold)) {
         mind.wits.traded = h.tick;
-        desk.orders.push(PlayerCommand::Trade { sell, amount: 50, buy });
+        // A store that overflows is emptied by the shipload.
+        let amount = if spare(sell) > 500 { 150 } else { 50 };
+        desk.orders.push(PlayerCommand::Trade { sell, amount, buy });
     }
 }
 

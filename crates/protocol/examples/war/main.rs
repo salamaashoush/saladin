@@ -11,6 +11,7 @@
 //!   war gap   [seeds] [minutes]           the two sides under equal bots, each
 //!                                         in either seat: who is ahead, and at what
 //!
+//! `WITHOUT` leaves rules out: 0 fog, 1 water, 2 councils, 3 calls, 4 mood.
 //! `WATCH`, `FROM` and `STEP` follow one player's companies in `tell`.
 //! Without a `THEATRE` the seed picks one.
 //! `PLAYERS`, `THEATRE`, `LEVELS` (e.g. 210) and `PERSONAS` (e.g. 0123) set the table.
@@ -75,7 +76,10 @@ impl Table {
             };
             s.add_systems((begin.after(SimSet::Know).before(SimSet::Think), end.after(SimSet::Think).before(SimSet::March)));
         });
-        let setup = MatchSetup { map, rules: Rules::ALL, seats };
+        let rules = [Rules::FOG, Rules::WATER, Rules::COUNCIL, Rules::CALLS, Rules::MOOD];
+        let without = std::env::var("WITHOUT").unwrap_or_default();
+        let rules = without.bytes().filter_map(|n| rules.get(usize::from(n) - 48)).fold(Rules::ALL, |all, &r| all.without(r));
+        let setup = MatchSetup { map, rules, seats };
         app.world_mut().resource_mut::<CommandQueue>().0.push((0, PlayerCommand::Begin(setup)));
         Table { app, players: u64::from(players) }
     }

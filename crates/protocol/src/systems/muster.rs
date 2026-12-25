@@ -125,6 +125,9 @@ fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &
         let facing = heading_of(ahead);
         let size = usize::from(def.men - m.out);
         m.company = setup::new_company(world, player, m.kind, size, door, facing);
+        if let Some(mut c) = get_mut::<Company>(world, m.company) {
+            c.hired = m.hired;
+        }
         if def.domain == Domain::Land {
             let length = ahead.len().max(Fx::ONE);
             let ahead = V2::new(ahead.x / length, ahead.y / length);

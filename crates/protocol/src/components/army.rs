@@ -29,6 +29,8 @@ pub struct Company {
     /// Men it had when whole, which refilling returns to.
     pub size: u8,
     pub refilling: bool,
+    /// Raised beyond the strength of its realm: it serves for gold.
+    pub hired: bool,
     pub honours: u8,
     pub trait_: Option<Trait>,
     pub standard: Standard,
@@ -42,6 +44,7 @@ impl Company {
             number,
             size,
             refilling: false,
+            hired: false,
             honours: 0,
             trait_: None,
             standard: Standard::None,

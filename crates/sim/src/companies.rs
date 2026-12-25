@@ -12,6 +12,19 @@ pub const CAP_BASE: i32 = 4;
 pub const CAP_PER_TIER: i32 = 2;
 pub const CAP_MAX: i32 = 14;
 
+/// The most a realm can lead when it pays those beyond its strength: half as
+/// many again.
+pub fn hire_cap(cap: Fx) -> Fx {
+    cap * 3 / 2
+}
+
+/// Gold a minute for a host this far over its strength. A company or two is a
+/// lord's whim; a whole second host eats a treasury in minutes.
+pub fn hire_pay(over: Fx) -> i32 {
+    let over = over.max(Fx::ZERO);
+    (over * 15 + over * over * 25).round().to_num()
+}
+
 u8_enum!(CompanyKind {
     Levy = 0,
     Sergeants = 1,
@@ -217,10 +230,10 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         weight: crate::fx!("0.7"),
         side: Some(Faction::Ayyubid),
         men: 14,
-        hp: 95,
+        hp: 106,
         attack: 12,
         braces: true,
-        price: Goods::of(&[(Good::Food, 110), (Good::Wood, 20), (Good::Gold, 30)]),
+        price: Goods::of(&[(Good::Food, 115), (Good::Wood, 25), (Good::Gold, 42)]),
         range: crate::fx!("1.5"),
         ..FOOT
     },
@@ -236,7 +249,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         armor: ArmorClass::Unarmored,
         speed: crate::fx!("2.4"),
         range: crate::fx!("8.5"),
-        price: Goods::of(&[(Good::Food, 120), (Good::Wood, 45), (Good::Gold, 30)]),
+        price: Goods::of(&[(Good::Food, 120), (Good::Wood, 35), (Good::Gold, 38)]),
         sight: crate::fx!("14"),
         ..FOOT
     },
@@ -246,7 +259,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
         side: Some(Faction::Ayyubid),
         men: 10,
         hp: 90,
-        attack: 10,
+        attack: 11,
         speed: crate::fx!("4"),
         range: crate::fx!("6"),
         price: Goods::of(&[(Good::Food, 100), (Good::Wood, 30), (Good::Gold, 60)]),
@@ -373,6 +386,13 @@ pub fn strength_of(kind: CompanyKind, men: i32) -> Fx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_company_beyond_the_host_costs_more_than_the_last() {
+        let pay: Vec<i32> = (0..=7).map(|n| hire_pay(Fx::from_num(n))).collect();
+        assert_eq!((pay[0], pay[1], hire_pay(Fx::from_num(-3))), (0, 40, 0));
+        assert!(pay.windows(3).all(|w| w[2] - w[1] > w[1] - w[0]), "{pay:?}");
+    }
 
     #[test]
     fn each_side_can_field_every_role_that_fights() {

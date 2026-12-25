@@ -356,6 +356,11 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
             let (n, at) = mine(company)?;
             (Icon::Road, format!("{n} can find no way there."), Warning, at)
         }
+        Event::Unpaid { player, company } if player == me.id => {
+            let (n, at) = mine(company)?;
+            (Icon::Gold, format!("No gold for their pay: men of {n} go home."), Grave, at)
+        }
+        Event::Unpaid { .. } => return None,
         Event::Stewarded { player } => (Icon::Net, format!("A steward minds the realm of {}.", name(player)), Word, None),
         Event::Returned { player } => (Icon::Net, format!("{} is back.", name(player)), Fair, None),
     })

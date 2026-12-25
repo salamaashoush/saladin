@@ -43,6 +43,9 @@ fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
     if f.owed() {
         needs.push("They have earned an honour.");
     }
+    if f.hired {
+        needs.push("They serve for gold, and go home when it runs out.");
+    }
     let (what, deep) = words::company_line(f.kind);
     let tip = Tip::new(
         f.name(),
@@ -74,6 +77,7 @@ fn card(c: &Common, f: &CompanyFact, held: bool, alone: bool, w: f32) -> El {
         (f.dry(), Icon::Thirst, theme::WATER),
         (f.hungry(), Icon::Hunger, theme::WARN),
         (f.owed(), Icon::Honour, theme::BRASS_LIGHT),
+        (f.hired, Icon::Gold, theme::BRASS_LIGHT),
     ];
     let marks = col(1.)
         .pin(None, Some(-4.), Some(-4.), None)

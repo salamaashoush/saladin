@@ -2,12 +2,13 @@ use super::{Book, Gather, Me, turn};
 use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::commands::strength_led;
-use saladin_protocol::systems::{Ledger, comfort, ledger};
+use saladin_protocol::systems::{Ledger, comfort, hired, ledger};
 use saladin_protocol::{Building, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Tick, Treasury};
+use saladin_sim::companies::{hire_cap, hire_pay};
 use saladin_sim::goods::GOODS;
 use saladin_sim::labour::{CALLINGS, calling_at, calling_for};
 use saladin_sim::mood::{Comfort, FEAST, PRIDE, SERVICES, eaten, taxed};
-use saladin_sim::{BuildingKind, Calling, Good, Goods, NodeKind, Ration, Tax, Wait, structure_def};
+use saladin_sim::{BuildingKind, Calling, Fx, Good, Goods, NodeKind, Ration, Tax, Wait, structure_def};
 use std::collections::VecDeque;
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +61,9 @@ pub struct TownFacts {
     pub held_up: Vec<(u64, BuildingKind, Wait)>,
     pub keep: u8,
     pub cap: i32,
+    /// Strength led or in training, in hundredths, and what of it is paid for.
+    pub led: i32,
+    pub hired: i32,
     /// Standing pieces of each kind, and pieces being raised.
     pub standing: Vec<i32>,
     pub rising: Vec<i32>,
@@ -93,6 +97,17 @@ impl TownFacts {
 
     pub fn eats(&self) -> i32 {
         eaten(self.policy.ration, self.people)
+    }
+
+    /// Gold a minute for a host this much heavier, in hundredths, than it is.
+    pub fn pay_with(&self, more: i32) -> i32 {
+        let over = self.led + more - self.cap * 100;
+        hire_pay(Fx::from_num(over.min(self.hired + more)) / 100)
+    }
+
+    /// Whether so much more is beyond even what gold can hold together.
+    pub fn too_many(&self, more: i32) -> bool {
+        Fx::from_num(self.led + more) / 100 > hire_cap(Fx::from_num(self.cap))
     }
 
     /// Gold a minute from tax.
@@ -154,19 +169,23 @@ impl Meter {
 struct Books {
     ledger: Ledger,
     cap: i32,
+    led: i32,
+    hired: i32,
     of: u64,
     comfort: Comfort,
 }
 
 fn read_books(world: &mut World) {
     let me = world.resource::<Me>().id;
-    let cap = strength_led(world, me).1.to_num();
+    let (led, cap) = strength_led(world, me);
+    let (led, cap) = ((led * 100).round().to_num(), cap.to_num());
+    let hired = (hired(world, me).1 * 100).round().to_num();
     let was = world.resource::<Books>();
     let mut books = if was.of == me { was.clone() } else { Books { of: me, ..default() } };
     // Before the first beat, and just after a save is opened, what was known
     // stands.
     books.comfort = comfort(world, me).unwrap_or(books.comfort);
-    (books.ledger, books.cap) = (ledger(world, me), cap);
+    (books.ledger, books.cap, books.led, books.hired) = (ledger(world, me), cap, led, hired);
     world.resource_mut::<Books>().set_if_neq(books);
 }
 
@@ -205,7 +224,8 @@ fn gather(
             rising[b.kind as usize] += 1;
         }
     }
-    let (comfort, books, cap) = (books.comfort, &books.ledger, books.cap);
+    let (comfort, cap, led, hired) = (books.comfort, books.cap, books.led, books.hired);
+    let books = &books.ledger;
     let mut idle: Vec<(Wait, i32)> = Vec::new();
     for (_, w) in &books.resting {
         match idle.iter_mut().find(|(k, _)| k == w) {
@@ -225,6 +245,8 @@ fn gather(
         held_up: books.held_up.iter().filter_map(|(id, w)| Some((*id, pieces.iter().find(|p| p.0.0 == *id)?.2.kind, *w))).collect(),
         keep,
         cap,
+        led,
+        hired,
         standing,
         rising,
         homes: comfort.homes,
