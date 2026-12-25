@@ -533,7 +533,7 @@ mod tests {
         let ch = character(Faction::Crusader, persona);
         let front = front(&map, KEEP, Tile::new(90, 48).centre());
         let ring = castle::ring(KEEP, girth(ch), &[0; RAYS], |_| castle::Plot::Free).unwrap();
-        let works = castle::works(KEEP, front, &ring, |_| castle::Plot::Free);
+        let works = castle::works(KEEP, &castle::gated(KEEP, front, ring.clone(), |_| castle::Plot::Free), |_| castle::Plot::Free);
         let mut plot = Plot {
             pieces: vec![Piece { kind: Keep, at: KEEP.step(-1, -1), facing: 0 }],
             anchors: vec![KEEP.centre()],

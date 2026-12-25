@@ -220,6 +220,26 @@ fn men_walk_the_wall_by_its_stair_and_come_down_again() {
 }
 
 #[test]
+fn one_order_raises_the_curtain_from_tower_to_tower() {
+    let mut app = field();
+    for x in 30..50 {
+        piece(&mut app, 1, BuildingKind::Wall, t(x, 30), 0, 1);
+    }
+    piece(&mut app, 1, BuildingKind::Tower, t(50, 30), 0, 1);
+    let beyond = piece(&mut app, 1, BuildingKind::Wall, t(52, 30), 0, 1);
+    run(&mut app, 1);
+    let middle = app.world().resource::<Works>().cell(t(40, 30)).unwrap().id;
+    ask(&mut app, 1, C::Upgrade { building: middle }).unwrap();
+    let mut q = app.world_mut().query::<(&GameId, &Building, &Raising)>();
+    let rising: Vec<u64> = q.iter(app.world()).map(|(id, _, r)| { assert_eq!(r.batch, middle); id.0 }).collect();
+    assert_eq!(rising.len(), 20);
+    assert!(!rising.contains(&beyond), "the tower did not part them");
+    ask(&mut app, 1, C::Cancel { building: middle, whole: true }).unwrap();
+    let left = app.world_mut().query::<(&Building, &Raising)>().iter(app.world()).count();
+    assert_eq!(left, 0, "called off as one");
+}
+
+#[test]
 fn a_thick_wall_holds_three_times_as_long_under_one_order() {
     let took = |thick: i32| {
         let mut app = field();

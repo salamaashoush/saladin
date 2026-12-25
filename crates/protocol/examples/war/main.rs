@@ -231,6 +231,15 @@ fn keep(seed: u64, minutes: u64, file: &str) {
         }
         let dishes = get::<saladin_protocol::Table>(w, p).map_or(0, |table| table.dishes(tick));
         println!("{} {dishes} dishes {town:?}", row(w, p));
+        let map = w.resource::<Map>().clone();
+        let mut rough: Vec<String> = w
+            .query::<(&Owner, &Building)>()
+            .iter(w)
+            .filter(|(o, b)| o.0 == p && b.kind == BuildingKind::Wall && !map.buildable(b.at))
+            .map(|(_, b)| format!("{:?} {},{}", map.tile(b.at).cover, b.at.tx, b.at.ty))
+            .collect();
+        rough.sort();
+        println!("   walls on rough ground: {}", rough.join("; "));
     }
 }
 
@@ -419,6 +428,56 @@ fn lands(seeds: u64) {
     }
 }
 
+/// How far every lord's walls have come, told every five minutes.
+fn castles(matches: u64, minutes: u64) {
+    let done = std::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n >= matches {
+                        break;
+                    }
+                    let mut t = Table::set(11 + n * 7, 4, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
+                    let mut told = BTreeMap::<u64, String>::new();
+                    while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
+                        step(t.world());
+                        let w = t.world();
+                        let tick = w.resource::<Tick>().0;
+                        if !tick.is_multiple_of(6000) {
+                            continue;
+                        }
+                        let mut up = BTreeMap::<(u64, BuildingKind), usize>::new();
+                        let mut high = BTreeMap::<u64, usize>::new();
+                        w.query::<(&Owner, &Building)>().iter(w).filter(|(_, b)| b.kind == BuildingKind::Wall && b.level > 1).for_each(|(o, _)| *high.entry(o.0).or_default() += 1);
+                        for (o, b) in w.query::<(&Owner, &Building)>().iter(w).filter(|(_, b)| b.standing()) {
+                            *up.entry((o.0, b.kind)).or_default() += 1;
+                        }
+                        for p in 1..=4 {
+                            let Some(m) = get::<Mind>(w, p) else { continue };
+                            let of = |kind| up.get(&(p, kind)).copied().unwrap_or(0);
+                            let plan = &m.wits.town;
+                            told.entry(p).or_default().push_str(&format!(
+                                "\n      {:>2} min: laid {} ring {} drawn {} snags {} | gates {} walls {} high {} towers {} | stone {} camps {} {:?}",
+                                tick / 1200, plan.laid, !plan.line.is_empty(), plan.drawn, plan.snags.len(),
+                                of(BuildingKind::Gatehouse), of(BuildingKind::Wall), high.get(&p).copied().unwrap_or(0), of(BuildingKind::Tower) + of(BuildingKind::GreatTower),
+                                get::<Treasury>(w, p).map_or(0, |s| s.0.get(Good::Stone)), of(BuildingKind::Camp), m.wits.persona,
+                            ));
+                        }
+                    }
+                    let lines: String = told.iter().map(|(p, l)| format!("\n   {p}{l}")).collect();
+                    done.lock().unwrap().push((n, format!("seed {}{lines}", 11 + n * 7)));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort();
+    done.iter().for_each(|(_, l)| println!("{l}"));
+}
+
 /// Six matches at a time. Each pairing is played from both seats.
 fn duel(seeds: u64, minutes: u64) {
     let pairs = match digits("LEVELS")[..] {
@@ -529,6 +588,16 @@ fn ends(matches: u64, minutes: u64) {
                                     .map(|(b, t)| format!("\n        {b}: {}", t.join(" < ")))
                                     .collect::<String>();
                                 lain.push(format!("\n    beset {p} for {} s until {}{why}", (tick - was) / 20, clock(tick)));
+                            }
+                        }
+                        for (o, m) in w.query::<(&GameId, &Mind)>().iter(w).filter(|_| tick.is_multiple_of(10)) {
+                            for t in m.journal.iter().filter(|t| t.goal == Goal::Besiege && t.tick + 10 > tick && t.tick <= tick) {
+                                let why = format!("{:?}", t.reason);
+                                let why = why.split([' ', '{']).next().unwrap_or_default();
+                                let step = m.plan.as_ref().and_then(|p| p.steps.get(usize::from(p.at))).map(|s| format!("{:?}", s.step));
+                                let step = step.as_deref().unwrap_or("-").split(' ').next().unwrap_or_default();
+                                let of = m.plan.as_ref().map(|p| format!("{:?} against {} {}", p.spot, p.against, p.steps.iter().map(|s| format!("{:?}", s.step).split(' ').next().unwrap_or_default().to_string()).collect::<Vec<_>>().join(">")));
+                                println!("SIEGE {:?} {:?} {why} at {step} by {} | seed {} {} {}", t.method, t.turn, o.0, 11 + n * 7, clock(tick), of.unwrap_or_default());
                             }
                         }
                         loose.look(w, u64::from(players));
@@ -762,6 +831,7 @@ fn main() {
         Some("ends") => ends(arg(1, 8), arg(2, 45)),
         Some("gap") => gap(arg(1, 32), arg(2, 20)),
         Some("keep") => keep(arg(1, 4), arg(2, 25), args.get(3).expect("keep <seed> <minutes> <file>")),
+        Some("castles") => castles(arg(1, 8), arg(2, 30)),
         Some("lands") => lands(arg(1, 8)),
         Some("duel") => duel(arg(1, 4), arg(2, 40)),
         _ => tell(arg(1, 4), arg(2, 20)),

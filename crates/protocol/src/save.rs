@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// Only this version is read. Raise it whenever a row changes shape.
-pub const SAVE_VERSION: u16 = 25;
+pub const SAVE_VERSION: u16 = 26;
 const MAGIC: &[u8; 4] = b"SLDN";
 
 #[derive(Serialize, Deserialize)]

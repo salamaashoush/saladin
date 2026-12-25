@@ -26,7 +26,16 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
             if !b.standing() || b.level >= b.def().levels || world.get::<Raising>(e).is_some() {
                 return Err(Why::Nothing);
             }
-            world.entity_mut(e).insert(fresh_work(building));
+            let together = match b.def().pen {
+                Pen::Line => world.resource::<Works>().stretch(b.at),
+                Pen::Single => vec![building],
+            };
+            for id in together {
+                let e = own(world, player, id)?;
+                if world.get::<Raising>(e).is_none() {
+                    world.entity_mut(e).insert(fresh_work(building));
+                }
+            }
             Ok(())
         }
         C::Demolish { building } => {

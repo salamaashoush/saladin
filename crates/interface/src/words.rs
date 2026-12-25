@@ -222,6 +222,7 @@ pub fn raise(k: BuildingKind, to: u8) -> (&'static str, String) {
         BuildingKind::Barracks => {
             ("Raise a hall of arms", format!("You lead one more company. {} such halls count.", saladin_sim::companies::CAP_HALLS))
         }
+        BuildingKind::Wall => ("Raise this stretch", "No ladder reaches the top. Three quarters stronger, all along to the next gate or tower.".into()),
         _ => ("Raise it higher", "Higher, and three quarters stronger.".into()),
     }
 }

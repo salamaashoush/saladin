@@ -356,7 +356,7 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
     let mine = lots(h);
     let t = &mind.wits.town;
     let keep = Tile::under(h.seat);
-    let works = castle::works(keep, t.front, &t.ring, |t| super::architect::plot(desk.map, &ground, None, t));
+    let works = castle::works(keep, &t.line, |t| super::architect::plot(desk.map, &ground, None, t));
     let mut wall = works.bricks;
     for p in works.gates.iter().chain(&works.towers) {
         wall.extend(saladin_sim::placement::covered(p.kind, p.at, p.facing));
@@ -368,7 +368,7 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
         site: &plot,
         keep,
         front: t.front,
-        ring: &t.ring,
+        ring: &t.line.ring,
         wall: &wall,
         mine: &mine,
         deposits,

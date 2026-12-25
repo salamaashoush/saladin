@@ -771,7 +771,7 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
         }
         let mut last = Vec::new();
         if b.level < def.levels && b.raising.is_none() {
-            let price = saladin_sim::labour::work_to_raise(b.kind, b.level + 1).0;
+            let price = saladin_sim::labour::work_to_raise(b.kind, b.level + 1).0.share(b.together, 1);
             let (what, gain) = words::raise(b.kind, b.level + 1);
             last.push(
                 kit::quiet(l, what, UiAction::Command(PlayerCommand::Upgrade { building: b.id }))

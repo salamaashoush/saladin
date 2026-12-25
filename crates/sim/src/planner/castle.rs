@@ -8,6 +8,7 @@ use crate::map::Tile;
 use crate::math::{Fx, V2, fx_sqrt};
 use crate::placement::line_tiles;
 use crate::structures::BuildingKind;
+use serde::{Deserialize, Serialize};
 
 /// Directions from the Keep the line is drawn on; the four quarters are multiples
 /// of twelve.
@@ -19,13 +20,18 @@ const STRETCH: usize = 6;
 const GATE_HALF: i32 = 3;
 const TOWER_GAP: usize = 9;
 const BRICK: u32 = 10;
+const ROUGH: u32 = 14;
 /// Ground a man can cross and a mason cannot build on: a hole in any wall.
-const HOLE: u32 = 160;
+const HOLE: u32 = 900;
+/// Rays and tiles a gate may stand aside from the middle of its quarter.
+const ASIDE: i32 = 4;
 
 /// What a tile is to a mason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plot {
     Free,
+    /// A ford or a scarp: it takes a wall, and no gate or tower.
+    Rough,
     /// Nobody can cross it as it is: cliff, deep water, a solid house.
     Shut,
     /// Can be crossed and not built on.
@@ -84,11 +90,12 @@ pub fn ring(
     let rays: [V2; RAYS] = std::array::from_fn(ray);
     // Lines cross the same ground many times over, so it is priced once.
     let (reach, side) = (far + 1, far * 2 + 3);
-    let ground: Vec<u8> = (0..side * side)
+    let ground: Vec<u32> = (0..side * side)
         .map(|k| match plot(keep.step(k % side - reach, k / side - reach)) {
-            Plot::Free => BRICK as u8,
+            Plot::Free => BRICK,
+            Plot::Rough => ROUGH,
             Plot::Shut => 0,
-            Plot::Bad => HOLE as u8,
+            Plot::Bad => HOLE,
         })
         .collect();
     let low = |i: usize| (i32::from(inside[i]) - near).clamp(0, span as i32 - 1) as usize;
@@ -103,7 +110,7 @@ pub fn ring(
                 let to = along(keep, rays[(i + 1) % RAYS], near + b);
                 let mut sum = (near + a as i32 - want).unsigned_abs();
                 walk(from, to, |t| {
-                    sum += u32::from(ground[((t.ty - keep.ty + reach) * side + t.tx - keep.tx + reach) as usize]);
+                    sum += ground[((t.ty - keep.ty + reach) * side + t.tx - keep.tx + reach) as usize];
                 });
                 price[(i * span + a) * turns + d] = sum;
             }
@@ -165,28 +172,57 @@ fn walk(a: Tile, b: Tile, mut f: impl FnMut(Tile)) {
     }
 }
 
-/// The pieces a ring is made of. `front` is the quarter the high street runs to;
-/// a second gate looks the other way when the line is long enough to need one.
-pub fn works(keep: Tile, front: u8, ring: &[u8], plot: impl Fn(Tile) -> Plot) -> Works {
+/// A line as it was laid out, which stays put whatever is built about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    /// Radius on every ray.
+    pub ring: Vec<u8>,
+    /// The ray each gate stands on and the tile it stands over, the main one first.
+    pub gates: Vec<(u8, Tile)>,
+}
+
+impl Line {
+    pub fn is_empty(&self) -> bool {
+        self.gates.is_empty()
+    }
+}
+
+/// Where gates go in a ring. `front` is the quarter the high street runs to; a
+/// second one looks the other way when the line is long enough to need it. Each
+/// stands as near the middle of its quarter as the ground lets it.
+pub fn gated(keep: Tile, front: u8, ring: Vec<u8>, plot: impl Fn(Tile) -> Plot) -> Line {
+    let long: i32 = ring.iter().map(|&r| i32::from(r)).sum();
+    let quarters = if long > 12 * RAYS as i32 { vec![front % 4, (front + 2) % 4] } else { vec![front % 4] };
+    let mut spots: Vec<(i32, i32)> = (-ASIDE..=ASIDE).flat_map(|i| (-ASIDE..=ASIDE).map(move |r| (i, r))).collect();
+    spots.sort_by_key(|&(i, r)| (i.abs() * 2 + r.abs(), i, r));
+    let gate = |q: u8| {
+        let (d, n) = (STAIR_FOOT[usize::from(q)], STAIR_FOOT[(usize::from(q) + 1) % 4]);
+        spots.iter().find_map(|&(aside, out)| {
+            let i = (i32::from(q) * QUARTER as i32 + aside).rem_euclid(RAYS as i32) as usize;
+            let middle = on_ray(keep, i, i32::from(ring[i]) + out);
+            let clear = (-GATE_HALF..=GATE_HALF).all(|k| plot(middle.step(n.0 * k, n.1 * k)) == Plot::Free)
+                && (-2..=2).all(|k| plot(middle.step(d.0 * k, d.1 * k)) == Plot::Free);
+            clear.then_some((i as u8, middle))
+        })
+    };
+    let gates = quarters.into_iter().filter_map(gate).collect();
+    Line { ring, gates }
+}
+
+/// The pieces a line is made of.
+pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
     let mut out = Works::default();
-    if ring.len() != RAYS {
+    let ring = &line.ring;
+    if ring.len() != RAYS || line.gates.is_empty() {
         return out;
     }
     let mut points: Vec<Tile> = (0..RAYS).map(|i| on_ray(keep, i, i32::from(ring[i]))).collect();
-    let long: i32 = ring.iter().map(|&r| i32::from(r)).sum();
-    let quarters = if long > 12 * RAYS as i32 { vec![front % 4, (front + 2) % 4] } else { vec![front % 4] };
     let mut taken: Vec<Tile> = Vec::new();
-    for q in quarters {
-        let i = usize::from(q) * QUARTER;
-        let (d, n) = (STAIR_FOOT[usize::from(q)], STAIR_FOOT[(usize::from(q) + 1) % 4]);
-        let r = i32::from(ring[i]);
-        let middle = keep.step(d.0 * r, d.1 * r);
+    for &(i, middle) in &line.gates {
+        let i = usize::from(i) % RAYS;
+        let q = (i + QUARTER / 2) / QUARTER % 4;
+        let (d, n) = (STAIR_FOOT[q], STAIR_FOOT[(q + 1) % 4]);
         let along = |k: i32| middle.step(n.0 * k, n.1 * k);
-        let clear = (-GATE_HALF..=GATE_HALF).all(|k| plot(along(k)) == Plot::Free)
-            && (-2..=2).all(|k| plot(middle.step(d.0 * k, d.1 * k)) == Plot::Free);
-        if !clear {
-            continue;
-        }
         // The wall runs straight past a gate, or the gate would leave a gap.
         points[i] = middle;
         points[(i + RAYS - 1) % RAYS] = along(-GATE_HALF);
@@ -200,11 +236,8 @@ pub fn works(keep: Tile, front: u8, ring: &[u8], plot: impl Fn(Tile) -> Plot) ->
             tower(&mut out.towers, &mut taken, along(k), &plot);
         }
     }
-    if out.gates.is_empty() {
-        return Works::default();
-    }
     // Start behind the main gate's own stretch, so that stretch comes first.
-    let first = usize::from(front % 4) * QUARTER + RAYS - STRETCH / 2;
+    let first = usize::from(line.gates[0].0) + RAYS - STRETCH / 2;
     let count = RAYS / STRETCH;
     for s in 0..count {
         // Outward from the gate: 0, 1, -1, 2, -2 ...
@@ -218,7 +251,7 @@ pub fn works(keep: Tile, front: u8, ring: &[u8], plot: impl Fn(Tile) -> Plot) ->
                 tower(&mut out.towers, &mut taken, t, &plot);
             }
         }
-        let bricks = tiles.into_iter().filter(|t| plot(*t) == Plot::Free && !taken.contains(t));
+        let bricks = tiles.into_iter().filter(|t| matches!(plot(*t), Plot::Free | Plot::Rough) && !taken.contains(t));
         let before = out.bricks.len();
         out.bricks.extend(bricks);
         if out.bricks.len() > before {
@@ -299,7 +332,7 @@ mod tests {
     }
 
     fn drawn(front: u8, plot: impl Fn(Tile) -> Plot + Copy) -> Works {
-        works(KEEP, front, &ring(KEEP, (13, 16, 24), &[0; RAYS], plot).unwrap(), plot)
+        works(KEEP, &gated(KEEP, front, ring(KEEP, (13, 16, 24), &[0; RAYS], plot).unwrap(), plot), plot)
     }
 
     #[test]
@@ -342,6 +375,23 @@ mod tests {
         let marsh = |t: Tile| if t.tx > 52 && t.tx < 57 && (t.ty - 40).abs() < 5 { Plot::Bad } else { Plot::Free };
         let w = drawn(3, marsh);
         assert_eq!(holds(KEEP, &w, marsh, 30), (true, true), "the wall ran into the marsh");
+    }
+
+    #[test]
+    fn a_brook_and_a_shut_gateway_do_not_leave_the_town_open() {
+        let brook = |t: Tile| match t {
+            _ if (t.tx - 40).abs() <= 1 => Plot::Rough,
+            _ if (t.ty - 40).abs() <= 2 && t.tx > 46 => Plot::Bad,
+            _ => Plot::Free,
+        };
+        for front in 0..4 {
+            let w = drawn(front, brook);
+            assert!(!w.gates.is_empty(), "no gate, front {front}");
+            assert!(w.bricks.iter().any(|t| brook(*t) == Plot::Rough), "front {front}");
+            let line = gated(KEEP, front, ring(KEEP, (13, 16, 24), &[0; RAYS], brook).unwrap(), brook);
+            let crowded = |t: Tile| if (t.tx + t.ty) % 3 == 0 { Plot::Shut } else { brook(t) };
+            assert_eq!(works(KEEP, &line, crowded).gates, w.gates, "houses moved the gate");
+        }
     }
 
     #[test]

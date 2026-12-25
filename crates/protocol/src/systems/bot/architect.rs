@@ -12,7 +12,7 @@ use saladin_sim::planner::castle::{self, Plot, RAYS, Works as Plan};
 use saladin_sim::planner::odds::points;
 use saladin_sim::planner::town;
 use saladin_sim::structures::{Footing, Pen};
-use saladin_sim::{BuildingKind, Domain, Good, Tile, dist2, structure_def};
+use saladin_sim::{BuildState, BuildingKind, Domain, Good, Tile, dist2, structure_def};
 
 /// Tiles from the Keep within which the line must hold.
 const OUTSIDE: i32 = 34;
@@ -26,13 +26,17 @@ pub fn plot(map: &Map, ground: &Ground, works: Option<&Works>, t: Tile) -> Plot 
     if let Some(c) = works.and_then(|w| w.cell(t)) {
         return match structure_def(c.kind).footing {
             _ if structure_def(c.kind).pen == Pen::Line || matches!(c.kind, BuildingKind::Gatehouse | BuildingKind::Tower) => {
-                Plot::Free
+                if map.buildable(t) { Plot::Free } else { Plot::Rough }
             }
             Footing::Solid => Plot::Shut,
             _ => Plot::Bad,
         };
     }
-    if !map.buildable(t) || ground.deposit(t) { Plot::Bad } else { Plot::Free }
+    match () {
+        _ if ground.deposit(t) => Plot::Bad,
+        _ if map.buildable(t) => Plot::Free,
+        _ => Plot::Rough,
+    }
 }
 
 fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
@@ -54,9 +58,9 @@ fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
         let Some(ring) = castle::ring(keep, (near, want, far), &[0; RAYS], look) else { continue };
         for turn in [0, 1, 3, 2] {
             let front = (first + turn) % 4;
-            let w = castle::works(keep, front, &ring, look);
-            if !w.gates.is_empty() && castle::holds(keep, &w, look, OUTSIDE) == (true, true) {
-                (t.front, t.ring) = (front, ring);
+            let line = castle::gated(keep, front, ring.clone(), look);
+            if castle::holds(keep, &castle::works(keep, &line, look), look, OUTSIDE) == (true, true) {
+                (t.front, t.line) = (front, line);
                 break 'found;
             }
         }
@@ -71,7 +75,7 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
         lay(world, desk, h, mind);
         return;
     }
-    if mind.wits.town.ring.is_empty() {
+    if mind.wits.town.line.is_empty() {
         return;
     }
     let danger = points(&foes_near(h, mind, h.seat, HOME, 60 * TICKS_PER_SECOND));
@@ -88,7 +92,7 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
     let works = world.resource::<Works>();
     let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
     let t = &mind.wits.town;
-    let plan = castle::works(keep, t.front, &t.ring, look);
+    let plan = castle::works(keep, &t.line, look);
     if castle::holds(keep, &plan, look, OUTSIDE) != (true, true) {
         return;
     }
@@ -144,7 +148,9 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
         }
         return;
     }
-    second_line(world, desk, h, mind, stone);
+    if !second_line(world, desk, h, mind, stone) && danger < 1 {
+        higher(world, desk, h, &plan, stone);
+    }
 }
 
 /// Stone kept back for a taller Keep by those who care more for banners than
@@ -192,12 +198,30 @@ fn next_stretch(plan: &Plan, works: &Works, player: u64, wanted: impl Fn(&[Tile]
     })
 }
 
-/// A second line close round the Keep for lords who trust in stone, and higher
-/// walls beside the gate for the rest.
-fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone: i32) {
-    let Some((_, keep)) = h.keep else { return };
-    if h.ch.stone < 75 || keep.level < 2 || stone < 150 {
-        return;
+/// Walls no ladder reaches, beginning at the gate, with stone that nothing else
+/// wants.
+fn higher(world: &World, desk: &mut Desk, h: &Hand, plan: &Plan, stone: i32) {
+    let works = world.resource::<Works>();
+    let low = |t: &Tile| {
+        works.cell(*t).filter(|c| c.kind == BuildingKind::Wall && c.owner == h.player && c.level == 1 && c.state == BuildState::Standing)
+    };
+    let next = plan.walls.iter().find_map(|s| line_tiles(s, 1).into_iter().find_map(|t| low(&t).map(|c| (t, c.id))));
+    let Some((at, building)) = next else { return };
+    let each = saladin_sim::labour::work_to_raise(BuildingKind::Wall, 2).0.get(Good::Stone);
+    if stone >= 120 + each * works.stretch(at).len() as i32 {
+        desk.orders.push(PlayerCommand::Upgrade { building });
+    }
+}
+
+/// A second line close round the Keep for lords who trust in stone. Whether there
+/// is any work on it left.
+fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone: i32) -> bool {
+    let Some((_, keep)) = h.keep else { return false };
+    if h.ch.stone < 75 || keep.level < 2 {
+        return false;
+    }
+    if stone < 150 {
+        return true;
     }
     let ground = desk.study.ground();
     let works = world.resource::<Works>();
@@ -205,13 +229,13 @@ fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone:
     let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
     let t = &mut mind.wits.town;
     if t.inner.is_empty() {
-        let Some(ring) = castle::ring(middle, (5, 6, 9), &[0; RAYS], look) else { return };
-        t.inner = ring;
+        let Some(ring) = castle::ring(middle, (5, 6, 9), &[0; RAYS], look) else { return false };
+        t.inner = castle::gated(middle, t.front, ring, look);
     }
-    let plan = castle::works(middle, t.front, &t.inner, look);
+    let plan = castle::works(middle, &t.inner, look);
     // Houses may have closed the ground meanwhile; then there is no second line.
     if castle::holds(middle, &plan, look, 12) != (true, true) {
-        return;
+        return false;
     }
     let gate = plan.gates.first().copied();
     let up = |p: &castle::Piece| {
@@ -222,11 +246,12 @@ fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone:
             if h.has(Good::Wood) >= 40 {
                 desk.orders.push(PlayerCommand::Build { kind: g.kind, at: g.at, facing: g.facing });
             }
+            true
         }
         _ => {
-            if let Some((corners, _)) = next_stretch(&plan, works, h.player, |_| true) {
-                desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1 });
-            }
+            let Some((corners, _)) = next_stretch(&plan, works, h.player, |_| true) else { return false };
+            desk.orders.push(PlayerCommand::Draw { kind: BuildingKind::Wall, corners, thick: 1, level: 1 });
+            true
         }
     }
 }

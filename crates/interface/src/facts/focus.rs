@@ -76,6 +76,8 @@ pub struct BuildingFact {
     pub id: u64,
     pub kind: BuildingKind,
     pub level: u8,
+    /// Pieces of wall raised higher in one order, or one.
+    pub together: i32,
     pub state: BuildState,
     pub hp: i32,
     pub max: i32,
@@ -131,6 +133,7 @@ type Piece = (
 struct Rows<'w, 's> {
     index: Res<'w, GameIndex>,
     tick: Res<'w, Tick>,
+    works: Res<'w, saladin_protocol::Works>,
     pieces: Query<'w, 's, Piece>,
     settlers: Query<'w, 's, (&'static GameId, &'static Owner, &'static Settler)>,
     nodes: Query<'w, 's, &'static Node>,
@@ -197,6 +200,7 @@ impl Rows<'_, '_> {
             id,
             kind: b.kind,
             level: b.level,
+            together: if def.pen == saladin_sim::structures::Pen::Line { self.works.stretch(b.at).len().max(1) as i32 } else { 1 },
             state: b.state,
             hp: h.hp,
             max: h.max,

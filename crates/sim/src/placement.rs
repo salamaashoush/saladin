@@ -4,7 +4,7 @@
 use crate::farming::{TREES, WHEAT};
 use crate::map::{GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist2};
-use crate::structures::{BuildingKind, Need, joins_walls, structure_def};
+use crate::structures::{BuildingKind, Need, Pen, joins_walls, structure_def};
 use crate::map::Domain;
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +109,16 @@ pub fn is_bank(map: &GameMap, t: Tile) -> bool {
         && (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y))).any(wet)
 }
 
+/// Whether the ground bears this kind of piece. Masons carry a curtain through a
+/// ford or up a scarp, anywhere a man could walk, or no wall could ever close
+/// round a town with a brook in it.
+pub fn bears(map: &GameMap, kind: BuildingKind, t: Tile) -> bool {
+    let def = structure_def(kind);
+    map.buildable(t)
+        || matches!(def.needs, Need::Shore | Need::Stream | Need::SeaBerth) && is_bank(map, t)
+        || def.pen == Pen::Line && map.passable(Domain::Land, t)
+}
+
 /// Every reason a piece cannot stand here, in the order a player should hear.
 pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, facing: u8) -> Result<(), Fault> {
     let def = structure_def(kind);
@@ -120,12 +130,11 @@ pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, faci
     }
     let mut soil = Fx::ZERO;
     let mut tiles = 0;
-    let waterside = matches!(def.needs, Need::Shore | Need::Stream | Need::SeaBerth);
     for t in covered(kind, at, facing) {
         if !map.contains(t) {
             return Err(Fault::OffMap);
         }
-        if !map.buildable(t) && !(waterside && is_bank(map, t)) {
+        if !bears(map, kind, t) {
             return Err(Fault::BadGround);
         }
         if site.deposit(t) || site.piece(t).is_some_and(|(old, own)| !(own && replaces(kind, old))) {
@@ -282,6 +291,18 @@ mod tests {
 
     fn town() -> Town {
         Town { pieces: Vec::new(), anchors: vec![Tile::new(4, 4).centre()] }
+    }
+
+    #[test]
+    fn a_curtain_goes_where_a_man_can_and_nothing_else_does() {
+        let map = GameMap::from_ascii("....^....#..\n....^....#..\n....^....#..\n....^....#..\n....^....#..");
+        let ask = |k, x| check(&map, &town(), k, Tile::new(x, 2), 0);
+        assert!(map.passable(Domain::Land, Tile::new(4, 2)) && !map.buildable(Tile::new(4, 2)));
+        assert_eq!(ask(BuildingKind::Wall, 4), Ok(()));
+        assert_eq!(ask(BuildingKind::Palisade, 4), Ok(()));
+        assert_eq!(ask(BuildingKind::Tower, 4), Err(Fault::BadGround));
+        assert_eq!(ask(BuildingKind::House, 3), Err(Fault::BadGround));
+        assert_eq!(ask(BuildingKind::Wall, 9), Err(Fault::BadGround), "a cliff is wall enough");
     }
 
     #[test]

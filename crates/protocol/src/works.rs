@@ -7,6 +7,8 @@ use saladin_sim::{BuildState, BuildingKind, GameMap, GateStance, Layer, Tile};
 
 /// Nobody's team.
 pub const NEUTRAL: u8 = u8::MAX;
+/// Most pieces of wall one order raises higher.
+const STRETCH: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -55,6 +57,28 @@ impl Works {
         self.taken.iter().filter_map(move |&i| {
             Some((Tile::new(i as i32 % size, i as i32 / size), self.cells[i as usize].as_ref()?))
         })
+    }
+
+    /// The pieces of wall raised higher together with the one at `t`: as far along
+    /// as they are joined and equally high, up to the next gate or tower.
+    pub fn stretch(&self, t: Tile) -> Vec<u64> {
+        let Some(first) = self.cell(t).copied() else { return Vec::new() };
+        let alike = |t: Tile| {
+            self.cell(t).filter(|c| {
+                (c.kind, c.owner, c.level, c.state) == (first.kind, first.owner, first.level, BuildState::Standing)
+            })
+        };
+        let (mut tiles, mut next) = (vec![t], 0);
+        while next < tiles.len() && tiles.len() < STRETCH {
+            for (dx, dy) in saladin_sim::fortress::STAIR_FOOT {
+                let n = tiles[next].step(dx, dy);
+                if tiles.len() < STRETCH && alike(n).is_some() && !tiles.contains(&n) {
+                    tiles.push(n);
+                }
+            }
+            next += 1;
+        }
+        tiles.into_iter().filter_map(alike).map(|c| c.id).collect()
     }
 
     pub fn plan(&self, owner: u64, t: Tile) -> Option<u64> {

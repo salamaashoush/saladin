@@ -4,6 +4,7 @@
 use crate::companies::CompanyKind;
 use crate::enums::{Persona, u8_enum};
 use crate::goods::Good;
+use crate::planner::castle::Line;
 use crate::map::{SiteKind, Tile};
 use crate::math::{Fx, V2};
 use serde::{Deserialize, Serialize};
@@ -341,9 +342,10 @@ pub struct TownPlan {
     /// main gate looks.
     pub front: u8,
     pub laid: bool,
-    /// Radius of the wall on every ray round the Keep, or zero where none is drawn.
-    pub ring: Vec<u8>,
-    pub inner: Vec<u8>,
+    /// The wall round the town, empty where the ground allows none, and a second
+    /// one close about the Keep.
+    pub line: Line,
+    pub inner: Line,
     /// Stretches of wall already asked for.
     pub drawn: u32,
     /// The stretch asked for last and how often in a row, and those given up
