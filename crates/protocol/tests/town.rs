@@ -13,7 +13,8 @@ use saladin_protocol::save::{Loaded, save};
 use saladin_protocol::systems::ledger;
 use saladin_protocol::*;
 use saladin_sim::*;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 const MINUTE: u64 = 60 * TICKS_PER_SECOND;
 
@@ -90,9 +91,17 @@ fn raise(app: &mut App, kind: BuildingKind, dx: i32, dy: i32) -> u64 {
 const EVERYTHING: [(Good, i32); 5] =
     [(Good::Wood, 300), (Good::Stone, 300), (Good::Iron, 100), (Good::Gold, 300), (Good::Food, 100)];
 
-fn played(map: &Arc<GameMap>, layout: Layout, minutes: u64) -> (App, i32) {
+struct Played {
+    app: App,
+    steward: Steward,
+    made: i32,
+    watch: Watch,
+}
+
+fn played(map: &Arc<GameMap>, layout: Layout, minutes: u64) -> Played {
     let mut app = begin(map.clone(), 1);
     let mut steward = Steward::new(1, layout);
+    let mut watch = Watch::default();
     let (mut last, mut made) = (stock(&app), 0);
     for _ in 0..minutes * MINUTE {
         steward.think(app.world_mut());
@@ -106,12 +115,48 @@ fn played(map: &Arc<GameMap>, layout: Layout, minutes: u64) -> (App, i32) {
                 .sum::<i32>();
         }
         last = now;
+        if app.world().resource::<Tick>().0 % 4 == 1 {
+            watch.look(app.world_mut());
+        }
     }
-    (app, made)
+    Played { app, steward, made, watch }
 }
 
+/// Generated ground is the dearest thing here, so every test that asks for the
+/// same gets the same.
 fn generated(seed: u64, theatre: Theatre, players: u8) -> Arc<GameMap> {
-    Arc::new(GameMap::generate(MapSpec { seed, theatre, players }))
+    type Kept = Mutex<HashMap<MapSpec, Arc<OnceLock<Arc<GameMap>>>>>;
+    static KEPT: OnceLock<Kept> = OnceLock::new();
+    let spec = MapSpec { seed, theatre, players };
+    let slot = KEPT.get_or_init(Kept::default).lock().unwrap().entry(spec).or_default().clone();
+    slot.get_or_init(|| Arc::new(GameMap::generate(spec))).clone()
+}
+
+const COMPARED: [u64; 4] = [5, 7, 8, 9];
+
+/// Ten minutes of the same town under every hand: what it made, how it was
+/// left, and who gave its orders.
+struct Tenth {
+    made: i32,
+    save: Vec<u8>,
+    steward: Steward,
+}
+
+fn tenth_minute(seed: u64, layout: Layout) -> &'static Tenth {
+    static KEPT: [[OnceLock<Tenth>; 4]; COMPARED.len()] = [const { [const { OnceLock::new() }; 4] }; COMPARED.len()];
+    let n = COMPARED.iter().position(|s| *s == seed).expect("one of those compared");
+    KEPT[n][layout as usize].get_or_init(|| {
+        let mut p = played(&generated(seed, Theatre::Outremer, 1), layout, 10);
+        assert!(p.watch.worst <= 30, "seed {seed} {layout:?}: {} ticks, {}", p.watch.worst, p.watch.who);
+        let broken = invariants::check(p.app.world());
+        assert!(broken.is_empty(), "seed {seed} {layout:?}: {broken:?}");
+        Tenth { made: p.made, save: save(p.app.world_mut()), steward: p.steward }
+    })
+}
+
+/// Which ground a seed stands for where all four theatres are looked at.
+fn theatre_of(seed: u64) -> Theatre {
+    Theatre::ALL[seed as usize / 4 % Theatre::ALL.len()]
 }
 
 #[test]
@@ -134,7 +179,7 @@ fn every_start_has_ground_for_two_farms_close_by() {
         for lot in 0..6u64 {
             s.spawn(move || {
                 for seed in lot * 5 + 1..=lot * 5 + 5 {
-                    let theatre = Theatre::ALL[seed as usize % Theatre::ALL.len()];
+                    let theatre = theatre_of(seed);
                     let mut app = begin(generated(seed, theatre, 1), 1);
                     let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
                     let spots = (-18..=18).flat_map(|y| (-18..=18).map(move |x| keep.step(x, y)));
@@ -155,11 +200,8 @@ fn every_start_has_ground_for_two_farms_close_by() {
 #[test]
 fn a_careless_layout_costs_dearly_and_a_clever_one_pays() {
     let runs: Vec<[i32; 4]> = std::thread::scope(|s| {
-        let of = |seed| s.spawn(move || {
-            let map = generated(seed, Theatre::Outremer, 1);
-            plan::ALL.map(|l| played(&map, l, 10).1)
-        });
-        let all: Vec<_> = [5, 7, 8, 9].into_iter().map(of).collect();
+        let of = |seed| s.spawn(move || plan::ALL.map(|l| tenth_minute(seed, l).made));
+        let all: Vec<_> = COMPARED.into_iter().map(of).collect();
         all.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let [poor, plain, fine, master] = [0, 1, 2, 3].map(|n| runs.iter().map(|r| r[n]).sum::<i32>());
@@ -171,10 +213,12 @@ fn a_careless_layout_costs_dearly_and_a_clever_one_pays() {
 #[test]
 fn nobody_stands_still_without_a_reason_on_any_ground() {
     std::thread::scope(|s| {
-        for lot in 0..5u64 {
+        // Outremer is watched for longer, under all four hands, where they are
+        // compared.
+        for lot in 1..4u64 {
             s.spawn(move || {
-                for seed in (lot * 4 + 1)..=(lot * 4 + 4) {
-                    let theatre = Theatre::ALL[seed as usize / 4 % Theatre::ALL.len()];
+                for seed in (lot * 4)..=(lot * 4 + 3) {
+                    let theatre = theatre_of(seed);
                     let layout = plan::ALL[seed as usize % 4];
                     let mut app = begin(generated(seed, theatre, 1), 1);
                     let (mut steward, mut watch) = (Steward::new(1, layout), Watch::default());
@@ -767,16 +811,19 @@ fn the_eye_sees_what_everybody_does() {
 #[test]
 fn a_town_of_twenty_minutes_still_has_work_for_everybody() {
     std::thread::scope(|s| {
-        for seed in [1, 5, 9, 12] {
+        for seed in COMPARED {
             s.spawn(move || {
-                let mut app = begin(generated(seed, Theatre::Outremer, 1), 1);
-                let mut steward = Steward::new(1, Layout::Plain);
-                let (mut watch, mut late) = (Watch::default(), Watch::default());
-                for t in 0..20 * MINUTE {
+                let tenth = tenth_minute(seed, Layout::Plain);
+                let map = generated(seed, Theatre::Outremer, 1);
+                let mut app = begin(map.clone(), 1);
+                Loaded::read(&tenth.save).unwrap().restore(app.world_mut(), map).unwrap();
+                let mut steward = tenth.steward.clone();
+                let mut late = Watch::default();
+                for t in 10 * MINUTE..20 * MINUTE {
                     steward.think(app.world_mut());
                     step(app.world_mut());
-                    if t % 4 == 1 {
-                        if t < 15 * MINUTE { &mut watch } else { &mut late }.look(app.world_mut());
+                    if t % 4 == 1 && t >= 15 * MINUTE {
+                        late.look(app.world_mut());
                     }
                 }
                 let idle: u64 = late.resting.values().sum();
