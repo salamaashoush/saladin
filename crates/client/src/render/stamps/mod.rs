@@ -24,7 +24,7 @@ use saladin_sim::WORLD_SIZE;
 
 use crate::render::actors::ActorSystems;
 use crate::render::actors::catalogue::CATALOGUE;
-use crate::render::actors::scene::{ActorId, ActorScene, FigureLook, GroundLook, Stage, StructureDraw, StructureLook};
+use crate::render::actors::scene::{PropDraw, ActorId, ActorScene, FigureLook, GroundLook, Stage, StructureDraw, StructureLook};
 use crate::terrain::HeightField;
 
 /// Rgba8Unorm over the playable square: wear, scorch, churned mud, yard.
@@ -242,6 +242,14 @@ fn skirt(draw: &StructureDraw) -> Option<f32> {
     }
 }
 
+/// Ground that is ploughed or dug: no grass grows through it.
+fn dug_up(draw: &PropDraw) -> Option<Stamp> {
+    if draw.look.starts_with("crop_") {
+        return Some(Stamp::yard(draw.at.xz(), 1.05));
+    }
+    draw.look.starts_with("lode_").then(|| Stamp::disc(draw.at.xz(), 1.15 * draw.scale.x, Vec4::W))
+}
+
 /// Yards are stamped from what stands, so a restored match has them all.
 fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local<Vec<ActorId>>) {
     if !scene.is_changed() && !log.cleared {
@@ -251,7 +259,8 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
         let begun = scene.structures.iter().filter(|draw| draw.stage != Stage::Plan);
         begun.filter_map(|draw| skirt(draw).map(|skirt| (draw, skirt)))
     };
-    let mut now: Vec<ActorId> = trodden().map(|(draw, _)| draw.id).collect();
+    let dug = || scene.props.iter().chain(scene.standing.iter()).filter_map(|draw| Some((draw.id, dug_up(draw)?)));
+    let mut now: Vec<ActorId> = trodden().map(|(draw, _)| draw.id).chain(dug().map(|(id, _)| id)).collect();
     now.extend(scene.grounds.iter().map(|dug| (dug.look as u64) << 40 | (dug.at.y as u64) << 20 | dug.at.x as u64));
     now.sort_unstable();
     if *known == now && !log.cleared {
@@ -260,6 +269,7 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
     *known = now;
     log.yards = trodden()
         .map(|(draw, skirt)| Stamp::yard(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + skirt))
+        .chain(dug().map(|(_, stamp)| stamp))
         .chain(scene.grounds.iter().map(|dug| match dug.look {
             GroundLook::Road => Stamp::yard(dug.at, 0.92),
             GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 1.0, 1.0), ..Stamp::yard(dug.at, 0.80) },

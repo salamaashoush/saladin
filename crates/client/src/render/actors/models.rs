@@ -23,6 +23,7 @@ const SHIP_TRIANGLES: [usize; LEVELS] = [16000, 5200, 1700, 520];
 /// For every tool and load together; at most two of them show at once.
 const KIT_TRIANGLES: [usize; LEVELS] = [4400, 1500, 620, 280];
 const PROP_TRIANGLES: [usize; LEVELS] = [9000, 2600, 800, 240];
+const FIELD_TRIANGLES: [usize; LEVELS] = [10_000, 6000, 3000, 1200];
 /// Class of ring mail.
 const MAIL: f32 = 6.0;
 /// Class of a shield's painted face; its detail coordinates are the device's.
@@ -283,8 +284,9 @@ fn bake_prop(files: Vec<Vec<Part>>) -> Baked {
         return Baked { levels: levels(shape, PROP_TRIANGLES), unit: height };
     }
     let mut out = levels(solid, PROP_TRIANGLES.map(|n| n / 3));
-    for (level, target) in out.iter_mut().zip(PROP_TRIANGLES) {
-        level.append(&thinned(&leaves, target));
+    let field = flat(&shape);
+    for (level, target) in out.iter_mut().zip(if field { FIELD_TRIANGLES } else { PROP_TRIANGLES }) {
+        level.append(&thinned(&leaves, target, field));
     }
     Baked { levels: out, unit: height }
 }
@@ -342,10 +344,12 @@ fn foliage(shape: &Shape) -> (Shape, Vec<Shape>) {
 }
 
 /// As many leaves as the budget allows, each grown to cover for the missing.
-fn thinned(leaves: &[Shape], triangles: usize) -> Shape {
+/// Corn only grows stouter: taller, it would be a thicket of swords.
+fn thinned(leaves: &[Shape], triangles: usize, field: bool) -> Shape {
     let total: usize = leaves.iter().map(Shape::triangles).sum();
     let share = (triangles as f32 / total as f32).min(1.0);
     let grow = (1.0 / share).sqrt().min(2.6);
+    let grow = if field { Vec3::new(grow, 1.0, grow).min(Vec3::splat(1.9)) } else { Vec3::splat(grow) };
     let mut out = Shape::default();
     for (i, leaf) in leaves.iter().enumerate() {
         if super::figures::seed(i as u64, 77) > share {
@@ -358,6 +362,13 @@ fn thinned(leaves: &[Shape], triangles: usize) -> Shape {
     out
 }
 
+/// Wider than tall by far: something sown, not a plant.
+fn flat(shape: &Shape) -> bool {
+    let (low, high) = shape.bounds();
+    let size = high - low;
+    size.y < size.x.min(size.z) * 0.4
+}
+
 /// Leaves lit one by one glitter; lit as one rounded mass they read as a tree.
 fn crown(shape: &mut Shape) {
     let green = |v: &&mut super::shape::Vertex| v.class == class::FOLIAGE;
@@ -365,9 +376,12 @@ fn crown(shape: &mut Shape) {
     for v in shape.vertices.iter_mut().filter(green) {
         (low, high) = (low.min(v.position), high.max(v.position));
     }
-    let heart = Vec3::new((low.x + high.x) * 0.5, low.y + (high.y - low.y) * 0.25, (low.z + high.z) * 0.5);
+    let size = high - low;
+    let heart = (low + high) * 0.5 - Vec3::Y * size.y * 0.25;
+    // A field is lit like the ground it covers, not like a bush.
+    let field = flat(shape);
     for v in shape.vertices.iter_mut().filter(green) {
-        let out = (v.position - heart).normalize_or(Vec3::Y);
+        let out = if field { Vec3::Y } else { (v.position - heart).normalize_or(Vec3::Y) };
         v.normal = v.normal.lerp(out, 0.65).normalize_or(out);
     }
 }

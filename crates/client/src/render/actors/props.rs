@@ -201,7 +201,7 @@ mod tests {
             .add_plugins((super::super::models::ModelsPlugin, PropsPlugin));
         app.finish();
         app.cleanup();
-        let draw = PropDraw { id: 4, look: "stone_a", at: Vec3::X, turn: Quat::IDENTITY, scale: Vec3::ONE, tint: Vec3::ONE };
+        let draw = PropDraw { id: 4, look: "lode_stone_1", at: Vec3::X, turn: Quat::IDENTITY, scale: Vec3::ONE, tint: Vec3::ONE };
         let mut scene = app.world_mut().resource_mut::<ActorScene>();
         scene.begin(0.0);
         scene.props.push(draw);

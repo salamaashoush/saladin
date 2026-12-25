@@ -495,17 +495,10 @@ fn find(kind: NodeKind, biome: Biome, roll: usize) -> Find {
         }),
         NodeKind::Fish if biome == Biome::DeepWater => Find::Prop("fish_shoal"),
         NodeKind::Fish => Find::Prop("fish_school"),
-        NodeKind::Stone | NodeKind::Iron | NodeKind::Pitch => of(&["stone_a", "stone_b", "stone_c"]),
-        NodeKind::Gold => of(&["gold_a", "gold_b"]),
-    }
-}
-
-/// What the rock itself is made of, over the look it shares.
-fn mineral_tint(kind: NodeKind) -> Vec3 {
-    match kind {
-        NodeKind::Iron => Vec3::new(0.95, 0.52, 0.36),
-        NodeKind::Pitch => Vec3::new(0.16, 0.14, 0.13),
-        _ => Vec3::ONE,
+        NodeKind::Stone => of(&["lode_stone_1", "lode_stone_2", "lode_stone_3"]),
+        NodeKind::Iron => of(&["lode_iron_1", "lode_iron_2"]),
+        NodeKind::Gold => of(&["lode_gold_1", "lode_gold_2"]),
+        NodeKind::Pitch => of(&["lode_pitch_1", "lode_pitch_2"]),
     }
 }
 
@@ -1046,7 +1039,7 @@ impl Describer<'_> {
             };
             self.memory.crops.insert(id.0, (stage, grown));
             let middle = flat(b.centre());
-            for (n, (x, z)) in (0u64..).zip([(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]) {
+            for (n, (x, z)) in (0u64..).zip([(1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]) {
                 self.scene.props.push(PropDraw {
                     id: id.0 | (n + 1) << EXTRA,
                     look: CROP_STAGES[stage],
@@ -1082,7 +1075,7 @@ impl Describer<'_> {
         let girth = 1.0 + (salt(2) - 0.5) * spread * 1.2;
         let tall = 1.0 + (salt(3) - 0.5) * spread * 2.0;
         let warm = (salt(4) - 0.5) * if wood { 0.22 } else { 0.08 };
-        let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.3, 1.0 - warm * 0.5) * mineral_tint(node.kind);
+        let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.3, 1.0 - warm * 0.5);
         let name = if let Find::Prop(name) = look { name } else { "food_deer_carcass" };
         let draw = PropDraw { id, look: name, at: foot, turn, scale: Vec3::new(girth, tall, girth), tint };
         Deposit { look, draw, kind: node.kind, share: 1.0 }

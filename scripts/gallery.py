@@ -202,9 +202,15 @@ def states() -> list[Shot]:
     return out
 
 
+def model(name: str) -> pathlib.Path:
+    """The file of a prop: what has a place in the library is older art unless it says otherwise."""
+    old = name in LIBRARY["props"] and not LIBRARY["props"][name].get("sculpted")
+    return ROOT / "assets" / ("models" if old else "models_v2") / "props" / f"{name}.glb"
+
+
 def tall(name: str) -> float:
     """Height and breadth of a prop, whichever is more, read from its file."""
-    raw = (ROOT / f"assets/models_v2/props/{name}.glb").read_bytes()
+    raw = model(name).read_bytes()
     words = json.loads(raw[20 : 20 + int.from_bytes(raw[12:16], "little")])
     most = 0.0
     for node in (n for n in words["nodes"] if "mesh" in n):
@@ -231,6 +237,7 @@ def plants() -> list[Shot]:
 
 def props() -> list[Shot]:
     names = {f.stem for f in (ROOT / "assets/models_v2/props").glob("*.glb") if "_lod" not in f.stem and not f.stem.startswith("tree_")}
+    names |= {name for name in LIBRARY["props"] if not name.startswith("tree_")}
     ordered = sorted(names, key=lambda name: (round(math.log2(tall(name)) * 1.2), name))
     out: list[Shot] = []
     for n in range(0, len(ordered), 4):

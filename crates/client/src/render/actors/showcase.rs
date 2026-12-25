@@ -557,7 +557,7 @@ fn town(set: &mut Set) {
     }
     for i in 0..5 {
         let at = Vec2::new(10.6 + seed(i, 5) * 1.6, 7.0 + i as f32 * 0.9);
-        set.prop(["stone_a", "stone_b", "stone_c"][i as usize % 3], at, seed(i, 6) * 6.0, 1.0);
+        set.prop(["lode_stone_1", "lode_stone_2", "lode_stone_3"][i as usize % 3], at, seed(i, 6) * 6.0, 1.0);
         set.figure(FigureLook::Settler, own, at + Vec2::new(-0.8, 0.0), std::f32::consts::FRAC_PI_2).activity = Activity::Dig;
     }
     for i in 0..6 {

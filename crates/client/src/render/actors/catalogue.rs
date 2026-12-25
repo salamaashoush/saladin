@@ -73,6 +73,9 @@ pub struct StructureSpec {
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropSpec {
+    /// Made by `scripts/art`, rather than the older baker.
+    #[serde(default)]
+    pub sculpted: bool,
     #[serde(default)]
     pub sway: f32,
     /// The upright drum a pointer has to hit, in tiles; nothing can be picked
@@ -118,7 +121,7 @@ impl Catalogue {
     /// Where the model of a prop lies. What makes a town look lived in is not in
     /// the table, for it neither sways nor can be picked.
     pub fn prop_file(&self, name: &str) -> String {
-        let folder = if self.props.contains_key(name) { "models" } else { "models_v2" };
+        let folder = if self.props.get(name).is_some_and(|spec| !spec.sculpted) { "models" } else { "models_v2" };
         format!("{folder}/props/{name}")
     }
 }
@@ -194,7 +197,7 @@ mod tests {
             }
         }
         for name in CATALOGUE.props.keys() {
-            assert!(root.join(format!("models/props/{name}.glb")).is_file(), "no {name}");
+            assert!(root.join(format!("{}.glb", CATALOGUE.prop_file(name))).is_file(), "no {name}");
         }
         assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
         assert_eq!(CATALOGUE.structures.len(), 43);

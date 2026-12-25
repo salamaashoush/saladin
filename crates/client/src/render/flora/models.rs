@@ -116,7 +116,7 @@ fn mesh_from_primitive(prim: &gltf::Primitive<'_>, blob: &[u8]) -> Option<Mesh> 
 
 /// A lone monument, which has one level only.
 pub fn baked(name: &str) -> Option<Mesh> {
-    let path = crate::asset_root().join("models/props").join(format!("{name}.glb"));
+    let path = crate::asset_root().join("models_v2/props").join(format!("{name}.glb"));
     let mesh = read(&path);
     if mesh.is_none() {
         warn!("no model for {name} at {}", path.display());

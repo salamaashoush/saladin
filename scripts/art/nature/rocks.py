@@ -12,9 +12,10 @@ from sculpt import STONE, Sculpt
 
 PALE, WARM, DEEP = linear(0xCDBE9F), linear(0xB39468), linear(0x7D6C55)
 MOSS, SOIL = linear(0x7C8248), linear(0x86704D)
+LICHEN = linear(0xD8D2BC), linear(0xB98F3E)
 
 
-def block(s, centre, size, turn=0.0, tilt=(0.0, 0.0), cuts=5, rough=0.16, bevel=0.05, tint=None, moss=0.0):
+def block(s, centre, size, turn=0.0, tilt=(0.0, 0.0), cuts=5, rough=0.16, bevel=0.05, tint=None, moss=0.0, surface=STONE):
     """Convex block bounded by fracture planes, edges knocked off. `size` is full width, height, depth."""
     roll = s.random.uniform
     planes = []
@@ -54,7 +55,56 @@ def block(s, centre, size, turn=0.0, tilt=(0.0, 0.0), cuts=5, rough=0.16, bevel=
             colors.append(own)
         faces.append(tuple(range(base, base + len(face.verts))))
     bm.free()
-    s.add(out, faces, colors, STONE)
+    s.add(out, faces, colors, surface)
+
+
+def weathered(s, centre, size, turn=0.0, tilt=(0.0, 0.0), detail=3, planes=9, soft=9.0, tint=None, moss=0.0, sunk=0.0, paint=None):
+    """Field stone: a broken block whose edges rain has rounded, stepped where softer beds wore back.
+
+    `soft` is how sharp its edges stay, `sunk` the height its earth stain reaches,
+    `paint` says what else its colour is made of, from (point, up, seam, colour).
+    """
+    roll = s.random.uniform
+    faces = []
+    for axis in range(3):
+        for sign in (-1, 1):
+            n = Vector((roll(-0.24, 0.24), roll(-0.24, 0.24), roll(-0.24, 0.24)))
+            n[axis] = sign
+            faces.append((n.normalized(), roll(0.86, 1.04)))
+    for _ in range(planes):
+        n = Vector([s.random.choice((-1, 1)) * roll(0.2, 1.0) for _ in range(3)]).normalized()
+        faces.append((n, roll(0.98, 1.22)))
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=detail, radius=1.0)
+    spin = Matrix.Rotation(turn, 3, "Y") @ Matrix.Rotation(tilt[0], 3, "X") @ Matrix.Rotation(tilt[1], 3, "Z")
+    half, away = Vector(size) / 2, Vector((roll(0, 50), roll(0, 50), roll(0, 50)))
+    tone = scaled(tint or mixed(PALE, WARM, roll(0.05, 0.55)), roll(0.90, 1.04))
+    beds, first = roll(2.2, 3.4), roll(0, 1)
+    points, colors = [], []
+    for v in bm.verts:
+        way = v.co.normalized()
+        out = sum(max(0.0, way.dot(n) / d) ** soft for n, d in faces) ** (-1 / soft)
+        lie = (out * way.y * beds + first + 0.25 * noise.noise(way * 1.6 + away)) % 1.0
+        # A bed stands proud and the seam under it is cut back.
+        seam = math.exp(-((lie - 0.5) / 0.13) ** 2) * (1 - abs(way.y)) ** 0.5
+        grain = noise.noise(way * 2.4 + away)
+        out *= 1 + 0.055 * grain + 0.022 * noise.noise(way * 6.5 + away) - 0.075 * seam
+        p = spin @ Vector((way.x * out * half.x, way.y * out * half.y, way.z * out * half.z)) + Vector(centre)
+        up = max(0.0, (spin @ way).y)
+        own = scaled(tone, 0.86 + 0.16 * up + 0.13 * noise.noise(p * 3.1 + away) - 0.30 * seam)
+        spots = noise.noise(p * 5.2 + away)
+        if spots > 0.30:
+            own = mixed(own, LICHEN[noise.noise(p * 1.3 + away) > 0.22], min(0.55, (spots - 0.30) * 3.2))
+        if paint:
+            own = paint(p, up, seam, own)
+        if moss:
+            own = mixed(own, MOSS, max(0.0, min(0.8, (up - 0.25) * moss * (0.9 + 2.2 * noise.noise(p * 2.6 + away)))))
+        if sunk:
+            own = mixed(own, scaled(SOIL, 0.8), max(0.0, min(0.75, 1 - p.y / sunk)))
+        points.append(p)
+        colors.append(own)
+    s.add(points, [tuple(v.index for v in f.verts) for f in bm.faces], colors, STONE)
+    bm.free()
 
 
 def mound(s, rx, rz, height, color, seg=14, back=False):
@@ -129,14 +179,14 @@ def fallen(n, low):
     """Blocks that came off a cliff, split where they landed."""
     s = Sculpt("rock_fallen", n)
     big = (1.15, 0.85, 1.5, 0.7)[n - 1]
-    bevel = 0 if low else 0.055
-    block(s, (0, big * 0.30, 0), (big * 1.2, big * 0.86, big * 0.95), turn=0.4 * n, tilt=(0.22, -0.18), cuts=6, bevel=bevel, moss=0.8)
+    fine = 2 if low else 3
+    weathered(s, (0, big * 0.30, 0), (big * 1.25, big * 0.92, big), turn=0.4 * n, tilt=(0.22, -0.18), detail=fine + (not low and big > 1), soft=13, moss=0.8, sunk=big * 0.22)
     if n != 4:
-        block(s, (big * 0.80, big * 0.17, big * 0.22), (big * 0.55, big * 0.55, big * 0.62), turn=1.1 * n, tilt=(-0.35, 0.3), cuts=5, bevel=bevel, moss=0.4)
+        weathered(s, (big * 0.80, big * 0.15, big * 0.22), (big * 0.62, big * 0.56, big * 0.68), turn=1.1 * n, tilt=(-0.35, 0.3), detail=fine, soft=13, moss=0.4, sunk=big * 0.16)
     for i in range(3 if low else 9):
         a, size = s.random.uniform(0, math.tau), big * s.random.uniform(0.10, 0.26)
         r = big * s.random.uniform(0.75, 1.15)
-        block(s, (math.cos(a) * r, size * 0.24, math.sin(a) * r * 0.85), (size * 1.3, size * 0.8, size), turn=a * 3, cuts=4, bevel=0 if low else 0.07)
+        weathered(s, (math.cos(a) * r, size * 0.18, math.sin(a) * r * 0.85), (size * 1.4, size * 0.85, size), turn=a * 3, detail=1 if low else 2, planes=5, sunk=size * 0.3)
     return s
 
 
@@ -172,20 +222,24 @@ def gravel(n, low):
 
 
 def boulder(n, low):
+    """One great stone that has lain here since the hill was higher, and what has come off it."""
     s = Sculpt("prop_boulder", n)
-    size = (0.85, 1.05, 0.70)[n - 1]
-    block(s, (0, size * 0.27, 0), (size * 1.1, size * 0.75, size * 0.9), turn=n, tilt=(0.12, 0.10), cuts=7, bevel=0 if low else 0.07, moss=0.7)
-    if n == 2:
-        block(s, (-0.55, 0.13, 0.25), (0.45, 0.36, 0.42), turn=0.7, cuts=5, bevel=0 if low else 0.07)
+    size = (0.92, 1.12, 0.78)[n - 1]
+    fine = 2 if low else 3
+    weathered(s, (0, size * 0.21, 0), (size * 1.25, size * 0.82, size), turn=n, tilt=(0.12, 0.10), detail=fine, moss=0.8, sunk=size * 0.2)
+    chips = ((0.62, 0.20, 0.42), (-0.60, 0.30, 0.50), (0.10, -0.62, 0.36), (-0.52, -0.42, 0.24))
+    for x, z, share in chips[: 2 if low else (2, 4, 3)[n - 1]]:
+        weathered(s, (x * size, size * share * 0.15, z * size), (size * share * 1.3, size * share * 0.8, size * share), turn=x * 9 + n, detail=fine - 1, planes=6, moss=0.3, sunk=size * share * 0.25)
     return s
 
 
 def rock(n, low):
+    """Stones showing through thin turf, more of them under it than above."""
     s = Sculpt("prop_rock", n)
-    for i in range(n if n < 4 else 2):
-        size = 0.42 / (1 + i * 0.7)
-        a = i * 2.3
-        block(s, (math.cos(a) * 0.27 * min(i, 1), size * 0.22, math.sin(a) * 0.27 * min(i, 1)), (size * 1.25, size * 0.7, size), turn=n + i, tilt=(0.1, -0.1), cuts=5, bevel=0 if low else 0.07, moss=0.35)
+    lie = (((0, 0, 0.46), (0.30, 0.16, 0.20)), ((0, 0, 0.40), (0.33, -0.12, 0.30), (-0.22, 0.27, 0.17)), ((0, 0, 0.36), (-0.32, 0.08, 0.31), (0.20, 0.29, 0.24), (0.31, -0.18, 0.15)))[n - 1]
+    tint = mixed(PALE, WARM, s.random.uniform(0.1, 0.5))
+    for i, (x, z, size) in enumerate(lie[: 2 if low else 4]):
+        weathered(s, (x, size * 0.10, z), (size * 1.4, size * 0.72, size * 1.05), turn=n * 1.7 + i * 2.1, tilt=(0.12, -0.1), detail=2 if low or i else 3, planes=6, soft=8, tint=tint, moss=0.5, sunk=size * 0.2)
     return s
 
 

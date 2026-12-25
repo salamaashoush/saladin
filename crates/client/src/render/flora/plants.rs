@@ -291,7 +291,7 @@ pub fn placed(field: &HeightField, taken: impl Fn(i32, i32) -> bool) -> Vec<Plac
         let stony = ramp(0.52, 0.72, noise(centre * 0.11, salt ^ 0x91)) * (1.4 - site.fertility).max(0.0);
         let favour = |plant: Plant| match plant.growth().habit {
             _ if !open => 1.0,
-            Habit::Stone => 0.4 + 9.0 * stony,
+            Habit::Stone => 0.06 + 10.0 * stony,
             Habit::Tree => 0.5 + 1.8 * site.moisture.clamp(0.0, 1.0),
             Habit::Brush => 0.6 + 1.6 * stony,
         };

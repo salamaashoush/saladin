@@ -431,24 +431,24 @@ tree_broadleaf_tall = { sway = 0.08, tall = 2.8, wide = 1.0 }
 tree_conifer = { sway = 0.06, tall = 2.6, wide = 0.6 }
 tree_olive = { sway = 0.05, tall = 1.8, wide = 0.8 }
 tree_palm = { sway = 0.12, tall = 2.5, wide = 0.7 }
-stone_a = { tall = 0.53, wide = 0.62 }
-stone_b = { tall = 0.52, wide = 0.62 }
-stone_c = { tall = 0.56, wide = 0.7 }
-gold_a = { tall = 0.54, wide = 0.6 }
-gold_b = { tall = 0.5, wide = 0.6 }
-food_berry = { sway = 0.02, tall = 0.63, wide = 0.6 }
+lode_stone_1 = { sculpted = true, tall = 0.62, wide = 0.8 }
+lode_stone_2 = { sculpted = true, tall = 0.62, wide = 0.8 }
+lode_stone_3 = { sculpted = true, tall = 0.62, wide = 0.8 }
+lode_iron_1 = { sculpted = true, tall = 0.62, wide = 0.75 }
+lode_iron_2 = { sculpted = true, tall = 0.62, wide = 0.75 }
+lode_gold_1 = { sculpted = true, tall = 0.66, wide = 0.75 }
+lode_gold_2 = { sculpted = true, tall = 0.66, wide = 0.75 }
+lode_pitch_1 = { sculpted = true, tall = 0.27, wide = 0.8 }
+lode_pitch_2 = { sculpted = true, tall = 0.27, wide = 0.8 }
 food_deer_carcass = { tall = 0.42, wide = 0.7 }
 food_boar_carcass = { tall = 0.44, wide = 0.6 }
-fish_school = { tall = 0.16, wide = 0.6 }
-fish_shoal = { tall = 0.18, wide = 0.9 }
-crop_stubble = { tall = 0.11, wide = 0.85 }
-crop_shoots = { sway = 0.03, tall = 0.26, wide = 0.85 }
-crop_green = { sway = 0.07, tall = 0.5, wide = 0.85 }
-crop_ripe = { sway = 0.09, tall = 0.62, wide = 0.85 }
-crop_lodged = { sway = 0.02, tall = 0.14, wide = 0.9 }
-ruin_arch = {}
-ruin_circle = {}
-ruin_columns = {}
+fish_school = { sculpted = true, tall = 0.16, wide = 0.6 }
+fish_shoal = { sculpted = true, tall = 0.18, wide = 0.9 }
+crop_stubble = { sculpted = true, tall = 0.11, wide = 0.85 }
+crop_shoots = { sculpted = true, sway = 0.03, tall = 0.26, wide = 0.85 }
+crop_green = { sculpted = true, sway = 0.07, tall = 0.5, wide = 0.85 }
+crop_ripe = { sculpted = true, sway = 0.09, tall = 0.62, wide = 0.85 }
+crop_lodged = { sculpted = true, sway = 0.02, tall = 0.14, wide = 0.9 }
 prop_acacia = { sway = 0.06 }
 prop_boulder = {}
 prop_deadfall = {}
