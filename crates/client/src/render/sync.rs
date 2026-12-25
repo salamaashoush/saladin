@@ -406,7 +406,7 @@ fn labour(s: &Settler, id: u64) -> Activity {
         Calling::Wood => Activity::Chop,
         Calling::Rock => Activity::Dig,
         Calling::Craft => Activity::Hammer,
-        Calling::Building if id % 2 == 0 => Activity::Build,
+        Calling::Building if id.is_multiple_of(2) => Activity::Build,
         Calling::Building => Activity::Hammer,
     }
 }
@@ -732,7 +732,7 @@ impl Describer<'_> {
                 }
             }
             // A ship half beaten to pieces burns until she is mended or goes down.
-            if def.role == Role::Hull && draw.health < 0.45 && (self.tick + id.0) % 7 == 0 {
+            if def.role == Role::Hull && draw.health < 0.45 && (self.tick + id.0).is_multiple_of(7) {
                 let amid = foot + Vec3::new(0.0, 0.7, 0.0);
                 self.burst(BurstLook::Smoke, amid, Vec3::Y, 1.6);
                 self.burst(BurstLook::Fire, amid, Vec3::Y, 0.8);
@@ -1112,7 +1112,7 @@ impl Describer<'_> {
                 continue;
             }
             self.scene.props.push(self.lying(&known));
-            if seen && (self.tick + id.0 * 7) % 40 == 0 && seed(id.0, self.tick) < 0.12 {
+            if seen && (self.tick + id.0 * 7).is_multiple_of(40) && seed(id.0, self.tick) < 0.12 {
                 self.burst(BurstLook::Splash, known.draw.at, Vec3::Y, 0.15);
             }
         }

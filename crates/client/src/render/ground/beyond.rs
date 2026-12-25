@@ -67,7 +67,7 @@ fn turned(mesh: &Mesh, over: [Option<f32>; 2], raised: Option<&WorldFields>) -> 
         .indices()?
         .iter()
         .collect::<Vec<_>>()
-        .chunks_exact(3)
+        .as_chunks::<3>().0.iter()
         .flat_map(|t| if flips { [t[0] as u32, t[2] as u32, t[1] as u32] } else { [t[0] as u32, t[1] as u32, t[2] as u32] })
         .collect();
     let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
@@ -155,7 +155,7 @@ mod tests {
             let mesh = turned(&mesh::chunk(fields, &normals, from[0], from[1], 4), over, Some(fields)).unwrap();
             let positions: Vec<Vec3> =
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().iter().map(|p| Vec3::from(*p)).collect();
-            for t in mesh.indices().unwrap().iter().collect::<Vec<_>>().chunks_exact(3) {
+            for t in mesh.indices().unwrap().iter().collect::<Vec<_>>().as_chunks::<3>().0 {
                 assert!((positions[t[1]] - positions[t[0]]).cross(positions[t[2]] - positions[t[0]]).y > 0.0);
             }
             for p in positions.iter().filter(|p| outside(p.xz()) == 0.0) {

@@ -105,7 +105,7 @@ pub fn dress(kind: &[GroundKind], ground: &[f32], salt: u32) -> Dressed {
                 let at = |dx: isize, dz: isize| ground[hold(z, dz) * LATTICE + hold(x, dx)];
                 // Every light of the day stands to the left of the default
                 // view, toward low x and high z.
-                let shaded = ((at(2, 0) - at(-2, 0)) * -1.0 + (at(0, 2) - at(0, -2))) * 0.35;
+                let shaded = (-(at(2, 0) - at(-2, 0)) + (at(0, 2) - at(0, -2))) * 0.35;
                 composition::snow_at(ground[i], line, shaded.clamp(-1.0, 1.0), Vec2::new(lattice_at(x), lattice_at(z)), salt ^ 0x5e0)
             })
             .collect(),

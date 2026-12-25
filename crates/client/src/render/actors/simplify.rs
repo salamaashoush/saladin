@@ -97,7 +97,7 @@ impl Collapser<'_> {
 
     fn load(&mut self) {
         let mut edges: HashMap<(u32, u32), (u32, Vec3)> = HashMap::new();
-        for triangle in self.shape.indices.chunks_exact(3) {
+        for triangle in self.shape.indices.as_chunks::<3>().0 {
             let corners = [triangle[0], triangle[1], triangle[2]];
             let points = corners.map(|v| self.point_of[v as usize]);
             if points[0] == points[1] || points[1] == points[2] || points[0] == points[2] {

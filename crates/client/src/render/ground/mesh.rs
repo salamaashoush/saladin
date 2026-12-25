@@ -112,7 +112,7 @@ mod tests {
     fn faces(mesh: &Mesh) -> Vec<[Vec3; 3]> {
         let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
         let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
-        indices.chunks_exact(3).map(|t| [0, 1, 2].map(|k| Vec3::from(positions[t[k]]))).collect()
+        indices.as_chunks::<3>().0.iter().map(|t| [0, 1, 2].map(|k| Vec3::from(positions[t[k]]))).collect()
     }
 
     #[test]

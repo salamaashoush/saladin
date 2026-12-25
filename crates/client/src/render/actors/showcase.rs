@@ -277,7 +277,7 @@ fn works(set: &mut Set) {
         set.structure(look, own, Vec2::new(across(i), 2.6), 0.0).stage = Stage::Rubble;
     }
     for (i, x) in [-6.0, 0.0, 6.0].into_iter().enumerate() {
-        let open = [true, (set.t / 3.0) as u32 % 2 == 0, false][i];
+        let open = [true, ((set.t / 3.0) as u32).is_multiple_of(2), false][i];
         set.structure(StructureLook::Gatehouse, own, Vec2::new(x, 7.5), 0.0).open = open;
     }
     let goods = [Good::Wood, Good::Stone, Good::Iron, Good::Gold, Good::Grain, Good::Flour, Good::Food, Good::Arms, Good::Pitch];

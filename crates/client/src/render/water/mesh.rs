@@ -111,7 +111,7 @@ mod tests {
                 let Some(mesh) = sheet(&fields, &levels, cx, cz) else { continue };
                 let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
                 let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
-                for t in indices.chunks_exact(3) {
+                for t in indices.as_chunks::<3>().0 {
                     let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(positions[i]));
                     assert!((b - a).cross(c - a).y > 0.0);
                 }

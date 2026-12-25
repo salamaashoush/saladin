@@ -80,7 +80,7 @@ impl Shape {
     }
 
     pub fn flip(&mut self) {
-        for triangle in self.indices.chunks_exact_mut(3) {
+        for triangle in self.indices.as_chunks_mut::<3>().0 {
             triangle.swap(1, 2);
         }
     }
@@ -104,7 +104,7 @@ impl Shape {
     pub fn sliced(&self, height: f32) -> Self {
         let mut out = Shape { vertices: self.vertices.clone(), indices: Vec::with_capacity(self.indices.len()) };
         let mut cuts = std::collections::HashMap::new();
-        for triangle in self.indices.chunks_exact(3) {
+        for triangle in self.indices.as_chunks::<3>().0 {
             let side = |i: u32| self.vertices[i as usize].position.y - height;
             let above = triangle.iter().filter(|&&i| side(i) > 1e-4).count();
             let below = triangle.iter().filter(|&&i| side(i) < -1e-4).count();
@@ -286,7 +286,7 @@ mod tests {
     fn area(shape: &Shape) -> f32 {
         shape
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .map(|t| {
                 let [a, b, c] = [0, 1, 2].map(|k| shape.vertices[t[k] as usize].position);
                 (b - a).cross(c - a).length() * 0.5
@@ -295,7 +295,7 @@ mod tests {
     }
 
     fn faces_outward(shape: &Shape) -> bool {
-        shape.indices.chunks_exact(3).all(|t| {
+        shape.indices.as_chunks::<3>().0.iter().all(|t| {
             let [a, b, c] = [0, 1, 2].map(|k| shape.vertices[t[k] as usize]);
             let face = (b.position - a.position).cross(c.position - a.position);
             face.length() < 1e-9 || face.dot(a.normal + b.normal + c.normal) > 0.0
@@ -309,7 +309,7 @@ mod tests {
         assert!((area(&cut) - area(&block)).abs() < 1e-4);
         assert!(cut.vertices.iter().any(|v| (v.position.y - 0.7).abs() < 1e-5));
         assert!(faces_outward(&cut));
-        for t in cut.indices.chunks_exact(3) {
+        for t in cut.indices.as_chunks::<3>().0 {
             let y = [0, 1, 2].map(|k| cut.vertices[t[k] as usize].position.y);
             assert!(y.iter().all(|&y| y <= 0.7001) || y.iter().all(|&y| y >= 0.6999));
         }

@@ -211,8 +211,8 @@ pub fn pan_camera(
         dx += 1.0;
     }
     // edge scroll (toggle in settings)
-    if user.edge_scroll && let Ok(window) = windows.single() {
-        if let Some(c) = window.cursor_position() {
+    if user.edge_scroll && let Ok(window) = windows.single()
+        && let Some(c) = window.cursor_position() {
             const EDGE: f32 = 10.0;
             if c.x <= EDGE {
                 dx -= 1.0;
@@ -227,7 +227,6 @@ pub fn pan_camera(
                 dz += 1.0;
             }
         }
-    }
     if dx == 0.0 && dz == 0.0 {
         return;
     }
@@ -278,12 +277,10 @@ pub fn zoom_camera(
     if let Ok((camera, cam_tf)) = cam.single()
         && let Some(cursor) = pointer.screen
         && let Some(p) = pick_ground(camera, cam_tf, cursor, field.as_deref())
-    {
-        if let Some(center) = anchored_center(camera, cursor, p, state.target_center, new, state.target_yaw) {
+        && let Some(center) = anchored_center(camera, cursor, p, state.target_center, new, state.target_yaw) {
             state.target_center = clamp_center(center, new);
             state.zoom_anchor = Some((cursor, p));
         }
-    }
 }
 
 fn plane_hit(ray: Ray3d, height: f32) -> Option<Vec3> {
@@ -351,6 +348,104 @@ pub fn rotate_camera(
         state.zoom_anchor = None;
         state.target_yaw -= std::f32::consts::FRAC_PI_2;
     }
+}
+
+/// One-time framing on the local player's keep when it first appears.
+pub fn frame_keep(
+    local: Res<LocalPlayer>,
+    field: Option<Res<HeightField>>,
+    mut state: ResMut<CameraState>,
+    q: Query<(&Owner, &Building)>,
+    mut cam: Query<(&mut Transform, Option<&mut TemporalAntiAliasing>), With<GameCamera>>,
+) {
+    if state.framed {
+        return;
+    }
+    let own = |(o, b): &(&Owner, &Building)| (o.0 == local.id || local.id == 0) && b.kind == BuildingKind::Keep;
+    let Some((_, keep)) = q.iter().filter(own).min_by_key(|(o, _)| o.0) else { return };
+    let c = WORLD_SIZE as f32 / 2.0;
+    let Vec2 { x, y: z } = flat(keep.centre());
+    let fx = x + (c - x).signum() * 1.5;
+    let fz = z + (c - z).signum() * 1.5;
+    let fy = field.map(|f| height_at(&f, fx, fz)).unwrap_or(0.0);
+    state.snap_center(Vec3::new(fx, fy, fz));
+    state.framed = true;
+    if let Ok((mut tf, temporal)) = cam.single_mut() {
+        aim(&state, &mut tf);
+        if let Some(mut temporal) = temporal {
+            temporal.reset = true;
+        }
+    }
+}
+
+/// Tells the interface what the camera takes in.
+pub fn publish_view(
+    state: Res<CameraState>,
+    camera: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
+    field: Option<Res<HeightField>>,
+    mut view: ResMut<CameraView>,
+) {
+    let seen = camera.single().ok().and_then(|(camera, pose)| ground_footprint(camera, pose, field.as_deref()));
+    let ground = seen.map_or(view.ground, |corners| corners.map(|corner| corner.xz()));
+    view.set_if_neq(CameraView { center: state.center.xz(), ground, yaw: state.yaw, view_size: state.view_size });
+}
+
+/// Ray-march the cursor ray against the height field for an accurate ground
+/// pick on hills (the TS client raycast the terrain mesh).
+pub fn pick_ground(
+    camera: &Camera,
+    cam_tf: &GlobalTransform,
+    cursor: Vec2,
+    field: Option<&HeightField>,
+) -> Option<Vec3> {
+    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
+    let o = ray.origin;
+    let d = ray.direction.as_vec3();
+    if let Some(field) = field {
+        if d.y >= -1e-6 {
+            return None;
+        }
+        // The height function bottoms out at -0.215. A ray below -1 cannot
+        // meet this terrain; using its height keeps wide, far views pickable.
+        let limit = ((o.y + 1.0) / -d.y).min(CAMERA_FAR);
+        // coarse march, then a short bisection refine at the crossing
+        let mut prev_t = 0.0_f32;
+        let mut prev_above = true;
+        let mut t = 0.0_f32;
+        while t < limit {
+            let p = o + d * t;
+            let above = p.y > height_at(field, p.x, p.z);
+            if !above && prev_above && t > 0.0 {
+                let (mut lo, mut hi) = (prev_t, t);
+                for _ in 0..12 {
+                    let mid = (lo + hi) / 2.0;
+                    let pm = o + d * mid;
+                    if pm.y > height_at(field, pm.x, pm.z) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let p = o + d * ((lo + hi) / 2.0);
+                return Some(p);
+            }
+            prev_t = t;
+            prev_above = above;
+            t += 0.75;
+        }
+        return None;
+    }
+    plane_hit(ray, 0.0)
+}
+
+pub fn ground_footprint(camera: &Camera, transform: &GlobalTransform, field: Option<&HeightField>) -> Option<[Vec3; 4]> {
+    let rect = camera.logical_viewport_rect()?;
+    let corners = [rect.min, Vec2::new(rect.max.x, rect.min.y), rect.max, Vec2::new(rect.min.x, rect.max.y)];
+    let mut hits = [Vec3::ZERO; 4];
+    for (hit, corner) in hits.iter_mut().zip(corners) {
+        *hit = pick_ground(camera, transform, corner, field)?;
+    }
+    Some(hits)
 }
 
 #[cfg(test)]
@@ -508,102 +603,4 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<CameraState>().target_view, 24.5);
     }
-}
-
-/// One-time framing on the local player's keep when it first appears.
-pub fn frame_keep(
-    local: Res<LocalPlayer>,
-    field: Option<Res<HeightField>>,
-    mut state: ResMut<CameraState>,
-    q: Query<(&Owner, &Building)>,
-    mut cam: Query<(&mut Transform, Option<&mut TemporalAntiAliasing>), With<GameCamera>>,
-) {
-    if state.framed {
-        return;
-    }
-    let own = |(o, b): &(&Owner, &Building)| (o.0 == local.id || local.id == 0) && b.kind == BuildingKind::Keep;
-    let Some((_, keep)) = q.iter().filter(own).min_by_key(|(o, _)| o.0) else { return };
-    let c = WORLD_SIZE as f32 / 2.0;
-    let Vec2 { x, y: z } = flat(keep.centre());
-    let fx = x + (c - x).signum() * 1.5;
-    let fz = z + (c - z).signum() * 1.5;
-    let fy = field.map(|f| height_at(&f, fx, fz)).unwrap_or(0.0);
-    state.snap_center(Vec3::new(fx, fy, fz));
-    state.framed = true;
-    if let Ok((mut tf, temporal)) = cam.single_mut() {
-        aim(&state, &mut tf);
-        if let Some(mut temporal) = temporal {
-            temporal.reset = true;
-        }
-    }
-}
-
-/// Tells the interface what the camera takes in.
-pub fn publish_view(
-    state: Res<CameraState>,
-    camera: Query<(&Camera, &GlobalTransform), With<GameCamera>>,
-    field: Option<Res<HeightField>>,
-    mut view: ResMut<CameraView>,
-) {
-    let seen = camera.single().ok().and_then(|(camera, pose)| ground_footprint(camera, pose, field.as_deref()));
-    let ground = seen.map_or(view.ground, |corners| corners.map(|corner| corner.xz()));
-    view.set_if_neq(CameraView { center: state.center.xz(), ground, yaw: state.yaw, view_size: state.view_size });
-}
-
-/// Ray-march the cursor ray against the height field for an accurate ground
-/// pick on hills (the TS client raycast the terrain mesh).
-pub fn pick_ground(
-    camera: &Camera,
-    cam_tf: &GlobalTransform,
-    cursor: Vec2,
-    field: Option<&HeightField>,
-) -> Option<Vec3> {
-    let ray = camera.viewport_to_world(cam_tf, cursor).ok()?;
-    let o = ray.origin;
-    let d = ray.direction.as_vec3();
-    if let Some(field) = field {
-        if d.y >= -1e-6 {
-            return None;
-        }
-        // The height function bottoms out at -0.215. A ray below -1 cannot
-        // meet this terrain; using its height keeps wide, far views pickable.
-        let limit = ((o.y + 1.0) / -d.y).min(CAMERA_FAR);
-        // coarse march, then a short bisection refine at the crossing
-        let mut prev_t = 0.0_f32;
-        let mut prev_above = true;
-        let mut t = 0.0_f32;
-        while t < limit {
-            let p = o + d * t;
-            let above = p.y > height_at(field, p.x, p.z);
-            if !above && prev_above && t > 0.0 {
-                let (mut lo, mut hi) = (prev_t, t);
-                for _ in 0..12 {
-                    let mid = (lo + hi) / 2.0;
-                    let pm = o + d * mid;
-                    if pm.y > height_at(field, pm.x, pm.z) {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                let p = o + d * ((lo + hi) / 2.0);
-                return Some(p);
-            }
-            prev_t = t;
-            prev_above = above;
-            t += 0.75;
-        }
-        return None;
-    }
-    plane_hit(ray, 0.0)
-}
-
-pub fn ground_footprint(camera: &Camera, transform: &GlobalTransform, field: Option<&HeightField>) -> Option<[Vec3; 4]> {
-    let rect = camera.logical_viewport_rect()?;
-    let corners = [rect.min, Vec2::new(rect.max.x, rect.min.y), rect.max, Vec2::new(rect.min.x, rect.max.y)];
-    let mut hits = [Vec3::ZERO; 4];
-    for (hit, corner) in hits.iter_mut().zip(corners) {
-        *hit = pick_ground(camera, transform, corner, field)?;
-    }
-    Some(hits)
 }

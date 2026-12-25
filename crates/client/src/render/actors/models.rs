@@ -311,14 +311,14 @@ fn foliage(shape: &Shape) -> (Shape, Vec<Shape>) {
         let (a, b) = (root(&mut parent, first), root(&mut parent, i));
         parent[b] = a;
     }
-    for t in shape.indices.chunks_exact(3) {
+    for t in shape.indices.as_chunks::<3>().0 {
         for k in 1..3 {
             let (a, b) = (root(&mut parent, t[0] as usize), root(&mut parent, t[k] as usize));
             parent[b] = a;
         }
     }
     let mut pieces: std::collections::BTreeMap<usize, Vec<u32>> = default();
-    for t in shape.indices.chunks_exact(3) {
+    for t in shape.indices.as_chunks::<3>().0 {
         pieces.entry(root(&mut parent, t[0] as usize)).or_default().extend(t);
     }
     let cut = |indices: &[u32]| {

@@ -201,7 +201,7 @@ impl TileWorld {
             })
             .collect();
         let edge: Vec<f32> = bank.iter().zip(&near).map(|(bank, near)| bank.min(near.outside)).collect();
-        let raw: Vec<f32> = (0..count).map(|i| lattice(i)).map(|(ix, iz)| smooth(&self.ground, ix, iz)).collect();
+        let raw: Vec<f32> = (0..count).map(&lattice).map(|(ix, iz)| smooth(&self.ground, ix, iz)).collect();
         let Dressed { kind, snow, snow_line } = dress(&without_streams(&self.kind), &raw, salt ^ 0x41);
         let cliff = crags::share(&self.kind, |kind| kind == GroundKind::Cliff);
         let mut ground = crags::broken(&raw, &cliff, &edge, salt ^ 0x31);

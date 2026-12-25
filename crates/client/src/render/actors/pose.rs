@@ -275,7 +275,7 @@ pub struct Beast {
 
 impl Quadruped {
     pub fn leg(&self, leg: usize) -> [Vec3; 3] {
-        let side = if leg % 2 == 0 { self.left } else { -self.left };
+        let side = if leg.is_multiple_of(2) { self.left } else { -self.left };
         let joints = if leg < 2 { self.front } else { self.back };
         joints.map(|j| Vec3::new(j.x * side, j.y, j.z))
     }
