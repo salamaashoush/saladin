@@ -91,9 +91,9 @@ fn known_seeds_lay_known_ground() {
 }
 
 const GOLDEN: [&str; 12] = [
-    "6f29b697d6a8072b", "40041c54344eb3af", "9a1589a04bcab9f9", "1f4d795666a1e580",
-    "bde1c4ab17d2964e", "32fef2b97d39b026", "c124211bec54fb4f", "c5b00638b499543c",
-    "33cd07fc4bbf92fd", "42bb5760e70c216f", "edcb8f6aacb03efd", "bf647de243428134",
+    "29f3757045d9569e", "022f4f78437db62a", "3ed691e9b1793203", "de5d3ad9c3b98c0e",
+    "33551da19e15c0ae", "81235fe2e0730427", "92b04f4e94828cee", "b29079cb2b68ea7b",
+    "29e8ec9f9fbd5521", "42bb5760e70c216f", "edcb8f6aacb03efd", "bf647de243428134",
 ];
 
 #[test]
@@ -119,6 +119,31 @@ fn nobody_starts_nearer_to_anything() {
             assert!(spread(&near) <= SITE_SPREAD, "{spec:?} lodes: {near:.0?}");
         }
     }
+}
+
+/// Lengths of shore to the square root of the area it holds: 4 for a square or
+/// a disc laid out in tiles, more the more it winds.
+fn winding(lake: &[bool], side: usize) -> f64 {
+    let wet = |i: usize| lake[i];
+    let inside = (1..side - 1).flat_map(|y| (1..side - 1).map(move |x| y * side + x)).filter(|&i| wet(i));
+    let (area, shore) = inside.fold((0, 0), |(area, shore), i| {
+        (area + 1, shore + [i - 1, i + 1, i - side, i + side].iter().filter(|&&j| !wet(j)).count())
+    });
+    shore as f64 / f64::from(area).sqrt()
+}
+
+#[test]
+fn lakes_have_coves_and_spits() {
+    let found: Vec<f64> = every_kind(1..=8, &[2])
+        .filter_map(|map| {
+            let l = map.landscape().unwrap();
+            let lake: Vec<bool> = l.cover.iter().map(|&c| c == Cover::Lake).collect();
+            lake.contains(&true).then(|| winding(&lake, l.side))
+        })
+        .collect();
+    assert!(found.len() > 12, "only {} maps with a lake", found.len());
+    assert!(found.iter().all(|&w| w > 5.0), "{found:.1?}");
+    assert!(found.iter().sum::<f64>() / found.len() as f64 > 7.5, "{found:.1?}");
 }
 
 /// Everything within a home's reach, counted by kind.

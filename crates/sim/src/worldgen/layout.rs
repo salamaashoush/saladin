@@ -198,7 +198,7 @@ pub fn lay(crew: Crew, plan: Plan, players: usize, seed: u32, dice: &mut Dice) -
             if a.abs() > 2 || b.abs() > 2 || sea[i] {
                 return false;
             }
-            let t = Fx::ONE - shape.at(place(i)) * fx!("0.64") - coves.at(place(i)) * fx!("0.42");
+            let t = Fx::ONE - shape.at(place(i)) * fx!("0.64") - coves.at(place(i)) * fx!("0.58");
             // The valley is drowned above and below the open water, narrower
             // the farther it goes.
             let arm = feeder.is_some_and(|(k, n)| {
