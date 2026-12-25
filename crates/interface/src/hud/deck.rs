@@ -646,6 +646,9 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
                             .kid(kit::bar(l, None, 9., part, if part < 0.35 { theme::BAD } else { theme::GOOD }).grow())
                             .kid(text(format!("{} / {}", b.hp, b.max), Type::Small)),
                     )
+                    .when(keep && b.forced > 0, |e| {
+                        e.kid(text(format!("Its doors are giving way: {}%. Get men to it.", b.forced), Type::Strong).px(15.5).tint(theme::BAD))
+                    })
                     .when(!state.is_empty() || b.hot, |e| {
                         let words = if b.hot { "Under attack. Nobody can mend it yet." } else { state };
                         e.kid(text(words, Type::Strong).px(15.5).tint(if b.hot || b.burning { theme::BAD } else { theme::BRASS_LIGHT }))
@@ -955,9 +958,18 @@ fn deck(c: Common, h: Hand) -> Option<El> {
                 let (_, beat) = words::company_line(*kind);
                 stranger(&c, &h.war, *owner, company_def(*kind).label, words::company_icon(*kind), beat, text(format!("{men} men in sight"), Type::Body))
             }
-            Focus::FoeBuilding { owner, kind, hp, max } => {
+            Focus::FoeBuilding { owner, kind, hp, max, forced } => {
                 let l = &c.me.livery;
                 let bar = row(space::SMALL).kid(kit::bar(l, None, 10., *hp as f32 / (*max).max(1) as f32, theme::BAD).grow()).kid(text(format!("{hp} / {max}"), Type::Small));
+                let work = if *kind == BuildingKind::Keep { "Forcing its doors" } else { "Digging under it" };
+                let bar = col(4.).kid(bar).when(*forced > 0, |e| {
+                    e.kid(
+                        row(space::SMALL)
+                            .kid(text(work, Type::Small))
+                            .kid(kit::bar(l, None, 10., *forced as f32 / 100., theme::BRASS_LIGHT).grow())
+                            .kid(text(format!("{forced}%"), Type::Strong)),
+                    )
+                });
                 stranger(&c, &h.war, *owner, structure_def(*kind).label, words::building_icon(*kind), words::building_line(*kind).0, bar)
             }
         }

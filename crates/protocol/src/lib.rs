@@ -147,6 +147,10 @@ pub enum Event {
     /// A great work has reached this stage. Everybody hears of it.
     Hallowed { building: u64, owner: u64, stage: u8 },
     Razed { building: u64, owner: u64 },
+    /// Men have begun to force the doors of a Keep.
+    DoorsTried { place: u64, by: u64 },
+    /// A Keep was carried by storm and is his now, with the walls round it.
+    Stormed { place: u64, from: u64, by: u64 },
     SiteTaken { site: u64, by: u64 },
     TermsOffered { place: u64, by: u64 },
     TermsAnswered { place: u64, accepted: bool },

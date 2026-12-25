@@ -11,7 +11,7 @@ use crate::*;
 use bevy_platform::collections::HashSet;
 use saladin_sim::combat::blow;
 use saladin_sim::fortress::{
-    self, CREW, LADDER_SECS, STAIR_FOOT, Tool, Vantage, bite, burn_secs, ladders_reach, sap_secs,
+    self, CREW, LADDER_SECS, STAIR_FOOT, STORMERS, Tool, Vantage, bite, burn_secs, door_secs, ladders_reach, sap_secs,
 };
 use saladin_sim::structures::{Footing, Pen, joins_walls};
 use saladin_sim::{
@@ -30,6 +30,13 @@ const GALLERY: Fx = fx!("2.5");
 /// work of so much of a man.
 const COUNTERMINE: Fx = fx!("3");
 const COUNTERMINER: Fx = fx!("0.08");
+/// Defenders this near a Keep, or inside it, each hold off one of those who
+/// storm it.
+const HALL: Fx = fx!("9");
+/// Seconds of work at its doors after which the whole castle has heard it.
+const LOUD: Fx = fx!("3");
+/// Riders have no axes with them and leave men with the horses.
+const DISMOUNTED: Fx = fx!("0.75");
 /// Digging this long puts the crew under a roof of its own.
 const ROOFED: Fx = fx!("2");
 const ROOF: Fx = fx!("0.9");
@@ -345,6 +352,10 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     if def.role == Role::Missile || (def.role == Role::Horse && joins_walls(b.kind)) {
         return;
     }
+    if b.kind == BuildingKind::Keep {
+        storm(world, field, band, &b, gangs);
+        return;
+    }
     let near = |reach: Fx| field.of(band).iter().filter(afoot).filter(move |m| within(&b, m.pos, reach));
     let share = bite(Tool::Axe, b.kind);
     if share > Fx::ZERO {
@@ -381,7 +392,7 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
     // What the timbers slacken by in a beat is added back.
     let done = so_far + BEAT * crew / CREW / (Fx::ONE + COUNTERMINER * within) + if first { SLACK } else { Fx::ZERO };
     if done < secs {
-        world.entity_mut(e).insert(Mine { by: band.owner, done });
+        world.entity_mut(e).insert(Mine { by: band.owner, done, told: false });
         return;
     }
     let beside: Vec<u64> = if sappers { neighbours(world, &b, id) } else { Vec::new() };
@@ -390,6 +401,58 @@ fn hands(world: &mut World, field: &Field, band: &Band, tick: u64, gangs: &mut G
         fall(world, n);
     }
     press_on(world, field, id, &b);
+}
+
+/// Men at the doors of a Keep. Whoever stands against them there undoes their
+/// work man for man, so a Keep falls to those who have beaten its defenders and
+/// to nobody else.
+fn storm(world: &mut World, field: &Field, band: &Band, b: &Building, gangs: &mut Gangs) {
+    let id = band.order.subject;
+    let hands = field.of(band).iter().filter(|m| m.host == 0 && m.layer == Layer::Ground && within(b, m.pos, GALLERY));
+    let share = if company_def(band.kind).role == Role::Horse { DISMOUNTED } else { Fx::ONE };
+    let hands = Fx::from_num(hands.count() as i64) * share;
+    let Some(e) = entity(world, id).filter(|_| hands > Fx::ZERO) else { return };
+    let owner = world.get::<Owner>(e).map_or(0, |o| o.0);
+    let first = gangs.0.iter().all(|g| g.0 != id);
+    let room = Fx::from_num(STORMERS);
+    let hands = gangs.join(id, hands, room);
+    let held = || {
+        let team = field.team(owner);
+        let stands = |m: &&Man| m.host == id || m.host == 0 && dist2(m.pos, b.centre()) <= HALL * HALL;
+        let fit = field.bands.iter().filter(move |d| d.team == team && !d.broken);
+        Fx::from_num(fit.flat_map(|d| field.of(d)).filter(stands).count() as i64)
+    };
+    let against = if first { held().min(room) } else { Fx::ZERO };
+    let old = world.get::<Mine>(e).copied().filter(|m| field.team(m.by) == band.team);
+    let kept = if first { SLACK } else { Fx::ZERO };
+    let done = old.map_or(Fx::ZERO, |m| m.done) + BEAT * (hands - against) / STORMERS + kept;
+    if done <= Fx::ZERO {
+        world.entity_mut(e).remove::<Mine>();
+        return;
+    }
+    if done < door_secs(b.level) {
+        let told = old.is_some_and(|m| m.told);
+        if done >= LOUD && !told {
+            world.resource_mut::<Chronicle>().0.push(Event::DoorsTried { place: id, by: band.owner });
+        }
+        world.entity_mut(e).insert(Mine { by: band.owner, done, told: told || done >= LOUD });
+        return;
+    }
+    world.entity_mut(e).remove::<Mine>();
+    let mut within: Vec<(u64, Entity)> = world
+        .query::<(&GameId, Entity, &Owner, &Commander, &Body)>()
+        .iter(world)
+        .filter(|(_, _, o, c, b)| c.fate == Fate::Free && super::roster::within_keep(world, o.0, c, b) == Some(id))
+        .map(|(lord, e, ..)| (lord.0, e))
+        .collect();
+    within.sort_unstable();
+    for (_, lord) in within {
+        super::fight::take_captive(world, lord, band.owner);
+    }
+    let place = Place { id, owner, team: field.team(owner), at: b.centre(), reach: INVEST_REACH };
+    let place = places(world, field).into_iter().find(|p| p.id == id).unwrap_or(place);
+    surrender(world, field, &place, band.owner);
+    world.resource_mut::<Chronicle>().0.push(Event::Stormed { place: id, from: owner, by: band.owner });
 }
 
 /// A man up to his waist in a ditch does half the work.

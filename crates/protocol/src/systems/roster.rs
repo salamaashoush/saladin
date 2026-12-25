@@ -1,5 +1,5 @@
 use crate::*;
-use saladin_sim::{Buckets, CompanyKind, Fx, company_def};
+use saladin_sim::{BuildState, Buckets, BuildingKind, CompanyKind, Fx, Tile, company_def};
 
 /// A man afoot, mounted or at an engine, or a commander at large.
 #[derive(Clone, Copy)]
@@ -38,6 +38,24 @@ impl Band {
 
 type Ranked = (Entity, &'static GameId, &'static Member, &'static Soldier, &'static Body);
 type Leaders = (Entity, &'static GameId, &'static Owner, &'static Commander, &'static Body);
+
+/// The Keep a commander has gone into: one of his own side's that he stands at
+/// with no company and nowhere to go. Nobody gets at him there until its doors
+/// are forced.
+pub(super) fn within_keep(world: &World, owner: u64, him: &Commander, body: &Body) -> Option<u64> {
+    if him.with != 0 || him.goal.is_some() {
+        return None;
+    }
+    let team = get::<Realm>(world, owner)?.team;
+    let works = world.resource::<Works>();
+    // A Keep is three tiles wide, so every third tile finds it.
+    [-3, 0, 3]
+        .into_iter()
+        .flat_map(|y| [-3, 0, 3].map(|x| Tile::under(body.pos).step(x, y)))
+        .filter_map(|t| works.cell(t))
+        .find(|c| c.kind == BuildingKind::Keep && c.team == team && c.state == BuildState::Standing)
+        .map(|c| c.id)
+}
 
 /// Everybody who can march or fight, company by company in id order and man by
 /// man in rank order; commanders last. Rebuilt in place, so it allocates only
@@ -105,7 +123,7 @@ impl Roster {
         self.leaders = self.men.len();
         let leading = self.leading.get_or_insert_with(|| world.query_filtered());
         for (entity, id, owner, him, body) in leading.iter(world) {
-            if him.fate == Fate::Free {
+            if him.fate == Fate::Free && within_keep(world, owner.0, him, body).is_none() {
                 self.men.push(Man {
                     entity,
                     id: id.0,

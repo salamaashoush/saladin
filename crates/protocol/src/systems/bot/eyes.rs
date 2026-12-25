@@ -281,7 +281,7 @@ pub fn foes_near(h: &Hand, mind: &Mind, at: V2, reach: Fx, age: u64) -> Vec<Band
 /// Strength it expects a player to have that nobody has seen: what a town of
 /// this age raises, less what is accounted for and what has fallen.
 pub fn unseen(h: &Hand, mind: &Mind, player: u64) -> Fx {
-    let grown = (Fx::from_num(h.secs()) / 200 + Fx::ONE).min(fx!("7"));
+    let grown = (Fx::from_num(h.secs()) / 120 + Fx::ONE).min(fx!("9"));
     let rival = mind.wits.rivals.iter().find(|r| r.player == player);
     let slain = rival.map_or(Fx::ZERO, |r| r.slain);
     // Whoever has just looked at his castle knows most of what he has.

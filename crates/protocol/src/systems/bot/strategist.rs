@@ -148,6 +148,10 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         return;
     }
+    for r in &mut mind.wits.rivals {
+        // His yards make good what he has lost.
+        r.slain = (r.slain - Fx::from_num(h.skill.think) / (150 * SECOND) as i64).max(Fx::ZERO);
+    }
     wonder(h, mind);
     let table = lay_out(world, desk, h, mind, &f);
     let depth = h.skill.depth;
@@ -558,7 +562,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         yields: Fx::ZERO,
         fort: if walls > 20 { fx!("2") } else { fx!("1.3") },
         siege: if walls > 20 { 240 } else { 110 },
-        hew: 300,
+        hew: 100,
         guard: spare * quality + KEEP_GUARD,
         toil: Fx::ZERO,
     });
@@ -582,8 +586,8 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             None if keep != 0 && close => (Fx::from_num(3), Fx::from_num(600)),
             None => (fx!("1.4"), Fx::from_num(150)),
         };
-        // The Keep itself has to be brought down once we stand before it.
-        let hew = theirs.iter().find(|m| m.id == keep).map_or(Some(fx!("150")), |m| keep_secs(m, &f.bands));
+        // The Keep itself has to be carried once we stand before it.
+        let hew = theirs.iter().find(|m| m.id == keep).map_or(Some(fx!("100")), |m| keep_secs(m, &f.bands));
         let hew = hew.unwrap_or(fx!("900")).min(fx!("900"));
         let siege = (siege + fx!("60")).to_num::<i32>().clamp(60, 900) as u16;
         let hidden = unseen(h, mind, r.player);
@@ -600,6 +604,9 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         });
     }
     let held: Fx = at_post(h, mind, Post::Wall).iter().map(|b| points(&[*b])).sum::<Fx>() * quality;
+    // Those who hold the City go with the host when it goes for a decision.
+    let released = if h.skill.arts > 0 { (held - marshal::KEEPERS).max(Fx::ZERO) } else { Fx::ZERO };
+    let held = held - released;
     let mut sites: Vec<_> = mind.wits.holdings.iter().collect();
     sites.sort_by_key(|s| (ground.walk(&home_field, s.at.centre()).unwrap_or(Fx::MAX), s.site));
     for s in sites.into_iter().take(11) {
@@ -710,7 +717,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             p.toil = ((dry - fx!("60")) / 200).min(fx!("0.35"));
         }
     }
-    let ours: Fx = points(&f.bands) * quality;
+    let ours: Fx = points(&f.bands) * quality + released;
     let (led, cap) = commands::strength_led(world, h.player);
     // Full stores behind a full host raise the fallen again within minutes.
     let full = led + Fx::ONE > cap;
@@ -798,7 +805,14 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
         Doubt::After { tick: h.tick + 480 * SECOND },
     ];
     let scattered = h.bands.iter().filter(|b| f.ids.contains(&b.id)).any(|b| dist2(b.at, f.at) > 324);
-    if scattered {
+    let gate = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player).map(|s| s.at);
+    let kept: Fx = at_post(h, mind, Post::Wall).iter().map(|b| points(&[*b])).sum();
+    if let Some(at) = gate.filter(|_| goal == Goal::Besiege && h.skill.arts > 0 && kept > marshal::KEEPERS + Fx::ONE) {
+        let far = desk.field(at.centre());
+        let ground = desk.study.ground();
+        let secs = travel(ground.walk(&far, f.at)?) + 30;
+        p.steps.push(step(Step::Muster { at, strength: f.ids.len() as u8 }, Test::Arrived, secs));
+    } else if scattered {
         p.steps.push(step(Step::Muster { at: Tile::under(f.at), strength: f.ids.len() as u8 }, Test::Arrived, 60));
     }
     let (dry, spring) = ground.thirst(&road, PACE, f.thirst);

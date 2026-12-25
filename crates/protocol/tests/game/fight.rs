@@ -39,7 +39,7 @@ fn decide(app: &mut App, a: u64, b: u64) -> bool {
 fn the_same_men_win_from_behind_and_not_from_the_front() {
     let mut wins = [0, 0];
     for from_behind in [false, true] {
-        for run in 0..6 {
+        for run in 0..24 {
             let mut app = meadow(70);
             let held = raise(&mut app, 2, CompanyKind::SpearGuard, (36, 30), 0);
             stand(&mut app, 2, held, (36, 30), 0);
@@ -51,8 +51,8 @@ fn the_same_men_win_from_behind_and_not_from_the_front() {
             wins[usize::from(from_behind)] += usize::from(decide(&mut app, ours, held));
         }
     }
-    assert!(wins[1] >= 5, "won {} of 6 from behind", wins[1]);
-    assert!(wins[0] <= 2, "won {} of 6 against a braced front", wins[0]);
+    assert!(wins[1] >= 20, "won {} of 24 from behind", wins[1]);
+    assert!(wins[0] <= 6, "won {} of 24 against a braced front", wins[0]);
 }
 
 #[test]

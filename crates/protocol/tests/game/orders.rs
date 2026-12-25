@@ -18,6 +18,8 @@ fn rich(app: &mut bevy_app::App, player: u64) {
 fn nobody_orders_another_players_men_or_speaks_for_the_relay() {
     let mut app = field();
     let (mine, his) = (companies(&mut app, 1)[0], companies(&mut app, 2)[0]);
+    // Everybody has found his place in the ranks.
+    tick(&mut app, 100);
     let before = men(&app, his);
     assert_eq!(ask(&mut app, 1, march(vec![his], 20, 20)), Err(Why::NotYours));
     assert_eq!(ask(&mut app, 1, march(vec![mine, his], 20, 20)), Ok(()), "his own men still go");

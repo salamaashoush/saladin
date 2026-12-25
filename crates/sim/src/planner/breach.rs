@@ -6,7 +6,7 @@ use super::odds::Band;
 use crate::combat::blow;
 use crate::companies::{CompanyKind, Role, company_def};
 use crate::enums::ArmorClass;
-use crate::fortress::{CREW, LADDER_SECS, Tool, bite, burn_secs, ladders_reach, sap_secs};
+use crate::fortress::{CREW, LADDER_SECS, STORMERS, Tool, bite, burn_secs, door_secs, ladders_reach, sap_secs};
 use crate::map::{GameMap, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::mind::Method;
@@ -69,25 +69,29 @@ fn rate(kind: CompanyKind, tool: Tool, n: Fx, piece: BuildingKind) -> Fx {
     n * blow(def.attack, def.damage, ArmorClass::Stone, share) as i64 * 5 / i64::from(def.strike_ticks)
 }
 
-/// Men who find room to swing an axe round a Keep.
-const ROOM: Fx = crate::fx!("28");
-
-/// Seconds a host that has got in needs to bring the Keep itself down, or
+/// Seconds a host that has got in needs to carry the Keep itself, or
 /// nothing when it has nobody who can.
 pub fn keep_secs(keep: &Memory, host: &[Band]) -> Option<Fx> {
-    let hewers = |b: &&Band| matches!(company_def(b.kind).role, Role::Foot | Role::Horse);
-    let men: Fx = host.iter().filter(hewers).map(|b| b.men).sum();
-    let room = if men > ROOM { ROOM / men } else { Fx::ONE };
-    let sum: Fx = host
+    let hands: Fx = host
+        .iter()
+        .map(|b| match company_def(b.kind).role {
+            Role::Foot => b.men,
+            Role::Horse => b.men * 3 / 4,
+            _ => Fx::ZERO,
+        })
+        .sum();
+    let hands = hands.min(Fx::from_num(STORMERS));
+    let stormed = (hands >= 4).then(|| door_secs(keep.level) * STORMERS / hands);
+    let blows: Fx = host
         .iter()
         .map(|b| match b.kind {
             CompanyKind::Ram => rate(b.kind, Tool::Ram, b.men, keep.kind),
             CompanyKind::Mangonel => rate(b.kind, Tool::Stone, b.men, keep.kind),
-            _ if hewers(&b) => rate(b.kind, Tool::Axe, b.men * room, keep.kind),
             _ => Fx::ZERO,
         })
         .sum();
-    (sum > Fx::ZERO).then(|| Fx::from_num(keep.hp.max(1)) / sum)
+    let battered = (blows > Fx::ZERO).then(|| Fx::from_num(keep.hp.max(1)) / blows);
+    [stormed, battered].into_iter().flatten().min()
 }
 
 /// Fastest way past this piece with these means. A host files through a hole of

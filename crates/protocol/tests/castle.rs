@@ -430,7 +430,7 @@ fn a_tower_takes_one_company_outranges_the_field_and_lets_them_out() {
     order(&mut app, 1, b, Task::Occupy, tower, t(30, 30));
     run(&mut app, 200);
     assert_eq!(housed(&app, b), 0, "two companies in a tower for one");
-    let foe = company(&mut app, 2, CompanyKind::Archers, t(42, 31));
+    let foe = company(&mut app, 2, CompanyKind::Archers, t(43, 31));
     let reach = company_def(CompanyKind::Crossbows).range;
     let near = bodies(&app, foe).iter().map(|m| dist(m.pos, t(31, 31).centre())).min().unwrap();
     assert!(near > reach + Fx::ONE, "the test stands too near to show anything");
@@ -483,6 +483,59 @@ fn a_piece_under_fire_is_not_mended() {
 }
 
 /// Player 1's camp in the field with one company in it and three round it.
+fn keep_of(app: &mut App, player: u64) -> u64 {
+    let mut all = app.world_mut().query::<(&GameId, &Owner, &Building)>();
+    let keep = all.iter(app.world()).find(|(_, o, b)| o.0 == player && b.kind == BuildingKind::Keep);
+    keep.expect("a seat has a Keep").0.0
+}
+
+#[test]
+fn a_keep_is_carried_by_storm_once_its_defenders_are_beaten() {
+    // How long the storm takes, or `None` while the Keep holds after five minutes.
+    let stormed = |kind: CompanyKind, inside: usize| {
+        let mut app = field();
+        let keep = keep_of(&mut app, 1);
+        let at = Tile::under(get::<Building>(app.world(), keep).unwrap().centre());
+        for _ in 0..inside {
+            let guard = company(&mut app, 1, CompanyKind::Sergeants, at.step(3, 0));
+            order(&mut app, 1, guard, Task::Occupy, keep, at);
+        }
+        run(&mut app, 200);
+        for n in 0..2 {
+            let id = company(&mut app, 2, kind, at.step(4, 3 * n));
+            order(&mut app, 2, id, Task::Attack, keep, at);
+        }
+        let lords = app.world_mut().query::<(&Owner, &Commander)>();
+        let free = |app: &App| lords.iter_manual(app.world()).any(|(o, c)| o.0 == 1 && c.fate == Fate::Free);
+        let mut told = (0, 0);
+        let took = (0..300 * 20).find(|_| {
+            run(&mut app, 1);
+            for e in &app.world().resource::<Chronicle>().0 {
+                match *e {
+                    Event::DoorsTried { place, by: 2 } if place == keep => told.0 += 1,
+                    Event::Stormed { place, from: 1, by: 2 } if place == keep => told.1 += 1,
+                    _ => {}
+                }
+            }
+            let lost = get::<Owner>(app.world(), keep) == Some(&Owner(2));
+            assert_eq!(free(&app), !lost, "the lord of the Keep is taken with it, and not before");
+            lost
+        });
+        if took.is_some() {
+            assert_eq!(told, (1, 1), "the storm was not told once at either end");
+            assert!(state(&app, keep) == Some(BuildState::Standing) && get::<Mine>(app.world(), keep).is_none());
+        }
+        took
+    };
+    let empty = stormed(CompanyKind::SpearGuard, 0).expect("nobody was there to stop them");
+    assert!((60 * 20..120 * 20).contains(&empty), "an empty Keep held for {empty} ticks");
+    let riders = stormed(CompanyKind::Mamluks, 0).expect("riders get in as well");
+    assert!(riders > empty * 5 / 4, "{riders} ticks for riders and {empty} for men on foot");
+    let held = stormed(CompanyKind::SpearGuard, 1);
+    assert!(held.is_none_or(|h| h > empty * 3 / 2), "a garrison bought no time: {held:?} against {empty}");
+    assert_eq!(stormed(CompanyKind::SpearGuard, 2), None, "two companies could not hold a Keep against two");
+}
+
 fn beset() -> (App, u64, u64, Vec<u64>) {
     let mut app = field();
     let camp = piece(&mut app, 1, BuildingKind::Camp, t(31, 31), 0, 1);

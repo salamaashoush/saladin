@@ -202,6 +202,17 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
                 _ => return None,
             }
         }
+        Event::DoorsTried { place, by } => match side(rows.owner(place)) {
+            Side::Mine => (Icon::Ram, format!("{} is at the doors of your Keep. Get men to it.", name(by)), Grave, rows.at(place)),
+            Side::Ally => (Icon::Ram, format!("{} is storming {}'s Keep.", name(by), name(rows.owner(place))), Warning, rows.at(place)),
+            _ if by == me.id => (Icon::Ram, "Your men are at the doors of the Keep.".into(), Word, rows.at(place)),
+            _ => return None,
+        },
+        Event::Stormed { place, from, by } => match (side(by), side(from)) {
+            (Side::Mine, _) => (Icon::Seat, format!("{}'s Keep is yours.", name(from)), Fair, rows.at(place)),
+            (_, Side::Mine) => (Icon::Seat, format!("{} has stormed your Keep.", name(by)), Grave, rows.at(place)),
+            _ => (Icon::Seat, format!("{} has stormed {}'s Keep.", name(by), name(from)), Warning, rows.at(place)),
+        },
         Event::SiteTaken { site, by } => {
             let s = war.site(site)?;
             let (icon, ..) = words::site(s.kind);
@@ -456,7 +467,7 @@ fn advise(known: Known, mut counsel: ResMut<Counsel>) {
     for s in war.sites.iter().filter(|s| s.owner == me.id) {
         let here = Vec2::new(s.at.tx as f32, s.at.ty as f32);
         if !s.linked {
-            say(58, Icon::Link, format!("{} is cut off from your seat.", s.name), "A place pays only while a chain of your places, 70 tiles a link at most, joins it to the Keep.", Some(here));
+            say(58, Icon::Link, format!("{} is cut off from your seat.", s.name), "A place pays only while a chain of your places, 70 tiles a link at most, joins it to the Keep. A Harbour joins what lies over the water.", Some(here));
         } else if matches!(s.kind, SiteKind::Khan | SiteKind::City) && !army.companies.iter().any(|c| c.at.distance(here) < 14.) {
             say(if s.kind == SiteKind::City { 65 } else { 35 }, words::site(s.kind).0, format!("{} is unguarded.", s.name), "Any company that stands there unopposed for 30 seconds takes it.", Some(here));
         }

@@ -8,10 +8,11 @@ use super::{Book, Gather, Me, turn, v2};
 use bevy::prelude::*;
 use saladin_bridge::{Selection, Sighted};
 use saladin_protocol::{
-    Building, Burning, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Muster, Node, Owner, Raising, Settler, Struck,
+    Building, Burning, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Mine, Muster, Node, Owner, Raising, Settler, Struck,
     TICKS_PER_SECOND, Tick, Workshop, Yard,
 };
 use saladin_sim::labour::{FARM_HANDS, SHOP_HANDS, SITE_HANDS, SHOP_STACK, work_of, work_to_raise};
+use saladin_sim::fortress::{door_secs, sap_secs};
 use saladin_sim::structures::Recipe;
 use saladin_sim::{BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Wait, company_def};
 
@@ -80,6 +81,8 @@ pub struct BuildingFact {
     pub max: i32,
     pub at: Vec2,
     pub burning: bool,
+    /// How far an enemy is with forcing its doors or digging under it, in hundredths.
+    pub forced: i32,
     /// Struck so lately that nobody may mend it.
     pub hot: bool,
     pub wait: Option<Wait>,
@@ -104,7 +107,7 @@ pub enum Focus {
     Settlers(Vec<Worker>),
     Deposit { kind: NodeKind, left: i32, cap: i32, regrows: bool },
     Foe { owner: u64, kind: CompanyKind, men: i32 },
-    FoeBuilding { owner: u64, kind: BuildingKind, hp: i32, max: i32 },
+    FoeBuilding { owner: u64, kind: BuildingKind, hp: i32, max: i32, forced: i32 },
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
@@ -121,6 +124,7 @@ type Piece = (
     Option<&'static Yard>,
     Has<Burning>,
     Option<&'static Struck>,
+    Option<&'static Mine>,
 );
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -131,6 +135,11 @@ struct Rows<'w, 's> {
     settlers: Query<'w, 's, (&'static GameId, &'static Owner, &'static Settler)>,
     nodes: Query<'w, 's, &'static Node>,
     housed: Query<'w, 's, (&'static Housed, &'static saladin_protocol::Member)>,
+}
+
+fn forced(b: &Building, m: &Mine) -> i32 {
+    let whole = if b.kind == BuildingKind::Keep { Some(door_secs(b.level)) } else { sap_secs(b.kind, b.level) };
+    whole.map_or(0, |w| (m.done * 100 / w).to_num::<i32>().clamp(0, 100))
 }
 
 fn worker(id: &GameId, s: &Settler) -> Worker {
@@ -145,7 +154,7 @@ fn worker(id: &GameId, s: &Settler) -> Worker {
 
 impl Rows<'_, '_> {
     fn building(&self, id: u64, town: &TownFacts) -> Option<BuildingFact> {
-        let (_, b, h, raising, shop, field, gate, yard, burning, struck) = self.pieces.get(self.index.get(id)?).ok()?;
+        let (_, b, h, raising, shop, field, gate, yard, burning, struck, mine) = self.pieces.get(self.index.get(id)?).ok()?;
         let def = b.def();
         let mut workers: Vec<Worker> =
             self.settlers.iter().filter(|(_, _, s)| s.work == id).map(|(i, _, s)| worker(i, s)).collect();
@@ -193,6 +202,7 @@ impl Rows<'_, '_> {
             max: h.max,
             at: v2(b.centre()),
             burning,
+            forced: mine.map_or(0, |m| forced(b, m)),
             hot: struck.is_some_and(|s| self.tick.0 < s.0 + 10 * TICKS_PER_SECOND),
             wait: town.held_up.iter().find(|(i, ..)| *i == id).map(|(.., w)| *w),
             hands: i32::from(match b.kind {
@@ -243,7 +253,9 @@ fn gather(
         } else if let Some(b) = sighted.0.companies.iter().find(|b| b.id == id) {
             focus = Focus::Foe { owner: b.owner, kind: b.kind, men: i32::from(b.men) };
         } else if let Some(b) = sighted.0.buildings.iter().find(|b| b.id == id) {
-            focus = Focus::FoeBuilding { owner: b.owner, kind: b.kind, hp: b.hp, max: saladin_sim::structures::hp_at(b.kind, b.level) };
+            let dug = rows.index.get(id).and_then(|e| rows.pieces.get(e).ok()).and_then(|p| Some((p.1, p.10.filter(|m| m.by == me.id)?)));
+            let forced = dug.map_or(0, |(b, m)| forced(b, m));
+            focus = Focus::FoeBuilding { owner: b.owner, kind: b.kind, hp: b.hp, max: saladin_sim::structures::hp_at(b.kind, b.level), forced };
         } else if let Some(n) = rows.index.get(id).and_then(|e| rows.nodes.get(e).ok()) {
             focus = Focus::Deposit { kind: n.kind, left: n.left, cap: n.cap, regrows: n.regen > 0 };
         }

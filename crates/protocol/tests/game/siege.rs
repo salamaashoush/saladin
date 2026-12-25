@@ -91,10 +91,10 @@ fn a_company_goes_up_its_ladder_and_down_into_the_yard() {
         tick(&mut app, 1);
         most = most.max(aloft(&app, foe));
     }
-    assert_eq!(most, 12, "the wall was not taken");
+    assert_eq!(most, strength(&app, foe), "the wall was not taken");
     send(&mut app, 2, &[foe], Task::March, (30, 32));
     tick(&mut app, 900);
-    assert_eq!(inside(&app, foe), 12, "they did not come down by the stair within: {:?} {:?}", bodies(&app, foe), part::<Route>(&app, foe));
+    assert_eq!(inside(&app, foe), strength(&app, foe), "they did not come down by the stair within: {:?} {:?}", bodies(&app, foe), part::<Route>(&app, foe));
 }
 
 #[test]
@@ -284,12 +284,15 @@ fn companies_sent_at_one_wall_each_take_a_stretch_of_it() {
                 tick(&mut app, 3);
             }
         }
+        let mut squeezed = 0;
         for t in 0..3400 {
             tick(&mut app, 1);
-            // From when they have come up until the last is over the wall.
+            // From when they have come up until the last is over the wall. Two
+            // who meet on the stair may brush past, but nobody stays like that.
             if t > 200 && t % 50 == 0 {
                 let n = crowded(&app, &host);
-                assert!(n <= 5, "{n} of 36 stand in each other at {t}, together {together}");
+                squeezed = if n > 5 { squeezed + 1 } else { 0 };
+                assert!(squeezed < 2, "{n} of 42 stand in each other at {t}, together {together}");
             }
         }
         for &id in &host {

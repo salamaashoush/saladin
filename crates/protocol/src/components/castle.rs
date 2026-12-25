@@ -14,11 +14,14 @@ pub(super) fn rows(r: &mut Rows) {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Struck(pub u64);
 
-/// A gallery being dug under a piece, in seconds of a full crew.
+/// A gallery being dug under a piece, or the doors of a Keep being forced, in
+/// seconds of a full crew.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mine {
     pub by: u64,
     pub done: Fx,
+    /// Whether whoever it is done to has been told.
+    pub told: bool,
 }
 
 /// A ladder against a wall, usable once it is up.

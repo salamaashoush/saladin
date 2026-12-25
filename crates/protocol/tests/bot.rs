@@ -465,7 +465,7 @@ fn it_ships_its_host_over_the_strait_and_lands_it_together() {
 }
 
 #[test]
-fn it_razes_the_yards_before_the_keep() {
+fn it_goes_past_the_yards_and_storms_the_keep() {
     let mut app = against(hard(Persona::Zealot));
     let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);
     army(&mut app, 1, CompanyKind::Sergeants, 8, 74, 80);
@@ -474,11 +474,9 @@ fn it_razes_the_yards_before_the_keep() {
         let w = app.world_mut();
         w.query::<(&GameId, &Owner, &Building)>().iter(w).find(|(_, o, b)| o.0 == 2 && b.kind == BuildingKind::Keep).unwrap().0.0
     };
-    let whole = get::<Health>(app.world(), keep).unwrap().hp;
-    let razed = within(&mut app, 180, |a| get::<Building>(a.world(), yard).is_none_or(|b| !b.standing()));
-    assert!(razed.is_some(), "{}", told(&app, 1));
-    let left = get::<Health>(app.world(), keep).unwrap().hp;
-    assert!(left * 10 > whole * 9, "the Keep had {left} of {whole} left when the yard fell");
+    let taken = within(&mut app, 180, |a| get::<Owner>(a.world(), keep) == Some(&Owner(1)));
+    assert!(taken.is_some(), "{}", told(&app, 1));
+    assert!(get::<Building>(app.world(), yard).is_some_and(Building::standing), "they stopped to pull down a barracks");
 }
 
 #[test]

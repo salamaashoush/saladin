@@ -134,8 +134,8 @@ pub fn bite(tool: Tool, kind: BuildingKind) -> Fx {
         (Tool::Stone, B::Keep) => crate::fx!("0.1"),
         (Tool::Stone, B::Tower) => crate::fx!("0.45"),
         (Tool::Stone, B::GreatTower) => crate::fx!("0.2"),
-        (Tool::Axe, B::Wall | B::Stair | B::Tower | B::GreatTower) => Fx::ZERO,
-        (Tool::Axe, B::Gatehouse | B::Keep) => crate::fx!("0.1"),
+        (Tool::Axe, B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep) => Fx::ZERO,
+        (Tool::Axe, B::Gatehouse) => crate::fx!("0.1"),
         (Tool::Ram | Tool::Stone | Tool::Axe, _) => Fx::ONE,
     }
 }
@@ -156,6 +156,14 @@ pub fn sap_secs(kind: BuildingKind, level: u8) -> Option<Fx> {
 
 /// Men who can work at one gallery, ladder or ditch at a time.
 pub const CREW: i64 = 8;
+
+/// Men who find room before the doors of a Keep.
+pub const STORMERS: i64 = 20;
+
+/// Seconds so many of them need to be masters of a Keep that nobody defends.
+pub fn door_secs(level: u8) -> Fx {
+    Fx::from_num(75 + 30 * i64::from(level.saturating_sub(1)))
+}
 
 /// Seconds fire needs to eat a piece whole; stone does not burn.
 pub fn burn_secs(kind: BuildingKind) -> Option<i32> {

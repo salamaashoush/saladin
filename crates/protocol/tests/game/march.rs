@@ -192,7 +192,7 @@ fn a_march_passes_an_enemy_and_an_advance_stops_to_fight_him() {
 fn men_locked_in_a_fight_leave_it_on_the_tick_they_are_told() {
     let mut app = meadow(70);
     let ours = raise(&mut app, 1, CompanyKind::Sergeants, (30, 30), 0);
-    let theirs = raise(&mut app, 2, CompanyKind::SpearGuard, (38, 30), 8);
+    let theirs = raise(&mut app, 2, CompanyKind::Sergeants, (38, 30), 8);
     send(&mut app, 1, &[ours], Task::Advance, (38, 30));
     send(&mut app, 2, &[theirs], Task::Advance, (30, 30));
     while !part::<Contact>(&app, ours).locked {

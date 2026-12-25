@@ -12,7 +12,6 @@ use saladin_sim::mind::{
     Doubt, Duty, Goal, Lesson, Method, PLAN_STEPS, Plan, Post, Reason, Seen, Spot, Step, Test, Turn,
 };
 use saladin_sim::planner::odds::points;
-use saladin_sim::sight::Memory;
 use saladin_sim::{
     BuildState, BuildingKind, Fx, Intent, SiteKind, Task, Tile, V2, company_def, dist, dist2, fx,
 };
@@ -24,6 +23,8 @@ const THERE: Fx = fx!("9");
 const RALLY: i32 = 11;
 /// Corners a march is given at once.
 const CORNERS: usize = 4;
+/// Companies that keep the City while the host is before a castle.
+pub const KEEPERS: Fx = fx!("1");
 /// Men in a patrol split off to look round.
 const PATROL: u8 = 2;
 
@@ -542,21 +543,8 @@ fn strike(desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, at: Tile) {
 fn assault(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, target: u64, storm: bool) {
     let sight = world.resource::<Vision>().0.get(usize::from(h.team));
     let Some(m) = sight.and_then(|s| s.recall(target)).copied() else { return };
-    // Once inside, his yards go first: a lord who can raise nobody has lost his
-    // Keep already, and the Keep takes ten times as long.
-    let yard = |m: &&Memory| {
-        storm && m.state == BuildState::Standing && h.hostile(m.owner) && matches!(m.kind, BuildingKind::Barracks | BuildingKind::Stable | BuildingKind::Workshop)
-    };
-    let centre = |m: &Memory| saladin_sim::placement::centre(m.kind, m.at, m.facing);
-    let keep = centre(&m);
     let f = force(h, mind);
-    let next = sight.and_then(|s| {
-        let at_it = |id: u64| mind.wits.duties.iter().any(|d| d.post == Post::Host && d.subject == id);
-        let near = s.memory.iter().filter(yard).filter(|y| dist2(centre(y), keep) < 900);
-        near.min_by_key(|y| (!at_it(y.id), dist2(centre(y), f.at), y.id)).copied()
-    });
-    let m = next.unwrap_or(m);
-    let (target, at) = (m.id, centre(&m));
+    let at = saladin_sim::placement::centre(m.kind, m.at, m.facing);
     let climb = p.method == Method::Escalade && !storm && saladin_sim::fortress::ladders_reach(m.kind, m.level);
     let ground = desk.study.ground();
     for &id in &f.ids {
@@ -866,7 +854,10 @@ fn garrison(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     };
     let on: Vec<u64> = mind.wits.duties.iter().filter(|d| d.post == Post::Wall).map(|d| d.company).collect();
     let all: Fx = h.bands.iter().map(Own::points).sum();
-    let want = (all / 2).max(fx!("2.5"));
+    // One company keeps the gate while the host is out for a decision; whoever
+    // leaves half his men behind for that has only half of them where it falls.
+    let out = h.skill.arts > 0 && mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Besiege);
+    let want = if out { KEEPERS } else { (all / 2).max(fx!("2.5")) };
     let mut have: Fx = on.iter().filter_map(|&id| h.band(id)).map(Own::points).sum();
     let mut ids = on;
     if have + fx!("0.5") < want {
@@ -874,6 +865,8 @@ fn garrison(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             .bands
             .iter()
             .filter(|b| !b.broken && b.points() >= fx!("0.5") && free_for_plan(mind, b.id) && dist(b.at, at) < 30)
+            // Nobody on his way somewhere with the host is held back at the gate.
+            .filter(|b| !(out && duty(mind, b.id).is_some_and(|d| d.post == Post::Host)))
             .filter(|b| !matches!(company_def(b.kind).role, Role::Engine | Role::Horse))
             .collect();
         near.sort_by_key(|b| (dist2(b.at, at), b.id));
@@ -885,9 +878,26 @@ fn garrison(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             ids.push(b.id);
         }
     }
+    if out {
+        ids.sort_by_key(|&id| h.band(id).map_or((Fx::MAX, id), |b| ((b.points() - KEEPERS).abs(), id)));
+        ids.truncate(1);
+        mind.wits.duties.retain(|d| d.post != Post::Wall || ids.contains(&d.company));
+    }
     // Before the gate on the side he comes from, close enough to count as there.
     let to = mind.wits.rivals.iter().min_by_key(|r| (dist2(r.seat.centre(), at), r.player)).map_or(h.seat, |r| r.seat.centre());
     let post = desk.study.ground().stand_off(at, to, fx!("5"));
+    // They go to the water one company at a time and stay until they have had
+    // their fill.
+    let drinks = |b: &&Own| duty(mind, b.id).is_some_and(|d| dist2(d.at, post) > 9) && b.thirst >= 10;
+    let dry = ids.iter().filter_map(|&id| h.band(id)).filter(|b| !fights(h, mind, b));
+    let dry = dry.clone().find(drinks).or_else(|| dry.filter(|b| b.thirst > 55).max_by_key(|b| (b.thirst, b.id)));
+    if let Some(b) = dry {
+        let field = desk.study.measure(b.at, None, false, |_| 0);
+        if let Some((spring, _)) = desk.study.ground().spring(&field).filter(|s| s.1 < 60) {
+            send(desk, h, mind, &[b.id], Bid { post: Post::Wall, task: Task::March, at: spring, subject: 0 }, &[]);
+            ids.retain(|&id| id != b.id);
+        }
+    }
     send(desk, h, mind, &ids, Bid { post: Post::Wall, task: Task::Hold, at: post, subject: 0 }, &[]);
 }
 

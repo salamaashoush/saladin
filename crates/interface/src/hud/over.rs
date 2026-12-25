@@ -252,6 +252,9 @@ fn story(me: &Me, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
                 let by = if by == me.id { "you".into() } else { name(by) };
                 add(t, Icon::Captive, format!("{who} taken by {by}, and the Cause paid for it."), d.at, 30);
             }
+            What::Told(Event::Stormed { place, from, by }) => {
+                add(t, Icon::Seat, format!("{} stormed {} Keep.", if by == me.id { "you".into() } else { name(by) }, whose(from)), ground(place), GRAVE);
+            }
             What::Told(Event::TermsAnswered { place, accepted: true }) => {
                 add(t, Icon::WhiteFlag, "a garrison gave up its walls and marched out under terms.".into(), ground(place), 40);
             }

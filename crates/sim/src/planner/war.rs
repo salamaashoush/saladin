@@ -17,10 +17,8 @@ const PAUSE: i32 = 45;
 /// Seconds from now to which every line is carried on as it stands at its end, so
 /// that a long march is not blamed for time that would have passed anyway.
 pub const HORIZON: i32 = 540;
-/// Share of a seat that is lost with its yards, before the Keep falls.
-const SACK: Fx = crate::fx!("0.6");
 /// Worth of a seat, in companies.
-const SEAT: i64 = 14;
+const SEAT: i64 = 18;
 /// Companies a whole Cause is worth.
 const CAUSE: i64 = 26;
 
@@ -40,10 +38,10 @@ pub struct Place {
     /// Companies a minute it is worth to whoever holds it.
     pub yields: Fx,
     /// What walls multiply its defenders by, and the seconds it takes to get
-    /// through them to his yards.
+    /// through them to his Keep.
     pub fort: Fx,
     pub siege: u16,
-    /// Seconds a host inside needs to bring the Keep itself down.
+    /// Seconds a host inside needs to carry the Keep itself.
     pub hew: u16,
     /// Defenders nobody has to send: guards, militia, men in training.
     pub guard: Fx,
@@ -237,7 +235,7 @@ impl Mind<'_> {
         let work = match (act, place.ground) {
             (Act::Wait, _) => PAUSE,
             (_, Ground::Site(_)) if !ours => CLAIM,
-            (_, Ground::Seat) if place.hold < Fx::ZERO => i32::from(place.siege.min(600)),
+            (_, Ground::Seat) if place.hold < Fx::ZERO => i32::from(place.siege.min(600) + place.hew.min(300)),
             _ => 10,
         };
         let mut span = road + work;
@@ -314,9 +312,9 @@ impl Mind<'_> {
                 let taken = ((won - crate::fx!("0.2")) / crate::fx!("0.8")).max(Fx::ZERO);
                 let p = &mut w.places[usize::from(to)];
                 if p.ground == Ground::Seat {
-                    // A town without its yards raises nobody to win it back.
-                    p.hold = (p.hold + taken * SACK).min(Fx::ONE);
-                    w.grow[1] *= Fx::ONE - taken * SACK;
+                    // A town without its Keep raises nobody to win it back.
+                    p.hold = (p.hold + taken * 2).min(Fx::ONE);
+                    w.grow[1] *= Fx::ONE - taken;
                 } else {
                     p.hold = p.hold * (Fx::ONE - taken) + taken;
                 }
@@ -334,16 +332,10 @@ impl Mind<'_> {
             let alone = Fx::from_num((self.roads.secs(w.ours.at, home) - blow / 2).max(0));
             // Burning a town takes more than a patrol.
             let c = c * (struck / 2).min(Fx::ONE);
-            let falls = c * alone / (Fx::from_num(seat.siege.max(60)) + alone);
-            p.hold = (p.hold - falls * SACK).max(-Fx::ONE);
+            let falls = c * alone / (Fx::from_num(seat.siege.max(60) + seat.hew) + alone);
+            p.hold = (p.hold - falls * 2).max(-Fx::ONE);
             p.guard *= c * b + (Fx::ONE - c) * a;
             w.banked -= c * 2 * alone / (alone + Fx::from_num(60));
-        }
-
-        // A host that stays among the ruins goes on until the Keep is down.
-        let camp = &mut w.places[usize::from(w.ours.at)];
-        if act == Act::Wait && camp.ground == Ground::Seat && camp.hold < Fx::ZERO && camp.hold > crate::fx!("-0.9") {
-            camp.hold += won * 2 * i64::from(span) / i64::from(camp.hew.max(30));
         }
 
         // Time passes for everyone.
@@ -420,7 +412,7 @@ mod tests {
             yields: if matches!(ground, Ground::Site(_)) { crate::fx!("0.3") } else { Fx::ZERO },
             fort: Fx::ONE,
             siege: 120,
-            hew: 200,
+            hew: 100,
             guard: Fx::ZERO,
             toil: Fx::ZERO,
         }

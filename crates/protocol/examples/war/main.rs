@@ -11,6 +11,7 @@
 //! `WATCH`, `FROM` and `STEP` follow one player's companies in `tell`.
 //! Without a `THEATRE` the seed picks one.
 //! `PLAYERS`, `THEATRE`, `LEVELS` (e.g. 210) and `PERSONAS` (e.g. 0123) set the table.
+//! `SIDE` 0 or 1 makes everybody Crusader or Ayyubid; 3 seats the Ayyubids first.
 
 use bevy_app::App;
 use bevy_ecs::prelude::{IntoScheduleConfigs, Resource, World};
@@ -51,7 +52,7 @@ impl Table {
             .map(|n| SeatSetup {
                 player: u64::from(n) + 1,
                 name: format!("Salama {}", n + 1),
-                faction: if side.min(2) == 2 && n % 2 == 0 || side == 0 { Faction::Crusader } else { Faction::Ayyubid },
+                faction: if side == 0 || side >= 2 && u64::from(n % 2) == side - 2 { Faction::Crusader } else { Faction::Ayyubid },
                 team: n % number("TEAMS", 4) as u8,
                 control: if u64::from(n) + number("IDLE", 0) >= u64::from(players) { Control::Human } else { Control::Bot {
                     difficulty: Difficulty::from_u8(pick(levels, usize::from(n), 2)).unwrap(),
