@@ -22,6 +22,8 @@ pub const KINDS: usize = BuildingKind::ALL.len();
 const STREET: i32 = 30;
 /// Tiles from the Keep it looks for a lot.
 const LOOK: i32 = 27;
+/// The same for what needs open land and may lie before the walls.
+const AFIELD: i32 = 46;
 
 /// Tiles between two lots worth weighing against each other.
 const APART: i32 = 5;
@@ -393,11 +395,12 @@ impl<S: Site> Town<'_, S> {
     /// tiles worse than the best it lies.
     pub fn lots(&self, kind: BuildingKind, most: usize) -> Vec<(Fx, Tile)> {
         let works = self.loose(kind);
-        let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((LOOK + 1) * (LOOK + 1)) as usize);
+        let look = if matches!(kind, Farm | Orchard | Noria | GreatWork) { AFIELD } else { LOOK };
+        let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((look + 1) * (look + 1)) as usize);
         // A quay has to touch the water, which leaves no tile to spare.
         let stride = if matches!(structure_def(kind).needs, Need::SeaBerth | Need::Stream) { 1 } else { 2 };
-        for dy in (-LOOK..=LOOK).step_by(stride) {
-            for dx in (-LOOK..=LOOK).step_by(stride) {
+        for dy in (-look..=look).step_by(stride) {
+            for dx in (-look..=look).step_by(stride) {
                 let t = self.keep.step(dx, dy);
                 let p = placement::centre(kind, t, 0);
                 let ground = self.map.contains(t) && (self.map.buildable(t) || placement::is_bank(self.map, t));
