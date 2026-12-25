@@ -184,7 +184,7 @@ pub fn thought(t: &Thought, n: &Names) -> String {
         Turn::Began => format!("{}: {because}.", aim(t.goal, t.method, &at)),
         Turn::Went => format!("{} next.", upper(because)),
         Turn::Won => match t.goal {
-            Goal::Claim => format!("{} is ours.", upper(at)),
+            Goal::Claim => format!("We hold {at}."),
             Goal::Raid => format!("The raid on {at} is done."),
             Goal::Meet => format!("We hold the field in the {}.", (n.side)(t.place)),
             Goal::Besiege => format!("{} has fallen.", upper(at)),
@@ -194,6 +194,8 @@ pub fn thought(t: &Thought, n: &Names) -> String {
             Goal::Settle | Goal::Fortify => "That is built.".into(),
         },
         Turn::Failed => format!("I gave up on {at}: {because}."),
+        // What he does instead is said next, with its own reason.
+        Turn::Dropped if t.reason == Reason::Better => format!("{} can wait.", upper(at)),
         Turn::Dropped => format!("I changed my mind about {at}: {because}."),
         Turn::Noted => format!("{}.", upper(because)),
     }

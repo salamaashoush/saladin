@@ -17,7 +17,7 @@ pub struct Study {
     of: Option<Map>,
     pub ground: Option<Arc<Ground>>,
     /// By cell, and whether it belongs to a place that never moves.
-    fields: BTreeMap<usize, (bool, Arc<Vec<u16>>)>,
+    fields: BTreeMap<(usize, bool), (bool, Arc<Vec<u16>>)>,
     /// Seats and sites whose distances have been measured already.
     ready: usize,
     pub scratch: Scratch,
@@ -34,9 +34,11 @@ impl Study {
         let sites = map.plan().sites.iter().map(|s| s.at);
         if let Some(t) = map.seats().iter().map(|s| s.keep).chain(sites).nth(self.ready) {
             self.ready += 1;
-            self.field(t.centre());
-            let c = self.ground().cell(t.centre());
-            self.fields.entry(c).and_modify(|f| f.0 = true);
+            let g = self.ground();
+            for by_sea in [false, true].into_iter().filter(|&s| g.parted || !s) {
+                self.field(t.centre(), by_sea);
+                self.fields.entry((g.cell(t.centre()), by_sea)).and_modify(|f| f.0 = true);
+            }
         }
     }
 
@@ -44,15 +46,17 @@ impl Study {
         self.ground.clone().expect("surveyed before anybody thinks")
     }
 
-    /// Walking distance from a place to everywhere.
-    pub fn field(&mut self, at: V2) -> Arc<Vec<u16>> {
+    /// Walking distance from a place to everywhere, over water as well for those who
+    /// have ships.
+    pub fn field(&mut self, at: V2, by_sea: bool) -> Arc<Vec<u16>> {
         let g = self.ground();
-        let c = g.cell(at);
+        let by_sea = by_sea && g.parted;
+        let c = (g.cell(at), by_sea);
         if let Some(f) = self.fields.get(&c) {
             return f.1.clone();
         }
         let mut out = Vec::new();
-        g.measure(&[at], None, |_| 0, &mut out, &mut self.scratch);
+        g.measure(&[at], None, by_sea, |_| 0, &mut out, &mut self.scratch);
         if self.fields.len() >= FIELDS {
             self.fields.retain(|_, f| f.0);
         }
@@ -63,10 +67,10 @@ impl Study {
 
     /// Distances from a passing place, with a price on ground to be kept clear
     /// of, as far as `goal` when only that matters.
-    pub fn measure(&mut self, from: V2, goal: Option<V2>, toll: impl Fn(usize) -> u32) -> Vec<u16> {
+    pub fn measure(&mut self, from: V2, goal: Option<V2>, by_sea: bool, toll: impl Fn(usize) -> u32) -> Vec<u16> {
         let g = self.ground();
         let mut out = Vec::new();
-        g.measure(&[from], goal, toll, &mut out, &mut self.scratch);
+        g.measure(&[from], goal, by_sea, toll, &mut out, &mut self.scratch);
         out
     }
 }

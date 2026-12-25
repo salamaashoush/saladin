@@ -2,6 +2,8 @@
 //! companies, buildings and stores, read once at the start of its turn.
 
 use crate::*;
+use saladin_sim::companies::Role;
+use saladin_sim::map::{Domain, RegionId};
 use saladin_sim::planner::odds::Band;
 use saladin_sim::planner::{Character, Skill, character, skill};
 use saladin_sim::{
@@ -71,6 +73,9 @@ pub struct Hand {
     pub seat: V2,
     pub buildings: Vec<Piece>,
     pub bands: Vec<Own>,
+    /// His ships, which are no part of the host.
+    pub hulls: Vec<Own>,
+    pub map: Map,
     pub heads: i32,
     pub commander: Option<(u64, V2, Commander)>,
     /// Everybody in the match, itself included.
@@ -120,7 +125,8 @@ impl Hand {
             .map(|(id, _)| id.0)
             .collect();
         ids.sort_unstable();
-        let bands = ids.into_iter().filter_map(|id| own(world, id, tick)).collect();
+        let (hulls, bands) =
+            ids.into_iter().filter_map(|id| own(world, id, tick)).partition(|b| company_def(b.kind).role == Role::Hull);
         let heads =
             world.query_filtered::<&Owner, With<Settler>>().iter(world).filter(|o| o.0 == player).count() as i32;
         let commander = world
@@ -153,10 +159,23 @@ impl Hand {
             seat,
             buildings,
             bands,
+            hulls,
+            map: world.resource::<Map>().clone(),
             heads,
             commander,
             lords,
         }
+    }
+
+    /// The body of land a place belongs to; the built middle of a site counts as
+    /// the land round it.
+    pub fn land(&self, at: V2) -> Option<RegionId> {
+        self.map.region(Domain::Land, at).or_else(|| self.map.region(Domain::Land, self.map.nearest_open(Domain::Land, at, 8)?))
+    }
+
+    /// Whether water lies between two places.
+    pub fn overseas(&self, a: V2, b: V2) -> bool {
+        self.land(a).zip(self.land(b)).is_some_and(|(a, b)| a != b)
     }
 
     pub fn secs(&self) -> u64 {

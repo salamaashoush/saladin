@@ -9,6 +9,7 @@
 //!   war cost  [seed] [minutes]            the price of seven bots, tick by tick
 //!
 //! `WATCH`, `FROM` and `STEP` follow one player's companies in `tell`.
+//! Without a `THEATRE` the seed picks one.
 //! `PLAYERS`, `THEATRE`, `LEVELS` (e.g. 210) and `PERSONAS` (e.g. 0123) set the table.
 
 use bevy_app::App;
@@ -41,8 +42,8 @@ struct Table {
 }
 
 impl Table {
-    fn set(seed: u64, players: u8, levels: &[u8], personas: &[u8]) -> Table {
-        let theatre = Theatre::ALL[number("THEATRE", 0) as usize % Theatre::ALL.len()];
+    fn set(seed: u64, players: u8, levels: &[u8], personas: &[u8], side: u64) -> Table {
+        let theatre = Theatre::ALL[number("THEATRE", seed % 4) as usize % Theatre::ALL.len()];
         let map = MapSpec { seed, theatre, players };
         let ground = Arc::new(GameMap::generate(map));
         let pick = |of: &[u8], n: usize, or: u8| of.get(n % of.len().max(1)).copied().unwrap_or(or);
@@ -50,7 +51,7 @@ impl Table {
             .map(|n| SeatSetup {
                 player: u64::from(n) + 1,
                 name: format!("Salama {}", n + 1),
-                faction: if n % 2 == 0 { Faction::Crusader } else { Faction::Ayyubid },
+                faction: if side.min(2) == 2 && n % 2 == 0 || side == 0 { Faction::Crusader } else { Faction::Ayyubid },
                 team: n % number("TEAMS", 4) as u8,
                 control: if u64::from(n) + number("IDLE", 0) >= u64::from(players) { Control::Human } else { Control::Bot {
                     difficulty: Difficulty::from_u8(pick(levels, usize::from(n), 2)).unwrap(),
@@ -185,7 +186,7 @@ fn clock(tick: u64) -> String {
 
 fn tell(seed: u64, minutes: u64) {
     let players = number("PLAYERS", 2) as u8;
-    let mut t = Table::set(seed, players, &digits("LEVELS"), &digits("PERSONAS"));
+    let mut t = Table::set(seed, players, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
     let mut log = Log::default();
     for tick in 0..minutes * 1200 {
         step(t.world());
@@ -228,7 +229,7 @@ fn tell(seed: u64, minutes: u64) {
 fn cost(seed: u64, minutes: u64, rounds: u64) {
     let mut least: Vec<Duration> = Vec::new();
     for round in 0..rounds {
-        let mut t = Table::set(seed, 7, &[2], &[0, 1, 2, 3]);
+        let mut t = Table::set(seed, 7, &[2], &[0, 1, 2, 3], 2);
         for _ in 0..minutes * 1200 {
             step(t.world());
         }
@@ -273,17 +274,34 @@ struct Result {
     plans: Vec<[u32; 4]>,
     swaps: u32,
     idle: (u64, u64),
+    /// By player: people and strength at ten and twenty minutes, minutes of
+    /// holding the City, men slain and lost.
+    growth: Vec<[u32; 7]>,
 }
 
-fn play(seed: u64, minutes: u64, levels: &[u8], personas: &[u8], players: u8) -> Result {
-    let mut t = Table::set(seed, players, levels, personas);
+fn play(seed: u64, minutes: u64, levels: &[u8], personas: &[u8], side: u64) -> Result {
+    let players = levels.len() as u8;
+    let mut t = Table::set(seed, players, levels, personas, side);
     let mut log = Log::default();
     let mut out = Result::default();
     let mut last: BTreeMap<u64, (Goal, u64, Option<Goal>)> = BTreeMap::new();
+    out.growth = vec![[0; 7]; usize::from(players)];
     while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
         step(t.world());
         log.watch(&mut t);
         let tick = t.world().resource::<Tick>().0;
+        for p in 1..=u64::from(players) {
+            let g = &mut out.growth[p as usize - 1];
+            if let Some(n) = [12_000, 24_000].iter().position(|&at| at == tick) {
+                g[n] = count::<Settler>(t.world(), p, |_| true) as u32;
+                g[n + 2] = commands::strength_led(t.world(), p).0.to_num::<f32>().round() as u32;
+            }
+            if tick.is_multiple_of(1200) {
+                g[4] += count::<Site>(t.world(), p, |s| s.kind == SiteKind::City) as u32;
+                let tally = get::<Tally>(t.world(), p).copied().unwrap_or_default();
+                (g[5], g[6]) = (tally.slain, tally.lost);
+            }
+        }
         if tick.is_multiple_of(100) && tick > 180 * 20 {
             for p in 1..=u64::from(players) {
                 idleness(t.world(), p, &mut out.idle);
@@ -323,17 +341,30 @@ fn idleness(w: &mut World, p: u64, out: &mut (u64, u64)) {
     }
 }
 
+/// Which players share dry land, and with which places worth having.
+fn lands(seeds: u64) {
+    for n in 0..seeds {
+        let seed = 11 + n * 7;
+        let theatre = Theatre::ALL[number("THEATRE", 3) as usize % Theatre::ALL.len()];
+        let map = GameMap::generate(MapSpec { seed, theatre, players: number("PLAYERS", 2) as u8 });
+        let of = |t: Tile| map.nearest_open(Domain::Land, t.centre(), 12).and_then(|p| map.region(Domain::Land, p));
+        let seats: Vec<_> = map.seats().iter().map(|s| of(s.keep)).collect();
+        let sites: Vec<_> = map.plan().sites.iter().map(|s| (s.kind, of(s.at))).collect();
+        println!("seed {seed} {theatre:?}: seats {seats:?} sites {sites:?}");
+    }
+}
+
 /// Six matches at a time. Each pairing is played from both seats.
 fn duel(seeds: u64, minutes: u64) {
-    let pairs: [(u8, u8); 3] = [(2, 0), (2, 1), (1, 0)];
-    let only = digits("LEVELS");
+    let pairs = match digits("LEVELS")[..] {
+        [a, b] => vec![(a, b)],
+        _ => vec![(2, 0), (2, 1), (1, 0)],
+    };
     let mut jobs = Vec::new();
-    for (a, b) in pairs {
-        if only.len() == 2 && (only[0], only[1]) != (a, b) {
-            continue;
-        }
+    for &(a, b) in &pairs {
         for n in 0..seeds {
-            jobs.push((a, b, 11 + n * 7, n % 2 == 1, ((n / 2) % 4) as u8));
+            // The same people on both sides, so that only the commanders differ.
+            jobs.push((a, b, 11 + n * 7, (n + n / 4) % 2 == 1, ((n / 2) % 4) as u8, number("SIDE", (n / 2 + n / 8) % 2)));
         }
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -341,14 +372,15 @@ fn duel(seeds: u64, minutes: u64) {
     std::thread::scope(|s| {
         for _ in 0..6 {
             s.spawn(|| {
-                while let Some(&(a, b, seed, swap, persona)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                while let Some(&(a, b, seed, swap, persona, side)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                     let levels = if swap { [b, a] } else { [a, b] };
-                    let r = play(seed, minutes, &levels, &[persona, persona], 2);
+                    let r = play(seed, minutes, &levels, &[persona, persona], side);
                     let strong = usize::from(swap);
                     let (us, them) = (r.left[strong], r.left[1 - strong]);
                     let won = r.winner.map(|w| usize::from(w) == strong);
                     println!(
-                        "{a} v {b} seed {seed:3} {:?}: {} at {}, cause {us} to {them}, blow {}, plans {:?} swaps {} idle {}%",
+                        "{a} v {b} seed {seed:3} {} {:?}: {} at {}, cause {us} to {them}, blow {}, plans {:?} swaps {} idle {}% | {:?} to {:?}",
+                        ["Crusader", "Ayyubid", "against"][side.min(2) as usize],
                         Persona::from_u8(persona).unwrap(),
                         match won { Some(true) => "won ", Some(false) => "LOST", None => "open" },
                         clock(r.ended),
@@ -356,8 +388,10 @@ fn duel(seeds: u64, minutes: u64) {
                         r.plans,
                         r.swaps,
                         r.idle.0 * 100 / r.idle.1.max(1),
+                        r.growth[strong],
+                        r.growth[1 - strong],
                     );
-                    done.lock().unwrap().push((a, b, won.unwrap_or(us > them), won.is_some(), r));
+                    done.lock().unwrap().push((a, b, won.unwrap_or(us > them), won.is_some(), r, strong));
                 }
             });
         }
@@ -381,6 +415,10 @@ fn duel(seeds: u64, minutes: u64) {
             ticks / 20 / u64::from(plans.max(1)),
             of.iter().map(|d| d.4.swaps).sum::<u32>() / of.len() as u32,
         );
+        let mean = |other: usize, n: usize| of.iter().map(|d| d.4.growth[d.5 ^ other][n]).sum::<u32>() as f32 / of.len() as f32;
+        for (n, what) in ["people at 10", "people at 20", "strength at 10", "strength at 20", "minutes of the City", "slain", "lost"].iter().enumerate() {
+            println!("    {what}: {:.1} to {:.1}", mean(0, n), mean(1, n));
+        }
     }
 }
 
@@ -397,8 +435,11 @@ fn ends(matches: u64, minutes: u64) {
                     if n >= matches {
                         break;
                     }
-                    let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"));
+                    let mut t = Table::set(11 + n * 7, players, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
                     let (mut blow, mut holders, mut razed) = (None, BTreeMap::<u64, u64>::new(), 0);
+                    let (mut loose, mut stormed) = (Loose::default(), Vec::new());
+                    let (mut taken, mut rode) = (Vec::new(), BTreeMap::<u64, (V2, u64)>::new());
+                    let mut homes = BTreeMap::<u64, V2>::new();
                     while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
                         step(t.world());
                         let w = t.world();
@@ -410,6 +451,30 @@ fn ends(matches: u64, minutes: u64) {
                                 _ => {}
                             }
                         }
+                        loose.look(w, u64::from(players));
+                        if tick == 1 {
+                            homes = w.query::<(&Owner, &Building)>().iter(w).filter(|(_, b)| b.kind == BuildingKind::Keep).map(|(o, b)| (o.0, b.centre())).collect();
+                        }
+                        taken.extend(w.resource::<Chronicle>().0.iter().filter_map(|e| match *e {
+                            Event::CommanderDown { player, by } => {
+                                let (at, with) = *rode.get(&player)?;
+                                let seat = homes.get(&player).copied()?;
+                                let with = get::<Company>(w, with).map_or("alone".into(), |c| format!("{:?}", c.kind));
+                                Some(format!("{player} by {by} at {} {with} {:.0} from home", clock(tick), dist(at, seat)))
+                            }
+                            _ => None,
+                        }));
+                        rode = w.query::<(&Owner, &Body, &Commander)>().iter(w).map(|(o, b, c)| (o.0, (b.pos, c.with))).collect();
+                        let laid: Vec<(u64, u64)> = w
+                            .query::<(&GameId, &Mind)>()
+                            .iter(w)
+                            .filter_map(|(o, m)| m.plan.as_ref().filter(|p| p.goal == Goal::Besiege && p.at > 0).map(|p| (o.0, p.against)))
+                            .collect();
+                        for pair in laid.into_iter().filter(|_| tick.is_multiple_of(20)) {
+                            if !stormed.contains(&pair) {
+                                stormed.push(pair);
+                            }
+                        }
                         if tick.is_multiple_of(1200) {
                             let city = w.query::<(&Owner, &Site)>().iter(w).find(|(_, s)| s.kind == SiteKind::City).map(|(o, _)| o.0);
                             *holders.entry(city.unwrap_or(0)).or_default() += 1;
@@ -419,16 +484,18 @@ fn ends(matches: u64, minutes: u64) {
                     let (ended, winner) = (w.resource::<Tick>().0, w.resource::<Match>().winner);
                     let over = w.resource::<Match>().phase == Phase::Over;
                     let mut told = format!(
-                        "seed {} {} at {}, winner {winner:?}, first blood {}, {razed} pieces razed, minutes of the City by holder {holders:?}",
+                        "seed {} {} at {}, winner {winner:?}, first blood {}, {razed} pieces razed, sieges {stormed:?}, minutes of the City by holder {holders:?}, towns standing about {:?}\n    commanders taken: {}",
                         11 + n * 7,
                         if over { "ended" } else { "OPEN" },
                         clock(ended),
-                        blow.map_or("-".into(), clock)
+                        blow.map_or("-".into(), clock),
+                        loose.spells,
+                        taken.join("; "),
                     );
                     for p in 1..=u64::from(players) {
                         let (c, r) = (get::<Cause>(w, p).unwrap(), get::<Realm>(w, p).unwrap());
                         let paid: Vec<String> = Toll::ALL.iter().filter(|t| c.tolls[**t as usize] > 0).map(|t| format!("{t:?} {}", c.tolls[*t as usize] / 10)).collect();
-                        told += &format!("\n    {p}: Cause {} fallen {} | {}", c.left / 10, r.fallen_at.map_or("-".into(), clock), paid.join(", "));
+                        told += &format!("\n    {p}: Cause {} fallen {} taken {} times | {}", c.left / 10, r.fallen_at.map_or("-".into(), clock), get::<Tally>(w, p).map_or(0, |t| t.captured), paid.join(", "));
                     }
                     println!("{told}");
                     done.lock().unwrap().push((over, ended));
@@ -440,6 +507,35 @@ fn ends(matches: u64, minutes: u64) {
     let mut at: Vec<u64> = done.iter().filter(|d| d.0).map(|d| d.1).collect();
     at.sort_unstable();
     println!("{} of {} ended, median {}", at.len(), done.len(), at.get(at.len() / 2).map_or("-".into(), |t| clock(*t)));
+}
+
+/// Towns where more than half the people had nothing to do for a whole minute.
+#[derive(Default)]
+struct Loose {
+    since: BTreeMap<u64, u64>,
+    /// Player, when it began and how many of how many stood about at the end.
+    spells: Vec<(u64, String, usize, usize)>,
+}
+
+impl Loose {
+    fn look(&mut self, w: &mut World, players: u64) {
+        let tick = w.resource::<Tick>().0;
+        if !tick.is_multiple_of(100) {
+            return;
+        }
+        for p in 1..=players {
+            let town = count::<Settler>(w, p, |_| true);
+            let idle = count::<Settler>(w, p, |s| s.errand == Errand::Idle);
+            if get::<Mind>(w, p).is_none() || town < 4 || idle * 2 <= town {
+                self.since.remove(&p);
+                continue;
+            }
+            let since = *self.since.entry(p).or_insert(tick);
+            if tick - since == 1200 {
+                self.spells.push((p, clock(since), idle, town));
+            }
+        }
+    }
 }
 
 fn city(w: &mut World) -> String {
@@ -468,6 +564,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("cost") => cost(arg(1, 4), arg(2, 20), arg(3, 3)),
         Some("ends") => ends(arg(1, 8), arg(2, 45)),
+        Some("lands") => lands(arg(1, 8)),
         Some("duel") => duel(arg(1, 4), arg(2, 40)),
         _ => tell(arg(1, 4), arg(2, 20)),
     }

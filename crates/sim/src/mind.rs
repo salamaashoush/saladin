@@ -379,6 +379,8 @@ pub struct Wits {
     pub traded: u64,
     pub gave: u64,
     pub levied: u64,
+    /// When the bell was last rung to call the people in.
+    pub rung: u64,
     pub scouted: u64,
     /// Corner of the road the host is gathering at now.
     pub leg: Option<Tile>,
@@ -388,6 +390,19 @@ pub struct Wits {
     pub thought: u64,
     /// The place its scouts are to look at before any other.
     pub question: Option<Tile>,
+    pub passages: Vec<Passage>,
+}
+
+/// A crossing its ships are working: from which land to which, the shore and the
+/// ship's place on either side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Passage {
+    pub from: u16,
+    pub to: u16,
+    pub quay: Tile,
+    pub berth: Tile,
+    pub off: Tile,
+    pub beach: Tile,
 }
 
 #[cfg(test)]

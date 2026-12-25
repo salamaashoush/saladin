@@ -9,7 +9,7 @@ use saladin_sim::companies::Role;
 use saladin_sim::mind::{
     Doubt, Goal, Lesson, Method, Plan, PlannedStep, Post, Reason, Seen, Spot, Step, Test, Turn, Want,
 };
-use saladin_sim::planner::breach::{Means, WayIn, way_in};
+use saladin_sim::planner::breach::{Means, WayIn, keep_secs, way_in};
 use saladin_sim::planner::odds::{Band, chance, points, power};
 use saladin_sim::planner::war::{self, Act, CITY_FROM, HOSTS, Host, Place, Roads, War};
 use saladin_sim::sight::Memory;
@@ -34,6 +34,8 @@ const GRUDGE: u64 = 300 * SECOND;
 const KEEP_GUARD: Fx = fx!("1.2");
 /// Tiles before a castle where a host gathers itself.
 const STAGE: i32 = 30;
+/// Seconds men take to get aboard and off again.
+const MOORING: u64 = 25;
 
 /// A place on the table and what is known of it beyond the numbers.
 struct About {
@@ -44,6 +46,8 @@ struct About {
     foes: Vec<Band>,
     way: Option<WayIn>,
     keep: u64,
+    /// Seconds our host needs to bring the Keep down once it stands before it.
+    hew: Fx,
     walled: bool,
 }
 
@@ -80,8 +84,13 @@ pub fn force(h: &Hand, mind: &Mind) -> Force {
         let weight = |b: &Own| if sent(b) { b.men * 2 } else { b.men };
         let crowd = |p: V2| all.iter().filter(|b| dist2(b.at, p) <= 256).map(|b| weight(b)).sum::<i32>();
         at = all.iter().max_by_key(|b| (crowd(b.at), std::cmp::Reverse(b.id))).map_or(at, |b| b.at);
-        late = all.iter().filter(|b| dist2(b.at, at) > BODY * BODY).map(|b| b.id).collect();
-        all.retain(|b| dist2(b.at, at) <= BODY * BODY);
+        // A host half way over the water is still one host.
+        let crosses = |b: &Own| {
+            !mind.wits.passages.is_empty() && marshal::duty(mind, b.id).is_some_and(|d| d.post == Post::Host)
+        };
+        let with = |b: &Own| dist2(b.at, at) <= BODY * BODY || crosses(b);
+        late = all.iter().filter(|b| !with(b)).map(|b| b.id).collect();
+        all.retain(|b| with(b));
     }
     let role = |r: Role| all.iter().filter(move |b| company_def(b.kind).role == r);
     let of_kind = |k| all.iter().filter(|b| b.kind == k).map(|b| b.men).sum::<i32>();
@@ -159,11 +168,17 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // men on a hill does not turn an army round.
         p.worth = match p.goal {
             Goal::Settle | Goal::Fortify | Goal::Recover | Goal::Learn => Fx::ZERO,
+            // Already there: what it was worth to come is what it is worth to stay.
+            _ if dist2(table.about[usize::from(table.war.ours.at)].at, p.place.centre()) < 200 => p.worth,
             g => worth_of(p.place.centre(), g).map_or(p.worth - fx!("0.5"), |w| (p.worth * 3 + w.clamp(fx!("-20"), fx!("20"))) / 4),
         };
         let (worth, gain) = (p.worth, p.worth.max(Fx::ZERO));
         let young = h.tick - p.made < h.ch.patience * 2 * SECOND;
-        (p.goal, p.place.centre(), worth, if young { FIRM * 2 + gain } else { LOOSE + gain / 4 }, p.goal == Goal::Learn)
+        // What is nearly reached is not let go for something half as good again
+        // at the other end of the country.
+        let near = if dist2(f.at, p.place.centre()) < 3600 { FIRM } else { Fx::ZERO };
+        let firm = near + if young { FIRM * 2 + gain } else { LOOSE + gain / 4 };
+        (p.goal, p.place.centre(), worth, firm, p.goal == Goal::Learn)
     });
     see_the_castle(desk, h, mind, &f, &table);
     let mut best: Option<Plan> = None;
@@ -197,7 +212,7 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
             worth += TOGETHER_WORTH;
         }
         let hope = (l.chance * 100).to_num::<i32>().clamp(0, 99) as u8;
-        if worth < STIR || hope < h.ch.nerve || best.as_ref().is_some_and(|b| b.worth >= worth) {
+        if worth < STIR || hope < h.ch.nerve + h.skill.care || best.as_ref().is_some_and(|b| b.worth >= worth) {
             continue;
         }
         if let Some(mut p) = devise(desk, h, mind, &f, (a, hope), goal, place) {
@@ -402,7 +417,7 @@ fn urgent(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Plan> {
     if let Some((ally, at, reason)) = help {
         let foes = foes_near(h, mind, at, fx!("34"), FRESH * 6);
         let hope = pct(&f.bands, &foes);
-        let field = desk.study.field(at);
+        let field = desk.field(at);
         let far = desk.study.ground().walk(&field, f.at);
         if !f.bands.is_empty() && hope + 10 >= h.ch.nerve && far.is_some_and(|d| d < 260) {
             let mut p = blank(h, Goal::Relieve, Method::Direct, Spot::Field, at, reason);
@@ -443,6 +458,16 @@ fn at_post(h: &Hand, mind: &Mind, post: Post) -> Vec<Band> {
 fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Plan> {
     let city = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player)?;
     let at = city.at.centre();
+    // A host before his Keep helps the City more there than by running back, and
+    // one that has just failed to save it is not sent again as it is.
+    let storming = mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Besiege && dist(f.at, p.place.centre()) < 70);
+    let beaten = mind.wits.lessons.iter().any(|l| {
+        l.goal == Goal::Relieve && h.tick - l.tick < 90 * SECOND && dist2(l.place.centre(), at) < 400
+    });
+    let spent = h.tick < mind.wits.rest_until || mind.plan.as_ref().is_some_and(|p| p.goal == Goal::Recover);
+    if storming || beaten || spent {
+        return None;
+    }
     let foes = foes_near(h, mind, at, fx!("32"), FRESH * 3);
     let garrison = at_post(h, mind, Post::Wall);
     if foes.is_empty() || f.bands.is_empty() || pct(&garrison, &foes) > 70 {
@@ -451,7 +476,7 @@ fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Pla
     let mut all = f.bands.clone();
     all.extend(garrison);
     let hope = pct(&all, &foes);
-    let far = desk.study.ground().walk(&desk.study.field(at), f.at)?;
+    let far = desk.study.ground().walk(&desk.field(at), f.at)?;
     if hope < h.ch.nerve || far > 240 {
         return None;
     }
@@ -493,6 +518,14 @@ pub fn step(step: Step, test: Test, secs: u64) -> PlannedStep {
 }
 
 /// Seconds allowed for a march of this many tiles.
+/// Seconds until its ships have brought the last of so many companies over, beyond
+/// what the way of so many tiles takes the first.
+fn ferried(h: &Hand, companies: usize, way: Fx) -> u64 {
+    let trips = companies.div_ceil(h.hulls.len().max(1)) as u64;
+    let there = (way / company_def(saladin_sim::CompanyKind::Barge).speed).to_num::<u64>();
+    trips * MOORING + trips.saturating_sub(1) * there * 2
+}
+
 fn travel(tiles: Fx) -> u64 {
     (tiles / PACE * fx!("1.8")).to_num::<u64>() + 25
 }
@@ -518,17 +551,18 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
     let quality = quality.clamp(fx!("0.65"), fx!("1.6"));
     let spare: Fx = h.bands.iter().filter(|b| !f.ids.contains(&b.id) && !b.broken && dist(b.at, h.seat) < 30).map(Own::points).sum();
     let walls = h.buildings.iter().filter(|p| p.b.standing() && matches!(p.b.kind, BuildingKind::Wall | BuildingKind::Palisade)).count();
-    about.push(About { at: h.seat, id: 0, owner: h.player, spot: Spot::Home, foes: Vec::new(), way: None, keep: 0, walled: walls > 20 });
+    about.push(About { at: h.seat, id: 0, owner: h.player, spot: Spot::Home, foes: Vec::new(), way: None, keep: 0, hew: Fx::ZERO, walled: walls > 20 });
     places.push(Place {
         ground: war::Ground::Seat,
         hold: Fx::ONE,
         yields: Fx::ZERO,
         fort: if walls > 20 { fx!("2") } else { fx!("1.3") },
         siege: if walls > 20 { 240 } else { 110 },
+        hew: 300,
         guard: spare * quality + KEEP_GUARD,
         toil: Fx::ZERO,
     });
-    let home_field = desk.study.field(h.seat);
+    let home_field = desk.field(h.seat);
     let nearest = mind
         .wits
         .rivals
@@ -549,15 +583,18 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             None => (fx!("1.4"), Fx::from_num(150)),
         };
         // The Keep itself has to be brought down once we stand before it.
+        let hew = theirs.iter().find(|m| m.id == keep).map_or(Some(fx!("150")), |m| keep_secs(m, &f.bands));
+        let hew = hew.unwrap_or(fx!("900")).min(fx!("900"));
         let siege = (siege + fx!("60")).to_num::<i32>().clamp(60, 900) as u16;
         let hidden = unseen(h, mind, r.player);
-        about.push(About { at, id: r.player, owner: r.player, spot: Spot::Seat, foes: Vec::new(), way, keep, walled });
+        about.push(About { at, id: r.player, owner: r.player, spot: Spot::Seat, foes: Vec::new(), way, keep, hew, walled });
         places.push(Place {
             ground: war::Ground::Seat,
             hold: -Fx::ONE,
             yields: Fx::ZERO,
             fort,
             siege,
+            hew: hew.to_num::<i32>().clamp(30, 900) as u16,
             guard: hidden + KEEP_GUARD,
             toil: Fx::ZERO,
         });
@@ -589,6 +626,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             foes: Vec::new(),
             way: None,
             keep: 0,
+            hew: Fx::ZERO,
             walled: false,
         });
         places.push(Place {
@@ -597,6 +635,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             yields,
             fort: Fx::ONE,
             siege: 30,
+            hew: 0,
             guard: match s.kind {
                 SiteKind::City if s.owner == 0 => fx!("1.8"),
                 SiteKind::City if s.owner == h.player => held,
@@ -606,13 +645,14 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         });
     }
     let open = |at, id, owner, foes| (
-        About { at, id, owner, spot: Spot::Field, foes, way: None, keep: 0, walled: false },
+        About { at, id, owner, spot: Spot::Field, foes, way: None, keep: 0, hew: Fx::ZERO, walled: false },
         Place {
             ground: war::Ground::Open,
             hold: Fx::ZERO,
             yields: Fx::ZERO,
             fort: Fx::ONE,
             siege: 0,
+            hew: 0,
             guard: Fx::ZERO,
             toil: Fx::ZERO,
         },
@@ -651,16 +691,17 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             let from = if fixed(&about[a]) { a } else { b };
             let to = if from == a { b } else { a };
             let tiles = if fixed(&about[from]) {
-                ground.walk(&desk.study.field(about[from].at), about[to].at)
+                ground.walk(&desk.field(about[from].at), about[to].at)
             } else {
                 Some(dist(about[a].at, about[b].at) * fx!("1.4"))
             };
             if let Some(d) = tiles {
-                roads.set(a, b, (d / PACE).to_num::<i32>().clamp(1, 60_000) as u16);
+                let water = if h.overseas(about[a].at, about[b].at) { ferried(h, f.ids.len(), d) } else { 0 };
+                roads.set(a, b, ((d / PACE).to_num::<i32>() + water as i32).clamp(1, 60_000) as u16);
             }
         }
     }
-    let from_host = desk.study.field(about[here].at);
+    let from_host = desk.field(about[here].at);
     let water = h.rules.has(saladin_sim::Rules::WATER);
     for (a, p) in about.iter().zip(places.iter_mut()) {
         let way = ground.way(&from_host, a.at);
@@ -684,6 +725,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         .unwrap_or(saladin_sim::cause::CAUSE_START);
     let war = War {
         clock: h.secs() as i32,
+        until: h.secs() as i32 + war::HORIZON,
         places,
         ours: Host { at: here as u8, power: ours },
         theirs,
@@ -713,7 +755,9 @@ fn hosts(h: &Hand, mind: &Mind) -> Vec<Cluster> {
     all.sort_by_key(|s| (std::cmp::Reverse(s.tick), s.id));
     for s in all {
         let Some(b) = weigh(h, s) else { continue };
-        let sure = s.confidence(h.tick);
+        // Whoever holds a place is taken to be there still.
+        let holds = mind.wits.holdings.iter().any(|p| p.owner == s.owner && p.kind == SiteKind::City && dist2(p.at.centre(), s.at) < 400);
+        let sure = s.confidence(h.tick).max(if holds { fx!("0.85") } else { Fx::ZERO });
         if s.owner == 0 || sure < fx!("0.12") {
             continue;
         }
@@ -739,9 +783,10 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
     let mut p = blank(h, goal, Method::Direct, a.spot, a.at, Reason::Growing);
     (p.subject, p.against) = (a.id, a.owner);
     p.place = place;
-    let fields = desk.study.field(a.at);
+    let fields = desk.field(a.at);
     let ground = desk.study.ground();
     let far = ground.walk(&fields, f.at)?;
+    let over = if h.overseas(f.at, a.at) { ferried(h, f.ids.len(), far) * 2 } else { 0 };
     let mut road = ground.way(&fields, f.at);
     road.reverse();
     let nerve = h.ch.nerve;
@@ -759,7 +804,7 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
     let (dry, spring) = ground.thirst(&road, PACE, f.thirst);
     if h.rules.has(saladin_sim::Rules::WATER) && dry > 55 {
         if let Some(at) = spring.or_else(|| detour(desk, f.at, &fields, far)) {
-            p.steps.push(step(Step::Drink { at: Tile::under(at) }, Test::Arrived, travel(far) + 20));
+            p.steps.push(step(Step::Drink { at: Tile::under(at) }, Test::Arrived, travel(far) + over + 20));
         }
     }
     match goal {
@@ -771,7 +816,7 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
                 0 => Reason::Riches,
                 _ => Reason::Undefended { subject: a.id, seen: h.tick },
             };
-            p.steps.push(step(Step::Move { to: p.place }, Test::Arrived, travel(far)));
+            p.steps.push(step(Step::Move { to: p.place }, Test::Arrived, travel(far) + over));
             if theirs > 0 || a.spot == Spot::Site(SiteKind::City) {
                 p.steps.push(step(Step::Strike { at: p.place }, Test::Cleared { at: p.place }, 90));
             }
@@ -784,12 +829,12 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
                     let tick = mind.wits.rivals.iter().find(|r| r.player == a.owner).map_or(0, |r| r.seen);
                     let mut q = blank(h, Goal::Learn, Method::Direct, a.spot, a.at, Reason::BlindSince { at: p.place, tick });
                     q.against = a.owner;
-                    q.steps = vec![step(Step::Scout { at: p.place }, Test::Seen { at: p.place }, travel(far) + 40)];
+                    q.steps = vec![step(Step::Scout { at: p.place }, Test::Seen { at: p.place }, travel(far) + over + 40)];
                     return Some(q);
                 }
             }
             let stage = stage(&ground, &fields, &road, a.at);
-            p.steps.push(step(Step::Move { to: Tile::under(stage) }, Test::Arrived, travel(far)));
+            p.steps.push(step(Step::Move { to: Tile::under(stage) }, Test::Arrived, travel(far) + over));
             if a.keep == 0 {
                 p.reason = Reason::Outnumbered { ours, theirs };
                 p.steps.push(step(Step::Strike { at: p.place }, Test::Cleared { at: p.place }, 120));
@@ -811,7 +856,8 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
                         let secs = (b.secs * 3 / 2).to_num::<u64>() + 60;
                         p.steps.push(step(Step::Breach { target: b.piece }, Test::Fallen { target: b.piece }, secs));
                     }
-                    p.steps.push(step(Step::Storm { target: a.keep }, Test::Fallen { target: a.keep }, 280));
+                    let secs = (a.hew * 3 / 2).to_num::<u64>() + 60;
+                    p.steps.push(step(Step::Storm { target: a.keep }, Test::Fallen { target: a.keep }, secs));
                 }
                 None if h.ch.patience >= 90 && ours >= theirs.saturating_mul(2).max(4) => {
                     p.method = Method::Starve;
@@ -837,7 +883,7 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
             });
             if let Some(s) = coming.filter(|_| h.sly(40)) {
                 // He is on his way to us: be somewhere on that road first.
-                let home = desk.study.field(h.seat);
+                let home = desk.field(h.seat);
                 let his: Vec<u16> = ground.way(&home, s.at);
                 if let Some((lurk, watch, width)) = snare(&ground, &his, f.at, &home) {
                     p.method = Method::Ambush;
@@ -856,7 +902,7 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
             if h.sly(50) && f.horse > 0 && f.ids.len() >= 3 {
                 p.method = Method::Flank;
             }
-            p.steps.push(step(Step::Strike { at: p.place }, Test::Cleared { at: p.place }, travel(far) + 90));
+            p.steps.push(step(Step::Strike { at: p.place }, Test::Cleared { at: p.place }, travel(far) + over + 90));
         }
     }
     Some(p)
@@ -872,16 +918,18 @@ fn unseen_and_seen(h: &Hand, mind: &Mind, player: u64) -> Fx {
     seen + unseen(h, mind, player) / 2
 }
 
-/// The last place on the road that is still out of reach of his walls.
+/// The last place on the road that is still out of reach of his walls, or where
+/// the ships land when that is nearer.
 fn stage(ground: &saladin_sim::planner::Ground, field: &[u16], road: &[u16], goal: V2) -> V2 {
     let far = (STAGE * 10) as u16;
-    road.iter().rev().find(|&&c| field[usize::from(c)] >= far).map_or(goal, |&c| ground.at(usize::from(c)))
+    let ashore = || road.iter().rev().map(|&c| usize::from(c)).take_while(|&c| c < ground.cells());
+    ashore().find(|&c| field[c] >= far).or(ashore().last()).map_or(goal, |c| ground.at(c))
 }
 
 /// Water that costs the least to go round by.
 fn detour(desk: &mut Desk, from: V2, field: &[u16], far: Fx) -> Option<V2> {
     let ground = desk.study.ground();
-    let here = desk.study.measure(from, None, |_| 0);
+    let here = desk.study.measure(from, None, false, |_| 0);
     let best = (0..ground.cells())
         .filter(|&c| here[c] != u16::MAX && field[c] != u16::MAX && ground.wet(ground.at(c)) && ground.open(c))
         .min_by_key(|&c| (u32::from(here[c]) + u32::from(field[c]), c))?;

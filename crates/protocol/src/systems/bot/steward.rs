@@ -2,8 +2,8 @@
 
 use super::Desk;
 use super::eyes::{FRESH, HOME, foes_near, weigh};
-use super::hand::{Hand, Piece};
-use super::strategist::force;
+use super::hand::{Hand, Own, Piece};
+use super::strategist::{force, pct};
 use crate::*;
 use saladin_sim::companies::Role;
 use saladin_sim::mind::{Goal, Seen};
@@ -14,19 +14,23 @@ use saladin_sim::planner::town::{self, KINDS, Labour, State, Town};
 use saladin_sim::sight::Memory;
 use saladin_sim::structures::Pen;
 use saladin_sim::{
-    BuildState, BuildingKind, CompanyKind, Fx, Good, Goods, Grant, NodeKind, Persona, Ration, SiteKind, Tax, Tile, V2,
+    BuildState, BuildingKind, CompanyKind, Fx, Good, Goods, Grant, NodeKind, Persona, Ration, SiteKind, Tax, Tile, V2, Wait,
     company_def, dist2, fx, structure_def,
 };
 
 const SECOND: u64 = TICKS_PER_SECOND;
-/// Ticks before it asks again for a place that could not be found.
 /// Tiles between two links of a chain, a little under what the law allows.
 const CHAIN: Fx = fx!("64");
+/// Ticks before it asks again for a place that could not be found.
 const SULK: u64 = 60 * SECOND;
+/// Ticks the people stay in at most.
+const SHUT_IN: u64 = 40 * SECOND;
 /// Mood below which nobody new comes to live in a town.
 const CONTENT: i32 = 50;
 /// Tiles from the Keep within which a deposit is its own.
 const LAND: i32 = 45;
+/// Lots it compares before it breaks ground.
+const CHOICES: usize = 6;
 
 /// Its own plot as the mason's rules see it. Whatever is drawn already counts.
 pub struct Ours<'a> {
@@ -77,8 +81,7 @@ pub fn promised(world: &World, h: &Hand) -> Goods {
     for p in h.buildings.iter().filter(|p| p.rising) {
         let paid = get::<Raising>(world, p.id).map_or(Goods::NONE, |r| r.paid);
         let price = match p.b.state {
-            BuildState::Standing if p.b.kind == BuildingKind::Keep => town::keep_price(p.b.level + 1),
-            BuildState::Standing => saladin_sim::structures::price_at(p.b.kind, p.b.level + 1),
+            BuildState::Standing => saladin_sim::labour::work_to_raise(p.b.kind, p.b.level + 1).0,
             _ => saladin_sim::structures::price_at(p.b.kind, p.b.level),
         };
         for &g in Good::ALL {
@@ -109,7 +112,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     let mut beds = 0;
     for p in &h.buildings {
         have[p.b.kind as usize] = have[p.b.kind as usize].saturating_add(1);
-        beds += p.b.def().houses;
+        beds += saladin_sim::labour::beds(p.b.kind, p.b.level);
         if p.b.standing() {
             standing[p.b.kind as usize] = standing[p.b.kind as usize].saturating_add(1);
         }
@@ -122,6 +125,11 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
         .filter(|p| p.b.standing() && p.b.def().store)
         .map(|p| if p.b.kind == BuildingKind::Keep { 300 + 100 * i32::from(p.b.level) } else { 250 })
         .sum();
+    let bread = h.has(Good::Food) + h.has(Good::Flour) + h.has(Good::Grain);
+    let idle = idle_hands(world, h);
+    let mut cities = mind.wits.holdings.iter().filter(|s| s.kind == SiteKind::City);
+    let isle = h.rules.has(saladin_sim::Rules::CAMPAIGN) && cities.any(|s| h.overseas(s.at.centre(), h.seat));
+    let strait = !mind.wits.rivals.is_empty() && mind.wits.rivals.iter().all(|r| h.overseas(r.seat.centre(), h.seat));
     let state = State {
         side: h.side,
         persona: h.persona,
@@ -133,11 +141,18 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
         keep_level: keep.level,
         stone: near(NodeKind::Stone) > 0,
         iron: near(NodeKind::Iron) > 0,
+        arms: h.has(Good::Arms) + if standing[BuildingKind::Smithy as usize] > 0 { h.has(Good::Iron) } else { 0 },
+        bread,
+        flour: h.has(Good::Flour),
         pitch: near(NodeKind::Pitch) > 0,
         herds: near(NodeKind::Herd),
         fish: near(NodeKind::Fish),
         crammed: h.has(Good::Wood).max(h.has(Good::Stone)) * 10 > room * 8,
+        idle: idle.iter().map(|i| i.0).sum(),
         secs: h.secs(),
+        isle,
+        strait,
+        arts: h.skill.arts,
     };
     let sites = h.buildings.iter().filter(plain).filter(|p| p.rising).count() as i32;
     let wants = town::wants(&state);
@@ -147,8 +162,10 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     // The Keep itself comes first once the town can carry it: it is what lets
     // him lead a larger host.
     let taller = keep.level < keep.def().levels && !h.buildings.iter().any(|p| p.id == keep_id && p.rising);
-    let grown = h.heads >= 12 + 8 * i32::from(keep.level - 1) && standing[BuildingKind::Barracks as usize] > 0;
-    let price = town::keep_price(keep.level + 1);
+    let guard: Fx = h.bands.iter().filter(|b| !b.broken).map(Own::points).sum();
+    // Banners he cannot fill yet are no use to a lord who stands there alone.
+    let grown = h.heads >= 12 + 8 * i32::from(keep.level - 1) && standing[BuildingKind::Barracks as usize] > 0 && guard >= fx!("2.5");
+    let price = saladin_sim::labour::work_to_raise(BuildingKind::Keep, keep.level + 1).0;
     let mut free = free;
     if taller && grown && !pressed {
         if free.covers(&price) {
@@ -167,6 +184,9 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
             short[g as usize] += (price.get(g) - free.get(g)).max(0);
         }
         free = less(&free, &price);
+    }
+    if !pressed && !(taller && grown) {
+        improve(desk, h, &mut free, &mut short);
     }
     let most = 2 + h.heads / 12;
     if sites < most && !pressed {
@@ -198,7 +218,6 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
     }
     let shops: i32 = h.buildings.iter().filter(|p| p.b.standing() && p.b.def().recipe.is_some()).count() as i32;
     let walls = h.buildings.iter().filter(|p| p.rising && p.b.def().pen == Pen::Line).count() as i32;
-    let bread = h.has(Good::Food) + h.has(Good::Flour) + h.has(Good::Grain);
     if h.secs() > 180 && (h.ch.stone >= 60 || mind.wits.town.drawn > 0) {
         short[Good::Stone as usize] += (i32::from(h.ch.stone) * 2 - free.get(Good::Stone)).max(0);
     }
@@ -216,7 +235,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
             desk.orders.push(PlayerCommand::Prioritise { building: p.id, first: true });
         }
     }
-    let shares = town::labour(&Labour {
+    let mut shares = town::labour(&Labour {
         heads: h.heads,
         farms: i32::from(standing[BuildingKind::Farm as usize]),
         shops,
@@ -225,16 +244,50 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind)
         stock: free,
         hungry: bread < 40 + h.heads * 3,
     });
+    town::shift_idle(&mut shares, &idle);
     let off: i32 = shares.iter().zip(h.policy.labour).map(|(a, b)| (i32::from(*a) - i32::from(b)).abs()).sum();
     if off >= 2 + h.heads / 10 {
         desk.orders.push(PlayerCommand::SetLabour { shares });
     }
     policy(desk, h, bread, beds);
     alarm(desk, h, mind);
-    muster(world, desk, h, mind, &free);
+    if !ships(world, desk, h, &free, isle || strait) {
+        muster(world, desk, h, mind, &free);
+    }
     honours(desk, h);
+    feast(world, desk, h);
     trade(desk, h, mind, &short);
-    grants(world, desk, h);
+    grants(world, desk, h, mind);
+}
+
+/// For each calling, how many stand about with nothing to do in it and how many
+/// are at work. Those who hide from the enemy are not idle.
+fn idle_hands(world: &World, h: &Hand) -> [(i32, i32); saladin_sim::labour::CALLINGS] {
+    let book = crate::systems::ledger(world, h.player);
+    let mut out = book.callings.map(|n| (0, n));
+    for (id, why) in book.resting {
+        if let Some(s) = get::<Settler>(world, id).filter(|_| why != Wait::Enemy) {
+            let of = &mut out[s.calling as usize];
+            *of = (of.0 + 1, of.1 - 1);
+        }
+    }
+    out
+}
+
+/// Ships enough to bring the host over in a few trips. True while the next one is
+/// being saved for.
+fn ships(world: &World, desk: &mut Desk, h: &Hand, free: &Goods, wanted: bool) -> bool {
+    let kind = CompanyKind::Barge;
+    let yards = h.buildings.iter().filter(|p| p.b.standing() && p.b.def().raises.contains(&kind));
+    let yards: Vec<(usize, u64)> = yards.map(|p| (get::<Yard>(world, p.id).map_or(0, |y| y.queue.len()), p.id)).collect();
+    let rising: usize = yards.iter().map(|y| y.0).sum();
+    let most = if h.skill.arts == 0 { 2 } else { 1 + h.bands.len().div_ceil(2) }.min(4);
+    let Some(&(queue, at)) = yards.iter().min().filter(|_| wanted && h.hulls.len() + rising < most) else { return false };
+    if queue == 0 && free.covers(&company_def(kind).price) {
+        desk.orders.push(PlayerCommand::Raise { at, kind, count: 1 });
+        return false;
+    }
+    queue == 0 && h.hulls.is_empty()
 }
 
 fn deposits(world: &mut World, h: &Hand) -> Vec<(NodeKind, V2)> {
@@ -278,15 +331,63 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
         mine: &mine,
         deposits,
     };
-    town.lot(kind)
+    let choices = town.lots(kind, if h.skill.arts > 0 { CHOICES } else { 1 });
+    if choices.len() < 2 {
+        return choices.first().map(|c| c.1);
+    }
+    let value = |t: Tile| town::favour(&commands::prospect(world, h.player, kind, t, 0));
+    choices.iter().map(|&(worse, t)| (Fx::from_num(value(t)) - worse, std::cmp::Reverse(t))).max().map(|c| c.1.0)
+}
+
+/// Better instead of more: mail from the smithy, the next stage of the great
+/// work, and room for more people within the same wall.
+fn improve(desk: &mut Desk, h: &Hand, free: &mut Goods, short: &mut [i32; saladin_sim::goods::GOODS]) {
+    if h.skill.arts == 0 || h.buildings.iter().any(|p| p.rising && p.b.standing()) {
+        return;
+    }
+    let led: Fx = h.bands.iter().map(Own::points).sum();
+    let open = |kind: BuildingKind| h.standing(kind).find(|p| !p.rising && p.b.level < p.b.def().levels);
+    let grand = h.skill.arts > 1 && led >= 4;
+    let next = [
+        (BuildingKind::Smithy, grand),
+        (BuildingKind::GreatWork, grand),
+        (BuildingKind::House, h.has(Good::Stone) > 150 && h.heads > 30),
+        (BuildingKind::Store, h.has(Good::Stone) > 250 && h.heads > 50),
+    ];
+    for (kind, now) in next {
+        let Some(p) = open(kind).filter(|_| now) else { continue };
+        let price = saladin_sim::labour::work_to_raise(kind, p.b.level + 1).0;
+        if free.covers(&price) {
+            desk.orders.push(PlayerCommand::Upgrade { building: p.id });
+            *free = less(free, &price);
+            return;
+        }
+        if kind == BuildingKind::GreatWork || kind == BuildingKind::Smithy {
+            for &g in Good::ALL {
+                short[g as usize] += (price.get(g) - free.get(g)).max(0);
+            }
+        }
+    }
+}
+
+/// A feast when there is more than enough in store and mood to be won by it.
+fn feast(world: &World, desk: &mut Desk, h: &Hand) {
+    let price = saladin_sim::mood::feast_price(h.heads);
+    let calm = get::<Feast>(world, h.player).is_none_or(|f| f.0 <= h.tick);
+    let plenty = h.has(Good::Food) > price.get(Good::Food) + 8 * h.heads && h.has(Good::Gold) > price.get(Good::Gold) + 250;
+    if h.skill.arts > 1 && calm && plenty && h.mood < 88 {
+        desk.orders.push(PlayerCommand::Feast);
+    }
 }
 
 fn policy(desk: &mut Desk, h: &Hand, bread: i32, beds: i32) {
+    let loaves = h.has(Good::Food);
     let ration = match h.policy.ration {
         _ if bread < h.heads / 2 => Ration::Half,
         Ration::Half if bread < h.heads * 2 => Ration::Half,
-        Ration::Double if bread > 350 => Ration::Double,
-        _ if bread > 700 && h.mood < 70 => Ration::Double,
+        // Loaves, not flour: soldiers are hired with the same bread.
+        Ration::Double if loaves > 150 + h.heads * 2 => Ration::Double,
+        _ if loaves > 350 + h.heads * 4 && h.mood < 70 => Ration::Double,
         _ => Ration::Full,
     };
     // Newcomers matter more than coin while there is room for them.
@@ -305,9 +406,18 @@ fn policy(desk: &mut Desk, h: &Hand, bread: i32, beds: i32) {
     }
 }
 
-fn alarm(desk: &mut Desk, h: &Hand, mind: &Mind) {
+/// The bell saves the people from a raid. Under a siege it would starve them:
+/// nobody works or comes to live there while it rings.
+fn alarm(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     let near = points(&foes_near(h, mind, h.seat, fx!("20"), FRESH));
-    let on = if h.policy.alarm { near > 0 } else { near >= fx!("0.7") };
+    let on = if h.policy.alarm {
+        near > 0 && h.tick < mind.wits.rung + SHUT_IN
+    } else {
+        near >= fx!("0.7") && (mind.wits.rung == 0 || h.tick > mind.wits.rung + 4 * SHUT_IN)
+    };
+    if on && !h.policy.alarm {
+        mind.wits.rung = h.tick;
+    }
     if on != h.policy.alarm {
         desk.orders.push(PlayerCommand::Alarm { on });
     }
@@ -320,12 +430,20 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     let danger = points(&foes_near(h, mind, h.seat, HOME, FRESH * 2));
     let ours: Fx = points(&force(h, mind).bands);
     let home: Fx = h.bands.iter().filter(|b| !b.broken && dist2(b.at, h.seat) < 3600).map(|b| b.points()).sum();
-    if danger > home * fx!("1.3") + fx!("1.2") && h.heads >= 12 && h.tick > mind.wits.levied + 60 * SECOND {
-        mind.wits.levied = h.tick;
-        desk.orders.push(PlayerCommand::Levy { count: (h.heads / 2).clamp(6, 16) as u8 });
-        return;
+    if danger > home * fx!("1.3") && h.heads >= 16 && h.tick > mind.wits.levied + 90 * SECOND {
+        // Half a village is a high price: it is paid when it turns the day only.
+        let count = (h.heads / 3).clamp(6, 16);
+        let foes = foes_near(h, mind, h.seat, HOME, FRESH * 2);
+        let mut line: Vec<Band> = h.bands.iter().filter(|b| !b.broken && dist2(b.at, h.seat) < 3600).map(Own::band).collect();
+        line.push(Band::whole(CompanyKind::Levy, count));
+        if pct(&line, &foes) >= 45 {
+            mind.wits.levied = h.tick;
+            desk.orders.push(PlayerCommand::Levy { count: count as u8 });
+            return;
+        }
     }
-    let calm = danger == Fx::ZERO && h.tick > mind.wits.fought + 60 * SECOND && h.tick > mind.wits.levied + 90 * SECOND;
+    // Every hour a farmer stands under arms is a field nobody works.
+    let calm = danger == Fx::ZERO && h.tick > mind.wits.levied + 40 * SECOND;
     if calm && mind.wits.levied > 0 && let Some(b) = h.bands.iter().find(|b| b.kind == CompanyKind::Levy && !b.broken) {
         desk.orders.push(PlayerCommand::Dismiss { company: b.id });
         return;
@@ -335,7 +453,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     }
     // Every company takes hands from the fields and bread from the store: a town
     // carries only so many before it is a village with an army.
-    let carries = fx!("1.2") + Fx::from_num(h.heads) / 11;
+    let carries = fx!("1.2") + Fx::from_num(h.heads) / i64::from(h.skill.hands_each);
     if led >= carries && danger <= home {
         return;
     }
@@ -346,6 +464,15 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     };
     let (foot, shot, horse, engines) = (men(Role::Foot), men(Role::Missile), men(Role::Horse), men(Role::Engine));
     let queued = |id: u64| get::<Yard>(world, id).map_or(9, |y| y.queue.len());
+    // With room for few more banners, or more in store than he can spend, a wise
+    // lord asks who is best and no longer who is cheapest.
+    let rich = h.has(Good::Food) > 500 && h.has(Good::Gold) > 300;
+    let few = h.skill.arts > 1 && cap - led < 4 && danger == Fx::ZERO;
+    let dear = match h.skill.arts {
+        _ if few => Fx::ZERO,
+        1.. if cap - led < 3 || rich => fx!("0.2"),
+        _ => Fx::ONE,
+    };
     let walls = walls_known(world, h);
     let mut best: Option<(Fx, u64, CompanyKind)> = None;
     let mut wish: Option<(Fx, CompanyKind)> = None;
@@ -360,7 +487,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
             with.push(whole);
             let gain = power(&with, &foes) - power(&mine, &foes);
             let price = Fx::from_num(cost(&def.price)) / 100;
-            let mut worth = gain / (price + fx!("1.2"));
+            let mut worth = gain / (price * dear + fx!("1.2"));
             worth *= match def.role {
                 Role::Foot if foot < fx!("1.5") => fx!("1.6"),
                 Role::Missile if shot * 2 > foot + horse => fx!("0.4"),
@@ -396,8 +523,8 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     // unless they are needed now.
     // What no workshop of his makes will not come by waiting.
     let smith = h.standing(BuildingKind::Smithy).next().is_some();
-    let comes = |k: CompanyKind| smith || free.get(Good::Arms) >= company_def(k).price.get(Good::Arms);
-    let saving = wish.is_some_and(|(w, k)| k != kind && w > worth * 2 && comes(k)) && danger == Fx::ZERO && ours >= 1;
+    let comes = |k: CompanyKind| smith && free.get(Good::Iron) > 0 || free.get(Good::Arms) >= company_def(k).price.get(Good::Arms);
+    let saving = wish.is_some_and(|(w, k)| k != kind && w > worth * if few { fx!("1.15") } else { fx!("2") } && comes(k)) && danger == Fx::ZERO && ours >= 1;
     if !saving {
         desk.orders.push(PlayerCommand::Raise { at, kind, count: 1 });
     }
@@ -468,21 +595,25 @@ fn trade(desk: &mut Desk, h: &Hand, mind: &mut Mind, short: &[i32; saladin_sim::
     let keep = |g: Good| match g {
         Good::Food | Good::Gold => 260,
         Good::Grain => 120,
+        Good::Flour => 200,
         _ => 180,
     };
+    let (smith, iron) = (h.standing(BuildingKind::Smithy).next().is_some(), h.has(Good::Iron));
     let spare = |g: Good| h.has(g) - short[g as usize].max(0) - keep(g);
     let lack = |g: Good| match g {
-        Good::Arms => 12 - h.has(g),
+        // Whoever has no iron buys what the smith would have made.
+        Good::Arms => (if smith && iron > 0 { 12 } else { 48 }) - h.has(g),
+        Good::Iron => if smith { 60 - iron - h.has(Good::Arms) } else { 0 },
         Good::Food => h.heads * 2 - h.has(g),
         Good::Gold => 200 - h.has(g),
         _ => (short[g as usize] + 40 - h.has(g)).min(200),
     };
-    let sell = [Good::Wood, Good::Stone, Good::Food, Good::Grain, Good::Iron, Good::Pitch, Good::Gold]
+    let sell = [Good::Wood, Good::Stone, Good::Food, Good::Grain, Good::Flour, Good::Iron, Good::Pitch, Good::Gold]
         .into_iter()
         .filter(|&g| spare(g) >= 50)
         .max_by_key(|&g| (spare(g), std::cmp::Reverse(g)));
     let Some(sell) = sell else { return };
-    let buy = [Good::Food, Good::Stone, Good::Wood, Good::Arms, Good::Gold]
+    let buy = [Good::Food, Good::Stone, Good::Wood, Good::Iron, Good::Arms, Good::Gold]
         .into_iter()
         .filter(|&g| g != sell && lack(g) >= 10)
         .max_by_key(|&g| (lack(g), std::cmp::Reverse(g)));
@@ -493,7 +624,7 @@ fn trade(desk: &mut Desk, h: &Hand, mind: &mut Mind, short: &[i32; saladin_sim::
     }
 }
 
-fn grants(world: &mut World, desk: &mut Desk, h: &Hand) {
+fn grants(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind) {
     let mut mine: Vec<(u64, SiteKind, Grant)> = world
         .query::<(&GameId, &Owner, &Site)>()
         .iter(world)
@@ -501,12 +632,16 @@ fn grants(world: &mut World, desk: &mut Desk, h: &Hand) {
         .map(|(id, _, s)| (id.0, s.kind, s.grant))
         .collect();
     mine.sort_unstable_by_key(|s| s.0);
+    let city = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City).map_or(0, |s| s.owner);
+    // While another holds the City, priests at home turn much of the loss away.
+    let bleeding = h.skill.arts > 1 && city != 0 && h.hostile(city) && h.cause.left < 8_000;
     let villages = mine.iter().filter(|s| s.1 == SiteKind::Village).map(|s| s.0);
     // More banners first for those who live by them, then income.
     // Stores nobody can spend are worth less than men who can be led.
     let rich = h.has(Good::Food) > 500 && h.has(Good::Gold) > 300 && h.has(Good::Wood) > 400;
     for (n, site) in villages.enumerate() {
         let want = match h.persona {
+            _ if bleeding && n < 2 => Grant::Endowment,
             _ if rich && h.cause.left >= 4_000 => Grant::Fief,
             Persona::Raider | Persona::Zealot if n < 2 => Grant::Fief,
             Persona::Besieger if n == 0 => Grant::Fief,
@@ -578,7 +713,7 @@ fn camps(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &Goods
     let ground = desk.study.ground();
     for (_, _, goal) in goals {
         // The furthest point of the road that the chain still reaches.
-        let field = desk.study.field(goal);
+        let field = desk.study.field(goal, false);
         let road = ground.way(&field, h.seat);
         let Some(spot) = road.iter().map(|&c| ground.at(usize::from(c))).find(|&at| chain.iter().any(|&p| near(p, at))) else {
             continue;

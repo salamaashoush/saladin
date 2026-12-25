@@ -1,8 +1,8 @@
 //! Leads whoever is face to face with the enemy.
 
-use super::eyes::{FRESH, HOME, foes_near, slips, weigh};
-use super::hand::Hand;
-use super::marshal::{CONTACT, duty, unsettle};
+use super::eyes::{CONTACT, FRESH, HOME, faces, foes_near, weigh};
+use super::hand::{Hand, Own};
+use super::marshal::{duty, unsettle};
 use super::strategist::pct;
 use super::Desk;
 use crate::*;
@@ -30,8 +30,8 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if foes.is_empty() {
         return;
     }
-    let near = |p: V2| foes.iter().any(|(f, _)| dist2(f.at, p) <= CONTACT * CONTACT && !slips(f.at, p, f.going));
-    let mut left: Vec<u64> = h.bands.iter().filter(|b| b.host == 0 && near(b.at)).map(|b| b.id).collect();
+    let near = |b: &Own| foes.iter().any(|(f, _)| meets(h, b, f));
+    let mut left: Vec<u64> = h.bands.iter().filter(|b| b.host == 0 && near(b)).map(|b| b.id).collect();
     if left.is_empty() {
         return;
     }
@@ -52,6 +52,10 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         left.retain(|id| !group.contains(id));
         fight(world, desk, h, mind, &group, &foes);
     }
+}
+
+fn meets(h: &Hand, b: &Own, f: &Foe) -> bool {
+    faces(f.at, f.men, f.going, b.at, company_def(b.kind).role == Role::Horse) && !h.overseas(f.at, b.at)
 }
 
 fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64], all: &[(Foe, Band)]) {
@@ -80,6 +84,10 @@ fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64
     }
     let chance = pct(&with, &theirs);
     let post = group.iter().filter_map(|&id| duty(mind, id)).map(|d| d.post).find(|p| *p == Post::Scout);
+    if post.is_some() && group.len() == 1 && !here.iter().any(|(f, _)| dist2(f.at, middle) <= 100) {
+        // A scout who has seen them goes round; only one they reach for runs.
+        return;
+    }
     let clash = here.iter().any(|(f, _)| bands.iter().any(|b| dist2(b.at, f.at) <= 16));
     let nerve = i32::from(h.ch.nerve);
     // Once blows are struck it takes more to turn away: men die with their backs
@@ -126,7 +134,8 @@ fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64
             second: second == Some(b.id),
         })
         .collect();
-    let foes: Vec<Foe> = here.iter().map(|f| f.0).collect();
+    // Whoever is on his way off is let go.
+    let foes: Vec<Foe> = here.iter().map(|f| f.0).filter(|f| bands.iter().any(|b| meets(h, b, f))).collect();
     let refuge = refuge(desk, h, mind, middle);
     let field = Field { stance, post: middle, refuge, ours: &friends, foes: &foes, craft: h.skill.craft };
     let mut moves = Vec::new();
@@ -190,7 +199,7 @@ fn refuge(desk: &Desk, h: &Hand, mind: &Mind, at: V2) -> V2 {
         .unwrap_or(home)
 }
 
-fn tell(desk: &mut Desk, h: &Hand, mind: &mut Mind, b: &super::hand::Own, m: Move) {
+fn tell(desk: &mut Desk, h: &Hand, mind: &mut Mind, b: &Own, m: Move) {
     let one = vec![b.id];
     let now = b.order;
     let at_place = |task: Task, at: V2| now.task == task && now.subject == 0 && dist2(now.at, at) <= SAME * SAME;
