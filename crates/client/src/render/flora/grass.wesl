@@ -6,7 +6,7 @@ import bevy_pbr::render::{
 };
 import package::render::ground::tone::{country, crowd_at, land_at};
 import package::render::shaders::lib::{
-    material::{drawn_height_at, frame, map_sampler, relief_at, stamps_at, water_at},
+    material::{drawn_height_at, frame, map_sampler, relief_at, site_at, stamps_at, water_at},
     noise::{hash22, value_noise},
     world::world_map,
 };
@@ -47,7 +47,12 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let fray = (vec2<f32>(value_noise(foot * 0.9), value_noise(foot * 0.9 + 31.7)) - 0.5) * 1.1;
     let sward = world_map(sward_map, map_sampler, foot + fray, frame.focus.w);
     let grain = step(0.45, sward.z);
-    foot.y = mix(foot.y, (floor(foot.y / ROW) + 0.5 + (draw.x - 0.5) * 0.35) * ROW, grain);
+    // Grain stands in the rows its field was ploughed in.
+    let site = site_at(foot);
+    let bearing = site.furrow;
+    let across_rows = vec2<f32>(-sin(bearing), cos(bearing));
+    let row = dot(foot, across_rows);
+    foot += across_rows * ((floor(row / ROW) + 0.5 + (draw.x - 0.5) * 0.35) * ROW - row) * grain;
 
     let relief = relief_at(foot);
     let water = water_at(foot);
@@ -60,6 +65,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
     thick *= 1.0 - trodden;
     thick *= 1.0 - smoothstep(-0.55, -0.05, road + (draw.y - 0.5) * 0.5);
     thick *= smoothstep(0.80, 0.90, relief.normal.y);
+    thick *= 1.0 - smoothstep(0.20, 0.65, -site.verge + (draw.y - 0.5) * 0.4) * 0.9;
     thick *= smoothstep(mix(0.12, -0.55, reeds), mix(0.45, -0.25, reeds), water.shore);
     let view = frame.time.w;
     // From high up single tufts are too small to see and too many to rest the

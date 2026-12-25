@@ -5,7 +5,8 @@ use bevy::prelude::*;
 
 use super::noise::{noise, ramp};
 use super::sim_source::{GroundKind, Dressed, LATTICE, Road, Site, TILES, WorldFields, dress, natural_split};
-use super::{crags, streams};
+use super::streams::{self, Course};
+use super::crags;
 
 /// Land as a generator lays it: `TILES`^2 values each, taken at tile centres,
 /// apron included.
@@ -26,6 +27,11 @@ pub struct TileWorld {
     pub seats: Vec<Vec2>,
     pub climate: &'static str,
     pub wind: Vec2,
+    pub courses: Vec<Course>,
+    /// One more than the number of the plot a tile belongs to, zero off them.
+    pub plot: Vec<u16>,
+    /// Direction the furrows of each plot run, in turns of half a circle.
+    pub bearing: Vec<f32>,
 }
 
 /// How far up a bank water still knows its level.
@@ -157,8 +163,12 @@ fn rounded(points: &[Vec2]) -> Vec<Vec2> {
 impl TileWorld {
     pub fn into_fields(self) -> WorldFields {
         let salt = self.digest as u32;
-        let streams = streams::trace(&self);
+        let lines = |river: bool| -> Vec<streams::Stream> {
+            self.courses.iter().filter(|course| course.river == river).map(|course| streams::run(course, salt ^ 0x5712)).collect()
+        };
+        let streams = lines(false);
         let near = streams::chart(&streams, LATTICE, 4.0);
+        let trunk = streams::chart(&lines(true), LATTICE, 4.0);
         let wet: Vec<bool> = self.shore.iter().map(|shore| *shore < 0.0).collect();
         let level = levels(&self, &wet);
         // Rounding a corner may not lift a hull out of the water, or drown a man.
@@ -167,23 +177,32 @@ impl TileWorld {
             *bank = if *shore < 0.0 { bank.min(-0.2) } else { bank.max(0.2) };
         }
         let running = crags::share(&self.kind, |kind| matches!(kind, GroundKind::Riverbed | GroundKind::Ford));
+        let fording = crags::share(&self.kind, |kind| kind == GroundKind::Ford);
         let count = LATTICE * LATTICE;
         let lattice = |i: usize| (i % LATTICE, i / LATTICE);
-        // Rivers wander inside the channel the generator gave them, past bars
-        // of gravel, from pool to riffle.
         let bank: Vec<f32> = (0..count)
             .map(|i| {
                 let (ix, iz) = lattice(i);
                 let p = Vec2::new(ix as f32, iz as f32) * 0.5;
                 let smooth = smooth(&banks, ix, iz);
-                let sway = (noise(p * 0.17, salt ^ 0x21) - 0.5) * 1.9 + (noise(p * 0.55, salt ^ 0x22) - 0.5) * 0.7;
-                let bar = ramp(0.60, 0.82, noise(p * 0.23, salt ^ 0x23)) * ramp(-2.2, -0.6, smooth) * 1.5;
-                smooth + (sway + bar) * ramp(0.05, 0.6, running[i])
+                let river = trunk[i];
+                if river.outside > 3.0 {
+                    return smooth;
+                }
+                // The line of the river draws its banks, for the tiles know
+                // them only in steps. Where the two disagree there is a lake
+                // or a mouth, and the tiles are right.
+                let fray = (noise(p * 0.55, salt ^ 0x22) - 0.5) * 0.45;
+                let shoal = ramp(0.35, 0.95, river.bar) * 0.9;
+                let line = river.outside + fray + shoal;
+                let agree = 1.0 - ramp(0.9, 2.0, (river.outside - smooth).abs());
+                let island = ramp(0.60, 0.74, noise(p * 0.62, salt ^ 0x23)) * ramp(0.4, 0.8, fording[i]) * 1.4;
+                smooth + (line - smooth).clamp(-0.7, 0.7) * agree + island * ramp(-0.3, -1.0, line)
             })
             .collect();
         let edge: Vec<f32> = bank.iter().zip(&near).map(|(bank, near)| bank.min(near.outside)).collect();
         let raw: Vec<f32> = (0..count).map(|i| lattice(i)).map(|(ix, iz)| smooth(&self.ground, ix, iz)).collect();
-        let Dressed { kind, snow, snow_line } = dress(&without_streams(&self.kind), &self.kind, &raw, &self.seats, salt ^ 0x41);
+        let Dressed { kind, snow, snow_line } = dress(&without_streams(&self.kind), &raw, salt ^ 0x41);
         let cliff = crags::share(&self.kind, |kind| kind == GroundKind::Cliff);
         let mut ground = crags::broken(&raw, &cliff, &edge, salt ^ 0x31);
         crags::terrace(&mut ground, &crags::share(&kind, crags::farmed), &edge);
@@ -203,17 +222,22 @@ impl TileWorld {
                 let sea = around.iter().any(|(i, _)| self.kind[*i] == GroundKind::Seabed);
                 let ford = around.iter().any(|(i, _)| self.kind[*i] == GroundKind::Ford);
                 let off = -bank;
-                let pool = ramp(0.30, 0.75, noise(p * 0.15, salt ^ 0x24));
+                let bend = if trunk[i].outside < 3.0 { trunk[i].bar } else { 0.0 };
+                let pool = (ramp(0.30, 0.75, noise(p * 0.15, salt ^ 0x24)) * 0.7 + 0.3 - bend * 0.6).clamp(0.0, 1.0);
                 let depth = if ford {
-                    (off * 0.3).min(0.14)
+                    (off * 0.25).min(0.11)
                 } else if sea {
                     off * 0.16 + (off - 3.0).max(0.0) * 0.16
                 } else {
-                    (off * (0.16 + pool * 0.36)).min(0.32 + pool * 0.95) + (off - 1.8).max(0.0) * 0.35
+                    (off * (0.22 + pool * 0.40)).min(0.45 + pool * 1.05) + (off - 1.8).max(0.0) * 0.35
                 };
                 *bed = surface - depth.min(8.0);
                 current *= 1.35 - pool * 0.8;
             } else if bank < 2.0 {
+                // Banks know which way the water beside them runs.
+                if trunk[i].outside < 3.0 {
+                    current = trunk[i].flow;
+                }
                 *bed = bed.max(surface + bank.min(0.5) * (0.12 + running[i] * 0.10));
             }
             if stream.outside < bank && stream.outside < 4.0 {
@@ -244,6 +268,9 @@ impl TileWorld {
             site: self.site,
             roads: self.roads.into_iter().map(|road| Road { points: rounded(&road.points), ..road }).collect(),
             seats: self.seats,
+            verge: crags::verge(&self.kind, &self.ground),
+            furrow: self.plot.iter().map(|plot| plot.checked_sub(1).map_or(0.0, |plot| self.bearing[plot as usize])).collect(),
+            plot: self.plot,
             climate: self.climate,
             wind: self.wind.try_normalize().unwrap_or(Vec2::X),
             identity: self.digest,
@@ -280,6 +307,15 @@ mod tests {
             seats: Vec::new(),
             climate: "levant",
             wind: Vec2::ZERO,
+            courses: vec![Course {
+                rises: true,
+                points: (0..=235)
+                    .map(|x| streams::CoursePoint { at: Vec2::new(x as f32 - 31.5, 68.5), width: 0.8, level: 1.45 - x as f32 * 0.006, bar: 0.0 })
+                    .collect(),
+                ..default()
+            }],
+            plot: vec![0; TILES * TILES],
+            bearing: Vec::new(),
         }
     }
 
