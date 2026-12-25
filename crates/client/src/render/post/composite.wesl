@@ -182,7 +182,13 @@ fn sky(ray: vec3<f32>) -> vec3<f32> {
     return color * view.exposure * frame.balance.rgb;
 }
 
-fn inspect(kind: i32, world: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
+// Not a number, or too large for one. The bits are read because a compiler may
+// take it for granted that arithmetic never yields either.
+fn broken(color: vec3<f32>) -> bool {
+    return any((bitcast<vec3<u32>>(color) & vec3<u32>(0x7f800000u)) == vec3<u32>(0x7f800000u));
+}
+
+fn inspect(kind: i32, world: vec3<f32>, raw: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
     let size = frame.focus.w;
     let p = world.xz;
     let water = world_water(water_field, map_sampler, p, size);
@@ -204,6 +210,8 @@ fn inspect(kind: i32, world: vec3<f32>, lit: vec3<f32>) -> vec3<f32> {
         case 8: { return world_normal(height_map, p, size) * 0.5 + 0.5; }
         case 9: { return ground_tint(frame, a, b); }
         case 10: { return vec3<f32>(site.furrow / 3.14159265); }
+        // Pixels that hold no number, which the bloom would spread as black.
+        case 11: { return select(vec3<f32>(0.0), vec3<f32>(8.0, 0.0, 8.0), broken(raw)); }
         default: { return lit; }
     }
 }
@@ -294,7 +302,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let kind = i32(frame.overlay.w);
     if kind > 0 {
-        return vec4<f32>(inspect(kind, world, color), texel.a);
+        return vec4<f32>(inspect(kind, world, texel.rgb, color), texel.a);
     }
     return vec4<f32>(color, texel.a);
 }

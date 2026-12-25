@@ -185,7 +185,8 @@ fn light_from_sky(
             painting.shown = Some(*rig);
             painting.at = now;
         }
-        if let Some((diffuse, specular)) = finished.take() {
+        let Some(mut light) = light.filter(|_| filled) else {
+            let (diffuse, specular) = finished.take().expect("painted above");
             commands.entity(entity).insert((
                 SkyFill,
                 EnvironmentMapLight {
@@ -197,9 +198,16 @@ fn light_from_sky(
                 // The global default would add a second, uncoloured fill.
                 AmbientLight { brightness: 0.0, ..default() },
             ));
-        } else if let Some(mut light) = light
-            && light.intensity != rig.setup.fill
-        {
+            continue;
+        };
+        if let Some((diffuse, specular)) = finished.take() {
+            // Painted over in place: a new texture reaches the card a frame
+            // late, and for that frame every shadow would be black.
+            for (map, painted) in [(&light.diffuse_map, diffuse), (&light.specular_map, specular)] {
+                images.insert(map, painted).expect("the light holds its maps");
+            }
+        }
+        if light.intensity != rig.setup.fill {
             light.intensity = rig.setup.fill;
         }
     }
@@ -255,6 +263,36 @@ mod tests {
             let center = (texel_direction(face, 3, 3, 8) + texel_direction(face, 4, 4, 8)).normalize();
             assert!(center.dot(axis) > 0.999, "face {face} looks toward {center}");
         }
+    }
+
+    #[test]
+    fn a_new_sky_is_painted_over_the_old_one() {
+        use bevy::time::TimeUpdateStrategy;
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut app = App::new();
+        app.add_plugins((bevy::time::TimePlugin, bevy::asset::AssetPlugin::default())).init_asset::<Image>();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs(4)));
+        app.insert_resource(LightRig::new(LightKey::Day, 0));
+        app.add_systems(Update, light_from_sky);
+        let camera = app.world_mut().spawn(GameCamera).id();
+        app.update();
+        let maps = |app: &App| {
+            let light = app.world().get::<EnvironmentMapLight>(camera).expect("lit from the first frame");
+            (light.diffuse_map.id(), light.specular_map.id())
+        };
+        let first = maps(&app);
+        let noon = app.world().resource::<Assets<Image>>().get(first.0).unwrap().data.clone();
+        app.world_mut().resource_mut::<LightRig>().setup = LightKey::Night.setup();
+        let repainted = |app: &App| app.world().resource::<Assets<Image>>().get(first.0).unwrap().data != noon;
+        for _ in 0..2000 {
+            app.update();
+            assert_eq!(maps(&app), first, "a fresh texture is a frame without any light from the sky");
+            if repainted(&app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("the night was never painted");
     }
 
     #[test]
