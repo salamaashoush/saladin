@@ -1,7 +1,7 @@
 //! What generated ground promises its players, measured from outside the
 //! generator.
 
-use saladin_sim::map::{GateKind, RegionId};
+use saladin_sim::map::{SiteSeed, GateKind, RegionId};
 use saladin_sim::worldgen::{ChannelKind, Cover, Family, LAYERS, Landmark, ReachEnd, ReachPoint};
 use saladin_sim::*;
 use std::cmp::Reverse;
@@ -91,9 +91,9 @@ fn known_seeds_lay_known_ground() {
 }
 
 const GOLDEN: [&str; 12] = [
-    "6f29b697d6a8072b", "40041c54344eb3af", "9a1589a04bcab9f9", "1f4d795666a1e580",
-    "bde1c4ab17d2964e", "32fef2b97d39b026", "c124211bec54fb4f", "c5b00638b499543c",
-    "33cd07fc4bbf92fd", "ddeef863b129d6d3", "4420d688951319d7", "8a8e42ed04bf07e1",
+    "64260259e58ff9ad", "473320452c9c2515", "1123104f2591b568", "556f87cb4be728f8",
+    "e4dc5bdb3c653349", "63992d0abc9636f3", "c02c0267c8665a93", "1428043cffdad5d9",
+    "f78d230bc2fd6a11", "5ac0d4b4d5fa4ab4", "3a5da612df71a901", "7efc7b006c2ec73b",
 ];
 
 #[test]
@@ -119,6 +119,30 @@ fn nobody_starts_nearer_to_anything() {
             assert!(spread(&near) <= SITE_SPREAD, "{spec:?} lodes: {near:.0?}");
         }
     }
+}
+
+/// The places nobody starts beside lean one to each side, and the City to none.
+#[test]
+fn what_lies_between_two_lords_favours_neither() {
+    let (mut maps, mut lopsided) = (0, 0);
+    for map in every_kind(1..=8, &[2]).filter(|m| m.spec().theatre != Theatre::Isles) {
+        let marches: Vec<Vec<f64>> = map.seats().iter().map(|s| march(&map, s.keep)).collect();
+        let to = |s: &SiteSeed| -> Vec<f64> {
+            let door = if s.kind.covers(0, 0) { s.kind.reach() + 1 } else { 0 };
+            let sides = [(door, 0), (-door, 0), (0, door), (0, -door)].map(|(dx, dy)| index(&map, s.at.step(dx, dy)));
+            marches.iter().map(|m| sides.iter().map(|&i| m[i]).fold(f64::INFINITY, f64::min)).collect()
+        };
+        for city in map.plan().sites.iter().filter(|s| s.kind == SiteKind::City) {
+            assert!(spread(&to(city)) <= 0.18, "{:?}: {:.0?}", map.spec(), to(city));
+        }
+        for kind in [SiteKind::Village, SiteKind::Well] {
+            let all: Vec<Vec<f64>> = map.plan().sites.iter().filter(|s| s.kind == kind).map(to).collect();
+            let ours = all.iter().filter(|d| d[0] < d[1]).count();
+            maps += 1;
+            lopsided += i32::from(ours.abs_diff(all.len() - ours) > 1);
+        }
+    }
+    assert!(lopsided * 4 <= maps, "{lopsided} of {maps}");
 }
 
 /// Lengths of shore to the square root of the area it holds: 4 for a square or

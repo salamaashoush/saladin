@@ -50,6 +50,7 @@ fn places(map: &GameMap, keep: Tile, kind: BuildingKind) -> Vec<Tile> {
 fn companies_march_to_the_city_and_to_the_enemy_in_every_theatre() {
     for (seed, &theatre) in (31..).zip(Theatre::ALL) {
         let mut app = lay(seed, theatre, 2);
+        disarm(&mut app, 2);
         let map = map(&app);
         let home = map.seats()[0].keep.centre();
         let city = map.plan().sites.iter().find(|s| s.kind == SiteKind::City).unwrap().at;

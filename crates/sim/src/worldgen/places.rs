@@ -197,6 +197,19 @@ impl Survey<'_> {
         None
     }
 
+    /// Places for everybody to fight over, as many as there are seats, which
+    /// taken together favour no one.
+    fn between(&self, spots: &[usize], taken: &mut Vec<usize>, least: u32, apart: i32, dislike: impl Fn(usize) -> Fx) -> Vec<usize> {
+        let mut lean = Lean(vec![0; self.seats.len()]);
+        let mut out = Vec::new();
+        for _ in self.seats {
+            let found = self.beyond(spots, taken, 1, least, apart, |i| dislike(i) + lean.with(self, i) / 3);
+            found.iter().for_each(|&i| lean.add(self, i));
+            out.extend(found);
+        }
+        out
+    }
+
     /// Up to `count` further places, none closer to any seat than `least`.
     fn beyond(&self, spots: &[usize], taken: &mut Vec<usize>, count: usize, least: u32, apart: i32, dislike: impl Fn(usize) -> Fx) -> Vec<usize> {
         let mut out = Vec::new();
@@ -212,6 +225,37 @@ impl Survey<'_> {
             out.push(i);
         }
         out
+    }
+}
+
+/// Whom the places that belong to nobody lie nearer to, and by how much.
+/// Two of a kind that both favour one seat decide a match before it begins.
+struct Lean(Vec<u32>);
+
+/// Tiles by which a place is plainly nearer to one seat than to the next.
+const CLEAR: i64 = 30;
+
+impl Lean {
+    /// Tiles between the most and the least favoured seat, were this one added.
+    /// A place exactly between two seats is no fairer: a single bush decides
+    /// whose it is. Let it lean, and the next one lean the other way.
+    fn with(&self, s: &Survey, i: usize) -> Fx {
+        let (seat, by) = Lean::of(s, i);
+        let each = self.0.iter().enumerate().map(|(k, v)| if k == seat { v + by } else { *v });
+        let (lo, hi) = each.fold((u32::MAX, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        Fx::from_num((hi - lo + tiles(CLEAR).saturating_sub(by) * 2) / TILE)
+    }
+
+    fn add(&mut self, s: &Survey, i: usize) {
+        let (seat, by) = Lean::of(s, i);
+        self.0[seat] += by;
+    }
+
+    /// The seat it is nearest to, and how much farther the next one goes.
+    fn of(s: &Survey, i: usize) -> (usize, u32) {
+        let mut d: Vec<(u32, usize)> = s.trips.iter().enumerate().map(|(k, w)| (w[i], k)).collect();
+        d.sort_unstable();
+        (d[0].1, d.get(1).map_or(0, |next| next.0 - d[0].0))
     }
 }
 
@@ -251,10 +295,10 @@ pub fn found_city(l: &Layout, t: &Terrain, c: &Climate, cover: &mut [Cover], tri
         }
         (land < 110 && water < 170).then_some(land + water / 3)
     };
-    let (at, _) = disc(l.seating.city, 32)
+    let (at, _) = disc(l.seating.city, 44)
         .filter(|&(i, _)| trips.iter().all(|t| t[i] != SHUT) && fits(i))
         .filter_map(|(i, d2)| Some((i, rough(i)?, d2)))
-        .map(|(i, rough, d2)| (i, spread(trips.iter().map(|t| t[i])) + rough / 6 + d2 as u32 / 60))
+        .map(|(i, rough, d2)| (i, spread(trips.iter().map(|t| t[i])) * 2 + rough / 6 + d2 as u32 / 90))
         .min_by_key(|&(i, score)| (score, i))?;
     for (i, _) in disc(at, FIELD) {
         if level[i] && !biome_def(cover[i].biome()).buildable {
@@ -310,7 +354,7 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
         d.sort_unstable();
         Fx::from_num((d.get(1).copied().unwrap_or(d[0]) - d[0]) / TILE) / 12
     };
-    let more = s.beyond(&yards, &mut taken, players, edge, 20, |i| shared(i) + s.hash(i, 502) - fertility(l, c, &m.cover, i) * 3);
+    let more = s.between(&yards, &mut taken, edge, 20, |i| s.hash(i, 502) - fertility(l, c, &m.cover, i) * 3);
     sites.extend(more.into_iter().map(|i| (SiteKind::Village, i)));
 
     let (khans, _) = s
@@ -328,7 +372,7 @@ pub fn settle(s: &mut Survey, m: &mut Mosaic, dice: &mut Dice) -> Result<Places,
         .one_each(&spots, &mut taken, steps(scale * 7 / 10, 11), 11, |_, i| thirst(i) + toward_city(i) + s.hash(i, 504) / 2)
         .ok_or(Flaw::Unequal(SiteKind::Well))?;
     sites.extend(wells.iter().map(|&i| (SiteKind::Well, i)));
-    let more = s.beyond(&spots, &mut taken, players, edge, 18, |i| thirst(i) + toward_city(i) + near_road(i) + s.hash(i, 505) / 2);
+    let more = s.between(&spots, &mut taken, edge, 18, |i| thirst(i) + toward_city(i) + near_road(i) + s.hash(i, 505) / 2);
     sites.extend(more.into_iter().map(|i| (SiteKind::Well, i)));
 
     let bare = |i: usize| -> Fx {

@@ -86,6 +86,7 @@ pub enum Flaw {
     Unfair(SiteKind),
     UnfairLode,
     UnfairEnemy,
+    UnfairCity,
     /// An earlier plan was sound already.
     Beaten,
 }

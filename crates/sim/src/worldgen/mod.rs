@@ -207,7 +207,7 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
     if seats.iter().any(|&s| room(&free, s, 12) < TOWN) {
         return Err(Flaw::Cramped);
     }
-    judge(&seats, &places, &walks, &trips)?;
+    judge(&seats, city, &places, &walks, &trips)?;
     go_on()?;
     Ok(finish(crew, Finished { l, t, c, m, places, roads, seats, built }))
 }
@@ -300,10 +300,13 @@ fn to_enemies(seats: &[usize], trips: &[Vec<u32>]) -> u32 {
 }
 
 /// The promises every map makes, measured on the finished ground.
-fn judge(seats: &[usize], places: &Places, walks: &[Vec<u32>], trips: &[Vec<u32>]) -> Result<(), Flaw> {
+fn judge(seats: &[usize], city: usize, places: &Places, walks: &[Vec<u32>], trips: &[Vec<u32>]) -> Result<(), Flaw> {
     use crate::map::SiteKind;
     const SITE_SPREAD: u32 = 15;
     const ENEMY_SPREAD: u32 = 25;
+    // By number of players: many seats cannot all lie on one ring, and allies
+    // make up for what is left.
+    const CITY_SPREAD: [u32; MOST_PLAYERS + 1] = [15, 15, 15, 18, 22, 30, 38, 46, 52];
     let nearest = |to: &[usize]| spread(walks.iter().map(|w| to.iter().map(|&i| w[i]).min().unwrap_or(SHUT)));
     for kind in [SiteKind::Village, SiteKind::Well, SiteKind::Khan] {
         let all: Vec<usize> = places.sites.iter().filter(|s| s.0 == kind).flat_map(|s| places::doors(kind, s.1)).collect();
@@ -317,6 +320,10 @@ fn judge(seats: &[usize], places: &Places, walks: &[Vec<u32>], trips: &[Vec<u32>
     }
     if to_enemies(seats, trips) > ENEMY_SPREAD {
         return Err(Flaw::UnfairEnemy);
+    }
+    let gates = places::doors(SiteKind::City, city);
+    if spread(trips.iter().map(|t| gates.iter().map(|&i| t[i]).min().unwrap_or(SHUT))) > CITY_SPREAD[seats.len()] {
+        return Err(Flaw::UnfairCity);
     }
     Ok(())
 }
