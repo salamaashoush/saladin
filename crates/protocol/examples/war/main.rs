@@ -6,6 +6,7 @@
 //!   war duel  [seeds] [minutes]           harder against easier, over many seeds
 //!   war ends  [matches] [minutes]         whole matches of PLAYERS seats, the
 //!                                         last IDLE of them empty: how each ended
+//!   war keep  [seed] [minutes] <file>     a match so far, saved for the client
 //!   war cost  [seed] [minutes]            the price of seven bots, tick by tick
 //!
 //!   war gap   [seeds] [minutes]           the two sides under equal bots, each
@@ -201,6 +202,20 @@ fn row(w: &mut World, p: u64) -> String {
 
 fn clock(tick: u64) -> String {
     format!("{:02}:{:02}", tick / 1200, tick / 20 % 60)
+}
+
+/// Plays a match so far and saves it, for the client to look at a town grown up.
+fn keep(seed: u64, minutes: u64, file: &str) {
+    let mut t = Table::set(seed, number("PLAYERS", 2) as u8, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
+    while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
+        step(t.world());
+    }
+    // Somebody has to sit before the screen; his steward goes on as before.
+    let mut first = get_mut::<Realm>(t.world(), 1).expect("the first lord");
+    (first.control, first.stewarded) = (Control::Human, true);
+    std::fs::write(file, saladin_protocol::save::save(t.world())).expect("the file can be written");
+    let seats: Vec<(i32, i32)> = t.world().resource::<Map>().seats().iter().map(|s| (s.keep.tx, s.keep.ty)).collect();
+    println!("{}", serde_json::json!({ "seed": seed, "seats": seats }));
 }
 
 fn tell(seed: u64, minutes: u64) {
@@ -702,6 +717,7 @@ fn main() {
         Some("cost") => cost(arg(1, 4), arg(2, 20), arg(3, 3)),
         Some("ends") => ends(arg(1, 8), arg(2, 45)),
         Some("gap") => gap(arg(1, 32), arg(2, 20)),
+        Some("keep") => keep(arg(1, 4), arg(2, 25), args.get(3).expect("keep <seed> <minutes> <file>")),
         Some("lands") => lands(arg(1, 8)),
         Some("duel") => duel(arg(1, 4), arg(2, 40)),
         _ => tell(arg(1, 4), arg(2, 20)),
