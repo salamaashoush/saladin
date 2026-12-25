@@ -156,6 +156,11 @@ pub struct Contact {
     pub post: V2,
     /// Enough men have an enemy within reach: the standard halts.
     pub locked: bool,
+    /// When it last had him within reach, or was on its way to him.
+    pub tried: u64,
+    /// Whom it has given up as out of reach, and until when.
+    pub shunned: u64,
+    pub until: u64,
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,11 +212,13 @@ pub struct Soldier {
     pub target: u64,
     /// Tiles covered at a charge without a check.
     pub run: Fx,
+    /// Ticks he still lies where a horse threw him.
+    pub down: u8,
 }
 
 impl Soldier {
     pub fn new(kind: CompanyKind, slot: u8) -> Soldier {
-        Soldier { kind, slot, cooldown: 0, target: 0, run: Fx::ZERO }
+        Soldier { kind, slot, cooldown: 0, target: 0, run: Fx::ZERO, down: 0 }
     }
 }
 

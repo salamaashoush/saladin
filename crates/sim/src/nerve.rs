@@ -1,13 +1,19 @@
 use crate::math::Fx;
 
 pub const NERVE_MAX: Fx = crate::fx!("100");
-/// Below this a company runs; above the other it takes orders again.
+/// Near this a company runs; above the other it takes orders again.
 pub const NERVE_BREAK: Fx = crate::fx!("20");
 pub const NERVE_RALLY: Fx = crate::fx!("50");
 
+/// Nobody knows beforehand when a company will run, not even the company. From a
+/// number in 0..=20, the nerve at which it does.
+pub fn breaks_at(roll: u32) -> Fx {
+    NERVE_BREAK + Fx::from_num(roll.min(20)) - Fx::from_num(10)
+}
+
 /// Nerve a company of `size` loses with each man.
 pub fn loss_per_man(size: i32, resolve: Fx) -> Fx {
-    Fx::from_num(190) / Fx::from_num(size.max(1)) / resolve.max(crate::fx!("0.1"))
+    Fx::from_num(180) / Fx::from_num(size.max(1)) / resolve.max(crate::fx!("0.1"))
 }
 
 /// Shocks, before resolve divides them.

@@ -1,9 +1,10 @@
-//! Four castles, each attacked six ways, played out by scripted captains.
+//! Four castles, each attacked seven ways, played out by scripted captains.
 //!
 //! ```text
 //! cargo run --release -p saladin-protocol --example siege -- [seeds] [castle] [approach] [-v]
 //! ```
-//! Prints how long each way took to get in, how often it won and what it cost.
+//! Prints how often each way won against a castellan who stays in and one who comes
+//! out, how long it took to get in and to decide, and what it cost.
 //! `-v` tells the siege of that number, twenty seconds at a time. `cost` instead times the castle, the
 //! besieger's work and sight with eight players of two hundred men at close walls.
 
@@ -36,11 +37,20 @@ enum Approach {
     Escalade,
     Fire,
     Starve,
+    /// Stones for the towers, a ram for the gate, ladders to draw the garrison off.
+    Combined,
 }
 
 const CASTLES: [Castle; 4] = [Castle::Bare, Castle::Thick, Castle::Gatehouse, Castle::Concentric];
-const APPROACHES: [Approach; 6] =
-    [Approach::Ram, Approach::Bombard, Approach::Sap, Approach::Escalade, Approach::Fire, Approach::Starve];
+const APPROACHES: [Approach; 7] = [
+    Approach::Ram,
+    Approach::Bombard,
+    Approach::Sap,
+    Approach::Escalade,
+    Approach::Fire,
+    Approach::Starve,
+    Approach::Combined,
+];
 
 struct Siegeworks {
     app: App,
@@ -175,6 +185,12 @@ impl Siegeworks {
             despawn(app.world_mut(), id);
         }
         build(&mut app, castle);
+        piece(&mut app, BuildingKind::Store, KEEP.step(-4, -2), 0, 1);
+        for n in 0..8 {
+            setup::spawn_settler(app.world_mut(), 1, KEEP.step(n % 4 - 1, 3).centre());
+        }
+        get_mut::<Treasury>(app.world_mut(), 1).expect("a realm").0 =
+            Goods::of(&[(Good::Wood, 200), (Good::Stone, 200), (Good::Food, 400), (Good::Gold, 100)]);
 
         let mut raise =
             |player: u64, kind: CompanyKind, n: i32, at: Tile, gap: i32, facing: u8| -> Vec<u64> {
@@ -202,9 +218,13 @@ impl Siegeworks {
             A::Ram => Some(K::Ram),
             A::Bombard => Some(K::Mangonel),
             A::Fire => Some(K::Naffatun),
-            A::Sap | A::Escalade | A::Starve => None,
+            A::Sap | A::Escalade | A::Starve | A::Combined => None,
         };
-        let tools = tool.map_or(Vec::new(), |k| raise(2, k, 2, t(48, 74), 5, 12));
+        let mut tools = tool.map_or(Vec::new(), |k| raise(2, k, 2, t(48, 74), 5, 12));
+        if approach == A::Combined {
+            tools.extend(raise(2, K::Mangonel, 2, t(44, 74), 5, 12));
+            tools.extend(raise(2, K::Ram, 1, t(50, 74), 5, 12));
+        }
         let foot = raise(2, K::SpearGuard, 7 - tools.len() as i32, t(48, 76), 7, 12);
         let bows = raise(2, K::Archers, 2, t(48, 72), 9, 12);
         let mut walls: Vec<u64> = app
@@ -280,7 +300,14 @@ impl Siegeworks {
 
     /// The piece this approach goes for: the outermost still in the way.
     fn pick(&mut self) -> u64 {
-        let gates = matches!(self.approach, Approach::Ram | Approach::Fire);
+        let outer = {
+            let w = self.app.world_mut();
+            let mut q = w.query::<&Building>();
+            q.iter(w).any(|b| b.kind == BuildingKind::Gatehouse && b.standing() && b.at.ty > KEEP.ty)
+        };
+        let gates = matches!(self.approach, Approach::Ram | Approach::Fire) || self.approach == Approach::Combined && outer;
+        // With the outer gate down there is no need to take the outer wall as well.
+        let inner = self.approach == Approach::Combined && self.heap().is_some();
         let w = self.app.world_mut();
         let mut q = w.query::<(&GameId, &Owner, &Building)>();
         // Which stretch differs from siege to siege.
@@ -293,6 +320,7 @@ impl Siegeworks {
                 },
             )
             .filter(|(_, _, b)| b.centre().y > Fx::from_num(KEEP.ty + 5) || gates)
+            .filter(|(_, _, b)| !inner || b.at.ty < KEEP.ty + 10)
             // One stretch, all the way through, before the next.
             .min_by_key(|(id, _, b)| (if gates { 0 } else { (b.at.tx - x).abs() }, -b.at.ty, id.0))
             .map_or(0, |(id, ..)| id.0)
@@ -318,7 +346,9 @@ impl Siegeworks {
             self.target = self.pick();
         }
         let (tools, foot, bows) = (self.tools.clone(), self.steady(&self.foot), self.bows.clone());
-        let open = self.way_in();
+        // One hole is not enough for a captain who has the ram at work on another.
+        let gate = self.building(self.target).is_some_and(|b| b.kind == BuildingKind::Gatehouse);
+        let open = self.way_in() && !(self.approach == Approach::Combined && gate);
         if open && self.breached.is_none() {
             self.breached = Some(tick);
         }
@@ -356,6 +386,7 @@ impl Siegeworks {
             let target = self.target;
             let waiting: Vec<u64> = foot.iter().copied().filter(|id| !up.contains(id)).collect();
             match self.approach {
+                Approach::Combined => self.combine(&waiting, aim),
                 Approach::Escalade => {
                     // Ladders on several stretches at once: the bows cannot be at all of them.
                     for (n, id) in waiting.into_iter().enumerate() {
@@ -402,11 +433,71 @@ impl Siegeworks {
         }
         for (n, id) in bows.into_iter().enumerate() {
             // Close enough to keep heads down, unless the engines need no help.
-            let idle =
-                self.approach == Approach::Bombard || get::<Burning>(self.app.world(), self.target).is_some();
-            let back = if idle { fx!("11") } else { fx!("4.5") };
+            let idle = matches!(self.approach, Approach::Bombard | Approach::Combined) && !self.near_gate() || get::<Burning>(self.app.world(), self.target).is_some();
+            let towers = self.approach == Approach::Combined && idle;
+            let back = if towers { fx!("16") } else if idle { fx!("11") } else { fx!("4.5") };
             self.give(2, &[id], Task::March, 0, line(n, 7, back));
         }
+    }
+
+    /// Everything at once: stones for the towers by the gate, somebody to draw the
+    /// fire out of the pitch, the ram behind him, and ladders on either side once the
+    /// garrison has the gate to think of.
+    fn combine(&mut self, waiting: &[u64], gate: V2) {
+        let w = self.app.world_mut();
+        let mut q = w.query::<(&GameId, &Building, Option<&Burning>)>();
+        let mut towers: Vec<(Fx, u64, V2)> = Vec::new();
+        let (mut pitch, mut fire) = (false, false);
+        for (id, b, burning) in q.iter(w) {
+            let near = dist2(b.centre(), gate);
+            match b.kind {
+                BuildingKind::Tower if b.standing() && near < 25 => towers.push((near, id.0, b.centre())),
+                BuildingKind::PitchTrench if near < 16 => {
+                    fire |= burning.is_some();
+                    pitch |= b.standing() && burning.is_none();
+                }
+                _ => {}
+            }
+        }
+        towers.sort_unstable_by_key(|p| (p.0, p.1));
+        let (engines, ram) = ([self.tools[0], self.tools[1]], self.tools[2]);
+        let mark = towers.first().map_or((self.target, gate), |p| (p.1, p.2));
+        self.give(2, &engines, Task::Attack, mark.0, mark.1);
+        let back = |by: Fx| gate.add(V2::new(Fx::ZERO, by));
+        let heap = self.heap();
+        if let (Some(heap), Some(&first)) = (heap, waiting.last()) {
+            self.give(2, &[first], Task::Fill, 0, heap);
+        }
+        let gate_stands = self.building(self.target).is_some_and(|b| b.kind == BuildingKind::Gatehouse);
+        let ready = towers.is_empty() && !pitch && !fire && gate_stands;
+        if ready {
+            self.give(2, &[ram], Task::Attack, self.target, gate);
+        } else {
+            self.give(2, &[ram], Task::March, 0, back(fx!("14")));
+        }
+        // Ladders go up when the gate is about to go, so nobody waits long below.
+        let half = get::<Health>(self.app.world(), self.target).is_some_and(|h| h.hp * 2 < h.max);
+        let busy = half && self.spot(ram).is_some_and(|p| dist2(p, gate) < 16);
+        for (n, &id) in waiting.iter().enumerate() {
+            match n {
+                0 if pitch && towers.is_empty() && !fire => self.give(2, &[id], Task::March, 0, back(fx!("3"))),
+                0 if ready && busy => self.give(2, &[id], Task::March, 0, back(fx!("4"))),
+                1 | 2 if busy || !gate_stands => {
+                    let x = Tile::under(gate).tx + if n == 1 { -5 } else { 6 };
+                    if let Some(wall) = self.outermost(x) {
+                        self.give(2, &[id], Task::Occupy, wall, gate);
+                    }
+                }
+                _ if heap.is_some() && Some(&id) == waiting.last() => {}
+                _ => self.give(2, &[id], Task::March, 0, back(fx!("15")).add(V2::new(Fx::from_num(n as i32 * 6 - 9), Fx::ZERO))),
+            }
+        }
+    }
+
+    /// Whether an engine is at the wall and wants covering.
+    fn near_gate(&self) -> bool {
+        let Some(at) = self.building(self.target).map(|b| b.centre()) else { return false };
+        self.tools.iter().chain(&self.foot).filter_map(|&id| self.spot(id)).any(|p| dist2(p, at) < 25)
     }
 
     /// Where a gatehouse came down.
@@ -420,8 +511,9 @@ impl Siegeworks {
 
     /// The outermost standing wall on a line running north from the camp.
     fn outermost(&mut self, x: i32) -> Option<u64> {
+        let past = if self.approach == Approach::Combined && self.heap().is_some() { 5 } else { 0 };
         let works = self.app.world().resource::<Works>();
-        (0..14)
+        (past..14)
             .filter_map(|d| works.cell(t(x, KEEP.ty + 14 - d)))
             .find(|c| c.kind == BuildingKind::Wall && c.state == BuildState::Standing)
             .map(|c| c.id)
@@ -474,6 +566,22 @@ impl Siegeworks {
             self.sally(tick);
             return;
         }
+        // An awake garrison runs to where the ladders go up.
+        let mut ladders: Vec<(u64, V2)> = {
+            let mut q = self.app.world_mut().query::<(&GameId, &Ladder, &Building)>();
+            q.iter(self.app.world()).map(|(id, _, b)| (id.0, b.centre())).collect()
+        };
+        ladders.sort_unstable_by_key(|l| l.0);
+        if self.breached.is_none() && !ladders.is_empty() {
+            for &id in &guard[2..] {
+                let Some(at) = self.spot(id) else { continue };
+                let Some(n) = (0..ladders.len()).min_by_key(|&n| (dist2(ladders[n].1, at), n)) else { break };
+                let (wall, top) = ladders[n];
+                self.give(1, &[id], Task::Occupy, wall, top);
+                ladders.retain(|l| dist2(l.1, top) > 25);
+            }
+            return;
+        }
         let way = danger.sub(KEEP.centre());
         let inward = way.scale(fx!("5") / way.len().max(Fx::ONE));
         self.give(1, &guard[2..3], Task::March, 0, KEEP.centre().add(inward));
@@ -486,7 +594,7 @@ impl Siegeworks {
             .filter_map(|&id| self.spot(id))
             .min_by_key(|p| dist2(*p, KEEP.centre()));
         match prey.filter(|p| {
-            bold && matches!(self.approach, Approach::Bombard | Approach::Sap)
+            bold && matches!(self.approach, Approach::Bombard | Approach::Sap | Approach::Combined)
                 && dist2(*p, KEEP.centre()) < 900
         }) {
             Some(p) => self.give(1, &guard[3..], Task::March, 0, p),
@@ -716,7 +824,7 @@ fn cost() {
         (
             start.after(SimSet::Command).before(SimSet::Know),
             know_done.after(SimSet::Know).before(SimSet::Think),
-            start.after(SimSet::March).before(systems::CastleWork),
+            start.after(SimSet::March).before(systems::CastleWork).ambiguous_with_all(),
             works_done.in_set(SimSet::Fight).before(systems::Blows::Men),
         ),
     );
@@ -820,8 +928,8 @@ fn main() {
     let castles = CASTLES.map(|c| format!("{c:?}"));
     let approaches = APPROACHES.map(|a| format!("{a:?}"));
     println!(
-        "{:<11}{:<10}{:>6}{:>10}{:>10}{:>16}",
-        "castle", "approach", "won", "way in", "decided", "lost def/att"
+        "{:<11}{:<10}{:>6}{:>9}{:>10}{:>10}{:>16}",
+        "castle", "approach", "won", "sallied", "way in", "decided", "lost def/att"
     );
     for castle in CASTLES {
         for approach in APPROACHES {
@@ -844,11 +952,18 @@ fn main() {
             });
             let secs = |v: Option<u64>| v.map_or("never".into(), |t| format!("{} s", t / 20));
             let mean = |i: usize| runs.iter().map(|r| r.lost[i]).sum::<u32>() / runs.len() as u32;
+            // Odd sieges are held by a castellan who comes out.
+            let bold = |odd: bool| {
+                let some: Vec<bool> =
+                    seeds.clone().zip(&runs).filter(|(n, _)| (n % 2 == 1) == odd).map(|(_, r)| r.won).collect();
+                format!("{}/{}", some.iter().filter(|w| **w).count(), some.len())
+            };
             println!(
-                "{:<11}{:<10}{:>6}{:>10}{:>10}{:>16}",
+                "{:<11}{:<10}{:>6}{:>9}{:>10}{:>10}{:>16}",
                 format!("{castle:?}"),
                 format!("{approach:?}"),
-                format!("{}/{}", runs.iter().filter(|r| r.won).count(), runs.len()),
+                bold(false),
+                bold(true),
                 secs(median(runs.iter().filter_map(|r| r.breached).collect())),
                 secs(median(runs.iter().map(|r| r.ended).collect())),
                 format!("{} / {}", mean(0), mean(1)),
