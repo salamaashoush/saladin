@@ -1,7 +1,7 @@
 //! Whether a piece may stand somewhere, and why not. The ghost, the command and
 //! the bot ask the same function.
 
-use crate::constants::FARM_MIN_FERTILITY;
+use crate::farming::{TREES, WHEAT};
 use crate::map::{GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::structures::{BuildingKind, Need, joins_walls, structure_def};
@@ -16,6 +16,8 @@ pub const DEPOSIT_REACH: Fx = crate::fx!("8");
 pub const LINE_CORNERS: usize = 16;
 pub const LINE_TILES: usize = 256;
 pub const LINE_THICK: u8 = 3;
+/// Steepest bank that piles are driven into.
+pub const BANK_SLOPE: Fx = crate::fx!("0.62");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fault {
@@ -24,6 +26,7 @@ pub enum Fault {
     Occupied,
     PoorSoil,
     NeedsShore,
+    NeedsStream,
     NeedsSeaBerth,
     NeedsDeposit(NodeKind),
     OutsideTown,
@@ -41,6 +44,7 @@ impl std::fmt::Display for Fault {
             Fault::Occupied => write!(f, "Something is in the way"),
             Fault::PoorSoil => write!(f, "Nothing grows here"),
             Fault::NeedsShore => write!(f, "Needs water beside it"),
+            Fault::NeedsStream => write!(f, "Needs a river or a lake beside it"),
             Fault::NeedsSeaBerth => write!(f, "Needs the open sea beside it"),
             Fault::NeedsDeposit(kind) => write!(f, "Needs {kind:?} close by"),
             Fault::OutsideTown => write!(f, "Too far from your buildings"),
@@ -94,6 +98,17 @@ pub fn border(kind: BuildingKind, at: Tile, facing: u8) -> Vec<Tile> {
     out
 }
 
+/// Dry ground that falls to the water: too steep for a house, and the only
+/// place for a jetty or a wheel, which stand on piles.
+pub fn is_bank(map: &GameMap, t: Tile) -> bool {
+    let info = map.tile(t);
+    let wet = |(dx, dy): (i32, i32)| map.is_water(t.step(dx, dy));
+    map.passable(Domain::Land, t)
+        && crate::biomes::biome_def(info.cover).buildable
+        && info.slope <= BANK_SLOPE
+        && (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y))).any(wet)
+}
+
 /// Every reason a piece cannot stand here, in the order a player should hear.
 pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, facing: u8) -> Result<(), Fault> {
     let def = structure_def(kind);
@@ -105,11 +120,12 @@ pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, faci
     }
     let mut soil = Fx::ZERO;
     let mut tiles = 0;
+    let waterside = matches!(def.needs, Need::Shore | Need::Stream | Need::SeaBerth);
     for t in covered(kind, at, facing) {
         if !map.contains(t) {
             return Err(Fault::OffMap);
         }
-        if !map.buildable(t) {
+        if !map.buildable(t) && !(waterside && is_bank(map, t)) {
             return Err(Fault::BadGround);
         }
         if site.deposit(t) || site.piece(t).is_some_and(|(old, own)| !(own && replaces(kind, old))) {
@@ -122,8 +138,11 @@ pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, faci
     let ring = border(kind, at, facing);
     match def.needs {
         Need::Nothing => {}
-        Need::Fertile if soil / tiles < FARM_MIN_FERTILITY => return Err(Fault::PoorSoil),
-        Need::Fertile => {}
+        Need::Fertile if soil / tiles < WHEAT.poorest => return Err(Fault::PoorSoil),
+        Need::Rooted if soil / tiles < TREES.poorest => return Err(Fault::PoorSoil),
+        Need::Fertile | Need::Rooted => {}
+        Need::Stream if !ring.iter().any(|&t| map.is_fresh_water(t)) => return Err(Fault::NeedsStream),
+        Need::Stream => {}
         Need::Shore if !ring.iter().any(|&t| map.is_water(t)) => return Err(Fault::NeedsShore),
         Need::Shore => {}
         Need::SeaBerth => {
@@ -154,6 +173,23 @@ pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, faci
         return Err(Fault::NoWayIn);
     }
     Ok(())
+}
+
+/// The way a waterside piece looks out: over the most water, and the way asked
+/// for where that makes no difference. Every other piece looks where it is told.
+pub fn fronting(map: &GameMap, kind: BuildingKind, at: Tile, facing: u8) -> u8 {
+    let def = structure_def(kind);
+    let wet = |t: Tile| match def.needs {
+        Need::Shore => map.is_water(t),
+        Need::Stream => map.is_fresh_water(t),
+        Need::SeaBerth => map.is_water(t) && !map.is_fresh_water(t),
+        _ => false,
+    };
+    let out = |f: u8| {
+        let (x, y) = crate::fortress::STAIR_FOOT[usize::from(f % 4)];
+        covered(kind, at, f).filter(|t| (1..=2).any(|k| wet(t.step(x * k, y * k)))).count()
+    };
+    (0..4u8).map(|n| (facing + n) % 4).max_by_key(|&f| (out(f), f == facing % 4)).unwrap_or(facing)
 }
 
 /// The sea tile a hull of this building launches on: lowest tile on the main sea.
@@ -210,6 +246,19 @@ pub fn line_tiles(corners: &[Tile], thick: u8) -> Vec<Tile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jetty_runs_out_over_the_water() {
+        let shores: [fn(i32, i32) -> bool; 4] = [|_, y| y > 6, |x, _| x > 6, |_, y| y < 5, |x, _| x < 5];
+        for (way, shore) in shores.into_iter().enumerate() {
+            let row = |y| (0..12).map(|x| if shore(x, y) { '~' } else { '.' }).collect::<String>() + "\n";
+            let map = GameMap::from_ascii(&(0..12).map(row).collect::<String>());
+            for asked in 0..4 {
+                assert_eq!(fronting(&map, BuildingKind::Fishery, Tile::new(5, 5), asked), way as u8);
+                assert_eq!(fronting(&map, BuildingKind::House, Tile::new(5, 5), asked), asked);
+            }
+        }
+    }
 
     struct Town {
         pieces: Vec<(Tile, BuildingKind, bool)>,

@@ -19,7 +19,7 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_bridge::act::Pick;
 use saladin_bridge::{Mode, Plan, Selection, Verb};
-use saladin_protocol::PlayerCommand;
+use saladin_protocol::{Field, PlayerCommand};
 use saladin_sim::structures::{Pen, joins_walls, price_at};
 use saladin_sim::{
     BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, Grant, Intent, NodeKind, Role, Shape,
@@ -33,7 +33,7 @@ pub fn build_list(t: Trade) -> &'static [BuildingKind] {
     use BuildingKind::*;
     match t {
         Trade::Hearth => &[House, Well, Store, Market, Shrine, Road, GreatWork],
-        Trade::Food => &[Farm, Mill, Bakery, Fishery, Store],
+        Trade::Food => &[Farm, Orchard, Mill, Bakery, Fishery, Noria, Store],
         Trade::Industry => &[Store, Smithy, PitchWorks, Harbour, Road],
         Trade::War => &[Barracks, Stable, Workshop, Harbour, Camp],
         Trade::Castle => &[Palisade, Wall, Stair, Tower, Gatehouse, GreatTower, Ditch, PitchTrench, Stakes],
@@ -695,11 +695,18 @@ fn building(c: &Common, art: &Renders, b: &BuildingFact, town: &TownFacts, army:
     }
     if standing {
         body = body.maybe(flow_row(l, b, town));
-        if let Some((crop, cap, ripe)) = b.field {
-            let words = if ripe { "Ripe. Hands are reaping." } else { "Growing. More hands ripen it sooner." };
+        if let Some(Field { crop, cap, ripe, young, .. }) = b.field {
+            let trees = b.kind == BuildingKind::Orchard;
+            let words = match (trees, ripe) {
+                (false, true) => "Ripe. Hands are reaping.",
+                (false, false) => "Growing. More hands ripen it sooner.",
+                (true, true) => "Ripe. Hands are picking.",
+                (true, false) if young => "Young trees. The first fruit takes longest.",
+                (true, false) => "In leaf. It needs nobody until it is ripe.",
+            };
             body = body.kid(
                 row(space::SMALL)
-                    .kid(icon(Icon::Grain, 26.))
+                    .kid(icon(if trees { Icon::Food } else { Icon::Grain }, 26.))
                     .kid(col(3.).grow().kid(text(words, Type::Small)).kid(kit::bar(l, None, 9., crop as f32 / cap.max(1) as f32, theme::BRASS_LIGHT)))
                     .kid(text(format!("{crop} of {cap}"), Type::Strong)),
             );

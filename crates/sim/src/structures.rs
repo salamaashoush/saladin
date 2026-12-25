@@ -34,6 +34,9 @@ u8_enum!(BuildingKind {
     Well = 26,
     /// The one great building of a realm: a cathedral or a madrasa.
     GreatWork = 27,
+    Orchard = 28,
+    /// A wheel in the stream that lifts water to the fields.
+    Noria = 29,
 } default Keep);
 
 u8_enum!(BuildState {
@@ -61,8 +64,12 @@ pub enum Pen {
 pub enum Need {
     Nothing,
     Fertile,
+    /// Soil trees will take to, which wheat may not.
+    Rooted,
     /// A tile of any water beside it.
     Shore,
+    /// A tile of river or lake beside it.
+    Stream,
     /// A tile of the sea every coast shares beside it.
     SeaBerth,
     /// A deposit of this kind within reach.
@@ -418,6 +425,23 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         requires: Some(BuildingKind::Shrine),
         sight: crate::fx!("12"),
         levels: 3,
+        ..PLAIN
+    },
+    StructureDef {
+        label: "Orchard",
+        size: (4, 4),
+        price: Goods::of(&[(Good::Wood, 70)]),
+        hp: 250,
+        needs: Need::Rooted,
+        footing: Footing::Open,
+        ..PLAIN
+    },
+    StructureDef {
+        label: "Water wheel",
+        price: Goods::of(&[(Good::Wood, 80), (Good::Stone, 30)]),
+        labour: crate::fx!("45"),
+        needs: Need::Stream,
+        requires: Some(BuildingKind::Farm),
         ..PLAIN
     },
 ];

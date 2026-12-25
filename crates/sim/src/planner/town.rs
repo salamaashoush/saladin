@@ -7,6 +7,7 @@ use super::character::Character;
 use super::ground::Ground;
 use crate::companies::{Role, company_def};
 use crate::enums::{Faction, Persona};
+use crate::farming::watered;
 use crate::fortress::STAIR_FOOT;
 use crate::goods::{Good, Goods};
 use crate::labour::CALLINGS;
@@ -31,6 +32,8 @@ pub fn favour(effects: &[Effect]) -> i32 {
         .iter()
         .map(|e| match *e {
             Effect::Harvest { pct, .. } => (pct - 100) / 8,
+            Effect::Watered => 5,
+            Effect::Waters(n) => n * 4,
             Effect::Wind(pct) | Effect::Yard(pct) => pct / 3,
             Effect::Carry { tiles, .. } => -tiles / 2,
             Effect::Deposits { count, pct, .. } => count.min(6) + pct / 10,
@@ -69,6 +72,8 @@ pub struct State {
     pub pitch: bool,
     pub herds: i32,
     pub fish: i32,
+    /// A river or a lake runs by the town.
+    pub stream: bool,
     /// Stores are nearly full.
     pub crammed: bool,
     /// Hands with nothing to do.
@@ -177,6 +182,13 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     let spare = i32::from(s.idle > s.heads / 6) * 2;
     if (s.heads / 7 + s.led / 3).min(11) + spare > have(Farm) && have(Farm) < 16 {
         ask(Farm);
+    }
+    // Trees feed a town that has hands for little else, and please it.
+    if s.arts > 0 && have(Farm) > 2 && s.heads > 20 && have(Orchard) < s.heads / 16 {
+        ask(Orchard);
+    }
+    if s.arts > 0 && s.stream && have(Farm) > 3 && have(Noria) < have(Farm) / 5 + 1 {
+        ask(Noria);
     }
     if have(Farm) > have(Mill) * 4 && have(Mill) > 0 && s.flour < 250 {
         ask(Mill);
@@ -328,6 +340,12 @@ impl<S: Site> Town<'_, S> {
         if near { Fx::from_num(9) } else { Fx::ZERO }
     }
 
+    /// Fields and orchards a wheel here would be the first to water.
+    fn dry_plots(&self, p: V2) -> usize {
+        let plots = self.all(Farm).chain(self.all(Orchard));
+        plots.filter(|&q| watered(q, std::iter::once(p)) && !watered(q, self.all(Noria))).count()
+    }
+
     /// Lower is better.
     fn score(&self, kind: BuildingKind, t: Tile, p: V2, works: &[V2]) -> Fx {
         let home = dist(p, self.keep.centre());
@@ -335,7 +353,7 @@ impl<S: Site> Town<'_, S> {
         let sheltered = self.ring.is_empty() || inside(self.keep, self.ring, t);
         let out = if sheltered { Fx::ZERO } else { Fx::from_num(12) };
         match kind {
-            Farm => {
+            Farm | Orchard => {
                 let soil = self.map.tile(t.step(2, 2)).soil;
                 let bank = self
                     .mine
@@ -345,7 +363,10 @@ impl<S: Site> Town<'_, S> {
                     .min()
                     .unwrap_or(home);
                 // Fields do not take the room homes want within the wall.
-                bank - soil * 12 + if sheltered && !self.ring.is_empty() { Fx::from_num(4) } else { Fx::ZERO }
+                bank - soil * if kind == Farm { 12 } else { 2 } + if sheltered && !self.ring.is_empty() { Fx::from_num(4) } else { Fx::ZERO }
+            }
+            Noria => {
+                home / 4 - Fx::from_num(self.dry_plots(p) * 6)
             }
             Store | Camp => self.haul(p, works) + home / 8,
             Mill => to(Farm) + home / 2 + out,
@@ -374,12 +395,14 @@ impl<S: Site> Town<'_, S> {
         let works = self.loose(kind);
         let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((LOOK + 1) * (LOOK + 1)) as usize);
         // A quay has to touch the water, which leaves no tile to spare.
-        let stride = if structure_def(kind).needs == Need::SeaBerth { 1 } else { 2 };
+        let stride = if matches!(structure_def(kind).needs, Need::SeaBerth | Need::Stream) { 1 } else { 2 };
         for dy in (-LOOK..=LOOK).step_by(stride) {
             for dx in (-LOOK..=LOOK).step_by(stride) {
                 let t = self.keep.step(dx, dy);
-                if self.map.contains(t) && self.map.buildable(t) {
-                    spots.push((self.score(kind, t, placement::centre(kind, t, 0), &works), t));
+                let p = placement::centre(kind, t, 0);
+                let ground = self.map.contains(t) && (self.map.buildable(t) || placement::is_bank(self.map, t));
+                if ground && (kind != Noria || self.dry_plots(p) > 0) {
+                    spots.push((self.score(kind, t, p, &works), t));
                 }
             }
         }
@@ -493,6 +516,7 @@ mod tests {
             pitch: false,
             herds: 0,
             fish: 0,
+            stream: false,
             crammed: false,
             idle: 0,
             secs: 0,

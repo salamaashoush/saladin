@@ -3,11 +3,11 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::commands::strength_led;
 use saladin_protocol::systems::{Ledger, comfort, hired, ledger};
-use saladin_protocol::{Building, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Tick, Treasury};
+use saladin_protocol::{Building, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Table, Tick, Treasury};
 use saladin_sim::companies::{hire_cap, hire_pay};
 use saladin_sim::goods::GOODS;
 use saladin_sim::labour::{CALLINGS, calling_at, calling_for};
-use saladin_sim::mood::{Comfort, FEAST, PRIDE, SERVICES, eaten, taxed};
+use saladin_sim::mood::{Comfort, DISHES, Dish, FEAST, PRIDE, SERVICES, eaten, taxed};
 use saladin_sim::{BuildingKind, Calling, Fx, Good, Goods, NodeKind, Ration, Tax, Wait, structure_def};
 use std::collections::VecDeque;
 
@@ -53,6 +53,8 @@ pub struct TownFacts {
     pub homes: i32,
     pub served: [i32; SERVICES.len()],
     pub smoked: i32,
+    /// Which of `Dish` came to the table of late.
+    pub table: [bool; DISHES],
     /// Mood won by a great work, and seconds a feast has still to run.
     pub pride: i32,
     pub feast: i32,
@@ -71,11 +73,15 @@ pub struct TownFacts {
 
 /// What a mood that is made of shares of the homes gains or loses by them.
 pub fn care(part: i32, homes: i32) -> i32 {
-    pull(Comfort { homes, served: [part, 0, 0, 0], smoked: 0 })
+    pull(Comfort { homes, served: [part, 0, 0, 0], ..default() })
 }
 
 pub fn smoke(part: i32, homes: i32) -> i32 {
     pull(Comfort { homes, smoked: part, ..default() })
+}
+
+pub fn variety(f: &TownFacts) -> i32 {
+    pull(Comfort { dishes: f.table.iter().filter(|t| **t).count() as i32, ..default() })
 }
 
 fn pull(c: Comfort) -> i32 {
@@ -189,7 +195,7 @@ fn read_books(world: &mut World) {
     world.resource_mut::<Books>().set_if_neq(books);
 }
 
-type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast);
+type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast, &'static Table);
 
 fn gather(
     me: Res<Me>,
@@ -200,7 +206,7 @@ fn gather(
     mut meter: ResMut<Meter>,
     mut facts: ResMut<TownFacts>,
 ) {
-    let Some((_, stock, policy, mood, prices, feast)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
+    let Some((_, stock, policy, mood, prices, feast, table)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
     let another = meter.of != me.id;
     if another {
         *meter = Meter { of: me.id, ..default() };
@@ -252,6 +258,7 @@ fn gather(
         homes: comfort.homes,
         served: comfort.served,
         smoked: comfort.smoked,
+        table: Dish::ALL.iter().map(|&d| table.has(d, tick.0)).collect::<Vec<_>>().try_into().expect("one for each"),
         pride,
         feast: (feast.0.saturating_sub(tick.0) / TICKS_PER_SECOND) as i32,
         ..default()
@@ -330,7 +337,7 @@ pub fn why_short(good: Good, f: &TownFacts) -> Option<String> {
         Good::Food => {
             if f.policy.ration == Ration::Double {
                 Some("Double rations eat it.".into())
-            } else if !f.has(BuildingKind::Farm) && !f.has(BuildingKind::Fishery) {
+            } else if ![BuildingKind::Farm, BuildingKind::Fishery, BuildingKind::Orchard].iter().any(|&k| f.has(k)) {
                 Some("Nobody grows food. Build a Farm.".into())
             } else if f.has(BuildingKind::Farm) && !f.has(BuildingKind::Mill) {
                 Some("A Mill and a Bakery would double your bread.".into())

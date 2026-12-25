@@ -223,6 +223,15 @@ fn keep(seed: u64, minutes: u64, file: &str) {
     std::fs::write(file, saladin_protocol::save::save(t.world())).expect("the file can be written");
     let seats: Vec<(i32, i32)> = t.world().resource::<Map>().seats().iter().map(|s| (s.keep.tx, s.keep.ty)).collect();
     println!("{}", serde_json::json!({ "seed": seed, "seats": seats }));
+    for p in 1..=number("PLAYERS", 2) {
+        let (tick, w) = (t.world().resource::<Tick>().0, t.world());
+        let mut town: BTreeMap<String, i32> = BTreeMap::new();
+        for (_, b) in w.query::<(&Owner, &Building)>().iter(w).filter(|(o, b)| o.0 == p && b.standing()) {
+            *town.entry(format!("{:?}", b.kind)).or_default() += 1;
+        }
+        let dishes = get::<saladin_protocol::Table>(w, p).map_or(0, |table| table.dishes(tick));
+        println!("{} {dishes} dishes {town:?}", row(w, p));
+    }
 }
 
 fn tell(seed: u64, minutes: u64) {
@@ -393,6 +402,20 @@ fn lands(seeds: u64) {
         let seats: Vec<_> = map.seats().iter().map(|s| of(s.keep)).collect();
         let sites: Vec<_> = map.plan().sites.iter().map(|s| (s.kind, of(s.at))).collect();
         println!("seed {seed} {theatre:?}: seats {seats:?} sites {sites:?}");
+        for s in map.seats() {
+            let near = |r: i32, is: &dyn Fn(Tile) -> bool| (-r..=r).flat_map(|y| (-r..=r).map(move |x| s.keep.step(x, y))).filter(|&t| is(t)).count();
+            let first = (1..60).find(|&r| near(r, &|t| map.is_fresh_water(t)) > 0);
+            let soil = |t: Tile| map.buildable(t) && map.tile(t).soil >= farming::WHEAT.poorest;
+            let mut banks: BTreeMap<String, i32> = BTreeMap::new();
+            let wheel = |t: Tile| {
+                let bank = placement::border(BuildingKind::Noria, t, 0).iter().any(|&r| map.is_fresh_water(r));
+                let bad = placement::covered(BuildingKind::Noria, t, 0).find(|&r| !map.buildable(r) && !placement::is_bank(&map, r));
+                bank.then(|| bad.map_or("free".into(), |r| format!("{:?}", map.tile(r).cover)))
+            };
+            (-24..=24).flat_map(|y| (-24..=24).map(move |x| s.keep.step(x, y))).filter_map(wheel).for_each(|w| *banks.entry(w).or_default() += 1);
+            println!("   wheels {banks:?}");
+            println!("   fresh water {first:?} tiles off, {} of it within 24; soil {} within 24, sea {}", near(24, &|t| map.is_fresh_water(t)), near(24, &soil), near(24, &|t| map.is_water(t) && !map.is_fresh_water(t)));
+        }
     }
 }
 

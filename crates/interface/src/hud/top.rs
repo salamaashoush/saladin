@@ -5,7 +5,7 @@ use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::army::ArmyFacts;
 use crate::facts::tell::{Advice, Counsel, Tidings, Weight};
 use crate::facts::focus::{Focus, FocusFacts};
-use crate::facts::town::{Stock, TownFacts, care, smoke};
+use crate::facts::town::{Stock, TownFacts, care, smoke, variety};
 use crate::facts::war::{Banner, WarFacts};
 use crate::keys::Binding;
 use crate::kit;
@@ -194,7 +194,7 @@ fn mood_cell(c: &Common, f: &TownFacts) -> El {
     };
     let (ration, by_ration) = words::ration(f.policy.ration);
     let (tax, by_tax) = words::tax(f.policy.tax);
-    let by_homes = f.served.iter().map(|&n| care(n, f.homes)).sum::<i32>() + smoke(f.smoked, f.homes);
+    let by_homes = f.served.iter().map(|&n| care(n, f.homes)).sum::<i32>() + smoke(f.smoked, f.homes) + variety(f);
     row(6.)
         .pad(7., 4.)
         .rigid()

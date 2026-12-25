@@ -5,9 +5,10 @@ import math
 from mathutils import Matrix, Vector, noise
 
 from kit import linear, mixed, scaled
-from sculpt import LEAF, METAL, STONE, Sculpt
+from sculpt import CLOTH, LEAF, METAL, STONE, Sculpt
 
 from .rocks import DEEP, MOSS, PALE, SOIL, WARM, block, weathered
+from .trees import BARK, crown, trunk
 
 FRESH = linear(0xE6DAC0)
 RUST, OCHRE, ORE = linear(0x74452F), linear(0xA06C42), linear(0x453C42)
@@ -254,6 +255,47 @@ def crop_lodged():
     return s
 
 
+# -- orchard -------------------------------------------------------------
+
+TURF, FRUIT, PETAL = linear(0x6B7D3A), (linear(0xE8872A), linear(0xD9482E), linear(0xEFA63A)), (linear(0xF6E9EA), linear(0xEDB9C4))
+
+
+def _grove(name, dots=0, size=0.0, tints=()):
+    """Four fruit trees in their dug rings, one quarter of an orchard's rows."""
+    s = Sculpt(name)
+    for x, z in ((-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)):
+        x, z = x + s.random.uniform(-0.05, 0.05), z + s.random.uniform(-0.05, 0.05)
+        s.loft([(-0.05, 0.27, 0.27, 0, 0, LOOSE), (0.030, 0.23, 0.23, 0, 0, EARTH), (0.012, 0.13, 0.13, 0, 0, scaled(EARTH, 0.7))], EARTH, STONE, seg=11, at=(x, z), fold=lambda a, t: 1 + 0.10 * math.sin(a * 3 + x * 9))
+        high, lean = s.random.uniform(0.92, 1.08), s.random.uniform(-0.05, 0.05)
+        trunk(s, [(x, -0.03, z), (x + lean, 0.24, z), (x + lean * 0.6, 0.52 * high, z)], [0.045, 0.036, 0.028], BARK, 0, flare=1.4)
+        turn = s.random.uniform(0, math.tau)
+        lumps = [((x + lean * 0.6, 0.86 * high, z), (0.27, 0.25, 0.27))]
+        for k in range(4):
+            a = turn + math.tau * k / 4
+            lumps.append(((x + math.cos(a) * 0.19, (0.68 + 0.05 * (k % 2)) * high, z + math.sin(a) * 0.19), (0.215, 0.18, 0.215)))
+        crown(s, lumps, linear(0x37551F), linear(0x86A83E), 0, leaves=30, leaf=0.095)
+        for (cx, cy, cz), r in lumps:
+            for i in range(dots):
+                y = 0.92 - 1.35 * (i + 0.5) / dots
+                a, ring = i * 2.399963 + cx * 9 + cz * 5, math.sqrt(max(0.0, 1 - y * y))
+                p = Vector((cx + math.cos(a) * ring * r[0] * 1.08, cy + y * r[1] * 1.08, cz + math.sin(a) * ring * r[2] * 1.08))
+                k = size * s.random.uniform(0.85, 1.15)
+                s.ball(p, (k, k * 0.92, k), scaled(s.random.choice(tints), s.random.uniform(0.9, 1.1)), CLOTH, seg=5, rings=3)
+    return s
+
+
+def grove_leaf():
+    return _grove("grove_leaf")
+
+
+def grove_blossom():
+    return _grove("grove_blossom", 17, 0.030, PETAL)
+
+
+def grove_fruit():
+    return _grove("grove_fruit", 7, 0.040, FRUIT)
+
+
 # -- fish ---------------------------------------------------------------
 
 BACK, SILVER, FOAM = linear(0x3E6470), linear(0xC9D6D4), linear(0xF2F6F3)
@@ -427,5 +469,5 @@ def _one(build):
 
 
 YIELDS = {f"{build.__name__}_{n}": _one(lambda build=build, n=n: build(n)) for build, count in ((lode_stone, 3), (lode_iron, 2), (lode_gold, 2), (lode_pitch, 2)) for n in range(1, count + 1)}
-YIELDS |= {build.__name__: _one(build) for build in (crop_stubble, crop_shoots, crop_green, crop_ripe, crop_lodged, ruin_columns, ruin_arch, ruin_circle)}
+YIELDS |= {build.__name__: _one(build) for build in (crop_stubble, crop_shoots, crop_green, crop_ripe, crop_lodged, grove_leaf, grove_blossom, grove_fruit, ruin_columns, ruin_arch, ruin_circle)}
 YIELDS |= {"fish_school": _one(lambda: _shoal("fish_school", 7, 0.44, 0.30, (1, 4))), "fish_shoal": _one(lambda: _shoal("fish_shoal", 13, 0.74, 0.40, (1, 5, 10)))}

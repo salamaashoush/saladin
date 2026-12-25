@@ -228,12 +228,11 @@ pub(crate) fn furnish(world: &mut World, id: u64) {
             open = e.get::<Gate>().is_some_and(|g| g.open);
         }
     }
-    if b.standing() && b.kind == BuildingKind::Farm && get::<Field>(world, id).is_none() {
+    if b.standing() && let Some(crop) = saladin_sim::farming::husbandry(b.kind) && get::<Field>(world, id).is_none() {
         let map = world.resource::<Map>().clone();
         let soil: saladin_sim::Fx = b.tiles().map(|t| map.tile(t).soil).sum();
-        let cap = saladin_sim::farming::field_cap(soil / b.tiles().count() as i64);
-        let crop = cap / saladin_sim::constants::FARM_SOW_DIVISOR;
-        world.entity_mut(e).insert(Field { crop, cap, ripe: false, standing: 0 });
+        let cap = crop.cap(soil / b.tiles().count() as i64);
+        world.entity_mut(e).insert(Field { crop: crop.first_day(cap), cap, ripe: false, standing: 0, young: true });
     }
     let team = get::<Realm>(world, owner).map_or(works::NEUTRAL, |r| r.team);
     world.resource_mut::<Works>().put(id, owner, team, &b, open);

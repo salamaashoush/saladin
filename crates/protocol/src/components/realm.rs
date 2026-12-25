@@ -1,9 +1,10 @@
 use crate::rows::Rows;
 use bevy_ecs::prelude::*;
+use crate::TICKS_PER_SECOND;
 use saladin_sim::cause::{CAUSE_START, TOLLS};
 use saladin_sim::labour::{CALLINGS, LABOUR_START};
 use saladin_sim::mind::{Plan, Sighting, Thought, Wits};
-use saladin_sim::mood::MOOD_START;
+use saladin_sim::mood::{DISHES, DISH_SECS, Dish, MOOD_START};
 use saladin_sim::market;
 use saladin_sim::{Call, Choice, Faction, Goods, Moment, Ration, Tax};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ pub(super) fn rows(r: &mut Rows) {
     r.component::<Policy>();
     r.component::<Mood>();
     r.component::<Prices>();
+    r.component::<Table>();
     r.component::<Feast>();
     r.component::<Cause>();
     r.component::<Council>();
@@ -23,7 +25,7 @@ pub(super) fn rows(r: &mut Rows) {
 
 /// One player's side of the match. Its `GameId` is the player's id.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[require(Policy, Mood, Prices, Feast, Cause, Council, Tally)]
+#[require(Policy, Mood, Prices, Table, Feast, Cause, Council, Tally)]
 pub struct Realm {
     pub name: String,
     pub faction: Faction,
@@ -104,6 +106,21 @@ impl Default for Mood {
 /// The tick the last feast ends.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feast(pub u64);
+
+/// The tick each dish last came in, or 0 for one the town has never had.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Table(pub [u64; DISHES]);
+
+impl Table {
+    pub fn has(&self, dish: Dish, tick: u64) -> bool {
+        let last = self.0[dish as usize];
+        last > 0 && tick < last + DISH_SECS * TICKS_PER_SECOND
+    }
+
+    pub fn dishes(&self, tick: u64) -> i32 {
+        Dish::ALL.iter().filter(|&&d| self.has(d, tick)).count() as i32
+    }
+}
 
 /// What the merchants who come to this realm ask and pay.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

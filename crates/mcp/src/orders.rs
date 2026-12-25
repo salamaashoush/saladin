@@ -468,6 +468,8 @@ impl Room<'_> {
             use saladin_sim::structures::Need;
             return Err(match def.needs {
                 Need::Fertile => "No fertile ground is free there.".into(),
+                Need::Rooted => "Nothing would take root on the free ground there.".into(),
+                Need::Stream => "It has to touch a river or a lake, and there is no such lot in reach.".into(),
                 Need::Shore => "It has to touch water, and there is no such lot in reach.".into(),
                 Need::SeaBerth => "It has to touch the open sea, and there is no such lot in reach.".into(),
                 Need::Near(node) => format!("It has to stand near a deposit of {}, and none is in reach.", name(node)),

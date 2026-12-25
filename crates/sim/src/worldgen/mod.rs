@@ -21,6 +21,7 @@ mod noise;
 mod parcels;
 mod passes;
 mod places;
+mod pools;
 mod relief;
 mod roads;
 mod seating;
@@ -125,12 +126,14 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
     let go_on = || if beaten() { Err(Flaw::Beaten) } else { Ok(()) };
     let mut dice = Dice(Rng::new(seed));
     let plan = theatre::draw(spec.theatre, players, &mut dice);
-    let l = lay(crew, plan, players, seed, &mut dice).ok_or(Flaw::Unseatable)?;
+    let mut l = lay(crew, plan, players, seed, &mut dice).ok_or(Flaw::Unseatable)?;
     if !shares_evenly(&l) {
         return Err(Flaw::Uneven);
     }
     let mut relief = relief::raise(crew, &l, &mut dice);
     let town = std::mem::take(&mut relief.town);
+    pools::dig(&mut l, &mut relief.z)?;
+    let l = l;
     go_on()?;
     let mut t = passes::open_and_seal(crew, &l, relief, &town)?;
     go_on()?;
@@ -145,6 +148,10 @@ fn attempt(crew: Crew, spec: MapSpec, players: usize, seed: u32, beaten: &dyn Fn
             if t.walkable[i] && (d2 <= 36 || !channel) && !biome_def(m.cover[i].biome()).buildable {
                 m.cover[i] = Cover::Pasture;
             }
+        }
+        pools::clear_landing(&l, seat, &mut m.cover);
+        if !pools::within_reach(&l, &t, &c.slope, &m.cover, seat) {
+            return Err(Flaw::Parched);
         }
     }
     let bare = vec![false; CELLS];

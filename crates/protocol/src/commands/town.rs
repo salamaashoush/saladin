@@ -14,7 +14,8 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
     match command {
         C::Build { kind, at, facing } => {
             check_build(world, player, kind, at, facing % 4).map_err(Why::Place)?;
-            blueprint(world, player, kind, at, facing % 4, 1, None);
+            let facing = saladin_sim::placement::fronting(world.resource::<Map>(), kind, at, facing);
+            blueprint(world, player, kind, at, facing, 1, None);
             Ok(())
         }
         C::Draw { kind, corners, thick, level } => draw(world, player, kind, &corners, thick, level),

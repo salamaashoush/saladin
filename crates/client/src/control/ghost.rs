@@ -104,12 +104,13 @@ impl Sketch {
     }
 
     /// One piece as a plan, coloured by whether it may stand.
-    fn piece(&mut self, field: &HeightField, plan: saladin_bridge::Plan, at: Tile, livery: Livery, neighbours: u8) {
+    fn piece(&mut self, map: &saladin_sim::GameMap, field: &HeightField, plan: saladin_bridge::Plan, at: Tile, livery: Livery, neighbours: u8) {
         let Some(look) = structure_look(plan.kind, plan.level) else { return };
-        let middle = drawn_centre(plan.kind, at, plan.facing);
+        let facing = saladin_sim::placement::fronting(map, plan.kind, at, plan.facing);
+        let middle = drawn_centre(plan.kind, at, facing);
         let foot = Vec3::new(middle.x, height_at(field, middle.x, middle.y), middle.y);
         let id = FIRST_PLAN + self.plans.len() as u64;
-        let draw = StructureDraw::new(id, look, livery, foot, structure_yaw(plan.kind, plan.facing));
+        let draw = StructureDraw::new(id, look, livery, foot, structure_yaw(plan.kind, facing));
         self.plans.push(StructureDraw { stage: Stage::Plan, links: neighbours, ..draw });
     }
 
@@ -135,6 +136,7 @@ pub fn draw(world: &mut World) {
     let mut sketch = Sketch::default();
     sketch.stroke(DRAFTED, drafts.into_iter().flat_map(outline));
     let field = world.resource::<HeightField>();
+    let map: &saladin_sim::GameMap = world.resource::<saladin_protocol::Map>();
     let mine = me(world);
     let side = row::<Realm>(world, mine).map(livery_of).unwrap_or_default();
     let tint = |good: bool| Livery { colour: if good { ALLOWED } else { REFUSED }, ..side };
@@ -149,10 +151,10 @@ pub fn draw(world: &mut World) {
             let palisade = plan.kind == BuildingKind::Palisade;
             for (tile, fault) in tiles {
                 let joined = links(*tile, palisade, |t| line.contains(&t));
-                sketch.piece(field, plan, *tile, tint(fault.is_none()), joined);
+                sketch.piece(map, field, plan, *tile, tint(fault.is_none()), joined);
             }
         } else if let Some((corner, fault)) = tiles.first() {
-            sketch.piece(field, plan, *corner, tint(fault.is_none()), 0);
+            sketch.piece(map, field, plan, *corner, tint(fault.is_none()), 0);
             for (radius, colour) in reaches(plan.kind) {
                 let at = flat(centre(plan.kind, *corner, plan.facing));
                 let at = Vec3::new(at.x, height_at(field, at.x, at.y), at.y);
@@ -171,7 +173,7 @@ pub fn draw(world: &mut World) {
 
     let echo = world.resource::<Echo>();
     for laid in &echo.laid {
-        sketch.piece(field, laid.plan, laid.at, side, 0);
+        sketch.piece(map, field, laid.plan, laid.at, side, 0);
         if structure_look(laid.plan.kind, 1).is_none() {
             sketch.stroke(DRAFTED, outline(laid.at));
         }

@@ -138,7 +138,7 @@ fn follow_view(camera: Res<CameraState>, quality: Res<ActiveQuality>, mut frame:
 /// quarter-second wash reads as an answer; an instant switch reads as a fault.
 fn fade_soil_survey(mode: Res<Mode>, time: Res<Time>, mut frame: ResMut<Frame>) {
     let wanted = match *mode {
-        Mode::Build(plan) => f32::from(plan.kind == saladin_sim::BuildingKind::Farm),
+        Mode::Build(plan) => f32::from(saladin_sim::farming::husbandry(plan.kind).is_some()),
         _ => 0.0,
     };
     let step = time.delta_secs() * 4.0;

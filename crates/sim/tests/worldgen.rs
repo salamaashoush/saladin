@@ -91,9 +91,9 @@ fn known_seeds_lay_known_ground() {
 }
 
 const GOLDEN: [&str; 12] = [
-    "64260259e58ff9ad", "473320452c9c2515", "1123104f2591b568", "556f87cb4be728f8",
-    "e4dc5bdb3c653349", "63992d0abc9636f3", "c02c0267c8665a93", "1428043cffdad5d9",
-    "f78d230bc2fd6a11", "5ac0d4b4d5fa4ab4", "3a5da612df71a901", "7efc7b006c2ec73b",
+    "d5c87d0963faca6e", "c63ff7d4498b14c7", "067e499b1684a60e", "4f31af1c8f128908",
+    "bfcdab2a317fa494", "87d418d23ded058c", "4218dc237c9d031b", "b0eb50612e6349f8",
+    "d94fe1e625bb9e64", "4576ed937f807881", "16ba919f3d68b97e", "36fc2f9f78cef2a2",
 ];
 
 #[test]
@@ -156,12 +156,56 @@ fn winding(lake: &[bool], side: usize) -> f64 {
     shore as f64 / f64::from(area).sqrt()
 }
 
+/// Without the round pools that springs feed beside a Keep.
+fn without_pools(lake: &[bool], side: usize) -> Vec<bool> {
+    const LARGEST_POOL: usize = 90;
+    let mut out = lake.to_vec();
+    let mut seen = vec![false; lake.len()];
+    for start in (0..lake.len()).filter(|&i| lake[i]) {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut whole = vec![start];
+        let mut n = 0;
+        while n < whole.len() {
+            let i = whole[n];
+            n += 1;
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(side), i + side] {
+                if lake.get(j) == Some(&true) && !std::mem::replace(&mut seen[j], true) {
+                    whole.push(j);
+                }
+            }
+        }
+        if whole.len() <= LARGEST_POOL {
+            whole.into_iter().for_each(|i| out[i] = false);
+        }
+    }
+    out
+}
+
+/// A river may pass one home and miss the next; sweet water is owed to both.
+#[test]
+fn every_home_has_sweet_water_it_can_build_beside() {
+    for players in [2, 5, 8] {
+        for map in every_kind(1..=4, &[players]) {
+            for seat in map.seats() {
+                let near = (-24..=24).flat_map(|y| (-24..=24).map(move |x| seat.keep.step(x, y)));
+                let sites = near.filter(|&t| {
+                    placement::covered(BuildingKind::Noria, t, 0).all(|t| map.buildable(t) || placement::is_bank(&map, t))
+                        && placement::border(BuildingKind::Noria, t, 0).iter().any(|&t| map.is_fresh_water(t))
+                });
+                assert!(sites.count() >= 3, "{:?}: nowhere for a wheel by {:?}", map.spec(), seat.keep);
+            }
+        }
+    }
+}
+
 #[test]
 fn lakes_have_coves_and_spits() {
     let found: Vec<f64> = every_kind(1..=8, &[2])
         .filter_map(|map| {
             let l = map.landscape().unwrap();
-            let lake: Vec<bool> = l.cover.iter().map(|&c| c == Cover::Lake).collect();
+            let lake = without_pools(&l.cover.iter().map(|&c| c == Cover::Lake).collect::<Vec<_>>(), l.side);
             lake.contains(&true).then(|| winding(&lake, l.side))
         })
         .collect();

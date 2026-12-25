@@ -107,6 +107,8 @@ pub struct Field {
     pub ripe: bool,
     /// Economy ticks it has stood ripe and uncut.
     pub standing: u16,
+    /// It has never borne: trees still have to grow up.
+    pub young: bool,
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -61,6 +61,10 @@ const ECONOMY: &str = "\
   the houses, further along a road. Smoke from smithies and pitch works lowers it.
 - Farms want fertile ground. A field grows, ripens and is cut; more hands bring it on sooner. Grain goes to the mill, flour
   to the bakery, and out comes food.
+- An orchard grows on ground too poor for wheat, needs nobody until its fruit is ripe, and gives food at once. The first
+  fruit takes longest. A noria (water wheel) beside a river or lake makes every farm and orchard within 11 tiles grow 40%
+  faster; a second one over the same fields adds nothing.
+- A varied table lifts the mood: bread, fish, game and fruit, 4 for every kind after the first that came in lately.
 - Goods are carried on backs. A store beside the timber and a road to it are worth more than more hands.
 - Wood, stone and iron near home run out. Look for the next deposit before that.
 - \"Held up\" in the state names what stands still and why. Mend that first.
@@ -111,7 +115,9 @@ fn buildings(side: Faction) -> String {
         let needs = match def.needs {
             Need::Nothing => String::new(),
             Need::Fertile => "; fertile ground".into(),
+            Need::Rooted => "; ground with some soil".into(),
             Need::Shore => "; beside water".into(),
+            Need::Stream => "; beside a river or a lake".into(),
             Need::SeaBerth => "; beside the open sea".into(),
             Need::Near(node) => format!("; near {}", name(node)),
         };

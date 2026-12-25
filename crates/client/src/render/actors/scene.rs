@@ -227,6 +227,8 @@ pub enum StructureLook {
     Gatehouse,
     Stakes,
     Well,
+    Orchard,
+    Noria,
     /// A cathedral or a madrasa, by the stages it has reached.
     GreatWorkFootings,
     GreatWorkWalls,

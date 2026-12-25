@@ -7,7 +7,7 @@ use crate::action::{Drawer, UiAction};
 use crate::art::{Icon, Surface};
 use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::tell::{Tidings, Weight};
-use crate::facts::town::{TownFacts, care, smoke};
+use crate::facts::town::{TownFacts, care, smoke, variety};
 use crate::facts::war::{AllyMind, Banner, WarFacts};
 use crate::keys::Binding;
 use crate::kit;
@@ -93,7 +93,10 @@ fn comforts(l: &Livery, f: &TownFacts) -> El {
         cell(Icon::Fire, smoke(f.smoked, f.homes), Tip::new("Smoke and stench", format!("{} of {} lie in it.", f.smoked, words::count(f.homes, "home", "homes"))).deep("Smithies, stables, pitch works and fisheries foul the air for seven tiles around."))
     });
     let pride = (f.pride > 0).then(|| cell(Icon::Crown, f.pride, Tip::new(words::building_name(BuildingKind::GreatWork, l.faction), "Everybody is proud of it.")));
-    row(4.).kids(services).maybe(smoke).maybe(pride)
+    let had: Vec<&str> = words::DISHES.iter().zip(f.table).filter(|(_, came)| *came).map(|(name, _)| *name).collect();
+    let line = if had.is_empty() { "Nothing but what lies in the stores.".into() } else { format!("Lately: {}.", had.join(", ")) };
+    let table = cell(Icon::Food, variety(f), Tip::new("The table", line).deep("Bread, fish, game and fruit. Every kind after the first lifts the mood by 4, for as long as it keeps coming in."));
+    row(4.).kids(services).kid(table).maybe(smoke).maybe(pride)
 }
 
 fn feast(l: &Livery, f: &TownFacts) -> El {

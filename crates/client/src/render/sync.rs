@@ -14,7 +14,7 @@ use saladin_protocol::{
 };
 use saladin_sim::combat::THROWN;
 use saladin_sim::companies::Role;
-use saladin_sim::constants::FARM_RIPE_GRACE as RIPE_GRACE;
+use saladin_sim::farming::{WHEAT, husbandry};
 use saladin_sim::formation::HEADINGS;
 use saladin_sim::fortress::STAIR_FOOT;
 use saladin_sim::rules::PLAYER_COLORS;
@@ -283,6 +283,8 @@ pub fn structure_look(kind: BuildingKind, level: u8) -> Option<StructureLook> {
         BuildingKind::Gatehouse => StructureLook::Gatehouse,
         BuildingKind::Stakes => StructureLook::Stakes,
         BuildingKind::Well => StructureLook::Well,
+        BuildingKind::Orchard => StructureLook::Orchard,
+        BuildingKind::Noria => StructureLook::Noria,
         BuildingKind::GreatWork if level > 2 => StructureLook::GreatWork,
         BuildingKind::GreatWork if level == 2 => StructureLook::GreatWorkWalls,
         BuildingKind::GreatWork => StructureLook::GreatWorkFootings,
@@ -348,7 +350,7 @@ fn joins(kind: BuildingKind) -> bool {
 /// its plot and leaves the rest to the crop.
 pub fn drawn_centre(kind: BuildingKind, at: Tile, facing: u8) -> Vec2 {
     let middle = flat(saladin_sim::placement::centre(kind, at, facing));
-    if kind == BuildingKind::Farm { middle - Vec2::ONE } else { middle }
+    if husbandry(kind).is_some() { middle - Vec2::ONE } else { middle }
 }
 
 pub fn structure_yaw(kind: BuildingKind, facing: u8) -> f32 {
@@ -445,19 +447,33 @@ fn beat(kind: CompanyKind, cooldown: u8, tick: u64) -> Option<Beat> {
 }
 
 const CROP_STAGES: [&str; 5] = ["crop_stubble", "crop_shoots", "crop_green", "crop_ripe", "crop_lodged"];
+const GROVE_STAGES: [&str; 3] = ["grove_leaf", "grove_blossom", "grove_fruit"];
+const GREEN: usize = 2;
 const RIPE: usize = 3;
 const LODGED: usize = 4;
 
 /// Which stage a field wears. `before` widens each border, so a crop resting
 /// on one does not flicker.
 fn crop_stage(grown: f32, field: &Field, before: usize) -> usize {
-    if i32::from(field.standing) > RIPE_GRACE {
+    if i32::from(field.standing) > WHEAT.grace {
         return LODGED;
     }
     if field.ripe {
         return RIPE;
     }
     [0.06, 0.34, 0.72].iter().enumerate().filter(|(i, edge)| grown >= **edge + if before > *i { -0.04 } else { 0.04 }).count()
+}
+
+/// Trees stand whatever the season: in leaf, in blossom, or full of fruit. Young
+/// ones have to grow up first.
+fn grove(field: &Field, grown: f32, before: usize) -> (usize, f32) {
+    let blossom = [0.12, 0.45].map(|edge| edge + if before == 1 { 0.0 } else { 0.03 });
+    let stage = match () {
+        () if field.ripe => 2,
+        () if !field.young && (blossom[0]..blossom[1]).contains(&grown) => 1,
+        () => 0,
+    };
+    (stage, if field.young && !field.ripe { 0.35 + 0.65 * grown } else { 1.0 })
 }
 
 fn crop_rise(stage: usize, grown: f32) -> f32 {
@@ -906,7 +922,10 @@ impl Describer<'_> {
             let at = drawn_centre(k.kind, k.at, k.facing);
             if k.state != BuildState::Blueprint {
                 // Models overhang their plot, so growth keeps a tile off them.
-                let around = i32::from(k.kind != BuildingKind::Farm && saladin_sim::structure_def(k.kind).size.0 > 1);
+                let around = match k.kind {
+                    BuildingKind::Noria => 2,
+                    kind => i32::from(husbandry(kind).is_none() && saladin_sim::structure_def(kind).size.0 > 1),
+                };
                 for t in saladin_sim::placement::covered(k.kind, k.at, k.facing) {
                     for (dx, dz) in (-around..=around).flat_map(|dx| (-around..=around).map(move |dz| (dx, dz))) {
                         built.insert(t.step(dx, dz));
@@ -1037,21 +1056,28 @@ impl Describer<'_> {
             let before = self.memory.crops.get(&id.0).copied();
             let (stage, grown) = if live {
                 let grown = (field.crop as f32 / field.cap.max(1) as f32).clamp(0.0, 1.0);
-                (crop_stage(grown, field, before.map_or(0, |b| b.0)), grown)
+                let before = before.map_or(0, |b| b.0);
+                if b.kind == BuildingKind::Orchard { grove(field, grown, before) } else { (crop_stage(grown, field, before), grown) }
             } else if let Some(before) = before {
                 before
+            } else if self.eyes.memory().iter().any(|m| m.id == id.0 && m.state == BuildState::Standing) {
+                // Known to stand there, its crop never seen: in leaf, for all anyone knows.
+                (if b.kind == BuildingKind::Orchard { 0 } else { GREEN }, 1.0)
             } else {
                 continue;
             };
-            self.memory.crops.insert(id.0, (stage, grown));
+            if live {
+                self.memory.crops.insert(id.0, (stage, grown));
+            }
             let middle = flat(b.centre());
             for (n, (x, z)) in (0u64..).zip([(1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]) {
+                let trees = b.kind == BuildingKind::Orchard;
                 self.scene.props.push(PropDraw {
                     id: id.0 | (n + 1) << EXTRA,
-                    look: CROP_STAGES[stage],
+                    look: if trees { GROVE_STAGES[stage] } else { CROP_STAGES[stage] },
                     at: self.ground(middle + Vec2::new(x, z)),
-                    turn: Quat::IDENTITY,
-                    scale: Vec3::new(1.0, crop_rise(stage, grown), 1.0),
+                    turn: if trees { Quat::from_rotation_y((id.0 + n) as f32 * std::f32::consts::FRAC_PI_2) } else { Quat::IDENTITY },
+                    scale: if trees { Vec3::new(0.6 + 0.4 * grown, grown, 0.6 + 0.4 * grown) } else { Vec3::new(1.0, crop_rise(stage, grown), 1.0) },
                     tint: Vec3::ONE,
                 });
             }
@@ -1417,13 +1443,13 @@ mod tests {
 
     #[test]
     fn a_crop_on_the_edge_of_a_stage_does_not_flicker_and_the_latches_win() {
-        let green = Field { crop: 0, cap: 100, ripe: false, standing: 0 };
+        let green = Field { crop: 0, cap: 100, ripe: false, standing: 0, young: false };
         assert_eq!(crop_stage(0.34, &green, 1), 1);
         assert_eq!(crop_stage(0.34, &green, 2), 2);
         assert_eq!(crop_stage(0.0, &green, 0), 0);
         let ripe = Field { ripe: true, ..green };
         assert_eq!(crop_stage(0.2, &ripe, 1), RIPE);
-        assert_eq!(crop_stage(0.9, &Field { standing: RIPE_GRACE as u16 + 1, ..ripe }, RIPE), LODGED);
+        assert_eq!(crop_stage(0.9, &Field { standing: WHEAT.grace as u16 + 1, ..ripe }, RIPE), LODGED);
         for stage in 0..CROP_STAGES.len() {
             for step in 0..=10 {
                 let rise = crop_rise(stage, step as f32 / 10.0);

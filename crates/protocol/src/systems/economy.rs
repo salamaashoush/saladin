@@ -5,8 +5,7 @@ use super::work::{Dest, Town};
 use super::{every, running};
 use crate::*;
 use saladin_sim::companies::{hire_pay, strength_of};
-use saladin_sim::constants::FARM_RIPE_GRACE;
-use saladin_sim::farming::{field_growth, lodge_loss};
+use saladin_sim::farming::{husbandry, lodge_loss, watered};
 use saladin_sim::flow::{Aim, TILE};
 use saladin_sim::labour::beds;
 use saladin_sim::mood::*;
@@ -31,23 +30,29 @@ pub(super) fn add(schedule: &mut Schedule) {
 }
 
 /// The season of every field.
-fn grow(tick: Res<Tick>, hands: Query<&Settler>, mut fields: Query<(&GameId, &Building, &mut Field)>) {
-    for (id, b, mut f) in &mut fields {
-        if !b.standing() {
-            continue;
-        }
+fn grow(
+    tick: Res<Tick>,
+    hands: Query<&Settler>,
+    pieces: Query<(&Owner, &Building)>,
+    mut fields: Query<(&GameId, &Owner, &Building, &mut Field)>,
+) {
+    let turning = |(o, b): (&Owner, &Building)| (b.kind == BuildingKind::Noria && b.standing()).then(|| (o.0, b.centre()));
+    let wheels: Vec<(u64, V2)> = pieces.iter().filter_map(turning).collect();
+    for (id, owner, b, mut f) in &mut fields {
+        let Some(crop) = husbandry(b.kind).filter(|_| b.standing()) else { continue };
         if f.ripe {
             f.standing += 1;
-            if i32::from(f.standing) > FARM_RIPE_GRACE {
+            if i32::from(f.standing) > crop.grace {
                 f.crop = (f.crop - lodge_loss(f.cap, tick.0 / BEAT)).max(0);
             }
             if f.crop == 0 {
-                (f.ripe, f.standing) = (false, 0);
+                (f.ripe, f.standing, f.young) = (false, 0, false);
             }
             continue;
         }
         let tending = hands.iter().filter(|s| s.work == id.0 && s.errand == Errand::Working).count();
-        f.crop = (f.crop + field_growth(tending as i32, f.cap, tick.0 / BEAT)).min(f.cap);
+        let wet = watered(b.centre(), wheels.iter().filter(|w| w.0 == owner.0).map(|w| w.1));
+        f.crop = (f.crop + crop.growth(tending as i32, f.cap, tick.0 / BEAT, wet, f.young)).min(f.cap);
         f.ripe = f.crop == f.cap;
     }
 }
@@ -122,7 +127,8 @@ fn live(world: &mut World) {
 
         let was = get::<Mood>(world, player).map_or(MOOD_START, |m| m.0);
         let mood = if mood_on {
-            let comfort = homes_at(world, &map, &mut town, &homes, team);
+            let dishes = get::<Table>(world, player).map_or(0, |t| t.dishes(tick));
+            let comfort = Comfort { dishes, ..homes_at(world, &map, &mut town, &homes, team) };
             let mut all = world.get_resource_or_init::<Comforts>();
             all.0.retain(|c| c.0 != player);
             all.0.push((player, comfort));
@@ -241,5 +247,5 @@ fn homes_at(world: &World, map: &Map, town: &mut Town, homes: &[(u64, Building)]
         }
         reached
     });
-    Comfort { homes: houses().count() as i32, served, smoked: houses().filter(|h| foul(h.centre())).count() as i32 }
+    Comfort { homes: houses().count() as i32, served, smoked: houses().filter(|h| foul(h.centre())).count() as i32, dishes: 0 }
 }

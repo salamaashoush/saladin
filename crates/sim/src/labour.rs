@@ -19,7 +19,6 @@ pub const LABOUR_START: [u8; CALLINGS] = [3, 3, 2, 2, 2];
 pub const SETTLER_SPEED: Fx = crate::fx!("2.2");
 /// A cart between two buildings carries more than a back from the woods.
 pub const CART: i32 = 20;
-pub const FARM_HANDS: u8 = 3;
 pub const NODE_HANDS: u8 = 2;
 pub const SHOP_HANDS: u8 = 2;
 /// Builders who find elbow room at a house, a hall, and a work for the whole town.
@@ -80,7 +79,7 @@ pub fn placed(mut shares: [u8; CALLINGS], room: [i32; CALLINGS], people: i32) ->
 
 pub fn calling_at(kind: BuildingKind) -> Calling {
     match kind {
-        BuildingKind::Farm | BuildingKind::Fishery => Calling::Farming,
+        BuildingKind::Farm | BuildingKind::Orchard | BuildingKind::Fishery => Calling::Farming,
         _ => Calling::Craft,
     }
 }
@@ -140,7 +139,7 @@ pub fn elbow_room(kind: BuildingKind) -> u8 {
     match kind {
         BuildingKind::GreatWork => GREAT_HANDS,
         // A plot is wide and the byre on it small.
-        BuildingKind::Farm => SITE_HANDS,
+        BuildingKind::Farm | BuildingKind::Orchard => SITE_HANDS,
         _ if def.pen == crate::structures::Pen::Line => 1,
         _ if def.size.0 > 2 => HALL_HANDS,
         _ => SITE_HANDS,

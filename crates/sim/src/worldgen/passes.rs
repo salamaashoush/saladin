@@ -63,6 +63,8 @@ pub enum Flaw {
     Unseatable,
     /// No room for a town round a keep.
     Cramped,
+    /// A home with no room for water of its own.
+    Parched,
     /// Seats of one isle outnumber those of another.
     Uneven,
     /// Seats cut off on the finished ground.

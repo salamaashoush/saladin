@@ -236,7 +236,7 @@ fn skirt(draw: &StructureDraw) -> Option<f32> {
     match draw.look {
         CityGround | CityWall | CityTower | Palisade | Stakes => None,
         Wall | HighWall | Stair | HighStair => (draw.stage == Stage::Rubble).then_some(0.25),
-        Farm => Some(0.35),
+        Farm | Orchard => Some(0.35),
         LowKeep | Keep | HighKeep => Some(3.0),
         _ => Some(1.7),
     }

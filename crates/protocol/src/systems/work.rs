@@ -6,7 +6,8 @@ use crate::works::Cell;
 use crate::*;
 use bevy_platform::collections::HashMap;
 use std::collections::VecDeque;
-use saladin_sim::farming::{REAP_SECS, sheaf};
+use saladin_sim::farming::{Husbandry, REAP_SECS, WHEAT, husbandry};
+use saladin_sim::mood::{DISHES, Dish};
 use saladin_sim::flow::{Aim, Dread, Flow, PAVED, Piece, TILE, Walk};
 use saladin_sim::labour::*;
 use saladin_sim::structures::{Footing, Pen, Recipe};
@@ -100,6 +101,8 @@ pub(super) struct Lord {
     /// Hundredths added to everybody's pace by the mood of the town.
     pace: i32,
     prices: Prices,
+    /// Dishes that came in this tick.
+    served: [bool; DISHES],
     /// A great smithy forges mail for whoever is raised.
     pub mail: bool,
     pub room: i32,
@@ -115,6 +118,10 @@ pub(super) struct Lord {
 }
 
 impl Lord {
+    fn serve(&mut self, dish: Dish) {
+        self.served[dish as usize] = true;
+    }
+
     pub fn full(&self, good: Good) -> bool {
         good != Good::Gold && self.goods.get(good) >= self.room
     }
@@ -191,6 +198,16 @@ impl Place {
         let (all, here): (i32, i32) = (price.0.iter().sum(), r.paid.0.iter().sum());
         let share = if all == 0 { Fx::ONE } else { Fx::from_num(here) / Fx::from_num(all) };
         (secs * share.min(Fx::ONE) - r.done).max(Fx::ZERO)
+    }
+
+    /// What grows here, and how it stands.
+    fn crop(&self) -> Option<(&'static Husbandry, Field)> {
+        husbandry(self.b.kind).zip(self.field)
+    }
+
+    /// People its crop can use now.
+    fn field_hands(&self) -> u8 {
+        self.crop().map_or(0, |(crop, f)| crop.hands(f.ripe))
     }
 
     fn elbow_room(&self) -> u8 {
@@ -448,6 +465,7 @@ impl Town {
                 policy: *p,
                 pace: if mood_on { saladin_sim::mood::pace_pct(m.0) } else { 0 },
                 prices: *prices,
+                served: [false; DISHES],
                 mail: false,
                 room: 0,
                 bread: false,
@@ -508,7 +526,7 @@ impl Town {
                 self.stores.push((p.lord, n));
                 lord.room += room_in(p.b.kind, p.b.level);
             }
-            lord.farms += i32::from(p.field.is_some());
+            lord.farms += i32::from(p.b.kind == BuildingKind::Farm);
             lord.mail |= p.b.kind == BuildingKind::Smithy && p.b.level > 1;
             lord.mills += i32::from(p.b.kind == BuildingKind::Mill && p.shop.is_some_and(|s| !s.paused));
             lord.bread |= p.b.kind == BuildingKind::Bakery && p.shop.is_some_and(|s| !s.paused);
@@ -633,6 +651,7 @@ impl Town {
     }
 
     fn write(&mut self, world: &mut World) {
+        let now = world.resource::<Tick>().0;
         for h in &self.hands {
             if h.body != h.was.0 && let Some(mut b) = world.get_mut::<Body>(h.entity) {
                 *b = h.body;
@@ -661,6 +680,11 @@ impl Town {
             }
             if let Some(mut p) = world.get_mut::<Prices>(l.entity).filter(|p| **p != l.prices) {
                 *p = l.prices;
+            }
+            if l.served != [false; DISHES] && let Some(mut t) = world.get_mut::<Table>(l.entity) {
+                for (last, _) in t.0.iter_mut().zip(l.served).filter(|(_, came)| *came) {
+                    *last = now;
+                }
             }
             if l.gathered > 0 && let Some(mut t) = world.get_mut::<Tally>(l.entity) {
                 t.gathered += l.gathered;
@@ -867,7 +891,7 @@ impl Town {
                 if p.feared {
                     continue;
                 }
-                room[Calling::Farming as usize] += lord.headroom(Good::Food, i32::from(FARM_HANDS));
+                room[Calling::Farming as usize] += lord.headroom(Good::Food, i32::from(p.field_hands()));
             } else if p.shop.is_some() {
                 room[calling_at(p.b.kind) as usize] += self.shop_calls(n);
             }
@@ -918,7 +942,7 @@ impl Town {
             let calls = match calling {
                 Calling::Building => self.site_calls(n),
                 Calling::Craft => p.shop.is_some() && i32::from(p.hands) < self.shop_calls(n),
-                Calling::Farming => p.field.is_some() && p.hands == 0,
+                Calling::Farming => p.field_hands() > 0 && p.hands == 0,
                 _ => false,
             };
             calls.then(|| p.b.centre())
@@ -1358,7 +1382,7 @@ impl Town {
     /// Farmers a field may have, so that every field is tended before any is crowded.
     fn field_share(&self, l: usize) -> u8 {
         let lord = &self.lords[l];
-        ((lord.farmers + lord.farms - 1) / lord.farms.max(1)).clamp(1, i32::from(FARM_HANDS)) as u8
+        ((lord.farmers + lord.farms - 1) / lord.farms.max(1)).clamp(1, i32::from(WHEAT.tenders)) as u8
     }
 
     /// The field or boat that most wants a hand, and whether it is crowded.
@@ -1367,7 +1391,7 @@ impl Town {
         let field = self
             .places
             .iter()
-            .filter(|p| p.lord == l && p.b.standing() && !p.feared && p.hands < FARM_HANDS)
+            .filter(|p| p.lord == l && p.b.standing() && !p.feared && p.hands < p.field_hands())
             .filter_map(|p| {
                 let ripe = p.field?.ripe;
                 let crowded = p.hands >= share + u8::from(ripe);
@@ -1561,13 +1585,16 @@ impl Town {
         let rich = got * (100 + prospect::vein_pct(map, n.kind, Tile::under(n.at)));
         let got = (rich + (hash2_u32(h.id as i32, tick as i32, 3) % 100) as i32) / 100;
         self.lords[h.lord].gathered += got as u64;
+        if n.kind == NodeKind::Herd {
+            self.lords[h.lord].serve(Dish::Game);
+        }
         h.s.load = Some((good, got));
         self.carry_off(map, h);
     }
 
     fn at_field(&mut self, map: &Map, tick: u64, h: &mut Hand, p: usize) {
         let l = h.lord;
-        let field = self.places[p].field.expect("a farm has one");
+        let (crop, field) = self.places[p].crop().expect("something grows here");
         if self.lords[l].full(Good::Food) && !h.s.pinned {
             self.set_work(h, 0);
             return Self::rest(h, Wait::Full(Good::Food));
@@ -1586,20 +1613,24 @@ impl Town {
                 return;
             }
             if field.ripe && field.crop > 0 {
-                let got = sheaf(field.cap).min(field.crop);
+                let got = crop.sheaf(field.cap).min(field.crop);
                 let place = &mut self.places[p];
                 place.changed = true;
                 let f = place.field.as_mut().expect("read above");
                 f.crop -= got;
                 if f.crop == 0 {
-                    (f.ripe, f.standing) = (false, 0);
+                    (f.ripe, f.standing, f.young) = (false, 0, false);
                 }
                 self.lords[l].gathered += got as u64;
-                h.s.load = Some((Good::Grain, got));
+                if crop.gives == Good::Food {
+                    self.lords[l].serve(Dish::Fruit);
+                }
+                h.s.load = Some((crop.gives, got));
                 return self.carry_off(map, h);
             }
         }
-        if self.places[p].hands > self.field_share(l) + u8::from(field.ripe) && !h.s.pinned {
+        let enough = (self.field_share(l) + u8::from(field.ripe)).min(crop.hands(field.ripe));
+        if self.places[p].hands > enough && !h.s.pinned {
             return self.dismiss(h);
         }
         h.s.timer = if field.ripe { self.takes(l, REAP_SECS) } else { TEND_SECS * PER_SEC / 4 };
@@ -1692,6 +1723,11 @@ impl Town {
             shop.progress = Fx::ZERO;
             h.s.timer = 0;
             let made = if made > 0 { made } else { self.catch(world, h.lord, p) };
+            match self.places[p].b.kind {
+                BuildingKind::Bakery => self.lords[h.lord].serve(Dish::Bread),
+                BuildingKind::Fishery => self.lords[h.lord].serve(Dish::Fish),
+                _ => {}
+            }
             self.places[p].shop.as_mut().expect("read above").output += made;
         }
         if h.s.timer == 1 {

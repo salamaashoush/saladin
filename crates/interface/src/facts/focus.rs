@@ -11,7 +11,7 @@ use saladin_protocol::{
     Building, Burning, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Mine, Muster, Node, Owner, Raising, Settler, Struck,
     TICKS_PER_SECOND, Tick, Workshop, Yard,
 };
-use saladin_sim::labour::{FARM_HANDS, SHOP_HANDS, SHOP_STACK, elbow_room, work_of, work_to_raise};
+use saladin_sim::labour::{SHOP_HANDS, SHOP_STACK, elbow_room, work_of, work_to_raise};
 use saladin_sim::fortress::{door_secs, sap_secs};
 use saladin_sim::structures::Recipe;
 use saladin_sim::{BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Wait, company_def};
@@ -88,7 +88,7 @@ pub struct BuildingFact {
     pub wait: Option<Wait>,
     pub raising: Option<RaisingFact>,
     pub shop: Option<ShopFact>,
-    pub field: Option<(i32, i32, bool)>,
+    pub field: Option<Field>,
     pub gate: Option<(GateStance, bool)>,
     pub queue: Vec<MusterFact>,
     pub rally: bool,
@@ -207,13 +207,13 @@ impl Rows<'_, '_> {
             wait: town.held_up.iter().find(|(i, ..)| *i == id).map(|(.., w)| *w),
             hands: i32::from(match b.kind {
                 _ if raising.is_some() => elbow_room(b.kind),
-                BuildingKind::Farm => FARM_HANDS,
+                _ if field.is_some() => saladin_sim::farming::husbandry(b.kind).map_or(0, |c| c.tenders.max(c.reapers)),
                 _ if shop.is_some() => SHOP_HANDS,
                 _ => 0,
             }),
             raising,
             shop,
-            field: field.map(|f| (f.crop, f.cap, f.ripe)),
+            field: field.copied(),
             gate: gate.map(|g| (g.stance, g.open)),
             queue,
             rally: yard.is_some_and(|y| y.rally.is_some()),

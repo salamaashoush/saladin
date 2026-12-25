@@ -34,6 +34,16 @@ pub fn feast_price(heads: i32) -> Goods {
 /// Mood for each finished stage of a great work.
 pub const PRIDE: i32 = 4;
 
+u8_enum!(
+    /// What a town may find on its table.
+    Dish { Bread = 0, Fish = 1, Game = 2, Fruit = 3 } default Bread
+);
+pub const DISHES: usize = Dish::ALL.len();
+/// Mood for every dish besides the first, and seconds one is remembered after
+/// the last of it came in.
+pub const VARIETY: i32 = 4;
+pub const DISH_SECS: u64 = 240;
+
 /// Homes, how many of them each of `SERVICES` reaches, and how many lie in
 /// smoke.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,13 +51,16 @@ pub struct Comfort {
     pub homes: i32,
     pub served: [i32; SERVICES.len()],
     pub smoked: i32,
+    /// Different dishes on the table of late.
+    pub dishes: i32,
 }
 
 impl Comfort {
     /// Mood the town settles at under a policy, before events.
     pub fn mood(&self, ration: Ration, tax: Tax) -> i32 {
         let part = |n: i32| Fx::from_num(n) / Fx::from_num(self.homes.max(1));
-        mood_target(ration, tax, self.served.map(part), part(self.smoked))
+        let table = if ration == Ration::None { 0 } else { (self.dishes - 1).max(0) * VARIETY };
+        (mood_target(ration, tax, self.served.map(part), part(self.smoked)) + table).min(100)
     }
 }
 
@@ -102,6 +115,14 @@ mod tests {
         assert!(mood_target(Ration::default(), Tax::default(), [Fx::ZERO; 4], Fx::ZERO) >= WELCOMING);
         assert!(mood_target(Ration::Half, Tax::Heavy, [Fx::ZERO; 4], Fx::ZERO) < LEAVING);
         assert!(mood_target(Ration::Half, Tax::Heavy, [Fx::ONE; 4], Fx::ZERO) > LEAVING);
+    }
+
+    #[test]
+    fn a_varied_table_pleases_whoever_is_fed() {
+        let mood = |dishes, ration| Comfort { homes: 1, dishes, ..Comfort::default() }.mood(ration, Tax::Light);
+        assert_eq!(mood(0, Ration::Full), mood(1, Ration::Full));
+        assert_eq!(mood(4, Ration::Full) - mood(1, Ration::Full), 3 * VARIETY);
+        assert_eq!(mood(4, Ration::None), mood(0, Ration::None));
     }
 
     #[test]

@@ -183,6 +183,8 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::PitchTrench => ("Hidden until a fire arrow lights it.", "Burns for 20 seconds. Mud and rain spoil it."),
         BuildingKind::Well => ("Clean water. Lifts the mood of houses it reaches.", "Cheap and small. Set it among the houses."),
         BuildingKind::GreatWork => ("Raised in three stages, each of which wins Cause. Finished, it drains every enemy.", "Everybody sees it rise, whatever the fog. If it falls, the Cause it won is lost with it."),
+        BuildingKind::Orchard => ("Fruit from ground too poor for wheat. Nobody need tend it.", "Young trees take their time. After that they bear every two and a half minutes, and want hands only at the picking."),
+        BuildingKind::Noria => ("Waters every field and orchard within 11 tiles.", "They ripen two fifths sooner. It stands beside a river or a lake, and burns."),
         BuildingKind::Stakes => ("Breaks a charge.", "Hidden in tall grass. Men on foot walk through slowly."),
     }
 }
@@ -248,7 +250,12 @@ pub fn worth(effects: &[Effect], faction: Faction) -> Vec<Worth> {
     for e in effects {
         let (icon, figure, words) = match *e {
             Effect::Served(_) | Effect::Unserved(_) => continue,
-            Effect::Harvest { grain, pct } => (Icon::Grain, format!("{:+}%", pct - 100), format!("soil: {grain} grain a harvest")),
+            Effect::Harvest { good: g, crop, pct } => {
+                (if g == Good::Food { Icon::Food } else { Icon::Grain }, format!("{:+}%", pct - 100), format!("soil: {crop} {} a harvest", good(g).to_lowercase()))
+            }
+            Effect::Watered => (Icon::Well, format!("+{}%", saladin_sim::farming::WATERED), "growth, a water wheel reaches it".into()),
+            Effect::Waters(0) => (Icon::Well, "None".into(), "no field or orchard near enough to water".into()),
+            Effect::Waters(n) => (Icon::Well, n.to_string(), format!("{} watered: +{}% growth", if n == 1 { "plot" } else { "plots" }, saladin_sim::farming::WATERED)),
             Effect::Wind(pct) if pct > 0 => (Icon::Fast, format!("{pct:+}%"), "pace, open to the wind".into()),
             Effect::Wind(pct) => (Icon::Fast, format!("{pct:+}%"), "pace, sheltered from the wind".into()),
             Effect::Yard(pct) => (Icon::Link, format!("{pct:+}%"), "pace, one yard with a store".into()),
@@ -281,6 +288,9 @@ pub fn building_icon(k: BuildingKind) -> Icon {
         _ => Icon::House,
     }
 }
+
+/// By `Dish`.
+pub const DISHES: [&str; saladin_sim::mood::DISHES] = ["bread", "fish", "game", "fruit"];
 
 pub fn building_name(k: BuildingKind, f: Faction) -> &'static str {
     match (k, f) {

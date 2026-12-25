@@ -1,7 +1,7 @@
 //! What a place is worth to a building. The town works by these numbers and the
 //! ghost shows them, so what a player is promised is what he gets.
 
-use crate::farming::field_cap;
+use crate::farming::{WATERED, husbandry, watered};
 use crate::flow::TILE;
 use crate::fortress::{FIRE_REACH, catches};
 use crate::goods::Good;
@@ -119,8 +119,11 @@ impl Neighbour {
 /// One reason a place is better or worse than another, with its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Grain in one harvest, and hundredths of what common ground bears.
-    Harvest { grain: i32, pct: i32 },
+    /// What one harvest gives, and hundredths of what common ground bears.
+    Harvest { good: Good, crop: i32, pct: i32 },
+    /// A wheel's water reaches it, or this many plots nothing waters yet.
+    Watered,
+    Waters(i32),
     Wind(i32),
     /// Beside a store, or how far the nearest is, in tiles walked.
     Yard(i32),
@@ -145,7 +148,8 @@ impl Effect {
         match *self {
             Effect::Harvest { pct, .. } => (pct - 100).signum(),
             Effect::Wind(pct) => pct.signum(),
-            Effect::Yard(_) | Effect::Served(_) => 1,
+            Effect::Yard(_) | Effect::Served(_) | Effect::Watered => 1,
+            Effect::Waters(n) => if n > 0 { 1 } else { -1 },
             Effect::Carry { tiles, .. } => if tiles > 12 { -1 } else { 0 },
             Effect::Deposits { pct, .. } => i32::from(pct >= 25),
             Effect::Serves(n) => n.signum(),
@@ -158,7 +162,10 @@ impl std::fmt::Display for Effect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let label = |k: BuildingKind| structure_def(k).label;
         match *self {
-            Effect::Harvest { grain, pct } => write!(f, "{grain} grain a harvest: {pct}% of common soil"),
+            Effect::Harvest { good, crop, pct } => write!(f, "{crop} {} a harvest: {pct}% of common soil", format!("{good:?}").to_lowercase()),
+            Effect::Watered => write!(f, "+{WATERED}% growth: a water wheel reaches it"),
+            Effect::Waters(0) => write!(f, "No field or orchard near enough to water"),
+            Effect::Waters(n) => write!(f, "+{WATERED}% growth on {n} plots nothing waters yet"),
             Effect::Wind(pct) if pct > 0 => write!(f, "{pct:+}% pace: open to the wind"),
             Effect::Wind(pct) => write!(f, "{pct:+}% pace: sheltered from the wind"),
             Effect::Yard(pct) => write!(f, "{pct:+}% pace: a store in the same yard"),
@@ -197,19 +204,28 @@ pub fn effects(
     // What is about to be built stands in the way already.
     let walk = |t: Tile| if own.contains(&t) { None } else { walk(t) };
     let serve = |t: Tile| if own.contains(&t) { None } else { serve(t) };
-    if this.kind == BuildingKind::Farm {
+    let wheels = || town.iter().filter(|n| n.kind == BuildingKind::Noria).map(Neighbour::centre);
+    if let Some(crop) = husbandry(this.kind) {
         let soil: Fx = own.iter().map(|&t| map.tile(t).soil).sum();
-        let grain = field_cap(soil / own.len() as i64);
-        out.push(Effect::Harvest { grain, pct: grain * 100 / field_cap(COMMON_SOIL) });
+        let full = crop.cap(soil / own.len() as i64);
+        out.push(Effect::Harvest { good: crop.gives, crop: full, pct: full * 100 / crop.cap(COMMON_SOIL) });
+        if watered(at, wheels()) {
+            out.push(Effect::Watered);
+        }
+    }
+    if this.kind == BuildingKind::Noria {
+        let plots = town.iter().filter(|n| husbandry(n.kind).is_some()).map(Neighbour::centre);
+        let new = plots.filter(|&p| watered(p, std::iter::once(at)) && !watered(p, wheels())).count();
+        out.push(Effect::Waters(new as i32));
     }
     if this.kind == BuildingKind::Mill {
         out.push(Effect::Wind(wind_pct(map, at)));
     }
     let stores = || town.iter().filter(|n| structure_def(n.kind).store);
-    let works = def.recipe.is_some() || matches!(this.kind, BuildingKind::Farm | BuildingKind::Fishery | BuildingKind::PitchWorks | BuildingKind::Market);
+    let works = def.recipe.is_some() || matches!(this.kind, BuildingKind::Farm | BuildingKind::Orchard | BuildingKind::Fishery | BuildingKind::PitchWorks | BuildingKind::Market);
     if works {
         let key = (this.kind, this.at, this.facing);
-        if !matches!(this.kind, BuildingKind::Farm | BuildingKind::Market) && stores().any(|s| one_yard(key, (s.kind, s.at, s.facing))) {
+        if !matches!(this.kind, BuildingKind::Farm | BuildingKind::Orchard | BuildingKind::Market) && stores().any(|s| one_yard(key, (s.kind, s.at, s.facing))) {
             out.push(Effect::Yard(YARD_PCT));
         } else {
             let doors: Vec<Tile> = stores().flat_map(sides).collect();

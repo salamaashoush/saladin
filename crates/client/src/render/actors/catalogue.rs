@@ -78,6 +78,10 @@ pub struct PropSpec {
     /// Made by `scripts/art`, rather than the older baker.
     #[serde(default)]
     pub sculpted: bool,
+    /// How many things of a prop's usual size stand in this one, for the detail
+    /// it is worth from afar.
+    #[serde(default)]
+    pub several: usize,
     #[serde(default)]
     pub sway: f32,
     /// The upright drum a pointer has to hit, in tiles; nothing can be picked
@@ -202,6 +206,6 @@ mod tests {
             assert!(root.join(format!("{}.glb", CATALOGUE.prop_file(name))).is_file(), "no {name}");
         }
         assert_eq!(CATALOGUE.figures.len(), FIGURES.len());
-        assert_eq!(CATALOGUE.structures.len(), 49);
+        assert_eq!(CATALOGUE.structures.len(), 51);
     }
 }

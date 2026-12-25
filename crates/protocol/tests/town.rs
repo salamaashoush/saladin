@@ -320,6 +320,56 @@ fn a_field_is_cut_only_when_ripe_and_hands_bring_it_on() {
     assert!((2..=5).contains(&seasons), "{seasons} harvests in five minutes");
 }
 
+/// Seconds until a new plot is first ripe, with nobody to tend it.
+fn first_harvest(kind: BuildingKind, wheel: bool) -> u64 {
+    let mut app = meadow(&[(37, 24, '='), (38, 24, '='), (37, 25, '='), (38, 25, '=')]);
+    grant(&mut app, &EVERYTHING);
+    if wheel {
+        raise(&mut app, BuildingKind::Farm, 0, -7);
+        raise(&mut app, BuildingKind::Noria, 6, -4);
+    }
+    let plot = {
+        let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
+        ask(&mut app, C::Build { kind, at: keep.step(5, 2), facing: 0 }).unwrap();
+        let here = move |w: &mut World| w.query::<(&GameId, &Building)>().iter(w).find(|(_, b)| b.kind == kind && b.at == keep.step(5, 2)).map(|(id, b)| (id.0, b.standing()));
+        until(&mut app, 240, "the plot stands", |w| here(w).is_some_and(|p| p.1));
+        here(app.world_mut()).unwrap().0
+    };
+    ask(&mut app, C::SetLabour { shares: [0, 1, 0, 0, 0] }).unwrap();
+    until(&mut app, 900, "it is ripe", |w| get::<Field>(w, plot).unwrap().ripe) / TICKS_PER_SECOND
+}
+
+#[test]
+fn an_orchard_bears_untended_and_a_water_wheel_brings_it_on() {
+    let (dry, wet) = (first_harvest(BuildingKind::Orchard, false), first_harvest(BuildingKind::Orchard, true));
+    assert!(wet * 100 < dry * 85, "dry {dry} s, watered {wet} s");
+}
+
+#[test]
+fn fruit_is_picked_ripe_and_counts_as_a_dish() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &EVERYTHING);
+    let plot = raise(&mut app, BuildingKind::Orchard, 5, 0);
+    assert!(get::<Field>(app.world(), plot).unwrap().young);
+    let mut last = *get::<Field>(app.world(), plot).unwrap();
+    let mut picked = false;
+    for _ in 0..12 * MINUTE {
+        run(&mut app, 1);
+        if stock(&app).get(Good::Food) < 60 {
+            grant(&mut app, &[(Good::Food, 40)]);
+        }
+        let f = *get::<Field>(app.world(), plot).unwrap();
+        assert!(f.crop >= last.crop || last.ripe, "picked green: {last:?} then {f:?}");
+        last = f;
+        let now = app.world().resource::<Tick>().0;
+        picked |= get::<Table>(app.world(), 1).unwrap().has(mood::Dish::Fruit, now);
+        if picked && !f.young {
+            return;
+        }
+    }
+    panic!("no fruit came to the table: {last:?}");
+}
+
 #[test]
 fn a_building_is_paid_in_goods_carried_to_it_and_called_off_whole() {
     let mut app = meadow(&[]);

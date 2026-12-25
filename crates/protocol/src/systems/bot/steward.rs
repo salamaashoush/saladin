@@ -172,6 +172,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         pitch: near(NodeKind::Pitch) > 0,
         herds: near(NodeKind::Herd),
         fish: near(NodeKind::Fish),
+        stream: water_near(world, keep.at),
         crammed: h.has(Good::Wood).max(h.has(Good::Stone)) * 10 > room * 8,
         idle: idle.iter().map(|i| i.0).sum(),
         secs: h.secs(),
@@ -808,4 +809,10 @@ fn pitch(map: &Map, plot: &Ours, home: Tile) -> Option<Tile> {
 /// Whether the present plan is one the town should spend for.
 pub fn at_war(mind: &Mind) -> bool {
     mind.plan.as_ref().is_some_and(|p| matches!(p.goal, Goal::Meet | Goal::Besiege | Goal::Relieve))
+}
+
+/// Whether a river or a lake runs where the town will stand.
+fn water_near(world: &World, keep: saladin_sim::Tile) -> bool {
+    let map = world.resource::<Map>();
+    (-24..=24).step_by(2).any(|y| (-24..=24).step_by(2).any(|x| map.is_fresh_water(keep.step(x, y))))
 }

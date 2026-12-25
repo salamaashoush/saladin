@@ -230,7 +230,7 @@ fn bake_loaded(mut models: ResMut<Models>, server: Res<AssetServer>, geometry: G
         *entry = Entry::Baking(AsyncComputeTaskPool::get().spawn(async move {
             match key {
                 Key::Figure(look, ..) => bake_figure(CATALOGUE.figure(look), files),
-                Key::Prop(_) => Ok(bake_prop(files)),
+                Key::Prop(name) => Ok(bake_prop(files, CATALOGUE.prop(name).several.max(1))),
             }
         }));
     }
@@ -267,7 +267,8 @@ fn levels(full: Shape, targets: [usize; LEVELS]) -> [Shape; LEVELS] {
     [first, second, third, fourth]
 }
 
-fn bake_prop(files: Vec<Vec<Part>>) -> Baked {
+/// `several`: how many things of the usual size stand in it.
+fn bake_prop(files: Vec<Vec<Part>>, several: usize) -> Baked {
     let mut shape = Shape::default();
     for part in files.into_iter().flatten() {
         shape.append(&part.shape.map(|v| {
@@ -281,12 +282,12 @@ fn bake_prop(files: Vec<Vec<Part>>) -> Baked {
     let height = shape.bounds().1.y.max(0.05);
     let (solid, leaves) = foliage(&shape);
     if leaves.len() < MANY_LEAVES {
-        return Baked { levels: levels(shape, PROP_TRIANGLES), unit: height };
+        return Baked { levels: levels(shape, PROP_TRIANGLES.map(|n| n * several)), unit: height };
     }
-    let mut out = levels(solid, PROP_TRIANGLES.map(|n| n / 3));
+    let mut out = levels(solid, PROP_TRIANGLES.map(|n| n * several / 3));
     let field = flat(&shape);
     for (level, target) in out.iter_mut().zip(if field { FIELD_TRIANGLES } else { PROP_TRIANGLES }) {
-        level.append(&thinned(&leaves, target, field));
+        level.append(&thinned(&leaves, target * several, field));
     }
     Baked { levels: out, unit: height }
 }
@@ -405,7 +406,7 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
     }
     let mut levels = levels(bound.shape, if skeleton == Skeleton::Hull { SHIP_TRIANGLES } else { FIGURE_TRIANGLES });
     if spec.kit == Kit::Worker {
-        let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts]).levels[0].clone()).collect();
+        let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts], 1).levels[0].clone()).collect();
         let kits = self::levels(worker_kit(gear, bound.unit), KIT_TRIANGLES);
         for (level, kit) in levels.iter_mut().zip(&kits) {
             level.append(kit);

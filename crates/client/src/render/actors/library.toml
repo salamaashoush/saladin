@@ -358,6 +358,17 @@ file = "stakes"
 size = 1.0
 height = 0.6
 
+[structures.orchard]
+file = "orchard"
+size = 2.0
+height = 1.2
+
+[structures.noria]
+file = "noria"
+size = 2.0
+height = 2.1
+turn = 0.07
+
 [structures.well]
 file = "well"
 size = 1.0
@@ -488,6 +499,9 @@ crop_stubble = { sculpted = true, tall = 0.11, wide = 0.85 }
 crop_shoots = { sculpted = true, sway = 0.03, tall = 0.26, wide = 0.85 }
 crop_green = { sculpted = true, sway = 0.07, tall = 0.5, wide = 0.85 }
 crop_ripe = { sculpted = true, sway = 0.09, tall = 0.62, wide = 0.85 }
+grove_leaf = { sculpted = true, several = 3, sway = 0.035, tall = 1.25, wide = 0.95 }
+grove_blossom = { sculpted = true, several = 3, sway = 0.035, tall = 1.25, wide = 0.95 }
+grove_fruit = { sculpted = true, several = 3, sway = 0.035, tall = 1.25, wide = 0.95 }
 crop_lodged = { sculpted = true, sway = 0.02, tall = 0.14, wide = 0.9 }
 prop_acacia = { sway = 0.06 }
 prop_boulder = {}

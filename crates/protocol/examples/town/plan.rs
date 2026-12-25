@@ -195,7 +195,7 @@ impl Steward {
                     match kind {
                         Farm => {
                             let soil: Fx = placement::covered(Farm, t, 0).map(|t| map.tile(t).soil).sum();
-                            -Fx::from_num(farming::field_cap(soil / 16)) * 100 / (Fx::from_num(75) + depot(p) * 4)
+                            -Fx::from_num(farming::WHEAT.cap(soil / 16)) * 100 / (Fx::from_num(75) + depot(p) * 4)
                         }
                         // The first store goes to the woods, the next to the fields.
                         Store if nth % 2 == 1 && dist(heart, home) > 12 => dist(heart, p),
@@ -277,7 +277,7 @@ impl Steward {
             soil.sort_unstable_by_key(|s| std::cmp::Reverse(*s));
             let best = soil.len().min(80);
             let mean = soil[..best].iter().sum::<Fx>() / 80;
-            Fx::from_num(farming::field_cap(mean)) - dist(c.centre(), keep.centre()) * 3
+            Fx::from_num(farming::WHEAT.cap(mean)) - dist(c.centre(), keep.centre()) * 3
         };
         let reach = map.connected(Domain::Land, keep.centre(), keep.centre());
         self.heart = (-6..=6)
