@@ -456,7 +456,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
         desk.orders.push(PlayerCommand::Dismiss { company: b.id });
         return;
     }
-    if led + Fx::ONE > cap {
+    if led + fx!("0.6") > cap {
         return;
     }
     // Every company takes hands from the fields and bread from the store: a town
@@ -487,7 +487,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
     for p in h.buildings.iter().filter(|p| p.b.standing()) {
         for &kind in p.b.def().raises {
             let def = company_def(kind);
-            if def.side.is_some_and(|s| s != h.side) || def.role == Role::Hull || queued(p.id) > 0 {
+            if def.side.is_some_and(|s| s != h.side) || def.role == Role::Hull || queued(p.id) > 0 || led + def.weight > cap {
                 continue;
             }
             let whole = Band::whole(kind, i32::from(def.men));
@@ -495,7 +495,7 @@ fn muster(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, free: &
             with.push(whole);
             let gain = power(&with, &foes) - power(&mine, &foes);
             let price = Fx::from_num(cost(&def.price)) / 100;
-            let mut worth = gain / (price * dear + fx!("1.2"));
+            let mut worth = gain / (price * dear + def.weight * fx!("1.2"));
             worth *= match def.role {
                 Role::Foot if foot < fx!("1.5") => fx!("1.6"),
                 Role::Missile if shot * 2 > foot + horse => fx!("0.4"),

@@ -31,9 +31,9 @@ pub const WEARY: u64 = 20 * 60 * 20;
 pub const ENDOWMENT_PCT: i32 = 15;
 pub const ENDOWMENT_MAX_PCT: i32 = 30;
 
-pub const TOLL_MAN: i32 = 10;
-/// Dying in sight of home counts for less.
-pub const TOLL_MAN_HOME: i32 = 5;
+/// What the men of a host cost at home, for every point of strength they weighed.
+/// Dying in sight of home counts for half.
+pub const TOLL_POINT: i32 = 120;
 pub const TOLL_COMPANY: i32 = 150;
 pub const TOLL_TERMS: i32 = 100;
 pub const TOLL_COMMANDER: i32 = 800;
@@ -72,6 +72,12 @@ pub fn boon(side: Faction, moment: Moment, choice: Choice) -> Boon {
         Faction::Ayyubid => 6,
     };
     Boon::ALL[first + moment as usize * 2 + choice as usize]
+}
+
+/// What one man's death takes, by how much of a host he was.
+pub fn toll_man(kind: CompanyKind, home: bool) -> i32 {
+    let of = crate::companies::strength_of(kind, 1) * i64::from(TOLL_POINT);
+    (if home { of / 2 } else { of }).round().to_num()
 }
 
 /// Drain per economy tick on a rival of the City's holder, for the City and for

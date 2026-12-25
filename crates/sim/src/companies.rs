@@ -46,8 +46,11 @@ pub struct CompanyDef {
     pub side: Option<Faction>,
     pub role: Role,
     pub domain: Domain,
-    /// Men in a full company, worth one strength point.
+    /// Men in a full company.
     pub men: u8,
+    /// Strength points a full company weighs: its place in the host a realm can
+    /// lead. One side's foot is the better man for man, the other's the more.
+    pub weight: Fx,
     pub hp: i32,
     pub attack: i32,
     pub damage: DamageType,
@@ -91,6 +94,7 @@ const FOOT: CompanyDef = CompanyDef {
     role: Role::Foot,
     domain: Domain::Land,
     men: 12,
+    weight: Fx::ONE,
     hp: 60,
     attack: 8,
     damage: DamageType::Pierce,
@@ -130,6 +134,8 @@ const HULL: CompanyDef = CompanyDef {
     role: Role::Hull,
     domain: Domain::Sea,
     men: 1,
+    // A fleet is kept beside an army, and costs only half a place in it.
+    weight: crate::fx!("0.5"),
     damage: DamageType::Pierce,
     armor: ArmorClass::Stone,
     radius: crate::fx!("0.8"),
@@ -140,6 +146,7 @@ const HULL: CompanyDef = CompanyDef {
 const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     CompanyDef {
         label: "Levy spears",
+        weight: crate::fx!("0.5"),
         men: 16,
         hp: 55,
         armor: ArmorClass::Unarmored,
@@ -194,6 +201,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Turcopoles",
+        weight: crate::fx!("0.75"),
         side: Some(Faction::Crusader),
         hp: 95,
         speed: crate::fx!("3.9"),
@@ -206,6 +214,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Spear guard",
+        weight: crate::fx!("0.7"),
         side: Some(Faction::Ayyubid),
         men: 14,
         hp: 95,
@@ -217,6 +226,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Foot archers",
+        weight: crate::fx!("0.75"),
         side: Some(Faction::Ayyubid),
         role: Role::Missile,
         men: 15,
@@ -232,6 +242,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Turkmen horse",
+        weight: crate::fx!("0.75"),
         side: Some(Faction::Ayyubid),
         men: 10,
         hp: 90,
@@ -295,6 +306,7 @@ const DEFS: [CompanyDef; CompanyKind::ALL.len()] = [
     },
     CompanyDef {
         label: "Barge",
+        weight: Fx::ZERO,
         hp: 260,
         attack: 0,
         speed: crate::fx!("3"),
@@ -354,13 +366,8 @@ pub fn company_def(kind: CompanyKind) -> &'static CompanyDef {
 /// Strength points `men` of this kind take up. Splitting never changes the sum
 /// for a realm because it is counted over men, not banners.
 pub fn strength_of(kind: CompanyKind, men: i32) -> Fx {
-    let whole = match kind {
-        CompanyKind::Barge => Fx::ZERO,
-        // A fleet is kept beside an army, and costs only half a place in it.
-        _ if company_def(kind).role == Role::Hull => crate::fx!("0.5"),
-        _ => Fx::ONE,
-    };
-    whole * i64::from(men.max(0)) / i64::from(company_def(kind).men)
+    let def = company_def(kind);
+    def.weight * i64::from(men.max(0)) / i64::from(def.men)
 }
 
 #[cfg(test)]
@@ -388,6 +395,18 @@ mod tests {
         let parts = strength_of(CompanyKind::Knights, 3) + strength_of(CompanyKind::Knights, 5);
         assert_eq!(whole, Fx::ONE);
         assert_eq!(parts, whole);
+    }
+
+    #[test]
+    fn a_host_wiped_out_costs_either_side_about_as_much() {
+        let per_point = |k: CompanyKind| {
+            let d = company_def(k);
+            Fx::from_num(crate::cause::toll_man(k, false) * i32::from(d.men)) / d.weight
+        };
+        let known = per_point(CompanyKind::Sergeants);
+        for &k in CompanyKind::ALL.iter().filter(|&&k| !matches!(company_def(k).role, Role::Hull | Role::Engine)) {
+            assert!((per_point(k) - known).abs() < known / 8, "{k:?}: {} against {known}", per_point(k));
+        }
     }
 
     #[test]

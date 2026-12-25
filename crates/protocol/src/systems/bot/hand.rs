@@ -7,7 +7,7 @@ use saladin_sim::map::{Domain, RegionId};
 use saladin_sim::planner::odds::Band;
 use saladin_sim::planner::{Character, Skill, character, skill};
 use saladin_sim::{
-    BuildingKind, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Order, Persona, Standard, Tile, Trait, V2, company_def,
+    BuildingKind, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Order, Persona, Standard, Tile, Trait, V2, company_def, strength_of,
     fx,
 };
 
@@ -46,7 +46,7 @@ impl Own {
 
     /// Whole companies it counts for.
     pub fn points(&self) -> Fx {
-        Fx::from_num(self.men) / Fx::from_num(company_def(self.kind).men)
+        strength_of(self.kind, self.men)
     }
 }
 

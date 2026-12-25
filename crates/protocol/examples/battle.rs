@@ -433,6 +433,22 @@ fn main() {
         }
     }
 
+    header("whole companies, as realms near their limit lead them");
+    let led = |of: &[(CompanyKind, usize)]| {
+        let army = of.iter().flat_map(|&(k, n)| vec![(k, usize::from(company_def(k).men)); n]).collect();
+        Side { army, plan: vec![(0, Plan::Captain)], place: (0, 0), facing: None }
+    };
+    let stages = [
+        ("early", led(&[(Sergeants, 3)]), led(&[(SpearGuard, 4)])),
+        ("early with bows", led(&[(Sergeants, 2), (Crossbows, 1)]), led(&[(SpearGuard, 2), (Archers, 2)])),
+        ("middle", led(&[(Sergeants, 3), (Crossbows, 1), (Knights, 2)]), led(&[(SpearGuard, 3), (Archers, 2), (Mamluks, 1), (Turkmens, 2)])),
+        ("late", led(&[(Sergeants, 3), (Crossbows, 1), (Knights, 3)]), led(&[(SpearGuard, 4), (Archers, 2), (Mamluks, 3)])),
+        ("late, light horse", led(&[(Sergeants, 3), (Knights, 3), (Turcopoles, 1)]), led(&[(SpearGuard, 4), (Mamluks, 3), (Turkmens, 1)])),
+    ];
+    for (name, a, b) in stages {
+        report(&format!("led {name}"), &field, [a, b], runs);
+    }
+
     header("the same men, better or worse placed (A has the idea)");
     let two = |k| Side::of(vec![(k, usize::from(company_def(k).men)); 2]);
     let hold = [(0, Plan::Drill(Drill::Brace))];

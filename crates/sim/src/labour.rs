@@ -162,7 +162,14 @@ pub fn work_to_raise(kind: BuildingKind, level: u8) -> (Goods, Fx) {
 
 /// Townsmen who must come to the hall before this many men have walked out.
 pub fn recruits_for(kind: CompanyKind, men: i32) -> i32 {
-    if company_def(kind).men == 1 { men } else { (men + MEN_PER_RECRUIT - 1) / MEN_PER_RECRUIT }
+    let def = company_def(kind);
+    if def.men == 1 {
+        return men;
+    }
+    // The rest are kin, squires and clients: the lighter a company weighs, the
+    // more of it an emir brings himself. Levies are the townsmen themselves.
+    let share = if kind == CompanyKind::Levy { Fx::ONE } else { def.weight };
+    (Fx::from_num(men) * share / i64::from(MEN_PER_RECRUIT)).ceil().to_num()
 }
 
 /// Why a person stands still, or a building does. Everybody at rest has one.

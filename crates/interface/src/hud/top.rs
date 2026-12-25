@@ -235,7 +235,7 @@ fn strength_cell(f: &TownFacts, a: &ArmyFacts) -> El {
         .hover_fill(theme::PEARL.with_alpha(0.07))
         .tip(
             Tip::new("Host", format!("Your companies weigh {}.{:02} of {} you can lead. {} men.", a.strength / 100, a.strength % 100, f.cap, a.men))
-                .deep("Foot counts one a company, heavy horse and engines more. Raise the Keep for two more, and settle fiefs for one each."),
+                .deep("Most companies weigh one. Archers, spear guard and light horse weigh less, so more of them can be led. Raise the Keep for two more, and settle fiefs for one each."),
         )
         .kid(icon(Icon::Standard, 28.))
         .kid(

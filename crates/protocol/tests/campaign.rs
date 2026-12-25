@@ -992,7 +992,8 @@ fn a_city_given_up_on_terms_has_to_be_kept_like_any_other() {
     cede(&mut app, city, 1);
     get_mut::<Site>(app.world_mut(), city).unwrap().grant = Grant::Fief;
     host(&mut app, 1, CompanyKind::Sergeants, 2, 100, 100);
-    for (dx, dy) in [(12, 0), (-12, 0), (0, 12), (0, -12), (8, 8)] {
+    // A ring has to weigh twice what it shuts in.
+    for (dx, dy) in [(12, 0), (-12, 0), (0, 12), (0, -12), (8, 8), (-8, -8), (8, -8)] {
         host(&mut app, 2, CompanyKind::SpearGuard, 1, 100 + dx, 100 + dy);
     }
     secs(&mut app, 3);

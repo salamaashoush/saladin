@@ -6,7 +6,7 @@ use crate::*;
 use bevy_platform::collections::HashMap;
 use saladin_sim::cause::*;
 use saladin_sim::supply::SUPPLY_RADIUS;
-use saladin_sim::{Boon, BuildingKind, Fx, SiteKind, Toll, dist2, hostile};
+use saladin_sim::{Boon, BuildingKind, CompanyKind, Fx, SiteKind, Toll, dist2, hostile};
 
 pub(super) fn add(schedule: &mut Schedule) {
     schedule.add_systems(call_roll.after(SimSet::March).before(super::CastleWork).run_if(super::running));
@@ -16,7 +16,7 @@ pub(super) fn add(schedule: &mut Schedule) {
 /// Whose everything was before this tick's fighting, since the dead cannot say.
 #[derive(Resource, Default)]
 struct Roll {
-    companies: HashMap<u64, u64>,
+    companies: HashMap<u64, (u64, CompanyKind)>,
     keeps: Vec<(u64, u64)>,
     /// Owners of places given up on terms this tick.
     ceded: Vec<u64>,
@@ -27,8 +27,8 @@ pub(super) fn call_roll(world: &mut World) {
     roll.companies.clear();
     roll.keeps.clear();
     roll.ceded.clear();
-    let mut companies = world.query_filtered::<(&GameId, &Owner), With<Company>>();
-    roll.companies.extend(companies.iter(world).map(|(id, o)| (id.0, o.0)));
+    let mut companies = world.query::<(&GameId, &Owner, &Company)>();
+    roll.companies.extend(companies.iter(world).map(|(id, o, c)| (id.0, (o.0, c.kind))));
     let mut keeps = world.query_filtered::<(&GameId, &Owner, &Building), With<Yard>>();
     let keep = |b: &Building| b.kind == BuildingKind::Keep && b.standing();
     roll.keeps.extend(keeps.iter(world).filter(|(_, _, b)| keep(b)).map(|(id, o, _)| (id.0, o.0)));
@@ -96,16 +96,16 @@ fn lost_keeps(world: &World, roll: &Roll) -> Vec<u64> {
 
 fn losses(world: &World, roll: &Roll, lay: Option<&Lay>) -> Bill {
     let mut bill: Bill = roll.ceded.iter().map(|&p| (p, Toll::Companies, TOLL_TERMS)).collect();
-    let owner = |company: u64| roll.companies.get(&company).copied().filter(|&p| p != 0);
+    let owner = |company: u64| roll.companies.get(&company).copied().filter(|c| c.0 != 0);
     for e in &world.resource::<Chronicle>().0 {
         match *e {
             Event::Fell { company, at, .. } => {
-                let Some(p) = owner(company) else { continue };
+                let Some((p, kind)) = owner(company) else { continue };
                 let seat = lay.and_then(|l| l.side(p)).and_then(|s| s.seat);
                 let home = seat.is_some_and(|s| dist2(s.at, at) <= SUPPLY_RADIUS * SUPPLY_RADIUS);
-                bill.push((p, Toll::Dead, if home { TOLL_MAN_HOME } else { TOLL_MAN }));
+                bill.push((p, Toll::Dead, toll_man(kind, home)));
             }
-            Event::Shattered { company } => bill.extend(owner(company).map(|p| (p, Toll::Companies, TOLL_COMPANY))),
+            Event::Shattered { company } => bill.extend(owner(company).map(|(p, _)| (p, Toll::Companies, TOLL_COMPANY))),
             Event::CommanderDown { player, .. } => {
                 let relic = get::<Council>(world, player)
                     .zip(get::<Realm>(world, player))

@@ -463,16 +463,17 @@ fn raise_row(l: &Livery, b: &BuildingFact, town: &TownFacts, army: &ArmyFacts) -
     if kinds.is_empty() {
         return Vec::new();
     }
-    let full = army.strength >= town.cap * 100;
     let w = ((INNER - 5. * (kinds.len() as f32 - 1.)) / kinds.len() as f32).min(122.);
     let yard = kinds.into_iter().map(|k| {
         let d = company_def(k);
+        let weight = (d.weight * 100).to_num::<i32>();
+        let full = army.strength + weight > town.cap * 100;
         let (line, deep) = words::company_line(k);
         let short = town.goods().lacking(&d.price);
         let raise = |count| UiAction::Command(PlayerCommand::Raise { at: b.id, kind: k, count });
         let tip = Tip::new(
             d.label,
-            format!("{line}\n{} men in {} s. {} health, {} attack.", d.men, d.raise_secs.to_num::<i32>(), d.hp, d.attack),
+            format!("{line}\n{} men in {} s. {} health, {} attack. Weighs {}.{:02} in the host.", d.men, d.raise_secs.to_num::<i32>(), d.hp, d.attack, weight / 100, weight % 100),
         )
         .deep(deep)
         .price(kit::price_list(&d.price, &town.goods()))

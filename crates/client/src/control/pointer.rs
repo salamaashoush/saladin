@@ -63,7 +63,13 @@ pub fn under(world: &World) -> Option<u64> {
     let scene = world.resource::<ActorScene>();
     // A man on a wall is meant before the wall he stands on.
     let figure = scene.figure_under(ray).map(|(far, id)| (far - 0.6, id));
-    let hits = [figure, scene.structure_under(ray), scene.prop_under(ray)];
+    let structure = scene.structure_under(ray);
+    // Engines are brought up against stone, not against whoever walks by it.
+    let battered = structure.filter(|hit| orders::engines_out(world) && orders::hostile_work(world, row_of(hit.1)));
+    if let Some(hit) = battered {
+        return Some(row_of(hit.1));
+    }
+    let hits = [figure, structure, scene.prop_under(ray)];
     let hit = hits.into_iter().flatten().min_by(|a, b| a.0.total_cmp(&b.0))?;
     Some(row_of(hit.1)).filter(|id| *id != 0)
 }

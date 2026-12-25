@@ -57,6 +57,17 @@ fn hull(world: &World, company: u64) -> bool {
     row::<Company>(world, company).is_some_and(|c| company_def(c.kind).role == Role::Hull)
 }
 
+/// Whether nothing but engines is selected.
+pub fn engines_out(world: &World) -> bool {
+    let companies = &world.resource::<Selection>().companies;
+    let engine = |id: &u64| row::<Company>(world, *id).is_some_and(|c| company_def(c.kind).role == Role::Engine);
+    !companies.is_empty() && companies.iter().all(engine)
+}
+
+pub fn hostile_work(world: &World, id: u64) -> bool {
+    row::<Building>(world, id).is_some() && owner(world, id) != 0 && !friendly(world, id)
+}
+
 /// The shape the selection stands in now, so an order does not undress it.
 fn shape_of(world: &World, companies: &[u64]) -> Shape {
     companies.first().and_then(|id| row::<Orders>(world, *id)).map_or(Shape::Line, |orders| orders.now.shape)

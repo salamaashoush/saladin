@@ -108,7 +108,7 @@ pub fn aftermath(ours: Fx, theirs: Fx) -> (Fx, Fx) {
 
 /// Strength in whole-company points as a share that can be compared across kinds.
 pub fn points(bands: &[Band]) -> Fx {
-    bands.iter().map(|b| b.men / Fx::from_num(company_def(b.kind).men)).sum()
+    bands.iter().map(|b| b.men * company_def(b.kind).weight / Fx::from_num(company_def(b.kind).men)).sum()
 }
 
 #[cfg(test)]
