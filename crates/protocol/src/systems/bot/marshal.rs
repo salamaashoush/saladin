@@ -5,7 +5,7 @@
 use super::eyes::{self, FRESH, HOME, foes_near};
 use super::hand::{Hand, Own};
 use super::strategist::{self, SAVED, chance_now, force, pct, step, take_up};
-use super::{Desk, ferry, note};
+use super::{Desk, captain, ferry, note};
 use crate::*;
 use saladin_sim::companies::{COMPANY_MIN, Role};
 use saladin_sim::mind::{
@@ -764,6 +764,10 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         return;
     };
     let Some(b) = h.band(d.company) else { return };
+    // While he runs from somebody he has other things to think of.
+    if !foes_near(h, mind, b.at, captain::REACHED_FOR, FRESH).is_empty() {
+        return;
+    }
     let there = dist2(b.at, d.at) <= 36 || eyes::sees(world, h.team, d.at) && h.tick - d.since > 60 * SECOND;
     let tired = b.thirst > 70;
     // Somebody new stands near the road: go round him.

@@ -711,6 +711,23 @@ fn a_scout_who_thirsts_drinks_and_a_ram_is_never_one() {
 }
 
 #[test]
+fn a_scout_driven_home_stays_there_while_the_enemy_is_at_the_door() {
+    let mut app = against(hard(Persona::Steward));
+    let scout = raise_company(app.world_mut(), 1, CompanyKind::Turcopoles, 3, t(22, 17).centre(), 0);
+    let foe = company(&mut app, 2, CompanyKind::Mamluks, 30, 17);
+    run(&mut app, 10 * SECOND);
+    let (mut last, mut told) = (0, 0);
+    for _ in 0..30 * SECOND {
+        run(&mut app, 1);
+        assert!(at(&app, scout).is_some() && at(&app, foe).is_some(), "they came to blows");
+        let issued = order(&app, scout).issued;
+        told += u32::from(issued != last);
+        last = issued;
+    }
+    assert!(told <= 4, "{told} orders in half a minute: {:?}", mind(&app, 1).wits.duties);
+}
+
+#[test]
 fn it_goes_past_the_yards_and_storms_the_keep() {
     let mut app = against(hard(Persona::Zealot));
     let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);

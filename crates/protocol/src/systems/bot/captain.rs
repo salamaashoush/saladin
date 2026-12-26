@@ -16,6 +16,10 @@ use saladin_sim::{Drill, Fx, Intent, Task, V2, company_def, dist, dist2, fx};
 const TOGETHER: Fx = fx!("20");
 /// A new place this near the old one is not worth an order.
 const SAME: Fx = fx!("3");
+/// An enemy this near a scout reaches for him, and he runs.
+pub(super) const REACHED_FOR: Fx = fx!("10");
+/// Whoever has got this near to where he fled is there.
+const SAFE: Fx = fx!("8");
 
 pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     let foes: Vec<(Foe, Band)> = mind
@@ -87,7 +91,7 @@ fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64
     }
     let chance = pct(&with, &theirs);
     let post = group.iter().filter_map(|&id| duty(mind, id)).map(|d| d.post).find(|p| *p == Post::Scout);
-    if post.is_some() && group.len() == 1 && !here.iter().any(|(f, _)| dist2(f.at, middle) <= 100) {
+    if post.is_some() && group.len() == 1 && !here.iter().any(|(f, _)| dist2(f.at, middle) <= REACHED_FOR * REACHED_FOR) {
         // A scout who has seen them goes round; only one they reach for runs.
         return;
     }
@@ -235,7 +239,8 @@ fn tell(desk: &mut Desk, h: &Hand, mind: &mut Mind, b: &Own, m: Move) {
                 && h.side == saladin_sim::Faction::Ayyubid
                 && company_def(b.kind).role == Role::Horse
                 && h.sly(60);
-            let going = now.task == Task::March && dist2(now.at, to) <= 64;
+            let near = |p: V2| dist2(p, to) <= SAFE * SAFE;
+            let going = now.task == Task::March && near(now.at) || now.task == Task::Hold && near(b.at);
             ((!going).then_some(Intent::to(Task::March, to)), feign.then_some(Drill::Feign))
         }
     };
