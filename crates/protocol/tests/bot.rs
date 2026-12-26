@@ -778,6 +778,35 @@ fn it_goes_out_by_the_sally_port_at_the_engines_and_comes_home() {
 }
 
 #[test]
+fn it_gives_up_a_site_nobody_can_walk_to() {
+    let map = meadow(&[(30, 12, 8, 8, '#'), (31, 13, 6, 6, '.')]);
+    let mut app = field(map, &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
+    push(&mut app, 1, C::Build { kind: BuildingKind::House, at: t(33, 15), facing: 0 });
+    run(&mut app, 2);
+    let there = |app: &mut App| app.world().resource::<Works>().plan(1, t(33, 15)).is_some();
+    assert!(there(&mut app));
+    assert!(within(&mut app, 60, |app| !there(app)).is_some());
+}
+
+#[test]
+fn it_weighs_the_city_though_a_dozen_places_of_its_own_lie_nearer() {
+    let mut wells: Vec<(i32, i32, i32, i32, char)> = (0..12).map(|n| (6 + n % 4 * 8, 34 + n / 4 * 6, 1, 1, 'W')).collect();
+    wells.push((60, 60, 1, 1, 'C'));
+    let mut app = field(meadow(&wells), &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
+    let w = app.world_mut();
+    let own: Vec<_> = w.query::<(bevy_ecs::entity::Entity, &Site)>().iter(w).filter(|s| s.1.kind == SiteKind::Well).map(|s| s.0).collect();
+    assert_eq!(own.len(), 12);
+    for e in own {
+        w.entity_mut(e).insert(Owner(1));
+    }
+    w.resource_mut::<Tick>().0 = 600 * SECOND;
+    army(&mut app, 1, CompanyKind::Sergeants, 6, 24, 24);
+    assert!(within(&mut app, 60, |app| {
+        mind(app, 1).plan.as_ref().is_some_and(|p| p.goal == Goal::Claim && p.place == t(60, 60))
+    }).is_some());
+}
+
+#[test]
 fn it_builds_and_musters_on_round_its_camp_when_its_keep_has_fallen() {
     let mut app = against(hard(Persona::Steward));
     raise_piece(app.world_mut(), 1, BuildingKind::Camp, t(30, 14), 0, 1);

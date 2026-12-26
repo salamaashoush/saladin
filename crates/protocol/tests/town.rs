@@ -250,6 +250,19 @@ fn nobody_stands_still_without_a_reason_on_any_ground() {
 }
 
 #[test]
+fn a_tree_belongs_to_the_store_with_the_shortest_way_to_it() {
+    // A cliff between the Keep and the tree, open only at the far end.
+    let mut put: Vec<(usize, usize, char)> = (0..57).map(|x| (x, 22, '#')).collect();
+    put.push((22, 16, 'T'));
+    let mut app = meadow(&put);
+    let settlers_work = |w: &mut World| settlers(w).iter().any(|s| s.2.calling == Calling::Wood && s.2.work != 0);
+    run(&mut app, 20 * TICKS_PER_SECOND);
+    assert!(!settlers_work(app.world_mut()), "too far round from the Keep");
+    setup::raise_piece(app.world_mut(), 1, BuildingKind::Store, Tile::new(42, 14), 0, 1);
+    until(&mut app, 60, "somebody goes for the tree", settlers_work);
+}
+
+#[test]
 fn full_stores_stop_the_work_but_trap_no_carrier() {
     let mut app = meadow(&[(34, 30, 'T'), (35, 32, 'T'), (26, 30, 'S'), (30, 26, 'I')]);
     run(&mut app, MINUTE / 2);

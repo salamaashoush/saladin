@@ -868,7 +868,7 @@ fn errands(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         .holdings
         .iter()
         .filter(|s| s.kind != SiteKind::City && !taken.contains(&s.site))
-        .filter(|s| s.owner == 0 || h.hostile(s.owner) && h.ch.reach >= 40)
+        .filter(|s| s.owner == 0 || h.hostile(s.owner) && (h.ch.reach >= 40 || free.len() >= MANY))
         .filter(|s| !mind.plan.as_ref().is_some_and(|p| p.subject == s.site))
         .filter(|s| foes_near(h, mind, s.at.centre(), fx!("22"), 60 * SECOND).is_empty())
         .filter(|s| !mind.wits.lessons.iter().any(|l| l.goal == Goal::Claim && dist2(l.place.centre(), s.at.centre()) < 100))
@@ -899,6 +899,10 @@ fn errands(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         note(mind, tick, &side, Turn::Began, reason);
     }
 }
+
+/// So many companies with nothing to do take what the enemy leaves open, however
+/// little their lord cares for distant places.
+const MANY: usize = 6;
 
 /// The City is held, not visited: about half the army stays there, chosen from
 /// those already on the spot.

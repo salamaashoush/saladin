@@ -243,8 +243,8 @@ pub(super) struct Hand {
     was: (Body, Settler),
 }
 
-/// How far from a store, which node, where, and from which store.
-type Deposit = (Fx, u64, Tile, usize);
+/// How far from the nearest store as the crow flies, which node, and where.
+type Deposit = (Fx, u64, Tile);
 
 /// Everything the town systems share within one tick. Read afresh every time, so
 /// it is no more state than a local variable; it is kept only for its buffers.
@@ -1003,8 +1003,7 @@ impl Town {
         if let Some(n) = self.near.iter().position(|n| (n.0, n.1) == (l, kind)) {
             return n;
         }
-        let stores: Vec<(V2, usize)> =
-            self.stores.iter().filter(|s| s.0 == l).map(|s| (self.places[s.1].b.centre(), s.1)).collect();
+        let stores: Vec<V2> = self.stores.iter().filter(|s| s.0 == l).map(|s| self.places[s.1].b.centre()).collect();
         let mut found: Vec<Deposit> = world
             .query::<(&GameId, &Node)>()
             .iter(world)
@@ -1012,16 +1011,27 @@ impl Town {
             .filter_map(|(id, n)| {
                 // What lies over water is no nearer for being in sight.
                 let at = Tile::under(n.at);
-                let ashore = |s: &&(V2, usize)| {
-                    (-1..=1).any(|y| (-1..=1).any(|x| map.connected(Domain::Land, s.0, at.step(x, y).centre())))
+                let ashore = |s: &&V2| {
+                    (-1..=1).any(|y| (-1..=1).any(|x| map.connected(Domain::Land, **s, at.step(x, y).centre())))
                 };
-                let (d, store) = stores.iter().filter(ashore).map(|s| (dist2(s.0, n.at), s.1)).min()?;
-                (d <= GATHER_REACH * GATHER_REACH).then_some((d, id.0, Tile::under(n.at), store))
+                let d = stores.iter().filter(ashore).map(|s| dist2(*s, n.at)).min()?;
+                (d <= GATHER_REACH * GATHER_REACH).then_some((d, id.0, at))
             })
             .collect();
         found.sort_unstable();
         self.near.push((l, kind, found));
         self.near.len() - 1
+    }
+
+    /// The way from a deposit to whichever store is soonest reached. The nearest
+    /// one to look at may lie behind a wall.
+    fn carry(&mut self, map: &Map, team: u8, l: usize, (id, t): (u64, Tile), most: u32) -> Option<u32> {
+        const ASKED: usize = 3;
+        let mut best = None;
+        for store in self.stores_about(l, t.centre(), t.centre()).into_iter().take(ASKED) {
+            best = self.cost_of_side(map, team, store, Dest::Spot(id, t), best.unwrap_or(most)).or(best);
+        }
+        best
     }
 
     /// How many deposits can be worked now, by those who already do as well.
@@ -1033,8 +1043,8 @@ impl Town {
         let (mut open, mut looked) = (0, 0);
         // The nearest may all stand behind a river: then the next are looked at.
         for some in all.chunks(LOOK_AT) {
-            for &(_, id, t, store) in some {
-                open += i32::from(self.cost_of_side(map, team, store, Dest::Spot(id, t), WORTH_GOING).is_some());
+            for &(_, id, t) in some {
+                open += i32::from(self.carry(map, team, l, (id, t), WORTH_GOING).is_some());
             }
             looked += some.len();
             if open > 0 {
@@ -1060,11 +1070,11 @@ impl Town {
         let dig = (haul(kind).2 * SETTLER_SPEED * i64::from(TILE)).to_num::<u32>();
         let mut first: Option<(u32, u64, Tile)> = None;
         for some in all.chunks(LOOK_AT) {
-            for &(_, id, t, store) in some {
+            for &(_, id, t) in some {
                 let richer = 100 + prospect::vein_pct(map, kind, t) as u32;
                 // No further than would still beat the best so far.
                 let most = first.map_or(WORTH_GOING, |f| ((f.0 + 1) * richer / 100).saturating_sub(dig) / 2 + 1);
-                let Some(d) = self.cost_of_side(map, team, store, Dest::Spot(id, t), most.min(WORTH_GOING)) else { continue };
+                let Some(d) = self.carry(map, team, l, (id, t), most.min(WORTH_GOING)) else { continue };
                 let trip = ((2 * d + dig) * 100 / richer, id, t);
                 first = Some(first.map_or(trip, |f| f.min(trip)));
             }

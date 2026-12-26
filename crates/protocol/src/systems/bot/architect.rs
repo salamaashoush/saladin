@@ -243,6 +243,10 @@ fn sally_port(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, promise
     let out = Fx::from_num(i32::from(wall) + BEHIND);
     let (x, y) = (way.x / far * out, way.y / far * out);
     let flank = |s: i64| Tile::under(h.seat.add(V2::new((x * 4 - y * 3 * s) / 5, (y * 4 + x * 3 * s) / 5)));
+    // Beyond a cliff may lie a ledge that nobody ever gets to.
+    let field = desk.field(h.seat);
+    let ground = desk.study.ground();
+    let near = |at: V2| !h.overseas(at, h.seat) && ground.walk(&field, at).is_some_and(|d| d < out * 3);
     for want in [flank(1), flank(-1)] {
         if t.snags.contains(&want) {
             continue;
@@ -252,7 +256,7 @@ fn sally_port(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, promise
         }
         let round: Vec<Tile> = (-NEAR..=NEAR).flat_map(|x| (-NEAR..=NEAR).map(move |y| want.step(x, y))).collect();
         let may = crate::commands::check_line(world, h.player, kind, &round);
-        let best = round.into_iter().zip(may).filter(|(t, may)| may.is_ok() && h.walled(t.centre(), h.seat)).map(|(t, _)| t);
+        let best = round.into_iter().zip(may).filter(|(t, may)| may.is_ok() && h.walled(t.centre(), h.seat) && near(t.centre())).map(|(t, _)| t);
         if let Some(at) = best.min_by_key(|t| (dist2(t.centre(), want.centre()), *t)) {
             desk.orders.push(PlayerCommand::Build { kind, at, facing: 0 });
             return true;

@@ -41,6 +41,7 @@ impl Siting {
             door,
             ring: &[],
             wall: &[],
+            gates: &[],
             mine: &mine,
             deposits: &deposits,
             outlying: false,

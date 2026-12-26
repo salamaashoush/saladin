@@ -3,7 +3,7 @@
 //! the line of the wall.
 
 use crate::KEEP_FOOTPRINT;
-use super::castle::{Piece, RAYS};
+use super::castle::{Piece, RAYS, Steps};
 use super::character::Character;
 use super::ground::Ground;
 use crate::companies::{Role, company_def};
@@ -12,7 +12,7 @@ use crate::farming::watered;
 use crate::fortress::STAIR_FOOT;
 use crate::goods::{Good, Goods};
 use crate::labour::CALLINGS;
-use crate::map::{GameMap, NodeKind, Tile};
+use crate::map::{Domain, GameMap, NodeKind, Tile};
 use crate::math::{Fx, V2, dist, dist2};
 use crate::placement::{self, Site};
 use crate::prospect::Effect;
@@ -143,8 +143,9 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
         }
     };
     let have = |k: BuildingKind| i32::from(s.have[k as usize]);
-    // While a house is raised people go on arriving.
-    if have(Farm) > 0 && s.beds - s.heads <= 2 + s.heads / 6 && s.heads < 100 {
+    // While a house is raised people go on arriving, which helps nobody where a
+    // third of them stand about as it is.
+    if have(Farm) > 0 && s.beds - s.heads <= 2 + s.heads / 6 && s.heads < 100 && s.idle * 3 < s.heads.max(12) {
         ask(House);
     }
     // Soldiers are paid in bread first of all.
@@ -186,12 +187,12 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     if s.pitch && s.side == Faction::Ayyubid && have(PitchWorks) == 0 && have(Smithy) > 0 {
         ask(PitchWorks);
     }
-    let spare = i32::from(s.idle > s.heads / 6) * 2;
+    let spare = if s.idle > s.heads / 6 { (s.idle / 5).max(2) } else { 0 };
     if (s.heads / 7 + s.led / 3).min(11) + spare > have(Farm) && have(Farm) < 16 {
         ask(Farm);
     }
     // Trees feed a town that has hands for little else, and please it.
-    if s.arts > 0 && have(Farm) > 2 && s.heads > 20 && have(Orchard) < s.heads / 16 {
+    if s.arts > 0 && have(Farm) > 2 && s.heads > 20 && have(Orchard) < s.heads / 16 + spare / 3 {
         ask(Orchard);
     }
     if s.arts > 0 && s.stream && have(Farm) > 3 && have(Noria) < have(Farm) / 5 + 1 {
@@ -271,8 +272,9 @@ pub struct Town<'a, S: Site> {
     /// The way the door of the Keep looks.
     pub door: u8,
     pub ring: &'a [u8],
-    /// Where the wall will run, sorted.
+    /// Where the wall will run, sorted, and those of its tiles that are gates.
     pub wall: &'a [Tile],
+    pub gates: &'a [Tile],
     pub mine: &'a [Piece],
     pub deposits: &'a [(NodeKind, V2)],
     /// A store may go out to the deposits, before the walls.
@@ -408,6 +410,25 @@ impl<S: Site> Town<'_, S> {
         }
     }
 
+    /// Steps from the Keep to everywhere once the wall stands, as far as anybody
+    /// looks for a lot and a little round about.
+    fn ways(&self, look: i32) -> Steps {
+        let half = KEEP_FOOTPRINT / 2;
+        let foot = placement::border(Keep, self.keep.step(-half, -half), 0);
+        Steps::from(foot, self.keep, look + AFIELD / 4, |t| {
+            self.map.passable(Domain::Land, t) && (self.wall.binary_search(&t).is_err() || self.gates.contains(&t))
+        })
+    }
+
+    /// What the way to a lot adds to its bare distance: a quay behind the wall is a
+    /// long way off, however near it looks.
+    fn astray(&self, ways: &Steps, kind: BuildingKind, t: Tile, p: V2) -> Fx {
+        let far = placement::border(kind, t, 0).into_iter().map(|b| ways.to(b)).min().unwrap_or(u16::MAX);
+        let bird = dist(p, self.keep.centre());
+        // Steps go along the tiles, so half as many again are nothing out of the way.
+        if far == u16::MAX { Fx::from_num(LOOK * 4) } else { (Fx::from_num(far) - bird * 3 / 2 - Fx::from_num(8)).max(Fx::ZERO) }
+    }
+
     /// The best free lot for a building, with room to walk all round it.
     pub fn lot(&self, kind: BuildingKind) -> Option<Tile> {
         self.lots(kind, 1).first().map(|l| l.1)
@@ -420,6 +441,7 @@ impl<S: Site> Town<'_, S> {
         let look = if matches!(kind, Farm | Orchard | Noria | GreatWork) || kind == Store && self.outlying { AFIELD } else { LOOK };
         let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((look + 1) * (look + 1)) as usize);
         // A quay has to touch the water, which leaves no tile to spare.
+        let ways = self.ways(look);
         let stride = if matches!(structure_def(kind).needs, Need::SeaBerth | Need::Stream) { 1 } else { 2 };
         for dy in (-look..=look).step_by(stride) {
             for dx in (-look..=look).step_by(stride) {
@@ -427,7 +449,7 @@ impl<S: Site> Town<'_, S> {
                 let p = placement::centre(kind, t, 0);
                 let ground = self.map.contains(t) && (self.map.buildable(t) || placement::is_bank(self.map, t));
                 if ground && (kind != Noria || self.dry_plots(p) > 0) {
-                    spots.push((self.score(kind, t, p, &works), t));
+                    spots.push((self.score(kind, t, p, &works) + self.astray(&ways, kind, t, p), t));
                 }
             }
         }
@@ -582,6 +604,7 @@ mod tests {
                 door: 0,
                 ring: &ring,
                 wall: &works.bricks,
+                gates: &[],
                 mine: &plot.pieces,
                 deposits: &deposits,
                 outlying: false,
@@ -618,6 +641,35 @@ mod tests {
     }
 
     #[test]
+    fn a_quay_is_sited_where_the_wall_leaves_a_way_to_it() {
+        // Water to the west, near, and to the east, further off.
+        let row = format!("{}{}{}\n", "~".repeat(30), ".".repeat(42), "~".repeat(24));
+        let sea = format!("{}\n", "~".repeat(96)).repeat(4);
+        let map = GameMap::from_ascii(&format!("{sea}{}", row.repeat(92)));
+        let ground = Ground::lay(&map);
+        let plot = Plot { pieces: vec![Piece { kind: Keep, at: placement::astride(Keep, KEEP, 0), facing: 0 }], anchors: vec![KEEP.centre()] };
+        let town = |wall| Town {
+            map: &map,
+            ground: &ground,
+            site: &plot,
+            keep: KEEP,
+            front: 0,
+            door: 0,
+            ring: &[],
+            wall,
+            gates: &[],
+            mine: &plot.pieces,
+            deposits: &[],
+            outlying: false,
+        };
+        assert!(town(&[]).lot(Harbour).unwrap().tx < KEEP.tx);
+        let mut wall: Vec<Tile> = (0..96).map(|y| Tile::new(38, y)).collect();
+        wall.sort_unstable();
+        let lots = town(&wall).lots(Harbour, 4);
+        assert!(lots[0].1.tx > KEEP.tx, "the near shore lies behind the wall: {lots:?}");
+    }
+
+    #[test]
     fn a_crusader_without_arms_raises_horse_that_needs_none() {
         let mut s = State { have: [0; KINDS], standing: [0; KINDS], ..state(Persona::Steward) };
         (s.side, s.arms, s.beds, s.heads) = (Faction::Crusader, 0, 30, 14);
@@ -650,6 +702,7 @@ mod tests {
             door: 0,
             ring: &[],
             wall: &[],
+            gates: &[],
             mine: &[],
             deposits: &grove,
             outlying,

@@ -63,6 +63,8 @@ struct Table {
     about: Vec<About>,
 }
 
+/// Places to be taken that a commander weighs against one another.
+const SITES: usize = 11;
 /// Tiles from the body of the host within which a company belongs to it.
 const BODY: i32 = 55;
 /// Tiles from which companies come in to a muster.
@@ -681,17 +683,14 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
     // Those who hold the City go with the host when it goes for a decision.
     let released = if h.skill.arts > 0 { (held - marshal::KEEPERS).max(Fx::ZERO) } else { Fx::ZERO };
     let held = held - released;
-    let mut sites: Vec<_> = mind.wits.holdings.iter().collect();
-    sites.sort_by_key(|s| (ground.walk(&home_field, s.at.centre()).unwrap_or(Fx::MAX), s.site));
-    for s in sites.into_iter().take(11) {
-        let secs = h.secs() as i32;
-        if s.kind == SiteKind::City && (secs < CITY_FROM - h.skill.foresight || !h.rules.has(saladin_sim::Rules::CAMPAIGN)) {
-            continue;
-        }
-        let friendly = s.owner == h.player || h.allies().any(|a| a == s.owner);
-        if friendly && s.kind != SiteKind::City {
-            continue;
-        }
+    let friendly = |owner: u64| owner == h.player || h.allies().any(|a| a == owner);
+    let open = h.rules.has(saladin_sim::Rules::CAMPAIGN) && h.secs() as i32 >= CITY_FROM - h.skill.foresight;
+    let mut sites = mind.wits.holdings.clone();
+    sites.retain(|s| if s.kind == SiteKind::City { open } else { !friendly(s.owner) });
+    // The City is weighed however many villages lie nearer.
+    sites.sort_by_key(|s| (s.kind != SiteKind::City, ground.walk(&home_field, s.at.centre()).unwrap_or(Fx::MAX), s.site));
+    for s in sites.into_iter().take(SITES) {
+        let friendly = friendly(s.owner);
         let greed = Fx::from_num(i32::from(h.ch.thrift) + 40) / 100;
         let yields = match s.kind {
             SiteKind::City => fx!("0.8"),

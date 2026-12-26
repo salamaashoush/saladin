@@ -192,12 +192,26 @@ impl Line {
 
 /// Where gates go in a ring. `front` is the quarter the high street runs to; a
 /// second one looks the other way when the line is long enough to need it. Each
-/// stands as near the middle of its quarter as the ground lets it.
+/// stands as near the middle of its quarter as the ground lets it, and only where
+/// it leads from the town into the open: a line along a shore may leave a strip
+/// within it that is no part of the town.
 pub fn gated(keep: Tile, front: u8, ring: Vec<u8>, plot: impl Fn(Tile) -> Plot) -> Line {
     let long: i32 = ring.iter().map(|&r| i32::from(r)).sum();
     let quarters = if long > 12 * RAYS as i32 { vec![front % 4, (front + 2) % 4] } else { vec![front % 4] };
     let mut spots: Vec<(i32, i32)> = (-ASIDE..=ASIDE).flat_map(|i| (-ASIDE..=ASIDE).map(move |r| (i, r))).collect();
     spots.sort_by_key(|&(i, r)| (i.abs() * 2 + r.abs(), i, r));
+    let shut = {
+        let mut corners: Vec<Tile> = (0..RAYS).map(|i| on_ray(keep, i, i32::from(ring[i]))).collect();
+        corners.push(corners[0]);
+        let mut tiles = line_on(&corners, 1, |t| matches!(plot(t), Plot::Free | Plot::Rough));
+        tiles.sort_unstable();
+        tiles
+    };
+    let reach = ring.iter().copied().max().map_or(0, i32::from) + BEYOND;
+    let open = |t: Tile| plot(t) != Plot::Shut && shut.binary_search(&t).is_err();
+    let within = Steps::from(square(keep, LANE), keep, reach, open);
+    let without = Steps::from(square(keep, reach), keep, reach, open);
+    let leads = |s: &Steps, on: Tile, d: (i32, i32)| (1..=ASIDE).any(|k| s.to(on.step(d.0 * k, d.1 * k)) != u16::MAX);
     let gate = |q: u8| {
         let (d, n) = (STAIR_FOOT[usize::from(q)], STAIR_FOOT[(usize::from(q) + 1) % 4]);
         spots.iter().find_map(|&(aside, out)| {
@@ -205,7 +219,10 @@ pub fn gated(keep: Tile, front: u8, ring: Vec<u8>, plot: impl Fn(Tile) -> Plot) 
             let middle = on_ray(keep, i, i32::from(ring[i]) + out);
             let clear = (-GATE_HALF..=GATE_HALF).all(|k| plot(middle.step(n.0 * k, n.1 * k)) == Plot::Free)
                 && (-2..=2).all(|k| plot(middle.step(d.0 * k, d.1 * k)) == Plot::Free);
-            clear.then_some((i as u8, middle))
+            // The wall comes to the gate, wherever the line ran before.
+            let line = on_ray(keep, i, i32::from(ring[i]));
+            let through = || leads(&within, line, (-d.0, -d.1)) && leads(&without, line, d);
+            (clear && through()).then_some((i as u8, middle))
         })
     };
     let gates = quarters.into_iter().filter_map(gate).collect();
@@ -266,6 +283,14 @@ pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
     out.bricks.dedup();
     out.bricks.retain(|t| !taken.contains(t));
     out
+}
+
+/// Tiles beyond the line within which the open country begins.
+const BEYOND: i32 = 6;
+
+/// The rim of a square about a tile.
+fn square(middle: Tile, r: i32) -> impl Iterator<Item = Tile> {
+    (-r..=r).flat_map(move |k| [(k, -r), (k, r), (-r, k), (r, k)]).map(move |(x, y)| middle.step(x, y))
 }
 
 /// Tiles a hand walks for a load, and the longest way round to the same place he
@@ -403,7 +428,7 @@ pub fn holds(keep: Tile, w: &Works, plot: impl Fn(Tile) -> Plot, reach: i32) -> 
     let mut barred = wall.clone();
     barred.extend(w.gates.iter().flat_map(covers));
     barred.sort_unstable();
-    let edge = |r: i32| (-r..=r).flat_map(move |k| [(k, -r), (k, r), (-r, k), (r, k)]).map(|(x, y)| keep.step(x, y));
+    let edge = |r: i32| square(keep, r);
     let from_outside = |shut: &[Tile]| {
         let open = |t: Tile| plot(t) != Plot::Shut && shut.binary_search(&t).is_err();
         let far = Steps::from(edge(reach), keep, reach, open);
@@ -452,6 +477,18 @@ mod tests {
         assert_eq!(holds(KEEP, &w, valley, 30), (true, true));
         assert!(w.bricks.len() < 45, "{} tiles to close two gaps of 19", w.bricks.len());
         assert!(w.gates.iter().all(|g| g.facing == 1));
+    }
+
+    #[test]
+    fn no_gate_opens_on_a_strip_that_is_no_part_of_the_town() {
+        // A bay within the line parts the northern shore from the town.
+        let bay = |t: Tile| if (24..=30).contains(&t.ty) { Plot::Shut } else { Plot::Free };
+        let round = vec![19u8; RAYS];
+        let north = |line: &Line| line.gates.iter().any(|g| g.1.ty < 30);
+        let all = |plot: &dyn Fn(Tile) -> Plot| (0..4).map(|front| gated(KEEP, front, round.clone(), plot)).collect::<Vec<_>>();
+        assert!(all(&plain).iter().any(north));
+        assert!(!all(&bay).iter().any(north));
+        assert!(all(&bay).iter().any(|l| !l.is_empty()));
     }
 
     #[test]

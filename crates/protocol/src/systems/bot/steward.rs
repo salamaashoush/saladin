@@ -185,10 +185,13 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         strait,
         arts: h.skill.arts,
     };
+    let pressed = points(&foes_near(h, mind, h.seat, fx!("24"), FRESH)) >= 1;
+    if !pressed {
+        forsake(world, desk, h, mind);
+    }
     let sites = h.buildings.iter().filter(plain).filter(|p| p.rising).count() as i32;
     let wants = town::wants(&state);
     let mut short = [0i32; saladin_sim::goods::GOODS];
-    let pressed = points(&foes_near(h, mind, h.seat, fx!("24"), FRESH)) >= 1;
 
     // The Keep itself comes first once the town can carry it: it is what lets
     // him lead a larger host.
@@ -306,6 +309,22 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
     }
 }
 
+/// A site nobody can walk to is given up, or it would keep a crew waiting for good.
+fn forsake(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+    let ledger = crate::systems::ledger(world, h.player);
+    let lost = ledger.held_up.iter().filter(|(_, why)| *why == Wait::NoWay).filter_map(|&(id, _)| {
+        h.buildings.iter().find(|p| p.id == id && p.b.state == BuildState::Blueprint && p.b.def().pen == Pen::Single)
+    });
+    let lost: Vec<&Piece> = lost.collect();
+    for p in &lost {
+        mind.wits.town.refused.retain(|r| r.0 != p.b.kind as u8);
+        mind.wits.town.refused.push((p.b.kind as u8, h.tick));
+    }
+    if !lost.is_empty() {
+        desk.orders.push(PlayerCommand::Demolish { buildings: lost.iter().map(|p| p.id).collect() });
+    }
+}
+
 /// For each calling, how many stand about with nothing to do in it and how many
 /// are at work. Those who hide from the enemy are not idle.
 fn idle_hands(world: &World, h: &Hand) -> [(i32, i32); saladin_sim::labour::CALLINGS] {
@@ -409,9 +428,12 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
     let keep = Tile::under(h.seat);
     let works = castle::works(keep, &t.line, |t| super::architect::plot(desk.map, &ground, None, t));
     let mut wall = works.bricks;
-    for p in works.gates.iter().chain(&works.towers) {
-        wall.extend(saladin_sim::placement::covered(p.kind, p.at, p.facing));
-    }
+    let foot = |pieces: &[castle::Piece]| -> Vec<Tile> {
+        pieces.iter().flat_map(|p| saladin_sim::placement::covered(p.kind, p.at, p.facing)).collect()
+    };
+    let gates = foot(&works.gates);
+    wall.extend(&gates);
+    wall.extend(foot(&works.towers));
     wall.sort_unstable();
     let town = Town {
         map: desk.map,
@@ -422,6 +444,7 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
         door: h.keep.map_or(t.front, |k| k.1.facing),
         ring: &t.line.ring,
         wall: &wall,
+        gates: &gates,
         mine: &mine,
         deposits,
         outlying,
