@@ -915,11 +915,23 @@ impl Town {
         let short = |count: &[i32; CALLINGS]| {
             (0..CALLINGS).filter(|&c| count[c] < want[c]).max_by_key(|&c| (want[c] - count[c], std::cmp::Reverse(c)))
         };
+        // What there is to do wavers from one look to the next. Whoever has taken
+        // something up is let be until his trade is clearly overfull or another
+        // is thinly manned, and a builder until his site stands, or nobody would
+        // ever finish anything.
+        let shares = self.lords[l].policy.labour;
+        let bound = |h: &Hand, over: i32, thin: bool| {
+            let from = h.s.calling as usize;
+            let busy = h.s.work != 0 && h.s.wait.is_none() && shares[from] > 0;
+            busy && (h.s.calling == Calling::Building || !thin && over <= 1 + want[from] / 8)
+        };
         while let Some(to) = short(&count) {
             let calls = self.where_needed(l, Calling::ALL[to]);
+            let thin = (want[to] - count[to]) * 4 > count[to];
             let free = |h: &Hand| {
                 let from = h.s.calling as usize;
-                h.lord == l && count[from] > want[from] && can_change(&h.s) && h.host == 0
+                let over = count[from] - want[from];
+                h.lord == l && over > 0 && can_change(&h.s) && h.host == 0 && !bound(h, over, thin)
             };
             let pick = self.hands.iter().enumerate().filter(|(_, h)| free(h)).min_by_key(|(_, h)| {
                 (h.s.wait.is_none(), h.s.errand == Errand::Working, calls.map_or(Fx::ZERO, |c| dist2(c, h.body.pos)), h.id)

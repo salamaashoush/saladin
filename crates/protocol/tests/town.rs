@@ -426,6 +426,29 @@ fn builders_mend_what_is_broken_for_part_of_its_price() {
 }
 
 #[test]
+fn nobody_walks_away_from_a_wall_he_is_building() {
+    let mut app = begin(generated(4, Theatre::ALL[0], 2), 1);
+    let mut steward = Steward::new(1, Layout::Master);
+    let mut at_it: HashMap<u64, u64> = HashMap::new();
+    let mut worked = 0;
+    for _ in 0..8 * 60 * TICKS_PER_SECOND {
+        let w = app.world_mut();
+        steward.think(w);
+        step(w);
+        let now = settlers(w);
+        for (id, _, s, _) in &now {
+            let Some(&site) = at_it.get(id) else { continue };
+            worked += 1;
+            let done = get::<Raising>(w, site).is_none();
+            assert!(done || s.calling == Calling::Building, "{id} left {site} for {:?}", s.calling);
+        }
+        let busy = |s: &Settler| s.calling == Calling::Building && s.errand == Errand::Working && s.wait.is_none();
+        at_it = now.iter().filter(|(.., s, _)| busy(s)).map(|(id, _, s, _)| (*id, s.work)).collect();
+    }
+    assert!(worked > 1000, "nobody built anything: {worked}");
+}
+
+#[test]
 fn townsmen_walk_to_the_hall_and_men_walk_out_one_by_one() {
     let mut app = meadow(&[]);
     grant(&mut app, &EVERYTHING);
@@ -643,8 +666,12 @@ fn hunters_leave_the_herd_for_a_new_field_or_boat() {
         let hunting = |w: &mut World| -> Vec<u64> {
             settlers(w).iter().filter(|s| get::<Node>(w, s.2.work).is_some()).map(|s| s.0).collect()
         };
-        until(&mut app, 60, "a hunt", |w| hunting(w).len() >= 8);
+        until(&mut app, 60, "a hunt", |w| hunting(w).len() >= 6);
         let hunters = hunting(app.world_mut());
+        // Nobody idle is left to fill the new place in their stead.
+        for (id, ..) in settlers(app.world_mut()).into_iter().filter(|s| !hunters.contains(&s.0)) {
+            despawn(app.world_mut(), id);
+        }
         get_mut::<Building>(app.world_mut(), id).unwrap().state = BuildState::Standing;
         until(&mut app, 60, "hunters at the new place", |w| {
             let there: Vec<u64> = settlers(w).iter().filter(|s| s.2.work == id).map(|s| s.0).collect();
