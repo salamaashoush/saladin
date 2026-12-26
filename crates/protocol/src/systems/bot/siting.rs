@@ -5,8 +5,8 @@ use super::hand::Hand;
 use super::steward::{Ours, deposits, lots};
 use super::study::Study;
 use crate::*;
-use saladin_sim::planner::town::{self, Town};
-use saladin_sim::{BuildingKind, Tile, V2, placement};
+use saladin_sim::planner::town::Town;
+use saladin_sim::{BuildingKind, Tile, placement};
 
 /// Lots looked at when a place was named as well.
 const NEAR: usize = 60;
@@ -30,14 +30,15 @@ impl Siting {
         let ground = self.0.ground();
         let plot = Ours::new(world.resource::<Works>(), &ground, &h);
         let keep = Tile::under(h.seat);
-        let toward = map.plan().sites.first().map_or(V2::ZERO, |s| s.at.centre());
+        let door = h.keep.map_or(0, |k| k.1.facing);
         let mine = lots(&h);
         let town = Town {
             map: &map,
             ground: &ground,
             site: &plot,
             keep,
-            front: town::front(&map, keep, toward),
+            front: door,
+            door,
             ring: &[],
             wall: &[],
             mine: &mine,

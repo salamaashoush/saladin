@@ -368,6 +368,7 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
         site: &plot,
         keep,
         front: t.front,
+        door: h.keep.map_or(t.front, |k| k.1.facing),
         ring: &t.line.ring,
         wall: &wall,
         mine: &mine,

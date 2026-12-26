@@ -1,6 +1,7 @@
 //! Walls as places: who may stand where on them, gates, garrisons, falling and
 //! fire. The besieger's side of it is in `siege`.
 
+use crate::commands::home_keep;
 use crate::commands::{raze, turn_out};
 use crate::*;
 use saladin_sim::fortress::{self, STAIR_FOOT, Vantage};
@@ -207,12 +208,7 @@ impl Works {
 /// Whether raising these tiles as solid wall would leave the player's Keep with
 /// no way out for `reach` tiles around it. The ghost warns with it and offers a gate.
 pub fn seals_in(world: &World, player: u64, wall: &[Tile], reach: i32) -> bool {
-    let Some(mut all) = world.try_query::<(&Owner, &Building)>() else { return false };
-    let Some(keep) =
-        all.iter(world).find(|(o, b)| o.0 == player && b.kind == BuildingKind::Keep).map(|(_, b)| *b)
-    else {
-        return false;
-    };
+    let Some((_, keep)) = home_keep(world, player) else { return false };
     let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
     let home = Tile::under(keep.centre());
     let wall: bevy_platform::collections::HashSet<Tile> = wall.iter().copied().collect();
@@ -522,7 +518,7 @@ fn garrison(world: &mut World) {
                 }
                 continue;
             }
-            if host == Some(port) && men.iter().all(|m| m.host == port) && keep_of(world, band.owner).is_some() {
+            if host == Some(port) && men.iter().all(|m| m.host == port) && home_keep(world, band.owner).is_some() {
                 go_under(world, band, men, port, true);
                 continue;
             }
@@ -584,11 +580,6 @@ fn own_port(world: &World, field: &Field, band: &Band, id: u64) -> Option<u64> {
     (admits(b, band.kind) && owner == band.owner && field.team(owner) == band.team).then_some(id)
 }
 
-fn keep_of(world: &mut World, player: u64) -> Option<(u64, Building)> {
-    let mut all = world.query::<(&GameId, &Owner, &Building)>();
-    all.iter(world).filter(|(_, o, b)| o.0 == player && b.kind == BuildingKind::Keep && b.standing()).map(|(id, _, b)| (id.0, *b)).min_by_key(|k| k.0)
-}
-
 fn house(world: &mut World, men: &[Man], host: u64, at: V2) {
     for m in men {
         world.entity_mut(m.entity).insert(Housed { host });
@@ -601,7 +592,7 @@ fn house(world: &mut World, men: &[Man], host: u64, at: V2) {
 /// Into the passage at one end. They are out of everybody's sight and reach, and
 /// out of their own lord's, until they have walked the length of it.
 fn go_under(world: &mut World, band: &Band, men: &[Man], port: u64, inward: bool) {
-    let (Some((_, keep)), Some(b)) = (keep_of(world, band.owner), get::<Building>(world, port).copied()) else { return };
+    let (Some((_, keep)), Some(b)) = (home_keep(world, band.owner), get::<Building>(world, port).copied()) else { return };
     let secs = fortress::passage_secs(dist(keep.centre(), b.centre()), company_def(band.kind).speed);
     let tick = world.resource::<Tick>().0;
     let until = tick + (secs * TICKS_PER_SECOND as i64).to_num::<u64>();
@@ -625,7 +616,7 @@ fn under_ground(world: &mut World, field: &Field, band: &Band, men: &[Man], port
         world.entity_mut(e).remove::<Passage>();
     }
     let stays = band.order.task == Task::Occupy && band.order.subject == port;
-    let keep = if p.inward { keep_of(world, band.owner) } else { None };
+    let keep = if p.inward { home_keep(world, band.owner) } else { None };
     let room = |(id, keep): &(u64, Building)| {
         let mut within: Vec<u64> = field.men.iter().filter(|m| m.host == *id && m.company != 0).map(|m| m.company).collect();
         within.sort_unstable();
@@ -684,13 +675,7 @@ fn step_out(world: &mut World, band: &Band, men: &[Man], host: u64) {
 /// The side of a building that faces home, so nobody leaves a tower by the
 /// ditch; the hatch of a sally port, wherever it looks.
 fn door_of(world: &mut World, b: &Building, band: &Band) -> Option<V2> {
-    let mut all = world.query::<(&Owner, &Building)>();
-    let home = all
-        .iter(world)
-        .filter(|(o, k)| o.0 == band.owner && k.kind == BuildingKind::Keep)
-        .map(|(_, k)| k.centre())
-        .next()
-        .unwrap_or(band.order.at);
+    let home = home_keep(world, band.owner).map_or(band.order.at, |k| k.1.centre());
     let (x, y) = STAIR_FOOT[usize::from(b.facing % 4)];
     let toward = if b.kind == BuildingKind::Postern { b.at.step(x, y).centre() } else { home };
     let (map, works) = (world.resource::<Map>(), world.resource::<Works>());

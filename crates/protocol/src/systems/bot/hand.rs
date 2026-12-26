@@ -147,7 +147,7 @@ impl Hand {
             .iter(world)
             .find(|(_, o, ..)| o.0 == player)
             .map(|(id, _, b, c)| (id.0, b.pos, *c));
-        let keep = buildings.iter().find(|p| p.b.kind == BuildingKind::Keep && p.b.standing()).map(|p| (p.id, p.b));
+        let keep = crate::commands::home_keep(world, player);
         let seat = keep
             .map(|k| k.1.centre())
             .or(buildings.iter().find(|p| p.b.def().store && p.b.standing()).map(|p| p.b.centre()))

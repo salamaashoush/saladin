@@ -1115,7 +1115,11 @@ impl Town {
             return;
         }
         let l = h.lord;
-        let keep = self.places.iter().position(|p| p.lord == l && p.b.kind == BuildingKind::Keep && p.b.standing());
+        let keeps = (0..self.places.len()).filter(|&n| {
+            let p = &self.places[n];
+            p.lord == l && p.b.kind == BuildingKind::Keep && p.b.standing()
+        });
+        let keep = keeps.min_by_key(|&n| (dist2(self.places[n].b.centre(), h.body.pos), self.places[n].id));
         let Some(shelter) = keep.or_else(|| self.nearest_store(l, h.body.pos, h.body.pos)) else {
             h.s.wait = Some(Wait::NoStore);
             return;

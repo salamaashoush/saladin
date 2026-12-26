@@ -541,14 +541,6 @@ fn raise(world: &mut World, player: u64, at: u64, kind: CompanyKind, count: u8) 
     raised
 }
 
-fn keep_of(world: &mut World, player: u64) -> Option<V2> {
-    let mut all = world.query::<(&GameId, &Owner, &Building)>();
-    all.iter(world)
-        .filter(|(_, o, b)| o.0 == player && b.kind == BuildingKind::Keep && b.standing())
-        .min_by_key(|(id, _, _)| id.0)
-        .map(|(_, _, b)| b.centre())
-}
-
 fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
     let kind = CompanyKind::Levy;
     let full = usize::from(company_def(kind).men);
@@ -556,7 +548,7 @@ fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
     if men < COMPANY_MIN {
         return Err(Why::TooFew);
     }
-    let keep = keep_of(world, player).ok_or(Why::NotNow)?;
+    let keep = super::home_keep(world, player).map(|k| k.1.centre()).ok_or(Why::NotNow)?;
     let mut all = world.query::<(&GameId, &Owner, &Body, &Settler)>();
     let mut near: Vec<(Fx, u64, V2)> = all
         .iter(world)

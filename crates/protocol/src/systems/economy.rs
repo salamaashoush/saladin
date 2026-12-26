@@ -1,6 +1,7 @@
 //! What the town earns, eats and feels: the season on the fields, bread and
 //! taxes, who comes to live here and who leaves.
 
+use crate::commands::home_keep;
 use super::work::{Dest, Town};
 use super::{every, running};
 use crate::*;
@@ -147,9 +148,9 @@ fn live(world: &mut World) {
             continue;
         }
         let due = |secs: u64| n * BEAT_SECS % secs < BEAT_SECS;
-        let keep = homes.iter().find(|h| h.1.kind == BuildingKind::Keep);
+        let keep = home_keep(world, player);
         if mood >= WELCOMING && heads < beds && ration != Ration::None && due(arrival_secs(mood)) {
-            let Some(&(id, b)) = keep else { continue };
+            let Some((id, b)) = keep else { continue };
             let toward = Tile::new(map.size() / 2, map.size() / 2).centre();
             if let Some(door) = town.door(Dest::Piece(id, b), team, toward, tick / BEAT) {
                 debug_assert!(map.point_clear(Domain::Land, door));

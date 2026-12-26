@@ -112,7 +112,10 @@ pub(crate) fn begin(world: &mut World, setup: &MatchSetup) -> Result<(), Why> {
 fn found_town(world: &mut World, map: &Map, seat: &SeatSetup, keep: Tile) {
     let player = seat.player;
     let half = saladin_sim::KEEP_FOOTPRINT / 2;
-    raise_piece(world, player, BuildingKind::Keep, keep.step(-half, -half), 0, 1);
+    let middle = Tile::new(map.size() / 2, map.size() / 2).centre();
+    // Its door opens on the road, or else on the most open ground.
+    let door = saladin_sim::planner::town::front(map, keep, middle);
+    raise_piece(world, player, BuildingKind::Keep, keep.step(-half, -half), door, 1);
 
     // Places around the Keep, nearest first, on ground a man can stand on.
     let reach = half + 6;
@@ -135,8 +138,7 @@ fn found_town(world: &mut World, map: &Map, seat: &SeatSetup, keep: Tile) {
         Faction::Ayyubid => &[(CompanyKind::SpearGuard, 14), (CompanyKind::Archers, 5)],
         Faction::Crusader => &[(CompanyKind::Sergeants, 12)],
     };
-    let middle = map.size() / 2;
-    let facing = saladin_sim::formation::heading_of(Tile::new(middle, middle).centre().sub(keep.centre()));
+    let facing = saladin_sim::formation::heading_of(middle.sub(keep.centre()));
     for &(kind, men) in escort {
         let muster = spots.nth(12).unwrap_or(keep).centre();
         raise_company(world, player, kind, men, muster, facing);

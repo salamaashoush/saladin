@@ -584,8 +584,7 @@ impl Room<'_> {
     }
 
     fn keep(&self) -> Option<u64> {
-        let mut q = self.world.try_query::<(&GameId, &Owner, &Building)>()?;
-        q.iter(self.world).filter(|(_, o, b)| o.0 == self.me && b.kind == BuildingKind::Keep).map(|(id, ..)| id.0).min()
+        saladin_protocol::commands::home_keep(self.world, self.me).map(|k| k.0)
     }
 
     fn place(&self, w: &Where) -> Result<V2, String> {

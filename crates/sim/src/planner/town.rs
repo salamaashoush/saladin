@@ -264,6 +264,8 @@ pub struct Town<'a, S: Site> {
     /// Middle tile of the Keep.
     pub keep: Tile,
     pub front: u8,
+    /// The way the door of the Keep looks.
+    pub door: u8,
     pub ring: &'a [u8],
     /// Where the wall will run, sorted.
     pub wall: &'a [Tile],
@@ -277,6 +279,19 @@ pub fn street(keep: Tile, front: u8, t: Tile) -> bool {
     let (x, y) = (t.tx - keep.tx, t.ty - keep.ty);
     let (along, across) = (x * d.0 + y * d.1, x * n.0 + y * n.1);
     (-1..=2).contains(&across) && along.abs() <= STREET
+}
+
+/// Tiles from the wall of the Keep that stay clear before its door.
+const FORECOURT: i32 = 5;
+
+/// Whether a tile lies before the door of the Keep, where companies come out and
+/// carts turn.
+pub fn forecourt(keep: Tile, door: u8, t: Tile) -> bool {
+    let (d, n) = (STAIR_FOOT[usize::from(door % 4)], STAIR_FOOT[usize::from((door + 1) % 4)]);
+    let (x, y) = (t.tx - keep.tx, t.ty - keep.ty);
+    let (along, across) = (x * d.0 + y * d.1, x * n.0 + y * n.1);
+    let half = KEEP_FOOTPRINT / 2;
+    across.abs() < half && (half + 1..=half + FORECOURT).contains(&along)
 }
 
 /// Which ray of the wall a tile lies nearest to.
@@ -435,7 +450,7 @@ impl<S: Site> Town<'_, S> {
                 let t = at.step(x, y);
                 let core = (0..d).contains(&y) && (0..w).contains(&x);
                 let built = self.site.piece(t).is_some_and(|(k, _)| k != Road);
-                !(built || core && (street(self.keep, self.front, t) || self.map.tile(t).road) || self.wall.binary_search(&t).is_ok())
+                !(built || core && (street(self.keep, self.front, t) || forecourt(self.keep, self.door, t) || self.map.tile(t).road) || self.wall.binary_search(&t).is_ok())
             })
         });
         roomy
@@ -557,6 +572,7 @@ mod tests {
                 site: &plot,
                 keep: KEEP,
                 front,
+                door: 0,
                 ring: &ring,
                 wall: &works.bricks,
                 mine: &plot.pieces,

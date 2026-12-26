@@ -808,3 +808,18 @@ fn a_company_called_back_with_half_of_it_through_the_door_keeps_its_ranks() {
 fn bodies_in(app: &App, company: u64) -> usize {
     commands::men_of(app.world(), company).iter().filter(|m| app.world().get::<Housed>(m.1).is_some()).count()
 }
+
+#[test]
+fn whoever_takes_a_keep_still_lives_in_his_own() {
+    let mut app = field();
+    let (mine, his) = (keep_of(&mut app, 1), keep_of(&mut app, 2));
+    for (winner, own, won) in [(1, mine, his), (2, his, mine)] {
+        let e = entity(app.world(), won).unwrap();
+        app.world_mut().entity_mut(e).insert(Owner(winner));
+        assert_eq!(commands::home_keep(app.world(), winner).map(|k| k.0), Some(own));
+        app.world_mut().entity_mut(e).insert(Owner(3 - winner));
+    }
+    let e = entity(app.world(), mine).unwrap();
+    app.world_mut().entity_mut(e).insert(Owner(2));
+    assert!(commands::home_keep(app.world(), 1).is_none());
+}

@@ -42,17 +42,11 @@ pub fn plot(map: &Map, ground: &Ground, works: Option<&Works>, t: Tile) -> Plot 
 fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
     let ground = desk.study.ground();
     let keep = Tile::under(h.seat);
-    let toward = mind
-        .wits
-        .rivals
-        .iter()
-        .min_by_key(|r| (dist2(r.seat.centre(), h.seat), r.player))
-        .map_or(Tile::new(desk.map.size() / 2, desk.map.size() / 2), |r| r.seat);
     let look = |t: Tile| plot(desk.map, &ground, Some(world.resource::<Works>()), t);
-    let first = town::front(desk.map, keep, toward.centre());
+    let first = h.keep.map_or(0, |k| k.1.facing);
     let (near, want, far) = town::girth(h.ch);
     let t = &mut mind.wits.town;
-    (t.laid, t.front) = (true, first);
+    (t.laid, t.keep, t.front) = (true, Some(keep), first);
     // The best side for the street is not always one a gate can stand on.
     'found: for near in [near, near - 2] {
         let Some(ring) = castle::ring(keep, (near, want, far), &[0; RAYS], look) else { continue };
@@ -70,6 +64,9 @@ fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
 pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if h.keep.is_none() {
         return;
+    }
+    if mind.wits.town.keep.is_some_and(|k| k != Tile::under(h.seat)) {
+        mind.wits.town = Default::default();
     }
     if !mind.wits.town.laid {
         lay(world, desk, h, mind);

@@ -5,7 +5,7 @@ use saladin_bridge::act::Pick;
 use saladin_bridge::{Mode, Notice, OrderGiven, Selection, Verb};
 use saladin_protocol::commands::{men_of, stations};
 use saladin_protocol::{
-    Building, Company, Housed, Node, Orders, Owner, PlayerCommand, Policy, Route, Site, Why, Works,
+    Building, Company, Housed, Node, Orders, PlayerCommand, Policy, Route, Site, Why, Works,
 };
 use saladin_sim::companies::Role;
 use saladin_sim::formation::heading_of;
@@ -372,10 +372,8 @@ pub fn obey(world: &mut World, verb: Verb) {
         Verb::IdleSettlers => select::pick(world, Pick::IdleSettlers),
         Verb::Home => {
             let mine = me(world);
-            let mut all = world.query::<(&Owner, &Building)>();
-            let keep = all.iter(world).find(|(o, b)| o.0 == mine && b.kind == BuildingKind::Keep).map(|(_, b)| b.centre());
-            if let Some(at) = keep {
-                select::look(world, at);
+            if let Some((_, keep)) = saladin_protocol::commands::home_keep(world, mine) {
+                select::look(world, keep.centre());
             }
         }
         Verb::LastAlert => {

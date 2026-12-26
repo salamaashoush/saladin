@@ -211,9 +211,21 @@ fn rub_out(world: &mut World, player: u64, kind: BuildingKind, at: Tile, facing:
     Works::rebuild(world);
 }
 
+/// The Keep a player calls home: the one he began with while he holds it, else
+/// whichever of those he has taken lies nearest to it.
+pub fn home_keep(world: &World, player: u64) -> Option<(u64, Building)> {
+    let colour = get::<Realm>(world, player)?.colour;
+    let first = world.resource::<Map>().seats().get(usize::from(colour)).map(|s| s.keep.centre());
+    world
+        .try_query::<(&GameId, &Owner, &Building)>()?
+        .iter(world)
+        .filter(|(_, o, b)| o.0 == player && b.kind == BuildingKind::Keep && b.standing())
+        .min_by_key(|(id, _, b)| (first.map_or(Fx::ZERO, |f| saladin_sim::dist2(f, b.centre())), id.0))
+        .map(|(id, _, b)| (id.0, *b))
+}
+
 fn home(world: &World, player: u64) -> V2 {
-    let Some(mut q) = world.try_query::<(&Owner, &Building)>() else { return V2::ZERO };
-    q.iter(world).find(|(o, b)| o.0 == player && b.kind == BuildingKind::Keep).map_or(V2::ZERO, |(_, b)| b.centre())
+    home_keep(world, player).map_or(V2::ZERO, |k| k.1.centre())
 }
 
 /// Where a piece held at `at` belongs, as the hand that holds it means it.

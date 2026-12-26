@@ -348,6 +348,8 @@ pub struct TownPlan {
     /// main gate looks.
     pub front: u8,
     pub laid: bool,
+    /// The Keep it was drawn round.
+    pub keep: Option<Tile>,
     /// The wall round the town, empty where the ground allows none, and a second
     /// one close about the Keep.
     pub line: Line,

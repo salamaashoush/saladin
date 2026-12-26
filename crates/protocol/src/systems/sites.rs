@@ -116,17 +116,12 @@ impl Lay {
         }
         sites.sort_unstable_by_key(|s| s.0);
 
-        let map = world.get_resource::<Map>();
         for s in &mut sides {
-            let first = map.and_then(|m| m.seats().get(usize::from(s.colour))).map(|s| s.keep.centre());
-            let keep = posts
-                .iter()
-                .filter(|p| p.owner == s.id && p.kind == BuildingKind::Keep)
-                .min_by_key(|p| (first.map_or(Fx::ZERO, |f| dist2(f, p.at)), p.id));
+            let keep = commands::home_keep(world, s.id);
             let city = sites.iter().find(|(_, o, c)| *o == s.id && c.kind == SiteKind::City);
             let camp = posts.iter().find(|p| p.owner == s.id && p.kind == BuildingKind::Camp);
             s.seat = keep
-                .map(|p| Seated { id: p.id, at: p.at })
+                .map(|(id, b)| Seated { id, at: b.centre() })
                 .or_else(|| city.map(|(id, _, c)| Seated { id: *id, at: c.at.centre() }))
                 .or_else(|| camp.map(|p| Seated { id: p.id, at: p.at }));
         }
