@@ -17,6 +17,7 @@ pub(super) fn rows(r: &mut Rows) {
     r.component::<Prices>();
     r.component::<Table>();
     r.component::<Feast>();
+    r.component::<Famine>();
     r.component::<Cause>();
     r.component::<Council>();
     r.component::<Tally>();
@@ -25,7 +26,7 @@ pub(super) fn rows(r: &mut Rows) {
 
 /// One player's side of the match. Its `GameId` is the player's id.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[require(Policy, Mood, Prices, Table, Feast, Cause, Council, Tally)]
+#[require(Policy, Mood, Prices, Table, Feast, Famine, Cause, Council, Tally)]
 pub struct Realm {
     pub name: String,
     pub faction: Faction,
@@ -108,6 +109,10 @@ impl Default for Mood {
 /// The tick the last feast ends.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feast(pub u64);
+
+/// Seconds the town has gone without bread, paid back twice as fast once it eats.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Famine(pub i32);
 
 /// The tick each dish last came in, or 0 for one the town has never had.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

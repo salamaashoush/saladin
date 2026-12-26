@@ -194,6 +194,8 @@ pub enum Event {
     /// The pay for a host beyond this realm's strength has run out, and men of
     /// this company are going home.
     Unpaid { player: u64, company: u64 },
+    /// Another minute in which a town had no bread.
+    Starves { player: u64 },
 }
 
 pub struct SimPlugin;

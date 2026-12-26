@@ -61,6 +61,41 @@ fn an_empty_larder_takes_the_heart_out_of_men_in_the_field_only() {
 }
 
 #[test]
+fn a_famine_empties_the_town_and_then_the_ranks_and_bread_ends_it() {
+    let map = Country::of('.', 100).put(&[('1', 20, 20), ('2', 80, 80)]).map();
+    let mut app = begin(map, &[0, 1]);
+    get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::NONE;
+    get_mut::<Policy>(app.world_mut(), 1).unwrap().ration = Ration::Full;
+    let band = host(&mut app, 1, CompanyKind::Sergeants, 1, 30, 20)[0];
+    let door = get::<Route>(app.world(), band).unwrap().anchor;
+    for _ in 0..50 {
+        setup::spawn_settler(app.world_mut(), 1, door);
+    }
+    let heads = |app: &mut bevy_app::App| app.world_mut().query::<&Owner>().iter(app.world()).count();
+    let men = |app: &bevy_app::App| commands::men_of(app.world(), band).len();
+    let (people, whole) = (heads(&mut app), men(&app));
+    let famine = |app: &bevy_app::App| get::<Famine>(app.world(), 1).unwrap().0;
+
+    secs(&mut app, 50);
+    assert_eq!((men(&app), supply(&app, band).fed), (whole, Fx::ONE), "the garrison eats last");
+    secs(&mut app, 60);
+    assert_eq!((men(&app), supply(&app, band).fed), (whole, Fx::ZERO), "{} s", famine(&app));
+    secs(&mut app, 240);
+    assert!(men(&app) < whole && men(&app) >= companies::COMPANY_MIN, "{} of {whole} stayed", men(&app));
+    assert!(heads(&mut app) + 20 < people, "{people} were there and {} are", heads(&mut app));
+
+    let worst = famine(&app);
+    get_mut::<Treasury>(app.world_mut(), 1).unwrap().0.add(Good::Food, 4000);
+    secs(&mut app, 60);
+    assert!(famine(&app) <= worst - 100, "{worst} s and then {}", famine(&app));
+    secs(&mut app, 180);
+    let left = men(&app);
+    assert_eq!((famine(&app), supply(&app, band).fed), (0, Fx::ONE));
+    secs(&mut app, 60);
+    assert_eq!(men(&app), left, "they went with full bowls");
+}
+
+#[test]
 fn a_held_well_feeds_and_waters_its_own_side_and_nobody_else() {
     let map = Country::of('d', 160).put(&[('1', 20, 20), ('2', 20, 140), ('W', 80, 80)]).map();
     let mut app = begin(map, &[0, 1]);

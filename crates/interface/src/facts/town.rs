@@ -3,11 +3,11 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::commands::strength_led;
 use saladin_protocol::systems::{Ledger, comfort, hired, ledger};
-use saladin_protocol::{Building, Deputies, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Table, Tick, Treasury};
+use saladin_protocol::{Building, Deputies, Famine, Feast, GameId, Mood, Owner, Policy, Prices, Raising, Realm, TICKS_PER_SECOND, Table, Tick, Treasury};
 use saladin_sim::companies::{hire_cap, hire_pay};
 use saladin_sim::goods::GOODS;
 use saladin_sim::labour::{CALLINGS, calling_at, calling_for};
-use saladin_sim::mood::{Comfort, DISHES, Dish, FEAST, PRIDE, SERVICES, eaten, taxed};
+use saladin_sim::mood::{Comfort, DISHES, Dish, FEAST, PRIDE, SERVICES, eaten, gloom, taxed};
 use saladin_sim::{BuildingKind, Calling, Fx, Good, Goods, NodeKind, Ration, Tax, Wait, structure_def};
 use std::collections::VecDeque;
 
@@ -59,6 +59,8 @@ pub struct TownFacts {
     /// Mood won by a great work, and seconds a feast has still to run.
     pub pride: i32,
     pub feast: i32,
+    /// Seconds without bread.
+    pub famine: i32,
     pub prices: Prices,
     pub idle: Vec<(Wait, i32)>,
     pub held_up: Vec<(u64, BuildingKind, Wait)>,
@@ -196,7 +198,7 @@ fn read_books(world: &mut World) {
     world.resource_mut::<Books>().set_if_neq(books);
 }
 
-type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast, &'static Table, &'static Realm);
+type Purse = (&'static GameId, &'static Treasury, &'static Policy, &'static Mood, &'static Prices, &'static Feast, &'static Famine, &'static Table, &'static Realm);
 
 fn gather(
     me: Res<Me>,
@@ -207,7 +209,7 @@ fn gather(
     mut meter: ResMut<Meter>,
     mut facts: ResMut<TownFacts>,
 ) {
-    let Some((_, stock, policy, mood, prices, feast, table, realm)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
+    let Some((_, stock, policy, mood, prices, feast, famine, table, realm)) = realms.iter().find(|r| r.0.0 == me.id) else { return };
     let another = meter.of != me.id;
     if another {
         *meter = Meter { of: me.id, ..default() };
@@ -263,12 +265,13 @@ fn gather(
         table: Dish::ALL.iter().map(|&d| table.has(d, tick.0)).collect::<Vec<_>>().try_into().expect("one for each"),
         pride,
         feast: (feast.0.saturating_sub(tick.0) / TICKS_PER_SECOND) as i32,
+        famine: famine.0,
         ..default()
     };
     let larder: i32 = [Good::Food, Good::Grain, Good::Flour].iter().map(|&g| stock.0.get(g)).sum();
     let ration = if larder == 0 { Ration::None } else { policy.ration };
     let cheer = pride + if next.feast > 0 { FEAST } else { 0 };
-    next.mood_to = (comfort.mood(ration, policy.tax) + cheer).min(100);
+    next.mood_to = ((comfort.mood(ration, policy.tax) + cheer).min(100) - gloom(famine.0)).max(0);
     for &good in Good::ALL {
         let i = good as usize;
         let (gain, loss) = meter.rate(i);

@@ -212,7 +212,7 @@ fn mood_cell(c: &Common, f: &TownFacts) -> El {
                     tax.to_lowercase()
                 ),
             )
-            .deep("At 50 and above people arrive. Under 25 they leave, one every 12 seconds. A well, a bakery, a shrine and a market lift it by up to 10 each, as far as they reach the homes.")
+            .deep("At 50 and above people arrive. Under 25 they leave, more at a time the larger the town. Without bread it falls by ten more every minute. A well, a bakery, a shrine and a market lift it by up to 10 each, as far as they reach the homes.")
             .keys(c.key(Binding::Town)),
         )
         .kid(icon(if f.mood < WELCOMING { Icon::MoodLow } else { Icon::Mood }, 28.).tint(bright))

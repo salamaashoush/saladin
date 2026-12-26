@@ -12,6 +12,28 @@ pub const WELCOMING: i32 = 50;
 pub const LEAVING: i32 = 25;
 /// Seconds between two departures.
 pub const DEPARTURE_SECS: u64 = 12;
+/// How many go at once: a crowd empties no slower than a hamlet.
+pub fn leavers(heads: i32) -> i32 {
+    1 + heads / 25
+}
+
+/// Seconds without bread are counted no further than this.
+pub const FAMINE_MOST: i32 = 480;
+/// Seconds of famine after which the soldiers' bread is gone as well, and after
+/// which they begin to slip away.
+pub const GARRISON_HUNGERS: i32 = 60;
+pub const DESERT_AFTER: i32 = 120;
+pub const DESERT_SECS: u64 = 16;
+/// Mood lost for so long a famine, over what empty bowls cost by themselves. No
+/// well and no shrine makes up for it.
+pub fn gloom(famine: i32) -> i32 {
+    famine.min(FAMINE_MOST) / 6
+}
+/// Famine after `secs` more seconds in which the town did or did not eat. One
+/// good loaf does not make up for a lean month.
+pub fn famine(was: i32, secs: i32, ate: bool) -> i32 {
+    (was + if ate { -2 * secs } else { secs }).clamp(0, FAMINE_MOST)
+}
 /// Walking cost, in tiles, within which a house is served.
 pub const SERVICE_REACH: i32 = 9;
 /// A road tile counts for this much of a tile when service is measured, so a
@@ -123,6 +145,18 @@ mod tests {
         assert_eq!(mood(0, Ration::Full), mood(1, Ration::Full));
         assert_eq!(mood(4, Ration::Full) - mood(1, Ration::Full), 3 * VARIETY);
         assert_eq!(mood(4, Ration::None), mood(0, Ration::None));
+    }
+
+    #[test]
+    fn no_comfort_outlasts_a_famine() {
+        let best = Comfort { homes: 1, served: [1; 4], smoked: 0, dishes: 4 }.mood(Ration::None, Tax::None);
+        assert!(best >= LEAVING, "one empty day must not drive them out");
+        assert!(best - gloom(FAMINE_MOST) < LEAVING);
+        let mut f = 0;
+        for _ in 0..100 {
+            f = famine(f, 2, false);
+        }
+        assert_eq!((f, famine(f, 2, true), famine(1, 2, true)), (200, 196, 0));
     }
 
     #[test]

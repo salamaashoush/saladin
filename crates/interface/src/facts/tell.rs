@@ -380,6 +380,11 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
             (Icon::Gold, format!("No gold for their pay: men of {n} go home."), Grave, at)
         }
         Event::Unpaid { .. } => return None,
+        Event::Starves { player } => match side(player) {
+            Side::Mine => (Icon::Hunger, "There is no bread, and your people starve.".into(), Grave, None),
+            _ if war.sieges.iter().any(|s| !s.mine && s.other == player) => (Icon::Hunger, format!("The people of {} starve.", name(player)), Fair, None),
+            _ => return None,
+        },
         Event::Stewarded { player } => (Icon::Net, format!("A steward minds the realm of {}.", name(player)), Word, None),
         Event::Returned { player } => (Icon::Net, format!("{} is back.", name(player)), Fair, None),
     })
@@ -480,7 +485,9 @@ pub struct Counsel(pub Vec<Advice>);
 
 /// What the stores, the houses and the purse ask for.
 fn household(town: &TownFacts, say: &mut impl FnMut(i32, Icon, String, &'static str, Option<Vec2>)) {
-    if let Some(left) = town.stock[Good::Food as usize].lasts().filter(|&t| t < 300) {
+    if town.famine >= 20 {
+        say(96, Icon::Hunger, "Your people starve.".into(), "Each minute without bread costs ten more mood, and under 25 they leave. After two minutes your soldiers slip away as well. Buy Food at a Market, reap, fish, or break the siege.", None);
+    } else if let Some(left) = town.stock[Good::Food as usize].lasts().filter(|&t| t < 300) {
         say(if left < 90 { 85 } else { 60 }, Icon::Food, format!("Your bread runs out in {}.", words::clock(left as u64 * TICKS_PER_SECOND)), "A Mill and a Bakery make two loaves of every grain. Half rations stretch what is left and cost mood.", None);
     }
     if town.people > 0 && town.beds > 0 && town.people >= town.beds {

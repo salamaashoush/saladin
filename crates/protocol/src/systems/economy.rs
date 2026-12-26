@@ -113,7 +113,8 @@ fn live(world: &mut World) {
         let n = tick / BEAT;
         stock.0.add(Good::Gold, due(taxed(policy.tax, heads), n, 10 * MINUTE));
         // Bread first, then whatever can be boiled.
-        let mut hungry = due(eaten(policy.ration, heads), n, MINUTE);
+        let asked = due(eaten(policy.ration, heads), n, MINUTE);
+        let mut hungry = asked;
         for good in [Good::Food, Good::Grain, Good::Flour] {
             let eats = hungry.min(stock.0.get(good));
             stock.0.add(good, -eats);
@@ -124,7 +125,21 @@ fn live(world: &mut World) {
             *t = stock;
         }
         serve_for_pay(world, player, n);
-        let ration = if larder == 0 && policy.ration != Ration::None && hungry > 0 { Ration::None } else { policy.ration };
+        let was = get::<Famine>(world, player).map_or(0, |f| f.0);
+        // On a beat when nothing was due, all goes on as it was.
+        let ate = match policy.ration {
+            Ration::None => heads == 0,
+            _ if hungry > 0 => false,
+            _ => asked > 0 || larder > 0 || was == 0,
+        };
+        let famine = famine(was, BEAT_SECS as i32, ate);
+        if famine != was && let Some(mut f) = get_mut::<Famine>(world, player) {
+            f.0 = famine;
+        }
+        if famine > was && famine % 60 < BEAT_SECS as i32 && famine >= 60 {
+            world.resource_mut::<Chronicle>().0.push(Event::Starves { player });
+        }
+        let ration = if ate { policy.ration } else { Ration::None };
 
         let was = get::<Mood>(world, player).map_or(MOOD_START, |m| m.0);
         let mood = if mood_on {
@@ -135,16 +150,17 @@ fn live(world: &mut World) {
             all.0.push((player, comfort));
             let pride: i32 = homes.iter().filter(|h| h.1.kind == BuildingKind::GreatWork).map(|h| i32::from(h.1.level) * PRIDE).sum();
             let feast = if get::<Feast>(world, player).is_some_and(|f| f.0 > tick) { FEAST } else { 0 };
-            let target = (comfort.mood(ration, policy.tax) + pride + feast).min(100);
+            let target = (comfort.mood(ration, policy.tax) + pride + feast).min(100) - gloom(famine);
             // Up slowly, down twice as fast.
-            was + if target > was { i32::from(n.is_multiple_of(2)) } else { (target - was).max(-1) }
+            (was + if target > was { i32::from(n.is_multiple_of(2)) } else { (target - was).max(-1) }).max(0)
         } else {
             MOOD_START
         };
         if mood != was && let Some(mut m) = get_mut::<Mood>(world, player) {
             m.0 = mood;
         }
-        if policy.alarm {
+        // The bell keeps them within doors, but not for ever with nothing to eat.
+        if policy.alarm && famine == 0 {
             continue;
         }
         let due = |secs: u64| n * BEAT_SECS % secs < BEAT_SECS;
@@ -156,12 +172,11 @@ fn live(world: &mut World) {
                 debug_assert!(map.point_clear(Domain::Land, door));
                 setup::spawn_settler(world, player, door);
             }
-        } else if mood < LEAVING
-            && due(DEPARTURE_SECS)
-            && heads > saladin_sim::labour::LAST_HANDS
-            && let Some(&(_, id)) = souls.last()
-        {
-            despawn(world, id);
+        } else if mood < LEAVING && due(DEPARTURE_SECS) {
+            let go = leavers(heads).min(heads - saladin_sim::labour::LAST_HANDS).max(0);
+            for &(_, id) in souls.iter().rev().take(go as usize) {
+                despawn(world, id);
+            }
         }
     }
     world.insert_resource(town);

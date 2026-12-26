@@ -2,6 +2,8 @@
 
 use super::sites::Lay;
 use crate::*;
+use saladin_sim::companies::Role;
+use saladin_sim::mood::{DESERT_AFTER, DESERT_SECS, GARRISON_HUNGERS};
 use saladin_sim::supply::{self, WELL_RADIUS, company_bill, due, nerve_ceiling, ration, strain};
 use saladin_sim::water::{CISTERN_REACH, DRINK, Springs, THIRST_MAX, aridity, thirst_rate};
 use saladin_sim::{
@@ -77,8 +79,10 @@ fn provision(world: &mut World) {
         };
         let clans = council.has(side.faction, Boon::TurkmenClans);
         let bill = company_bill(b.kind, b.men, pull, thirst, side.faction, c.trait_, clans);
-        // A cart cannot be sent to men who are shut in.
-        let fed = if besieged.is_some() { Fx::ZERO } else { Fx::ONE };
+        // A cart cannot be sent to men who are shut in, and those at home eat
+        // while the town does.
+        let starves = get::<Famine>(world, b.owner).is_some_and(|f| f.0 >= GARRISON_HUNGERS);
+        let fed = if besieged.is_some() || starves && gap.is_some() { Fx::ZERO } else { Fx::ONE };
         needs.push(Need {
             id: b.id,
             owner: b.owner,
@@ -118,6 +122,23 @@ fn provision(world: &mut World) {
         {
             nerve.now = most;
         }
+        let turns = DESERT_SECS / TURN as u64;
+        let wasted = get::<Famine>(world, n.owner).is_some_and(|f| f.0 >= DESERT_AFTER);
+        if wasted && n.supply.fed < supply::HUNGRY && (turn + n.id).is_multiple_of(turns) {
+            slip_away(world, n.id);
+        }
+    }
+}
+
+/// The rearmost man of a starving company goes home. The last few stay with the
+/// standard.
+fn slip_away(world: &mut World, company: u64) {
+    let men = commands::men_of(world, company);
+    let eats = get::<Company>(world, company).is_some_and(|c| company_def(c.kind).role != Role::Engine);
+    if eats && men.len() > saladin_sim::companies::COMPANY_MIN
+        && let Some(&(man, _)) = men.last()
+    {
+        despawn(world, man);
     }
 }
 
