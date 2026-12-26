@@ -178,7 +178,7 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::Stair => ("The way up onto a wall.", "Whoever stands at its foot may use it, friend or not."),
         BuildingKind::Tower => ("Height, range and sight. Holds one company.", "Missile troops on it shoot three tiles further."),
         BuildingKind::GreatTower => ("The strongest piece of a castle.", "Holds two companies or carries an engine."),
-        BuildingKind::Gatehouse => ("Opens for you and your allies.", "Auto shuts it when an enemy comes near."),
+        BuildingKind::Gatehouse => ("Opens for you and your allies.", "Auto shuts it when an enemy comes near. Enemies on top of it open it."),
         BuildingKind::Ditch => ("Stops engines and slows men.", "Joined to fresh water it floods, and then nothing crosses."),
         BuildingKind::PitchTrench => ("Hidden until a fire arrow lights it.", "Burns for 20 seconds. Mud and rain spoil it."),
         BuildingKind::Well => ("Clean water. Lifts the mood of houses it reaches.", "Cheap and small. Set it among the houses."),

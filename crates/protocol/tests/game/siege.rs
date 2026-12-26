@@ -98,6 +98,22 @@ fn a_company_goes_up_its_ladder_and_down_into_the_yard() {
 }
 
 #[test]
+fn who_has_taken_a_wall_by_ladder_gets_down_within_though_there_is_no_stair() {
+    let mut app = meadow(70);
+    castle(&mut app);
+    let stair = piece(&app, (35, 28));
+    let e = entity(app.world(), stair).unwrap();
+    app.world_mut().entity_mut(e).despawn();
+    let foe = raise(&mut app, 2, CompanyKind::SpearGuard, (46, 32), 8);
+    against(&mut app, 2, foe, Task::Occupy, (36, 32));
+    tick(&mut app, 3000);
+    assert_eq!(aloft(&app, foe), strength(&app, foe), "the wall was not taken");
+    send(&mut app, 2, &[foe], Task::March, (30, 32));
+    tick(&mut app, 900);
+    assert_eq!(inside(&app, foe), strength(&app, foe), "{:?}", part::<Route>(&app, foe));
+}
+
+#[test]
 fn a_plain_march_onto_ones_own_wall_mans_it_from_without_and_within() {
     for from in [(30, 32), (16, 30)] {
         let mut app = meadow(70);

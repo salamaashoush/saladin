@@ -193,6 +193,36 @@ fn it_goes_for_the_gate_that_is_falling_down() {
     assert_eq!(walls, 0, "it hacks at sound walls beside a broken gate");
 }
 
+#[test]
+fn it_climbs_a_low_wall_and_lets_the_others_in() {
+    // Where rocks part the gate from the wall, all go over by the ladders.
+    for rocks in [false, true] {
+        let put: &[_] = if rocks { &[(84, 93, 1, 1, '#'), (84, 97, 1, 1, '#')] } else { &[] };
+        let mut app = field(meadow(put), &[(hard(Persona::Besieger), 0), (Control::Human, 1)]);
+        let gate = raise_piece(app.world_mut(), 2, BuildingKind::Gatehouse, t(84, 94), 1, 1);
+        for n in 84..=106 {
+            for at in [t(n, 84), t(n, 106), t(84, n), t(106, n)] {
+                let free = app.world().resource::<Works>().cell(at).is_none();
+                if free && app.world().resource::<Map>().passable(Domain::Land, at) {
+                    raise_piece(app.world_mut(), 2, BuildingKind::Wall, at, 0, 1);
+                }
+            }
+        }
+        push(&mut app, 2, C::SetGate { building: gate, stance: GateStance::Shut });
+        let host = army(&mut app, 1, CompanyKind::Sergeants, 4, 60, 88);
+        look_at_castle(&mut app);
+        let open = |a: &App| get::<Gate>(a.world(), gate).is_some_and(|g| g.open);
+        let within_walls = |a: &App, id: u64| at(a, id).is_some_and(|p| p.x > 85 && p.x < 106 && p.y > 85 && p.y < 106);
+        let mut opened = false;
+        let came = within(&mut app, 420, |a| {
+            opened |= open(a);
+            host.iter().filter(|&&id| within_walls(a, id)).count() >= 3
+        });
+        assert!(came.is_some(), "rocks {rocks}: {:?}\n{}", host.iter().map(|&id| at(&app, id)).collect::<Vec<_>>(), told(&app, 1));
+        assert_eq!(opened, !rocks);
+    }
+}
+
 fn wagon(app: &mut App, x: i32, y: i32) -> u64 {
     let id = spawn_settler(app.world_mut(), 2, t(x, y).centre());
     let e = entity(app.world(), id).unwrap();

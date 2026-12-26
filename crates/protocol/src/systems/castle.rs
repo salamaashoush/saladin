@@ -108,7 +108,8 @@ impl Works {
                 down == up.step(dx, dy)
             }
             Footing::Climb(_) | Footing::Gate(_) => welcome,
-            _ => c.ladder == Some(down),
+            // Whoever has come up a ladder lets himself down by it on any side.
+            _ => c.ladder.is_some_and(|foot| foot == down || !going_up),
         }
     }
 

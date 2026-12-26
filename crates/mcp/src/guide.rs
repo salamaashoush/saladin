@@ -82,7 +82,8 @@ const WAR: &str = "\
 - Far from a store of your own a host eats your food and tires; build a camp or a store on the way. In dry country keep
   near wells and rivers: thirst breaks an army before the enemy does.
 - Near a store, `refill` fills up companies out of your settlers.
-- Walls stop men, not stones. Foot climbs low walls with ladders (`enter` the wall), rams and mangonels break gates and
+- Walls stop men, not stones. Foot climbs low walls with ladders (`enter` the wall) and goes down
+  inside by them. Men who `enter` an enemy gatehouse from the wall open it to all the rest. Rams and mangonels break gates and
   towers. Pitch trenches burn.
 - Surround an enemy place and after a while you may offer it terms: it falls without a storm.
 - Men on walls and in towers shoot further and are hard to hit. `enter` puts them there.

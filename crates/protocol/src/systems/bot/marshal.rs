@@ -11,6 +11,7 @@ use saladin_sim::companies::{COMPANY_MIN, Role};
 use saladin_sim::mind::{
     Doubt, Duty, Goal, Lesson, Method, PLAN_STEPS, Plan, Post, Reason, Seen, Spot, Step, Test, Turn,
 };
+use saladin_sim::planner::breach::windlass;
 use saladin_sim::planner::odds::points;
 use saladin_sim::structures::Footing;
 use saladin_sim::{
@@ -381,7 +382,8 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         Step::Breach { target } | Step::Storm { target } => {
             assault(world, desk, h, mind, &p, target, matches!(now.step, Step::Storm { .. }));
-            tested(world, h, mind, &p, now.test, late)
+            let within = matches!(now.step, Step::Breach { .. }) && (holds_gate(world, h, p.against).is_some() || over_wall(world, h, p.against));
+            if within { How::Done } else { tested(world, h, mind, &p, now.test, late) }
         }
         Step::Offer { target } => {
             if get::<Siege>(world, target).is_some_and(|s| s.by == h.player && s.terms == Terms::None) {
@@ -559,6 +561,22 @@ fn strike(desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, at: Tile) {
 
 /// Engines and men with tools at the piece, bows behind them, horse further off
 /// to meet whoever comes out.
+/// One of our companies stands on a gatehouse of this lord and has it open.
+fn holds_gate(world: &World, h: &Hand, lord: u64) -> Option<u64> {
+    let sight = world.resource::<Vision>().0.get(usize::from(h.team))?;
+    let opened = |id| sight.recall(id).is_some_and(|m| m.owner == lord && m.kind == BuildingKind::Gatehouse && m.open);
+    h.bands.iter().find(|b| b.aloft >= 2 && opened(b.order.subject)).map(|b| b.id)
+}
+
+/// A company is up on this lord's wall where no gate can be reached: it goes down
+/// into the castle by its ladders, and the others follow.
+fn over_wall(world: &World, h: &Hand, lord: u64) -> bool {
+    let sight = world.resource::<Vision>().0.get(usize::from(h.team));
+    let walls: Vec<_> = sight.iter().flat_map(|s| &s.memory).filter(|w| w.owner == lord).copied().collect();
+    let up = |b: &&Own| b.aloft * 2 > b.men && walls.iter().any(|w| w.id == b.order.subject);
+    h.bands.iter().filter(up).any(|b| windlass(&walls, b.at).is_none())
+}
+
 fn assault(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, target: u64, storm: bool) {
     let sight = world.resource::<Vision>().0.get(usize::from(h.team));
     let Some(m) = sight.and_then(|s| s.recall(target)).copied() else { return };
@@ -566,10 +584,25 @@ fn assault(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, 
     let at = saladin_sim::placement::centre(m.kind, m.at, m.facing);
     let climb = p.method == Method::Escalade && !storm && saladin_sim::fortress::ladders_reach(m.kind, m.level);
     let ground = desk.study.ground();
+    // Whoever is up goes along the wall and opens the gate. While the rest go in by
+    // it, one company sees to it that it stays open.
+    let walls: Vec<_> = sight.iter().flat_map(|s| &s.memory).filter(|w| w.owner == m.owner).copied().collect();
+    let storms = |b: &Own| matches!(company_def(b.kind).role, Role::Foot | Role::Horse);
+    let keeper = holds_gate(world, h, m.owner).filter(|&k| f.ids.iter().filter_map(|&id| h.band(id)).any(|b| b.id != k && storms(b)));
+    let gate_for = |b: &Own| {
+        let up = b.aloft * 2 >= b.men && company_def(b.kind).role == Role::Foot;
+        let goes = if storm { keeper == Some(b.id) } else { up };
+        goes.then(|| windlass(&walls, b.at)).flatten()
+    };
     for &id in &f.ids {
         let Some(b) = h.band(id) else { continue };
         let role = company_def(b.kind).role;
+        let gate = gate_for(b).and_then(|g| walls.iter().find(|w| w.id == g));
         let bid = match role {
+            _ if let Some(g) = gate => {
+                let top = saladin_sim::placement::centre(g.kind, g.at, g.facing);
+                Bid { post: Post::Host, task: Task::Occupy, at: top, subject: g.id }
+            }
             Role::Foot if climb => Bid { post: Post::Host, task: Task::Occupy, at, subject: target },
             Role::Foot | Role::Engine => Bid { post: Post::Host, task: Task::Attack, at, subject: target },
             Role::Missile if storm && b.kind != saladin_sim::CompanyKind::Naffatun => {

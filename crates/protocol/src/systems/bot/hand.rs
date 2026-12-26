@@ -33,6 +33,8 @@ pub struct Own {
     pub host: u64,
     /// Every man of it is in there.
     pub inside: bool,
+    /// So many of its men are up on a wall.
+    pub aloft: i32,
     pub fresh: bool,
     pub honours: u8,
     pub trait_: Option<Trait>,
@@ -254,11 +256,12 @@ fn own(world: &World, id: u64, tick: u64) -> Option<Own> {
     let c = get::<Company>(world, id)?;
     let men = get::<Men>(world, id)?;
     let (mut sum, mut n, mut host) = (V2::ZERO, 0, 0);
-    let (mut hp, mut whole, mut housed) = (0, 0, 0);
+    let (mut hp, mut whole, mut housed, mut aloft) = (0, 0, 0, 0);
     for e in men.iter() {
         if let Some(b) = world.get::<Body>(e) {
             sum = sum.add(b.pos);
             n += 1;
+            aloft += i32::from(b.layer == saladin_sim::Layer::Walkway);
         }
         if let Some(h) = world.get::<Housed>(e) {
             (host, housed) = (h.host, housed + 1);
@@ -287,6 +290,7 @@ fn own(world: &World, id: u64, tick: u64) -> Option<Own> {
         order: get::<Orders>(world, id)?.now,
         host,
         inside: housed == n,
+        aloft,
         fresh: tick >= drill.ready_at && drill.drill == Drill::None,
         honours: c.honours,
         trait_: c.trait_,

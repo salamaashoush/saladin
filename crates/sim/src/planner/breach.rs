@@ -6,7 +6,7 @@ use super::odds::Band;
 use crate::combat::blow;
 use crate::companies::{CompanyKind, Role, company_def};
 use crate::enums::ArmorClass;
-use crate::fortress::{CREW, LADDER_SECS, STORMERS, Tool, bite, burn_secs, door_secs, ladders_reach, sap_secs};
+use crate::fortress::{CREW, LADDER_SECS, STAIR_FOOT, STORMERS, Tool, bite, burn_secs, door_secs, height, ladders_reach, sap_secs};
 use crate::map::{GameMap, Tile};
 use crate::math::{Fx, V2, dist2};
 use crate::mind::Method;
@@ -15,7 +15,7 @@ use crate::sight::Memory;
 use crate::structures::{BuildState, BuildingKind, Footing, structure_def};
 use crate::map::Domain;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 /// Tiles from the middle of a castle that count as before it.
 const REACH: i32 = 36;
@@ -173,7 +173,7 @@ pub fn way_in(map: &GameMap, pieces: &[Memory], goal: Tile, from: V2, means: &Me
             break;
         }
         let t = corner.step(c as i32 % SIDE, c as i32 / SIDE);
-        for (dx, dy) in crate::fortress::STAIR_FOOT {
+        for (dx, dy) in STAIR_FOOT {
             let n = t.step(dx, dy);
             let Some(i) = index(n) else { continue };
             let mut step = if map.passable(Domain::Land, n) {
@@ -232,6 +232,28 @@ pub fn way_in(map: &GameMap, pieces: &[Memory], goal: Tile, from: V2, means: &Me
     })
 }
 
+/// The gatehouse men who have come up at `from` can walk to along the tops of the
+/// walls. Whoever stands on it has the windlass, and lets the others in.
+pub fn windlass(pieces: &[Memory], from: V2) -> Option<u64> {
+    let tops: BTreeMap<Tile, &Memory> = pieces
+        .iter()
+        .filter(|m| m.state == BuildState::Standing && height(m.kind, m.level) > 0)
+        .flat_map(|m| covered(m.kind, m.at, m.facing).map(move |t| (t, m)))
+        .collect();
+    let near = |t: &Tile| (dist2(t.centre(), from), *t);
+    let first = tops.keys().copied().min_by_key(near).filter(|t| near(t).0 <= 4)?;
+    let mut seen = BTreeSet::from([first]);
+    let mut line = VecDeque::from([first]);
+    while let Some(t) = line.pop_front() {
+        let m = tops[&t];
+        if m.kind == BuildingKind::Gatehouse {
+            return Some(m.id);
+        }
+        line.extend(STAIR_FOOT.iter().map(|&(x, y)| t.step(x, y)).filter(|n| tops.contains_key(n) && seen.insert(*n)));
+    }
+    None
+}
+
 /// The goal itself is what we came for, not something in the way.
 fn own_house(m: &Memory, goal: Tile) -> bool {
     covered(m.kind, m.at, m.facing).any(|t| t == goal)
@@ -288,6 +310,18 @@ mod tests {
         let foot = way_in(&map, &castle(1), KEEP, south(), &Means { foot: 24, ..Means::default() }).unwrap();
         assert!(matches!(foot.blows[0].how, Method::Escalade | Method::Direct), "{foot:?}");
         assert_eq!(way_in(&map, &high, KEEP, south(), &Means::default()), None, "horse cannot climb");
+    }
+
+    #[test]
+    fn the_windlass_is_reached_only_along_an_unbroken_wall() {
+        let mut walls = castle(1);
+        let up = Tile::new(38, 45).centre();
+        assert_eq!(windlass(&walls, up), Some(2));
+        assert_eq!(windlass(&walls, Tile::new(30, 45).centre()), None, "nobody is up there");
+        walls.retain(|m| m.at != Tile::new(38, 50));
+        assert_eq!(windlass(&walls, up), Some(2), "the other way round is whole");
+        walls.retain(|m| m.at != Tile::new(38, 42));
+        assert_eq!(windlass(&walls, up), None);
     }
 
     #[test]
