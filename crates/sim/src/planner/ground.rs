@@ -18,6 +18,9 @@ const AROUND: [(i32, i32); 8] = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 
 pub const NARROW: u8 = 6;
 
 /// How hard a kind of country dries men out: 0 wet, 1 steppe, 2 desert.
+/// Square of how far from the water a halt to drink may be.
+const BRINK: u8 = 16;
+
 fn dryness(cover: Biome) -> u8 {
     match cover {
         Biome::Desert | Biome::Dunes | Biome::Hammada | Biome::SaltFlat | Biome::Wadi => 2,
@@ -102,7 +105,7 @@ impl Ground {
             let middle = corner.step(CELL / 2, CELL / 2).centre();
             let (mut sum, mut open, mut dry, mut trees) = (Fx::ZERO, 0i32, 0i32, 0i32);
             let mut best: Option<(Fx, Tile)> = None;
-            let mut pool: Option<(Fx, Tile)> = None;
+            let mut pool: Option<(u8, Fx, Tile)> = None;
             for t in (0..CELL * CELL).map(|n| corner.step(n % CELL, n / CELL)).filter(|&t| map.contains(t)) {
                 let info = map.tile(t);
                 g.ford[c] |= info.cover == Biome::Ford;
@@ -118,8 +121,9 @@ impl Ground {
                 if best.is_none_or(|b| rank < b) {
                     best = Some(rank);
                 }
-                if springs.near(t.centre()) && pool.is_none_or(|b| rank < b) {
-                    pool = Some(rank);
+                // A crowd that halts here spreads out, and all of it should reach the water.
+                if let Some(off) = springs.off(t).filter(|&off| off <= BRINK && pool.is_none_or(|b| (off, rank.0, t) < b)) {
+                    pool = Some((off, rank.0, t));
                 }
             }
             let Some((_, foot)) = best else { continue };
@@ -130,7 +134,7 @@ impl Ground {
             g.dry[c] = ((dry * 2 + open) / (2 * open)) as u8;
             g.hides[c] = trees * 2 >= open;
             region[c] = map.region(Domain::Land, foot.centre());
-            g.drink[c] = pool.map(|p| p.1).filter(|t| map.region(Domain::Land, t.centre()) == region[c]);
+            g.drink[c] = pool.map(|p| p.2).filter(|t| map.region(Domain::Land, t.centre()) == region[c]);
         }
         if g.parted {
             g.launch(map, &mut region);

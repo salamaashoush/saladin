@@ -685,7 +685,7 @@ fn wait_at_home(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64]) {
 /// Beyond the gate there may be nothing to drink: whoever is dry goes in to the
 /// nearest well and stays by it until he has had his fill. Gives back the others.
 fn water_at_home(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64], post: Post) -> Vec<u64> {
-    let reach = saladin_sim::water::CISTERN_REACH - Fx::ONE;
+    let reach = saladin_sim::water::DRINK_REACH - Fx::ONE;
     let mut wells = vec![h.seat];
     wells.extend(h.standing(BuildingKind::Well).map(|w| w.b.centre()));
     let mut rest = Vec::new();

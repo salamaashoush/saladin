@@ -5,7 +5,7 @@ use crate::*;
 use saladin_sim::companies::Role;
 use saladin_sim::mood::{DESERT_AFTER, DESERT_SECS, GARRISON_HUNGERS};
 use saladin_sim::supply::{self, WELL_RADIUS, company_bill, due, nerve_ceiling, ration, strain};
-use saladin_sim::water::{CISTERN_REACH, DRINK, Springs, THIRST_MAX, aridity, thirst_rate};
+use saladin_sim::water::{DRINK, DRINK_REACH, Springs, THIRST_MAX, aridity, thirst_rate};
 use saladin_sim::{
     Boon, BuildingKind, Call, Domain, Drill, Faction, Fx, Good, SiteKind, Task, Tile, company_def, dist, dist2, hostile,
 };
@@ -176,7 +176,7 @@ fn nearest(lay: &Lay, owner: u64, at: V2) -> (u64, Option<Fx>) {
 /// Seats, camps and town wells of one's own side, the City for whoever holds it, and any well
 /// an enemy does not.
 fn cistern_near(lay: &Lay, team: u8, at: V2) -> bool {
-    let close = |p: V2| dist2(p, at) <= CISTERN_REACH * CISTERN_REACH;
+    let close = |p: V2| dist2(p, at) <= DRINK_REACH * DRINK_REACH;
     let ours = |owner: u64| owner != 0 && !hostile(lay.team(owner), team);
     lay.posts.iter().any(|p| {
         matches!(p.kind, BuildingKind::Keep | BuildingKind::Camp) && ours(p.owner) && close(p.at)

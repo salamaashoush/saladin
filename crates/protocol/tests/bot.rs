@@ -780,6 +780,41 @@ fn a_host_that_musters_before_a_desert_town_goes_in_to_drink() {
 }
 
 #[test]
+fn a_large_host_all_drinks_at_one_small_pool() {
+    let map = meadow(&[(0, 0, SIDE, SIDE, 'd'), (55, 55, 2, 2, '=')]);
+    let mut app = field(map, &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
+    let host = army(&mut app, 1, CompanyKind::Turcopoles, 9, 36, 40);
+    for &c in &host {
+        get_mut::<Supply>(app.world_mut(), c).unwrap().thirst = fx!("80");
+    }
+    let drink = Plan {
+        goal: Goal::Besiege,
+        method: Method::Direct,
+        subject: 0,
+        against: 2,
+        spot: mind::Spot::Seat,
+        place: t(95, 95),
+        reason: Reason::Growing,
+        doubts: Vec::new(),
+        steps: vec![PlannedStep { step: Step::Drink { at: t(52, 53) }, test: Test::Elapsed, patience: 100_000 }],
+        at: 0,
+        made: 0,
+        since: 0,
+        hope: 50,
+        worth: Fx::ZERO,
+    };
+    let mut best = vec![Fx::MAX; host.len()];
+    for _ in 0..60 {
+        get_mut::<Mind>(app.world_mut(), 1).unwrap().plan = Some(drink.clone());
+        run(&mut app, SECOND);
+        for (least, &c) in best.iter_mut().zip(&host) {
+            *least = get::<Supply>(app.world(), c).map_or(Fx::ZERO, |s| s.thirst).min(*least);
+        }
+    }
+    assert!(best.iter().all(|&t| t < 15), "somebody never drank: {best:?}");
+}
+
+#[test]
 fn it_goes_past_the_yards_and_storms_the_keep() {
     let mut app = against(hard(Persona::Zealot));
     let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);

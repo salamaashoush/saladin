@@ -4,10 +4,8 @@ use crate::math::{Fx, V2};
 
 pub const THIRST_MAX: Fx = crate::fx!("100");
 pub const THIRSTY: Fx = crate::fx!("60");
-/// Within this of fresh water a company drinks.
-pub const DRINK_REACH: Fx = crate::fx!("6");
-/// Within this of a seat, a camp or a well a company drinks.
-pub const CISTERN_REACH: Fx = crate::fx!("10");
+/// Within this of fresh water, a seat, a camp or a well a company drinks.
+pub const DRINK_REACH: Fx = crate::fx!("10");
 /// Thirst quenched in a second of drinking.
 pub const DRINK: Fx = crate::fx!("10");
 
@@ -42,13 +40,16 @@ pub fn parched(thirst: Fx) -> bool {
 /// Where the ground itself gives water, tile by tile.
 pub struct Springs {
     size: i32,
-    wet: Vec<bool>,
+    /// Square of the way to the water, `DRY` where it is out of reach.
+    far: Vec<u8>,
 }
+
+const DRY: u8 = u8::MAX;
 
 impl Springs {
     pub fn of(map: &GameMap) -> Springs {
         let size = map.size();
-        let mut wet = vec![false; (size * size) as usize];
+        let mut far = vec![DRY; (size * size) as usize];
         let reach: i32 = DRINK_REACH.to_num();
         let disc: Vec<(i32, i32)> = (-reach..=reach)
             .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
@@ -62,17 +63,21 @@ impl Springs {
             }
             for &(dx, dy) in &disc {
                 if let Some(j) = map.index(t.step(dx, dy)) {
-                    wet[j] = true;
+                    far[j] = far[j].min((dx * dx + dy * dy) as u8);
                 }
             }
         }
-        Springs { size, wet }
+        Springs { size, far }
     }
 
     pub fn near(&self, at: V2) -> bool {
-        let t = Tile::under(at);
+        self.off(Tile::under(at)).is_some()
+    }
+
+    /// How far a tile is from the water it is within reach of, squared.
+    pub fn off(&self, t: Tile) -> Option<u8> {
         let inside = t.tx >= 0 && t.ty >= 0 && t.tx < self.size && t.ty < self.size;
-        inside && self.wet[(t.ty * self.size + t.tx) as usize]
+        inside.then(|| self.far[(t.ty * self.size + t.tx) as usize]).filter(|&far| far != DRY)
     }
 }
 
