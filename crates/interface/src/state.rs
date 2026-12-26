@@ -16,6 +16,8 @@ pub struct Nav {
     pub from: Page,
     pub overlay: Option<Overlay>,
     pub drawer: Option<Drawer>,
+    /// The question the council was told to keep for later.
+    pub put_by: Option<saladin_sim::Moment>,
     /// The build menu is open, and has the letters.
     pub building: bool,
     pub build: Trade,
@@ -39,6 +41,7 @@ impl Default for Nav {
             from: Page::Title,
             overlay: None,
             drawer: None,
+            put_by: None,
             building: false,
             build: Trade::Hearth,
             results: ResultsTab::Story,

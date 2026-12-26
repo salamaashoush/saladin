@@ -32,6 +32,8 @@ pub enum UiAction {
     Lower,
     Drawer(Drawer),
     ShutDrawer,
+    /// Leave the council's question for later; it waits in its drawer.
+    PutBy(saladin_sim::Moment),
     BuildTab(Trade),
     ShowBuild(bool),
     ResultsTab(ResultsTab),

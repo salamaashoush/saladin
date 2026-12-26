@@ -446,6 +446,11 @@ fn carry_out(
                 cues.write(Cue::Unroll);
                 None
             }
+            A::PutBy(question) => {
+                m.nav.put_by = Some(question);
+                cues.write(Cue::Fold);
+                None
+            }
             A::ShutDrawer => {
                 m.nav.drawer = None;
                 cues.write(Cue::Fold);

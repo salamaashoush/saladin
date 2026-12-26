@@ -374,11 +374,23 @@ fn council(c: &Common, war: &WarFacts) -> El {
             .kid(spacer())
             .kid(text(if past { "answered" } else { "help will be offered" }, Type::Small))
     });
+    let asked = war.council.map(|m| {
+        col(space::SMALL)
+            .surface(Surface::vellum(l))
+            .pad(18., 16.)
+            .kid(text(words::moment(m).0, Type::Title).px(22.).tint(theme::RUBRIC))
+            .kids(super::letters::choices(l, m, c.me.faction))
+    });
+    let settled = asked.is_none();
+    let moments = moments.filter(|_| settled);
     kit::titled(l, "Council and calls", Icon::Council, Some(kit::close(l, UiAction::ShutDrawer)))
+        .maybe(asked)
         .kids(moments)
-        .kid(kit::section("Calls for help"))
-        .kids(calls)
-        .kid(prose("Whoever loses is offered help. It is never enough to win by itself.", Type::Small))
+        .when(settled, |e| {
+            e.kid(kit::section("Calls for help"))
+                .kids(calls)
+                .kid(prose("Whoever loses is offered help. It is never enough to win by itself.", Type::Small))
+        })
 }
 
 fn help(c: &Common) -> El {

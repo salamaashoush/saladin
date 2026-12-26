@@ -1,7 +1,7 @@
 //! What is read and answered: the council, a call for help, siege terms.
 
 use super::{Common, common_changed};
-use crate::action::UiAction;
+use crate::action::{Drawer, UiAction};
 use crate::art::{Icon, Surface};
 use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::war::{SiegeFact, WarFacts};
@@ -12,7 +12,7 @@ use crate::words;
 use bevy::prelude::*;
 use saladin_protocol::{PlayerCommand, Terms};
 use saladin_sim::rules::MAX_PLAYERS;
-use saladin_sim::{Choice, V2};
+use saladin_sim::{Choice, Faction, Moment, V2};
 
 const WIDE: f32 = 640.;
 
@@ -31,6 +31,14 @@ fn entry(l: &Livery, device: Icon, name: &str, line: &str, act: UiAction, first:
         .kid(text(name, Type::Heading).px(19.).tint(theme::RUBRIC).middle())
         .kid(prose(line, Type::Body).tint(theme::SCRIPT).middle());
     if first { e.first() } else { e }
+}
+
+/// The two answers to a question of the council.
+pub fn choices(l: &Livery, m: Moment, side: Faction) -> impl Iterator<Item = El> {
+    Choice::ALL.iter().map(move |&ch| {
+        let (device, name, line) = words::choice(m, side, ch);
+        entry(l, device, name, line, UiAction::Command(PlayerCommand::Choose { choice: ch }), false)
+    })
 }
 
 fn time_left(seconds: i32, of: i32) -> El {
@@ -63,16 +71,15 @@ fn letter(c: Common, war: Res<WarFacts>) -> Option<El> {
             .w(WIDE)
             .motion(Motion::Slide(Vec2::new(0., 50.)))
     };
-    let body = if let Some(m) = war.council {
+    // In its open drawer the question is asked there.
+    let asked = war.council.filter(|m| c.nav.put_by != Some(*m) && c.nav.drawer != Some(Drawer::Council));
+    let body = if let Some(m) = asked {
         let (title, ask) = words::moment(m);
-        let both = Choice::ALL.iter().map(|&ch| {
-            let (device, name, line) = words::choice(m, c.me.faction, ch);
-            entry(l, device, name, line, UiAction::Command(PlayerCommand::Choose { choice: ch }), false)
-        });
+        let later = kit::icon_button(l, Icon::Close, 30., UiAction::PutBy(m), Tip::new("Decide later", "The question waits under Council, above."));
         sheet(1)
-            .kid(head(title, Icon::Council, None))
+            .kid(head(title, Icon::Council, Some(later)))
             .kid(kit::ink(ask, Type::Voice))
-            .kid(row(space::BASE).align(AlignItems::Stretch).kids(both))
+            .kid(row(space::BASE).align(AlignItems::Stretch).kids(choices(l, m, c.me.faction)))
             .kid(kit::ink("It holds for the whole war. Take your time: nothing stops while you think.", Type::Small))
     } else if let Some((offer, left)) = &war.offer {
         let calls = offer.calls.map(|call| {
