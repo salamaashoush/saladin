@@ -277,7 +277,7 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
     };
     let dug = || scene.props.iter().chain(scene.standing.iter()).filter_map(|draw| Some((draw.id, dug_up(draw)?)));
     let mut now: Vec<ActorId> = trodden().map(|(draw, _)| draw.id).chain(dug().map(|(id, _)| id)).collect();
-    now.extend(scene.grounds.iter().map(|dug| (dug.look as u64) << 40 | (dug.at.y as u64) << 20 | dug.at.x as u64));
+    now.extend(scene.grounds.iter().map(|dug| (dug.look as u64) << 40 | ((dug.at.y * 4.0) as u64) << 20 | (dug.at.x * 4.0) as u64));
     now.sort_unstable();
     if *known == now && !log.cleared {
         return;
@@ -286,10 +286,13 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
     log.yards = trodden()
         .map(|(draw, skirt)| Stamp::yard(draw.at.xz(), CATALOGUE.structure(draw.look).size * 0.5 + skirt))
         .chain(dug().map(|(_, stamp)| stamp))
-        .chain(scene.grounds.iter().map(|dug| match dug.look {
-            GroundLook::Road => Stamp::paving(dug.at, 0.98),
-            GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 0.45, 0.6), ..Stamp::yard(dug.at, 1.0) },
-            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.55, 0.0, 0.6), ..Stamp::yard(dug.at, 0.9) },
+        .chain(scene.grounds.iter().map(|dug| {
+            let laid = match dug.look {
+                GroundLook::Road => Stamp::paving(dug.at, 0.98),
+                GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 0.45, 0.6), ..Stamp::yard(dug.at, 1.0) },
+                GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.55, 0.0, 0.6), ..Stamp::yard(dug.at, 0.9) },
+            };
+            Stamp { turn: dug.slant.map_or(laid.turn, Vec2::normalize), ..laid }
         }))
         .collect();
     log.yards_changed = true;

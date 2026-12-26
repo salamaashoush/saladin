@@ -290,7 +290,8 @@ fn dangers(counsel: &Counsel) -> Option<El> {
 
 fn ledger(c: Common, facts: (Res<TownFacts>, Res<ArmyFacts>, Res<FocusFacts>, Res<WarFacts>), counsel: Res<Counsel>, mode: Res<Mode>) -> Option<El> {
     let (f, a, focus, war) = facts;
-    if !c.clear() || f.standing.is_empty() {
+    // The fallen have no town left to count.
+    if !c.clear() || c.me.fallen && !c.me.watching || f.standing.is_empty() {
         return None;
     }
     let l = &c.me.livery;

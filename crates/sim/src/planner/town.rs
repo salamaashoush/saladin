@@ -460,7 +460,7 @@ impl<S: Site> Town<'_, S> {
             })
         });
         roomy
-            && placement::covered(kind, at, 0).all(|t| !self.ground.deposit(t))
+            && placement::covered(kind, at, 0).all(|t| self.ground.deposit(t).is_none())
             && placement::check(self.map, self.site, kind, at, 0).is_ok()
     }
 }
@@ -511,8 +511,8 @@ mod tests {
             let on = |p: &&Piece| placement::covered(p.kind, p.at, p.facing).any(|c| c == t);
             self.pieces.iter().find(on).map(|p| (p.kind, true))
         }
-        fn deposit(&self, _: Tile) -> bool {
-            false
+        fn deposit(&self, _: Tile) -> Option<NodeKind> {
+            None
         }
         fn has(&self, kind: BuildingKind) -> bool {
             self.pieces.iter().any(|p| p.kind == kind)

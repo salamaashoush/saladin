@@ -35,7 +35,7 @@ pub fn plot(map: &Map, ground: &Ground, works: Option<&Works>, t: Tile) -> Plot 
         };
     }
     match () {
-        _ if ground.deposit(t) => Plot::Bad,
+        _ if ground.deposit(t).is_some() => Plot::Bad,
         _ if map.buildable(t) => Plot::Free,
         _ => Plot::Rough,
     }
@@ -49,7 +49,7 @@ fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
     let (near, want, far) = town::girth(h.ch);
     let t = &mut mind.wits.town;
     (t.laid, t.keep, t.front) = (true, Some(keep), first);
-    let near_by = |n: &&saladin_sim::map::NodeSeed| dist2(n.pos, h.seat) < 60 * 60 && ground.deposit(Tile::under(n.pos));
+    let near_by = |n: &&saladin_sim::map::NodeSeed| dist2(n.pos, h.seat) < 60 * 60 && ground.deposit(Tile::under(n.pos)).is_some();
     let deposits: Vec<Tile> = desk.map.nodes().iter().filter(near_by).map(|n| Tile::under(n.pos)).collect();
     let mut best: Option<(usize, u8, castle::Line)> = None;
     // Passes better left outside, since no gate can stand in them.

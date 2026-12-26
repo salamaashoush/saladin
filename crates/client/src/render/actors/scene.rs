@@ -349,7 +349,10 @@ pub enum GroundLook {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroundDraw {
     pub look: GroundLook,
+    /// The middle of the line it is a length of, within its tile.
     pub at: Vec2,
+    /// The way that line lies off the middle of the tile, where it runs aslant.
+    pub slant: Option<Vec2>,
     /// How much of the work is done, from zero to one.
     pub done: f32,
     /// The water has found it.

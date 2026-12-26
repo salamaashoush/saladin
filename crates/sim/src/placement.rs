@@ -60,8 +60,8 @@ impl std::fmt::Display for Fault {
 pub trait Site {
     /// The piece covering a tile and whether it is his own.
     fn piece(&self, t: Tile) -> Option<(BuildingKind, bool)>;
-    /// A resource deposit lies on the tile.
-    fn deposit(&self, t: Tile) -> bool;
+    /// What the tile has to give.
+    fn deposit(&self, t: Tile) -> Option<NodeKind>;
     fn has(&self, kind: BuildingKind) -> bool;
     /// Centres of his standing buildings.
     fn anchors(&self) -> &[V2];
@@ -142,6 +142,14 @@ pub fn bears(map: &GameMap, kind: BuildingKind, t: Tile) -> bool {
         || def.pen == Pen::Line && map.passable(Domain::Land, t)
 }
 
+/// Whether what nature left there lets this kind of piece stand. Nobody digs hard
+/// by a boulder, or it would come down on him.
+fn cleared(site: &impl Site, kind: BuildingKind, t: Tile) -> bool {
+    let rock = |t: Tile| matches!(site.deposit(t), Some(NodeKind::Stone | NodeKind::Iron | NodeKind::Gold));
+    let digs = matches!(kind, BuildingKind::Ditch | BuildingKind::PitchTrench);
+    site.deposit(t).is_none() && !(digs && (-1..=1).any(|y| (-1..=1).any(|x| rock(t.step(x, y)))))
+}
+
 /// Every reason a piece cannot stand here, in the order a player should hear.
 pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, facing: u8) -> Result<(), Fault> {
     let def = structure_def(kind);
@@ -160,7 +168,7 @@ pub fn check(map: &GameMap, site: &impl Site, kind: BuildingKind, at: Tile, faci
         if !bears(map, kind, t) {
             return Err(Fault::BadGround);
         }
-        if site.deposit(t) || site.piece(t).is_some_and(|(old, own)| !(own && replaces(kind, old))) {
+        if !cleared(site, kind, t) || site.piece(t).is_some_and(|(old, own)| !(own && replaces(kind, old))) {
             return Err(Fault::Occupied);
         }
         soil += map.tile(t).soil;
@@ -296,7 +304,7 @@ pub fn line_on(corners: &[Tile], thick: u8, holds: impl Fn(Tile) -> bool) -> Vec
 
 /// Where a line drawn through `corners` comes to stand.
 pub fn laid(map: &GameMap, site: &impl Site, kind: BuildingKind, corners: &[Tile], thick: u8) -> Vec<Tile> {
-    line_on(corners, thick, |t| map.contains(t) && bears(map, kind, t) && !site.deposit(t))
+    line_on(corners, thick, |t| map.contains(t) && bears(map, kind, t) && cleared(site, kind, t))
 }
 
 /// Tiles from tower to tower along a drawn curtain: a bowshot covers the wall
@@ -498,14 +506,15 @@ mod tests {
     struct Town {
         pieces: Vec<(Tile, BuildingKind, bool)>,
         anchors: Vec<V2>,
+        nature: Vec<(Tile, NodeKind)>,
     }
 
     impl Site for Town {
         fn piece(&self, t: Tile) -> Option<(BuildingKind, bool)> {
             self.pieces.iter().find(|p| p.0 == t).map(|p| (p.1, p.2))
         }
-        fn deposit(&self, _: Tile) -> bool {
-            false
+        fn deposit(&self, t: Tile) -> Option<NodeKind> {
+            self.nature.iter().find(|n| n.0 == t).map(|n| n.1)
         }
         fn has(&self, kind: BuildingKind) -> bool {
             kind != BuildingKind::PitchWorks
@@ -516,7 +525,7 @@ mod tests {
     }
 
     fn town() -> Town {
-        Town { pieces: Vec::new(), anchors: vec![Tile::new(4, 4).centre()] }
+        Town { pieces: Vec::new(), anchors: vec![Tile::new(4, 4).centre()], nature: Vec::new() }
     }
 
     fn curtain(tiles: impl IntoIterator<Item = Tile>) -> Town {
@@ -643,6 +652,22 @@ mod tests {
         assert_eq!(check(&map, &t, BuildingKind::House, wall, 0), Err(Fault::Occupied));
         t.pieces[0].2 = false;
         assert_eq!(check(&map, &t, BuildingKind::Tower, wall, 0), Err(Fault::Occupied));
+    }
+
+    #[test]
+    fn nobody_digs_hard_by_a_boulder() {
+        let map = GameMap::from_ascii(&(".".repeat(20) + "\n").repeat(20));
+        let t = Tile::new;
+        let site = Town { nature: vec![(t(8, 8), NodeKind::Stone), (t(16, 8), NodeKind::Timber)], ..town() };
+        let may = |kind, at| check(&map, &site, kind, at, 0);
+        assert_eq!(may(BuildingKind::Ditch, t(9, 9)), Err(Fault::Occupied));
+        assert_eq!(may(BuildingKind::Ditch, t(10, 8)), Ok(()));
+        assert_eq!(may(BuildingKind::Wall, t(9, 9)), Ok(()), "a wall may lean on it");
+        assert_eq!(may(BuildingKind::Ditch, t(17, 8)), Ok(()), "a tree is no boulder");
+        // A slanting line takes the other tile of the step.
+        let line = laid(&map, &site, BuildingKind::Wall, &[t(6, 7), t(9, 10)], 1);
+        assert!(!line.contains(&t(8, 8)), "{line:?}");
+        assert!(line.windows(2).all(|w| (w[0].tx - w[1].tx).abs() + (w[0].ty - w[1].ty).abs() == 1), "{line:?}");
     }
 
     #[test]

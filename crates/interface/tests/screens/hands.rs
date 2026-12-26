@@ -488,6 +488,18 @@ fn the_ledger_shows_the_goods_of_whoever_is_followed() {
 }
 
 #[test]
+fn the_fallen_have_no_town_to_count() {
+    let mut t = Table::new(DESK);
+    t.show("field");
+    assert!(said(&mut t, "idle") || said(&mut t, "all at work"));
+    let e = crate::mock::entity(t.world(), ME);
+    t.world().get_mut::<saladin_protocol::Realm>(e).unwrap().fallen_at = Some(1);
+    t.world().resource_mut::<Tick>().0 += 20;
+    t.frames(6);
+    assert!(!said(&mut t, "idle") && !said(&mut t, "all at work"));
+}
+
+#[test]
 fn a_save_is_told_where_it_was_asked_for() {
     let mut t = Table::new(DESK);
     t.show("pause");

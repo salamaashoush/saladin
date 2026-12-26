@@ -1229,7 +1229,7 @@ impl Describer<'_> {
                 if matches!(k.state, BuildState::Standing | BuildState::Rising) {
                     let done = if k.state == BuildState::Standing { 1.0 } else { k.risen.clamp(0.0, 1.0) };
                     let wet = self.works.cell(k.at).is_some_and(|c| c.flooded);
-                    self.scene.grounds.push(GroundDraw { look: ground_look(k.kind), at, done, wet, fire: k.fire });
+                    self.scene.grounds.push(GroundDraw { look: ground_look(k.kind), at, slant: None, done, wet, fire: k.fire });
                 }
                 continue;
             };
@@ -1268,6 +1268,14 @@ impl Describer<'_> {
             self.scene.structures.push(draw);
             if draw.stage == Stage::Standing && !k.fire {
                 self.live(&draw, homes.get(&k.owner).copied().unwrap_or(0));
+            }
+        }
+        let dug: HashMap<Tile, GroundLook> = self.scene.grounds.iter().map(|g| (tile(g.at), g.look)).collect();
+        for ground in &mut self.scene.grounds {
+            let (t, like) = (tile(ground.at), |n: Tile| dug.get(&n) == Some(&ground.look));
+            if slant(t, like, |_| false).is_some() {
+                ground.slant = aslant(links(t, true, like)).map(|(middle, _)| middle);
+                ground.at += ground.slant.unwrap_or_default();
             }
         }
         for (id, draw) in std::mem::replace(&mut self.memory.standing, standing) {

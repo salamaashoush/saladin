@@ -66,7 +66,7 @@ impl Plot for Ours<'_> {
         // Not yet built, but promised.
         self.works.plan(self.player, t).map(|_| (BuildingKind::House, true))
     }
-    fn deposit(&self, t: Tile) -> bool {
+    fn deposit(&self, t: Tile) -> Option<NodeKind> {
         self.ground.deposit(t)
     }
     fn has(&self, kind: BuildingKind) -> bool {

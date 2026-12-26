@@ -25,7 +25,7 @@ pub fn cell(a: u32, b: u32, c: u32, d: u32, split: bool) -> [u32; 6] {
 
 /// One chunk drawn with every `step`-th lattice sample.
 pub fn chunk(field: &HeightField, cx: usize, cz: usize, step: usize) -> Mesh {
-    let (fields, ground) = (field.fields(), field.ground());
+    let ground = field.ground();
     let side = CHUNK * 2 / step + 1;
     let start = (cx * CHUNK * 2, cz * CHUNK * 2);
     let mut positions = Vec::with_capacity(side * side);
@@ -40,7 +40,7 @@ pub fn chunk(field: &HeightField, cx: usize, cz: usize, step: usize) -> Mesh {
     }
     let split = |x: usize, z: usize| {
         if step == 1 {
-            return fields.split[(start.1 + z) * (LATTICE - 1) + start.0 + x];
+            return field.split()[(start.1 + z) * (LATTICE - 1) + start.0 + x];
         }
         let height = |x: usize, z: usize| positions[z * side + x][1];
         (height(x, z) - height(x + 1, z + 1)).abs() <= (height(x + 1, z) - height(x, z + 1)).abs()
@@ -136,7 +136,7 @@ mod tests {
     fn neighbouring_chunks_share_their_edge() {
         let mut field = HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(4, 0))));
         let border_tile = (5 * CHUNK) as i32 - crate::render::core::sim_source::APRON as i32;
-        field.dig(&(-2..2).map(|x| ((border_tile + x, border_tile + 9), 0.7)).collect());
+        field.dig(&(-2..2).map(|x| ((border_tile + x, border_tile + 9), crate::terrain::Spade { deep: 0.7, toward: None })).collect());
         let edge = |mesh: &Mesh, x: f32| {
             let mut points: Vec<_> = mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap()

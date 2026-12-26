@@ -10,7 +10,22 @@ pub struct HeightField {
     fields: Arc<WorldFields>,
     /// The ground of `fields` with what has been dug taken out of it.
     ground: Arc<Vec<f32>>,
+    /// Whether a lattice cell splits from its low corner to its high one.
+    split: Arc<Vec<bool>>,
 }
+
+/// What is taken out of a tile.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spade {
+    pub deep: f32,
+    /// The corner of the tile it is a step round, where it is dug as part of a
+    /// line that runs aslant.
+    pub toward: Option<(i32, i32)>,
+}
+
+/// How deep the side of a ditch is, of the whole, half a tile's diagonal from its
+/// middle line.
+const BESIDE: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
 
 /// A lattice cell and the weights of its corners under the triangle a point
 /// falls in.
@@ -27,8 +42,8 @@ impl Foot {
 
 impl HeightField {
     pub fn new(fields: Arc<WorldFields>) -> Self {
-        let ground = Arc::new(fields.ground.clone());
-        Self { fields, ground }
+        let (ground, split) = (Arc::new(fields.ground.clone()), Arc::new(fields.split.clone()));
+        Self { fields, ground, split }
     }
 
     /// Lattice heights of the ground as it is now.
@@ -36,12 +51,17 @@ impl HeightField {
         &self.ground
     }
 
+    pub fn split(&self) -> &[bool] {
+        &self.split
+    }
+
     /// Takes earth out along these tiles, each so far down, and puts back what
     /// was out before. A tile falls away from its edges to its middle, and runs
-    /// on level into the next one that is dug.
-    pub fn dig(&mut self, tiles: &BTreeMap<(i32, i32), f32>) {
-        let mut ground = self.fields.ground.clone();
-        let deep = |x: i32, z: i32| tiles.get(&(x, z)).copied().unwrap_or(0.0);
+    /// on level into the next one that is dug. One that is part of a slanting line
+    /// falls away to that line instead.
+    pub fn dig(&mut self, tiles: &BTreeMap<(i32, i32), Spade>) {
+        let (mut ground, mut split) = (self.fields.ground.clone(), self.fields.split.clone());
+        let deep = |x: i32, z: i32| tiles.get(&(x, z)).map_or(0.0, |t| t.deep);
         for &(x, z) in tiles.keys() {
             let (gx, gz) = ((x + APRON as i32) * 2, (z + APRON as i32) * 2);
             for (dx, dz) in (0..=2).flat_map(|dz| (0..=2).map(move |dx| (dx, dz))) {
@@ -55,7 +75,23 @@ impl HeightField {
                 }
             }
         }
-        self.ground = Arc::new(ground);
+        for (&(x, z), &Spade { deep, toward }) in tiles {
+            let Some((ix, iz)) = toward else { continue };
+            let middle = ((x + APRON as i32) * 2 + 1, (z + APRON as i32) * 2 + 1);
+            for (i, j) in [middle, (middle.0 + ix, middle.1 + iz)] {
+                if (0..LATTICE as i32).contains(&i) && (0..LATTICE as i32).contains(&j) {
+                    let at = j as usize * LATTICE + i as usize;
+                    ground[at] = self.fields.ground[at] - deep * BESIDE;
+                }
+            }
+            // The line runs across that corner, and the ground folds along it.
+            for (i, j) in [middle, (middle.0 + ix, middle.1 + iz)].into_iter().flat_map(|(i, j)| [(i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)]) {
+                if (0..LATTICE as i32 - 1).contains(&i) && (0..LATTICE as i32 - 1).contains(&j) {
+                    split[j as usize * (LATTICE - 1) + i as usize] = ix != iz;
+                }
+            }
+        }
+        (self.ground, self.split) = (Arc::new(ground), Arc::new(split));
     }
 
     pub fn fields(&self) -> &Arc<WorldFields> {
@@ -70,7 +106,7 @@ impl HeightField {
         let (u, v) = (u - cx as f32, v - cz as f32);
         let a = cz * LATTICE + cx;
         let (b, c, d) = (a + 1, a + LATTICE, a + LATTICE + 1);
-        let (corners, weights) = if self.fields.split[cz * (LATTICE - 1) + cx] {
+        let (corners, weights) = if self.split[cz * (LATTICE - 1) + cx] {
             if u >= v { ([a, b, d], [1.0 - u, u - v, v]) } else { ([a, c, d], [1.0 - v, v - u, u]) }
         } else if u + v <= 1.0 {
             ([a, b, c], [1.0 - u - v, u, v])
@@ -141,7 +177,8 @@ mod tests {
     fn a_ditch_runs_on_between_its_tiles_and_leaves_its_banks_alone() {
         let mut field = HeightField::new(Arc::new(read_world(&laid(1, 1))));
         let was = field.clone();
-        field.dig(&[((100, 90), 0.7), ((101, 90), 0.7), ((101, 91), 0.7)].into());
+        let spade = Spade { deep: 0.7, toward: None };
+        field.dig(&[((100, 90), spade), ((101, 90), spade), ((101, 91), spade)].into());
         let down = |x: f32, z: f32| bed_height_at(&was, x, z) - bed_height_at(&field, x, z);
         for (x, z) in [(100.5, 90.5), (101.0, 90.5), (101.5, 90.5), (101.5, 91.0), (101.5, 91.5)] {
             assert!((down(x, z) - 0.7).abs() < 1e-3, "{x} {z}: {}", down(x, z));
@@ -154,13 +191,36 @@ mod tests {
     }
 
     #[test]
+    fn a_slanting_ditch_has_one_straight_bed() {
+        let mut field = HeightField::new(Arc::new(read_world(&laid(1, 1))));
+        let was = field.clone();
+        let step = |x, z| Spade { deep: 0.7, toward: Some((x, z)) };
+        // East, then south, over and over, or the same to the north.
+        for (down_z, z) in [(1, 90), (-1, 80)] {
+            let tiles = (0..5).flat_map(|n| [((100 + n, z + n * down_z), step(1, -down_z)), ((101 + n, z + n * down_z), step(-1, down_z))]);
+            field.dig(&tiles.collect());
+            let down = |x: f32, z: f32| bed_height_at(&was, x, z) - bed_height_at(&field, x, z);
+            for n in 4..24 {
+                let (along, start) = (n as f32 * 0.125, z as f32 + 0.5);
+                let (x, z) = (101.0 + along, start + along * down_z as f32);
+                assert!((down(x, z) - 0.7).abs() < 0.12, "{x} {z}: {}", down(x, z));
+                let off = 0.36;
+                for side in [-1.0, 1.0] {
+                    let (x, z) = (x + off * side, z - off * side * down_z as f32);
+                    assert!(down(x, z) < 0.12, "{x} {z}: {}", down(x, z));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn heights_between_samples_lie_on_the_drawn_triangles() {
         let field = HeightField::new(Arc::new(read_world(&laid(4, 0))));
         let ground = &field.fields().ground;
         for i in 0..4000usize {
             let (cx, cz) = (i * 7 % (LATTICE - 1), i * 31 % (LATTICE - 1));
             let a = cz * LATTICE + cx;
-            let split = field.fields().split[cz * (LATTICE - 1) + cx];
+            let split = field.split()[cz * (LATTICE - 1) + cx];
             let middle = if split { (ground[a] + ground[a + LATTICE + 1]) * 0.5 } else { (ground[a + 1] + ground[a + LATTICE]) * 0.5 };
             let at = |v: usize| (v as f32 + 0.5) * 0.5 - APRON as f32;
             assert!((bed_height_at(&field, at(cx), at(cz)) - middle).abs() < 1e-3);

@@ -23,8 +23,8 @@ impl placement::Site for Alone {
     fn piece(&self, _: Tile) -> Option<(BuildingKind, bool)> {
         None
     }
-    fn deposit(&self, _: Tile) -> bool {
-        false
+    fn deposit(&self, _: Tile) -> Option<NodeKind> {
+        None
     }
     fn has(&self, _: BuildingKind) -> bool {
         true

@@ -17,7 +17,7 @@ use crate::render::actors::scene::{ActorScene, GroundDraw, GroundLook};
 use crate::render::actors::catalogue::long;
 use crate::render::core::sim_source::{APRON, LATTICE};
 use crate::render::core::world_maps::WorldMaps;
-use crate::terrain::HeightField;
+use crate::terrain::{HeightField, Spade};
 
 /// Seconds between two looks at what the diggers have done.
 const PAUSE: f32 = 0.4;
@@ -26,7 +26,7 @@ const SPITS: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Cut {
-    deep: f32,
+    spade: Spade,
     fill: Option<Fill>,
 }
 
@@ -60,7 +60,8 @@ fn cut(ground: &GroundDraw) -> Option<Cut> {
         GroundLook::Ditch => ("ditch_deep", ground.wet.then_some(Fill::Water)),
         GroundLook::Pitch => ("pitch_deep", (ground.done >= 1.0).then_some(Fill::Pitch)),
     };
-    Some(Cut { deep: (ground.done * SPITS).ceil() / SPITS * long(deep), fill })
+    let toward = ground.slant.map(|off| (off.x.signum() as i32, off.y.signum() as i32));
+    Some(Cut { spade: Spade { deep: (ground.done * SPITS).ceil() / SPITS * long(deep), toward }, fill })
 }
 
 #[derive(Default)]
@@ -69,7 +70,7 @@ struct Dug {
     land: u64,
     mapped: bool,
     cuts: BTreeMap<(i32, i32), Cut>,
-    pools: Vec<Entity>,
+    drawn: Vec<Entity>,
 }
 
 pub(super) fn plugin(app: &mut App) {
@@ -112,7 +113,7 @@ fn dig(
         let new = |(at, cut): (&(i32, i32), &Cut)| (dug.cuts.get(at) != Some(cut)).then_some(*at);
         let gone = dug.cuts.keys().filter(|at| !cuts.contains_key(at)).copied();
         let touched: BTreeSet<(usize, usize)> = cuts.iter().filter_map(new).chain(gone).flat_map(chunks_about).collect();
-        field.dig(&cuts.iter().map(|(at, cut)| (*at, cut.deep)).collect());
+        field.dig(&cuts.iter().map(|(at, cut)| (*at, cut.spade)).collect());
         for chunk in chunks.iter().filter(|c| touched.contains(&c.at)) {
             let (cx, cz) = chunk.at;
             for (step, level) in [1, 2].into_iter().zip(&chunk.levels) {
@@ -122,11 +123,11 @@ fn dig(
                 let _ = meshes.insert(shade.id(), mesh::shadow_proxy(&field, cx, cz));
             }
         }
-        dug.pools.drain(..).for_each(|old| commands.entity(old).try_despawn());
+        dug.drawn.drain(..).for_each(|old| commands.entity(old).try_despawn());
         for fill in [Fill::Water, Fill::Pitch] {
             let Some(sheet) = pool(&cuts, fill, &field.fields().ground) else { continue };
             let look = MeshMaterial3d(plain.add(fill.look()));
-            dug.pools.push(commands.spawn((Mesh3d(meshes.add(sheet)), look, NotShadowCaster, MatchScoped)).id());
+            dug.drawn.push(commands.spawn((Mesh3d(meshes.add(sheet)), look, NotShadowCaster, MatchScoped)).id());
         }
     }
     maps.show_ground(field.ground(), &mut images);
@@ -139,18 +140,19 @@ fn chunks_about((x, z): (i32, i32)) -> impl Iterator<Item = (usize, usize)> {
     [(-1, -1), (1, -1), (-1, 1), (1, 1)].into_iter().map(move |(dx, dz)| (of(x + dx), of(z + dz)))
 }
 
+fn lip(ground: &[f32], x: i32, z: i32) -> f32 {
+    let place = |v: i32| ((v + APRON as i32) * 2).clamp(0, LATTICE as i32 - 1) as usize;
+    ground[place(z) * LATTICE + place(x)]
+}
+
 /// What stands in the tiles filled with this. It lies under the lowest lip of
 /// each, and falls evenly from one to the next.
 fn pool(cuts: &BTreeMap<(i32, i32), Cut>, fill: Fill, ground: &[f32]) -> Option<Mesh> {
     const CORNERS: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
-    let lip = |x: i32, z: i32| {
-        let place = |v: i32| ((v + APRON as i32) * 2).clamp(0, LATTICE as i32 - 1) as usize;
-        ground[place(z) * LATTICE + place(x)]
-    };
     let levels: BTreeMap<(i32, i32), f32> = cuts
         .iter()
         .filter(|(_, cut)| cut.fill == Some(fill))
-        .map(|(&(x, z), _)| ((x, z), CORNERS.map(|(dx, dz)| lip(x + dx, z + dz)).into_iter().fold(f32::MAX, f32::min)))
+        .map(|(&(x, z), _)| ((x, z), CORNERS.map(|(dx, dz)| lip(ground, x + dx, z + dz)).into_iter().fold(f32::MAX, f32::min)))
         .collect();
     let level = |x: i32, z: i32| {
         let about: Vec<f32> = CORNERS.iter().filter_map(|(dx, dz)| levels.get(&(x - dx, z - dz)).copied()).collect();

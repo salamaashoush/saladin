@@ -2,7 +2,7 @@
 //! road runs narrow, where there is water and where men can hide.
 
 use crate::biomes::Biome;
-use crate::map::{GameMap, RegionId, Tile};
+use crate::map::{GameMap, NodeKind, RegionId, Tile};
 use crate::water::Springs;
 use crate::math::{Fx, V2, dist2};
 use crate::sight::covers;
@@ -49,7 +49,7 @@ pub struct Ground {
     /// Whether some places worth having can only be reached by ship.
     pub parted: bool,
     /// Tiles that hold a deposit, which nothing may be built on.
-    pub deposits: Vec<bool>,
+    pub deposits: Vec<Option<NodeKind>>,
 }
 
 /// Room to work in, kept between searches.
@@ -88,11 +88,11 @@ impl Ground {
             ford: vec![false; cells * 2],
             quays: vec![None; cells],
             parted: parted(map),
-            deposits: vec![false; (size * size) as usize],
+            deposits: vec![None; (size * size) as usize],
         };
         for n in map.nodes() {
             if let Some(i) = map.index(Tile::under(n.pos)) {
-                g.deposits[i] = true;
+                g.deposits[i] = Some(n.kind);
             }
         }
         let mut region: Vec<Option<RegionId>> = vec![None; cells * 2];
@@ -276,9 +276,9 @@ impl Ground {
         self.hides[self.cell(p)]
     }
 
-    pub fn deposit(&self, t: Tile) -> bool {
+    pub fn deposit(&self, t: Tile) -> Option<NodeKind> {
         let inside = t.tx >= 0 && t.ty >= 0 && t.tx < self.size && t.ty < self.size;
-        inside && self.deposits[(t.ty * self.size + t.tx) as usize]
+        if inside { self.deposits[(t.ty * self.size + t.tx) as usize] } else { None }
     }
 
     /// Walking distance from the nearest of `from` to every cell, with `toll`

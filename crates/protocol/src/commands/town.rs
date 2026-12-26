@@ -108,7 +108,7 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
 struct Plot<'w> {
     works: &'w Works,
     player: u64,
-    deposits: Vec<Tile>,
+    deposits: Vec<(Tile, saladin_sim::NodeKind)>,
     kinds: Vec<BuildingKind>,
     anchors: Vec<V2>,
 }
@@ -117,9 +117,9 @@ impl<'w> Plot<'w> {
     fn read(world: &'w World, player: u64) -> Plot<'w> {
         let mut deposits = Vec::new();
         if let Some(mut q) = world.try_query::<&Node>() {
-            deposits.extend(q.iter(world).map(|n| Tile::under(n.at)));
+            deposits.extend(q.iter(world).map(|n| (Tile::under(n.at), n.kind)));
         }
-        deposits.sort_unstable();
+        deposits.sort_unstable_by_key(|d| d.0);
         let (mut kinds, mut anchors) = (Vec::new(), Vec::new());
         if let Some(mut q) = world.try_query::<(&Owner, &Building)>() {
             for (_, b) in q.iter(world).filter(|(o, b)| o.0 == player && b.standing()) {
@@ -142,8 +142,8 @@ impl Ground for Plot<'_> {
         let c = self.works.cell(t)?;
         (c.state != BuildState::Rubble).then_some((c.kind, c.owner == self.player))
     }
-    fn deposit(&self, t: Tile) -> bool {
-        self.deposits.binary_search(&t).is_ok()
+    fn deposit(&self, t: Tile) -> Option<saladin_sim::NodeKind> {
+        self.deposits.binary_search_by_key(&t, |d| d.0).ok().map(|i| self.deposits[i].1)
     }
     fn has(&self, kind: BuildingKind) -> bool {
         self.kinds.contains(&kind)
