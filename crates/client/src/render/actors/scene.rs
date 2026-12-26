@@ -472,6 +472,9 @@ pub struct ActorScene {
     /// Raise this whenever the lists change; the renderer reads them once per
     /// revision.
     pub revision: u64,
+    /// Whose people and buildings may come into sight. Their art is brought in
+    /// quietly before they do.
+    pub sides: Vec<Side>,
     /// Seconds between revisions. Positions glide over that long, so a game
     /// that thinks 20 times a second still moves every frame. Zero for a
     /// source that describes every frame itself.
@@ -531,6 +534,7 @@ impl ActorScene {
 
     pub fn clear(&mut self) {
         self.begin(0.0);
+        self.sides.clear();
         self.standing = Standing { swept: self.revision, ..Standing::default() };
         self.plans.clear();
         self.plan_rings.clear();

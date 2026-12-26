@@ -212,6 +212,13 @@ pub struct StructureModels {
     entries: HashMap<String, Entry>,
     wanted: Vec<String>,
     pages: HashMap<String, Page>,
+    ahead: super::models::Ahead<String>,
+}
+
+impl Entry {
+    fn done(&self) -> bool {
+        matches!(self, Entry::Ready(_) | Entry::Absent)
+    }
 }
 
 impl StructureModels {
@@ -236,7 +243,7 @@ impl StructureModels {
     }
 
     pub fn settled(&self) -> bool {
-        self.wanted.is_empty() && self.entries.values().all(|e| matches!(e, Entry::Ready(_) | Entry::Absent))
+        self.wanted.is_empty() && self.entries.iter().all(|(key, e)| self.ahead.is(key) || e.done())
     }
 }
 
@@ -246,6 +253,7 @@ impl Plugin for StructuresPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "structure.wesl");
         app.add_plugins(MaterialPlugin::<StructureMaterial>::default())
+            .init_resource::<ActorScene>()
             .init_resource::<StructureModels>()
             .init_resource::<Town>()
             .add_systems(Update, (start_loads, bake_loaded, collect_baked, follow_tier).chain())
@@ -263,8 +271,14 @@ impl Plugin for StructuresPlugin {
     }
 }
 
-fn start_loads(mut models: ResMut<StructureModels>, server: Res<AssetServer>) {
+fn start_loads(mut models: ResMut<StructureModels>, server: Res<AssetServer>, scene: Res<ActorScene>) {
     let models = &mut *models;
+    models.ahead.tell(&scene.sides, || {
+        let shown = |asset: &&String| scene.sides.iter().any(|side| asset.ends_with(side.key()));
+        PACK.assets.keys().filter(shown).cloned().collect()
+    });
+    let idle = !models.entries.is_empty() && models.wanted.is_empty() && models.entries.values().all(Entry::done);
+    models.wanted.extend(models.ahead.next(idle, |key| models.entries.contains_key(key)));
     for key in models.wanted.drain(..) {
         let levels = mesh_files(&key).into_iter().map(|path| load_geometry(&server, path)).collect();
         models.entries.insert(key, Entry::Loading(levels));

@@ -86,10 +86,61 @@ enum Entry {
     Failed,
 }
 
+impl Entry {
+    fn done(&self) -> bool {
+        matches!(self, Entry::Ready(_) | Entry::Failed)
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Models {
     entries: HashMap<Key, Entry>,
     wanted: Vec<Key>,
+    ahead: Ahead<Key>,
+}
+
+/// Art nobody has asked for yet, brought in one piece at a time while there is
+/// nothing else to load, so that a stranger is there when he comes into sight.
+pub struct Ahead<K> {
+    coming: Vec<K>,
+    now: Option<K>,
+    told: Vec<Side>,
+}
+
+impl<K> Default for Ahead<K> {
+    fn default() -> Self {
+        Self { coming: Vec::new(), now: None, told: Vec::new() }
+    }
+}
+
+impl<K: Clone + PartialEq> Ahead<K> {
+    /// The sides in this match, and everything they may show.
+    pub fn tell(&mut self, sides: &[Side], all: impl FnOnce() -> Vec<K>) {
+        if self.told != sides {
+            self.told = sides.to_vec();
+            self.coming = all();
+        }
+    }
+
+    /// What to load next, given what is known already and whether all of it is here.
+    pub fn next(&mut self, idle: bool, known: impl Fn(&K) -> bool) -> Option<K> {
+        if !idle {
+            return None;
+        }
+        self.now = None;
+        while let Some(key) = self.coming.pop() {
+            if !known(&key) {
+                self.now = Some(key.clone());
+                return Some(key);
+            }
+        }
+        None
+    }
+
+    /// Whether this is only being loaded ahead, and nobody waits for it.
+    pub fn is(&self, key: &K) -> bool {
+        self.now.as_ref() == Some(key)
+    }
 }
 
 impl Models {
@@ -113,7 +164,7 @@ impl Models {
     }
 
     pub fn settled(&self) -> bool {
-        self.wanted.is_empty() && self.entries.values().all(|e| matches!(e, Entry::Ready(_) | Entry::Failed))
+        self.wanted.is_empty() && self.entries.iter().all(|(key, e)| self.ahead.is(key) || e.done())
     }
 }
 
@@ -195,12 +246,25 @@ pub struct ModelsPlugin;
 
 impl Plugin for ModelsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Models>().add_systems(Update, (start_loads, bake_loaded, collect_baked).chain());
+        app.init_resource::<super::scene::ActorScene>().init_resource::<Models>().add_systems(Update, (start_loads, bake_loaded, collect_baked).chain());
     }
 }
 
-fn start_loads(mut models: ResMut<Models>, server: Res<AssetServer>) {
+fn start_loads(mut models: ResMut<Models>, server: Res<AssetServer>, scene: Res<super::scene::ActorScene>) {
     let models = &mut *models;
+    models.ahead.tell(&scene.sides, || {
+        let mut all = Vec::new();
+        for &side in &scene.sides {
+            let other = if side == Side::Ayyubid { Side::Crusader } else { Side::Ayyubid };
+            for (look, spec) in CATALOGUE.figures() {
+                let theirs = (0..spec.many()).filter(|&which| !spec.file(side, which).contains(other.key()));
+                all.extend(theirs.map(|which| Key::Figure(look, side, which)));
+            }
+        }
+        all
+    });
+    let idle = !models.entries.is_empty() && models.wanted.is_empty() && models.entries.values().all(Entry::done);
+    models.wanted.extend(models.ahead.next(idle, |key| models.entries.contains_key(key)));
     for key in models.wanted.drain(..) {
         let files = match key {
             Key::Figure(look, side, which) => {
@@ -577,6 +641,18 @@ pub mod tests {
         ))
         .init_asset::<StandardMaterial>();
         app
+    }
+
+    #[test]
+    fn what_may_come_is_loaded_once_and_only_when_nothing_else_is() {
+        let mut ahead = Ahead::default();
+        ahead.tell(&[Side::Ayyubid], || vec![1, 2, 3]);
+        assert_eq!(ahead.next(false, |_| false), None);
+        assert_eq!(ahead.next(true, |key| *key == 3), Some(2));
+        assert!(ahead.is(&2) && !ahead.is(&1));
+        ahead.tell(&[Side::Ayyubid], || panic!("told again of the same sides"));
+        assert_eq!((ahead.next(true, |_| false), ahead.next(true, |_| false)), (Some(1), None));
+        assert!(!ahead.is(&1));
     }
 
     #[test]

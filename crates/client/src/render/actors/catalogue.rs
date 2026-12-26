@@ -174,6 +174,10 @@ impl Catalogue {
         Ok(all)
     }
 
+    pub fn figures(&self) -> impl Iterator<Item = (FigureLook, &FigureSpec)> {
+        self.figures.iter().map(|(look, spec)| (*look, spec))
+    }
+
     pub fn figure(&self, look: FigureLook) -> &FigureSpec {
         &self.figures[&look]
     }

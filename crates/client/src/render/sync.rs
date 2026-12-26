@@ -1620,6 +1620,7 @@ pub fn describe(
     };
     memory.tick = Some(tick.0);
     scene.begin(gone * TICK);
+    scene.sides = [Side::Ayyubid, Side::Crusader].into_iter().filter(|side| rows.realms.iter().any(|(_, r)| livery_of(r).side == *side)).collect();
     // What is shown is always one tick old, however many went by since the last look.
     scene.ahead = pace.overstep + (gone - 1.0) * TICK;
     scene.again = again;
