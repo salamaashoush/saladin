@@ -10,9 +10,7 @@ use half::f16;
 
 use super::light_rig::{LightRig, LightSetup, LightSystems};
 use crate::camera::GameCamera;
-use crate::render::core::land_is_drawn;
 use crate::render::core::palette::linear;
-use crate::terrain::HeightField;
 
 /// Mean colour of lit ground, bounced back up into walls and eaves.
 const GROUND_BOUNCE: u32 = 0xA88E66;
@@ -40,12 +38,20 @@ impl Plugin for SkyFillPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (
-                light_from_sky.after(LightSystems).run_if(land_is_drawn),
-                remove_sky.run_if(resource_removed::<HeightField>),
-            ),
-        );
+            // With or without land: a camera that gains a sky later has every
+            // shader compiled a second time.
+            light_from_sky.after(LightSystems),
+        )
+        .init_resource::<SkyPainted>();
     }
+}
+
+/// Whether the shade is lit by the sky of the light in use, or one near it.
+#[derive(Resource, Default, PartialEq)]
+pub struct SkyPainted(pub bool);
+
+fn near(a: &LightRig, b: &LightRig) -> bool {
+    a.direction.distance(b.direction) < 0.03 && (a.setup.fill / b.setup.fill - 1.0).abs() < 0.03
 }
 
 /// Radiance by direction, normalised so straight up has luminance one.
@@ -177,6 +183,7 @@ fn light_from_sky(
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     mut painting: Local<Painting>,
+    mut painted: ResMut<SkyPainted>,
     mut cameras: Query<(Entity, Option<&mut EnvironmentMapLight>, Has<SkyFill>), With<GameCamera>>,
 ) {
     let now = time.elapsed_secs();
@@ -221,17 +228,13 @@ fn light_from_sky(
         }
     }
     let stale = painting.shown.is_none_or(|shown| shown.setup != rig.setup || shown.direction != rig.direction);
-    if stale && painting.task.is_none() && now - painting.at > REPAINT {
+    let fits = painting.shown.is_some_and(|shown| near(&shown, &rig));
+    painted.set_if_neq(SkyPainted(fits));
+    if stale && painting.task.is_none() && (!fits || now - painting.at > REPAINT) {
         let wanted = *rig;
         painting.at = now;
         painting.task =
             Some((wanted, AsyncComputeTaskPool::get().spawn(async move { sky_maps(&wanted.setup, wanted.direction) })));
-    }
-}
-
-fn remove_sky(mut commands: Commands, cameras: Query<Entity, With<SkyFill>>) {
-    for entity in &cameras {
-        commands.entity(entity).remove::<(SkyFill, EnvironmentMapLight, AmbientLight)>();
     }
 }
 
@@ -282,7 +285,7 @@ mod tests {
         app.add_plugins((bevy::time::TimePlugin, bevy::asset::AssetPlugin::default())).init_asset::<Image>();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs(4)));
         app.insert_resource(LightRig::new(LightKey::Day, 0));
-        app.add_systems(Update, light_from_sky);
+        app.init_resource::<SkyPainted>().add_systems(Update, light_from_sky);
         let camera = app.world_mut().spawn(GameCamera).id();
         app.update();
         let maps = |app: &App| {

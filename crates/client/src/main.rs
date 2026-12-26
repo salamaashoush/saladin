@@ -55,6 +55,8 @@ fn copy_text(
 }
 
 fn main() {
+    std::sync::LazyLock::force(&render::readiness::BEGAN);
+    title_scene::read_ahead();
     let args: Vec<String> = std::env::args().collect();
     let connect = args.iter().position(|a| a == "connect").and_then(|i| args.get(i + 1)).cloned();
     let settings = config::load();

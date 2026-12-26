@@ -148,6 +148,8 @@ impl Default for DevctlLink {
 pub struct ShotJob {
     pub path: String,
     pub camera: Option<CameraSpec>,
+    /// Taken as things stand, whether or not everything has arrived.
+    pub now: bool,
     reply: Reply,
 }
 
@@ -449,7 +451,8 @@ fn shot_req(world: &mut World, v: &Value, req: &Map<String, Value>, reply: Reply
         },
         Some(_) => return reply.err("camera takes an object"),
     };
-    world.resource_mut::<Devctl>().shots.push(ShotJob { path: path.to_string(), camera, reply });
+    let now = req.get("now").and_then(Value::as_bool).unwrap_or(false);
+    world.resource_mut::<Devctl>().shots.push(ShotJob { path: path.to_string(), camera, now, reply });
 }
 
 fn camera_spec(c: &Map<String, Value>) -> Result<CameraSpec, String> {

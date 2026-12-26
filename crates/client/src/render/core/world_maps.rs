@@ -273,19 +273,31 @@ fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images
 }
 
 pub fn bake_world(fields: &WorldFields) -> BakedWorld {
-    let near = streams::chart(&fields.streams, WATER_MAP, 1.0);
-    let shoreline = Shoreline::trace(&fields.banks, &near);
-    let (cover_a, cover_b) = cover_bytes(fields);
+    fn drawn<T>(map: std::thread::ScopedJoinHandle<T>) -> T {
+        map.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+    let ((cover_a, cover_b), site, relief_map, tone, land, sward, (height, water)) = std::thread::scope(|crew| {
+        let cover = crew.spawn(|| cover_bytes(fields));
+        let site = crew.spawn(|| site_bytes(fields));
+        let relief_map = crew.spawn(|| relief_bytes(fields));
+        let tone = crew.spawn(|| tone_bytes(fields));
+        let land = crew.spawn(|| land_bytes(fields));
+        let sward = crew.spawn(|| sward_bytes(fields));
+        let near = streams::chart(&fields.streams, WATER_MAP, 1.0);
+        let shoreline = Shoreline::trace(&fields.banks, &near);
+        let wet = (height_bytes(fields, &shoreline), water_bytes(fields, &shoreline));
+        (drawn(cover), drawn(site), drawn(relief_map), drawn(tone), drawn(land), drawn(sward), wet)
+    });
     BakedWorld {
-        height: height_bytes(fields, &shoreline),
+        height,
         cover_a,
         cover_b,
-        site: site_bytes(fields),
-        relief_map: relief_bytes(fields),
-        tone: tone_bytes(fields),
-        land: land_bytes(fields),
-        sward: sward_bytes(fields),
-        water: water_bytes(fields, &shoreline),
+        site,
+        relief_map,
+        tone,
+        land,
+        sward,
+        water,
         relief: Relief::measure(fields),
         snow_line: fields.snow_line.unwrap_or(1e4),
         palette: Palette::for_climate(fields.climate).unwrap_or_default(),

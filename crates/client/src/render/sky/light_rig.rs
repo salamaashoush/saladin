@@ -210,11 +210,12 @@ impl Plugin for LightRigPlugin {
         app.init_resource::<LightRig>()
             .add_systems(
                 Update,
-                (spawn_sun.run_if(not(any_with_component::<SunLight>)), choose_light, light_scene, set_shadow_filter)
+                (spawn_sun.run_if(not(any_with_component::<SunLight>)), choose_light, light_scene)
                     .chain()
                     .in_set(LightSystems)
                     .run_if(land_is_drawn),
             )
+            .add_systems(Update, set_shadow_filter)
             .add_systems(PostUpdate, publish.in_set(FrameSystems::Write));
     }
 }

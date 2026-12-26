@@ -390,7 +390,7 @@ pub fn links(at: Tile, posts: bool, joined: impl Fn(Tile) -> bool) -> u8 {
 /// What the lengths of wall join that a wall runs on by into whatever is higher
 /// than any wall and stands north, east, south and west of it. Of several walls
 /// that meet in one tile of a tower the first alone goes on in there.
-fn roots(at: Tile, tower: impl Fn(Tile) -> bool, wall: impl Fn(Tile) -> bool) -> [u8; 4] {
+pub fn roots(at: Tile, tower: impl Fn(Tile) -> bool, wall: impl Fn(Tile) -> bool) -> [u8; 4] {
     const STRAIGHT: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
     let beside = |t: Tile| STRAIGHT.map(|(x, z)| t.step(x, z)).into_iter().filter(|&n| wall(n)).min();
     STRAIGHT.map(|(x, z)| {

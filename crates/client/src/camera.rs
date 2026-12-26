@@ -17,7 +17,7 @@ use crate::render::core::sim_source::flat;
 #[derive(Component)]
 pub struct GameCamera;
 
-const CAMERA_FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
+pub const CAMERA_FOV: f32 = 40.0 * std::f32::consts::PI / 180.0;
 const CAMERA_FAR: f32 = 6000.0;
 /// Half the height of the picture at the nearest and the farthest: a man fills a
 /// good part of the one, a whole realm lies in the other.

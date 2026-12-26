@@ -135,7 +135,7 @@ fn aim_camera(world: &mut World, spec: &CameraSpec) {
 fn fire_shots(mut commands: Commands, mut pending: ResMut<PendingShots>, capture: Option<Res<crate::dev::CaptureTarget>>, readiness: Res<crate::render::readiness::RenderReadiness>, presentation: Res<crate::render::readiness::MatchPresentation>) {
     let mut waiting = Vec::new();
     for mut p in std::mem::take(&mut pending.0) {
-        if p.settle > 0 || !readiness.ready() || !presentation.ready {
+        if !p.job.now && (p.settle > 0 || !readiness.ready() || !presentation.ready) {
             p.settle = p.settle.saturating_sub(1);
             waiting.push(p);
             continue;
