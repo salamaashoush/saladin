@@ -31,7 +31,7 @@ from kit import CLOTH, METAL, WOOD
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOLUTION = {name: 2048 for name in ("keep", "keep_low", "keep_high", "great_tower", "sanctuary", "cathedral", "madrasa")}
-SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wall_end_low", "wall_end_high", "wall_broken_low", "wall_broken_high", "wall_side_low_b", "wall_side_low_c", "wall_side_high_b", "wall_side_high_c", "wall_corner_low", "wall_corner_high", "wall_inner", "wall_side_low_damaged", "wall_side_high_damaged", "wall_top_damaged", "stair_low", "stair_high", "breach", "palisade", "palisade_arm", "stakes", "postern", "gallery", "spoil")
+SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wall_end_low", "wall_end_high", "wall_broken_low", "wall_broken_high", "wall_side_low_b", "wall_side_low_c", "wall_side_high_b", "wall_side_high_c", "wall_corner_low", "wall_corner_high", "wall_inner_low", "wall_inner_high", "wall_side_low_damaged", "wall_side_high_damaged", "wall_top_damaged", "stair_low", "stair_high", "breach", "palisade", "palisade_arm", "stakes", "postern", "gallery", "spoil")
 SUPERSAMPLE = 2
 # Pieces this plain have nothing left to collapse.
 FLAT = 12

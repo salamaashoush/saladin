@@ -387,6 +387,21 @@ pub fn links(at: Tile, posts: bool, joined: impl Fn(Tile) -> bool) -> u8 {
         .fold(0, |mask, bit| mask | 1 << bit)
 }
 
+/// What the lengths of wall join that a wall runs on by into whatever is higher
+/// than any wall and stands north, east, south and west of it. Of several walls
+/// that meet in one tile of a tower the first alone goes on in there.
+fn roots(at: Tile, tower: impl Fn(Tile) -> bool, wall: impl Fn(Tile) -> bool) -> [u8; 4] {
+    const STRAIGHT: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    let beside = |t: Tile| STRAIGHT.map(|(x, z)| t.step(x, z)).into_iter().filter(|&n| wall(n)).min();
+    STRAIGHT.map(|(x, z)| {
+        let t = at.step(x, z);
+        if !tower(t) || beside(t) != Some(at) {
+            return 0;
+        }
+        links(t, false, |n| wall(n) || tower(n) && beside(n).is_some())
+    })
+}
+
 /// How high a man on top of this piece stands. A stair climbs from its foot.
 fn deck(kind: BuildingKind, level: u8, facing: u8, at: Tile, man: Vec2) -> f32 {
     let Some(look) = structure_look(kind, level) else { return 0.0 };
@@ -1049,6 +1064,7 @@ impl Describer<'_> {
         let joined = tops(&raised);
         // A drawing runs on to what stands; what stands waits for the drawing.
         let drawn = tops(&|state| raised(state) || state == BuildState::Blueprint);
+        let walled = |t: Tile, of: &HashMap<Tile, u8>| of.get(&t).is_some_and(|&h| h != u8::MAX && h > 0);
         let fallen = known.iter().filter(|k| joins(k.kind) && k.state == BuildState::Rubble);
         let fallen: HashSet<Tile> = fallen.flat_map(|k| saladin_sim::placement::covered(k.kind, k.at, k.facing)).collect();
         let mut homes: HashMap<u64, usize> = HashMap::new();
@@ -1100,6 +1116,9 @@ impl Describer<'_> {
                 let along = if k.state == BuildState::Blueprint { &drawn } else { &joined };
                 draw.links = links(k.at, k.kind == BuildingKind::Palisade, |t| along.get(&t).is_some_and(|&t| t >= top(k.kind, k.level)));
                 draw.torn = links(k.at, false, |t| fallen.contains(&t));
+                if k.kind == BuildingKind::Wall {
+                    draw.roots = roots(k.at, |t| along.get(&t) == Some(&u8::MAX), |t| walled(t, along));
+                }
             }
             standing.insert(k.id, draw);
             self.scene.structures.push(draw);
@@ -1586,6 +1605,20 @@ mod tests {
         assert_eq!(links(Tile::new(5, 5), true, joined), 1 | 1 << 2 | 1 << 5);
         assert_eq!(links(Tile::new(5, 5), false, joined), 0b111 | 1 << 5);
         assert_eq!(links(Tile::new(50, 50), false, joined), 0);
+    }
+
+    #[test]
+    fn a_wall_runs_on_into_a_tower_and_only_one_does_into_a_tile() {
+        let tower = |t: Tile| (5..8).contains(&t.tx) && (5..8).contains(&t.ty);
+        let wall = |t: Tile| t.ty == 6 && !tower(t) || (t.tx, t.ty) == (5, 4) || (t.tx, t.ty) == (4, 5);
+        let (north, east, south, west) = (1, 1 << 2, 1 << 4, 1 << 6);
+        assert_eq!(roots(Tile::new(8, 6), tower, wall), [0, 0, 0, east]);
+        assert_eq!(roots(Tile::new(9, 6), tower, wall), [0; 4]);
+        // A corner two walls come to: one goes in, and joins the other and its neighbour.
+        let corner = roots(Tile::new(5, 4), tower, wall)[2];
+        let other = roots(Tile::new(4, 5), tower, wall)[1];
+        assert!((corner == 0) != (other == 0));
+        assert_eq!((corner | other) & (north | east | south | west), north | south | west);
     }
 
     #[test]

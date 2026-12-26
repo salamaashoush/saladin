@@ -34,7 +34,8 @@ LIMITS = {
     "tower_large": (1.0, 1.0, 4000, 4),
     "gatehouse_wide": (1.02, 0.52, 5000, 4),
     # Corner posts stand proud of the wall face.
-    "wall_inner": (0.54, 0.54, 900, 0),
+    "wall_inner_low": (0.54, 0.54, 900, 0),
+    "wall_inner_high": (0.54, 0.54, 900, 0),
     "wall_corner_low": (0.54, 0.54, 900, 0),
     "wall_corner_high": (0.54, 0.54, 900, 0),
     # Rubble spills into the breach, spouts and piers stand out of the face.

@@ -288,6 +288,9 @@ pub struct StructureDraw {
     pub links: u8,
     /// Neighbours it was joined to until they fell, in the same order.
     pub torn: u8,
+    /// North, east, south and west of it: what the length of wall joins that it
+    /// runs on by into a tower or gate standing there, or nothing.
+    pub roots: [u8; 4],
     pub selected: bool,
 }
 
@@ -306,6 +309,7 @@ impl StructureDraw {
             busy: false,
             links: 0,
             torn: 0,
+            roots: [0; 4],
             selected: false,
         }
     }

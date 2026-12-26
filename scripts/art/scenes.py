@@ -37,7 +37,7 @@ def thick_wall(tiles, height, faction, origin, place, joins=(), fallen=(), hit=(
             if not here and not after:
                 place(f"wall_corner_{height}_{faction}", at, yaw)
             if here and after and (x + dx + nx, y + dy + ny) not in solid:
-                place(f"wall_inner_{faction}", at, yaw, z=HEIGHT[height])
+                place(f"wall_inner_{height}_{faction}", at, yaw)
 
 
 def castle(faction, origin, place, unit):

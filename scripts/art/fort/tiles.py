@@ -6,8 +6,8 @@ for each of its edges:
     wall_broken  where the neighbour has fallen: the core laid open in ragged steps
     wall_end     where the neighbour is a gate or tower: closes the core, leaves the walkway open
     wall_corner  where two such edges meet; authored at (+X, -Y)
-    wall_inner   where both neighbours are wall but the diagonal is not; same corner,
-                 authored at height 0 and raised like the walkway
+    wall_inner   where both neighbours are wall but the diagonal is not; same corner:
+                 the faces stand back from the tile's edge, and it fills the notch
 Pieces turn in quarter steps. A stair is a tile of its own that climbs from its
 -Y edge to the wall behind its +Y edge.
 """
@@ -125,11 +125,14 @@ def wall_corner(faction, height, low):
     return kit
 
 
-def wall_inner(faction, low):
-    kit = Kit(f"wall_inner_{faction}", STYLES[faction], low, seed=43)
-    c = 0.5 - 0.055
-    kit.block((c, -c, RAIL / 2), (0.16, 0.16, RAIL))
-    kit.merlon((c, -c, RAIL), 0, 0.14, 0.14, MERLON)
+def wall_inner(faction, height, low):
+    top = HEIGHTS[height]
+    kit = Kit(f"wall_inner_{height}_{faction}", STYLES[faction], low, seed=43)
+    c, half = 0.5 - 0.055, 0.07
+    for a, b in edges(loop_corners(c, -c, half, half)):
+        kit.masonry(Plane(a, b, 0, top), course=0.155, brick=0.14, relief=0.008)
+    kit.block((c, -c, top + RAIL / 2), (0.16, 0.16, RAIL))
+    kit.merlon((c, -c, top + RAIL), 0, 0.14, 0.14, MERLON)
     return kit
 
 
@@ -256,9 +259,9 @@ def stakes(faction, low):
 
 BUILDERS = {}
 for faction in STYLES:
-    for piece in (wall_inner, wall_top, breach, palisade, palisade_arm, stakes):
+    for piece in (wall_top, breach, palisade, palisade_arm, stakes):
         BUILDERS[f"{piece.__name__}_{faction}"] = lambda low=False, piece=piece, faction=faction: piece(faction, low)
-    for piece in (wall_side, wall_broken, wall_end, wall_corner, stair):
+    for piece in (wall_side, wall_broken, wall_end, wall_corner, wall_inner, stair):
         for height in HEIGHTS:
             BUILDERS[f"{piece.__name__}_{height}_{faction}"] = lambda low=False, piece=piece, faction=faction, height=height: piece(faction, height, low)
     for cut in "bc":

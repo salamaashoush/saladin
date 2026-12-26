@@ -572,7 +572,7 @@ fn tiles(height: &str, links: u8, torn: u8) -> Vec<Piece> {
         if (links | torn) & (a | b) == 0 {
             out.push(Piece { file: format!("wall_corner_{height}"), at: Transform::from_rotation(turn) });
         } else if links & a != 0 && links & b != 0 && links & 1 << diagonal == 0 {
-            out.push(raised("wall_inner", turn));
+            out.push(Piece { file: format!("wall_inner_{height}"), at: Transform::from_rotation(turn) });
         }
     }
     out
@@ -625,7 +625,18 @@ pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
         return (if of_timber(draw.look) { Vec::new() } else { breach(draw) }, 0);
     }
     if let Some(height) = &spec.tiles {
-        return (tiles(height, draw.links, draw.torn), 0);
+        let mut out = tiles(height, draw.links, draw.torn);
+        // Towers are round or stand back from the edge of their plot, so the wall
+        // goes on under them and closes the gap whatever their shape.
+        for (root, (x, z)) in draw.roots.into_iter().zip([(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]) {
+            if root != 0 {
+                out.extend(tiles(height, root, 0).into_iter().map(|mut piece| {
+                    piece.at.translation += Vec3::new(x, 0.0, z);
+                    piece
+                }));
+            }
+        }
+        return (out, 0);
     }
     if let Some(arm) = &spec.arm {
         return (posts(&spec.file, arm, draw.links), 0);
@@ -802,7 +813,7 @@ fn match_structures(
             let old = structure.draw;
             let same = old.look == draw.look
                 && old.livery.side == draw.livery.side
-                && (old.links, old.torn) == (draw.links, draw.torn)
+                && (old.links, old.torn, old.roots) == (draw.links, draw.torn, draw.roots)
                 && holed(&old) == holed(draw)
                 && std::mem::discriminant(&old.stage) == std::mem::discriminant(&draw.stage);
             if same {
@@ -1050,13 +1061,10 @@ fn animate_structures(
         };
         if let (Some(core), StructureLook::Wall | StructureLook::HighWall) = (core, draw.look) {
             for (entity, file) in structure.pieces.iter().zip(&structure.files) {
-                let y = match file.as_str() {
-                    "wall_top" => core,
-                    "wall_inner" => core - 1.0,
-                    _ => continue,
-                };
-                if let Ok((_, mut place)) = pieces.get_mut(*entity) {
-                    place.translation.y = y;
+                if file == "wall_top"
+                    && let Ok((_, mut place)) = pieces.get_mut(*entity)
+                {
+                    place.translation.y = core;
                 }
             }
         }
@@ -1123,10 +1131,22 @@ mod tests {
         let outer = named(EAST | SOUTH, "wall_corner_low");
         assert_eq!(outer.len(), 1);
         assert_eq!(heading(&outer[0], Vec3::new(1.0, 0.0, 1.0)), Vec3::new(-1.0, 0.0, -1.0));
-        let inner = named(EAST | SOUTH, "wall_inner");
+        let inner = named(EAST | SOUTH, "wall_inner_low");
         assert_eq!(inner.len(), 1);
         assert_eq!(heading(&inner[0], Vec3::new(1.0, 0.0, 1.0)), Vec3::new(1.0, 0.0, 1.0));
-        assert!(named(255, "wall_inner").is_empty() && named(255, "wall_side_low").is_empty());
+        assert!(named(255, "wall_inner_low").is_empty() && named(255, "wall_side_low").is_empty());
+    }
+
+    #[test]
+    fn every_way_walls_can_meet_has_its_models() {
+        for (height, side) in ["low", "high"].into_iter().flat_map(|h| [(h, Side::Ayyubid), (h, Side::Crusader)]) {
+            for links in 0..=u8::MAX {
+                for piece in tiles(height, links, 0).into_iter().chain(tiles(height, links, !links)) {
+                    let key = asset(&piece.file, side).unwrap_or_else(|| panic!("nothing called {}", piece.file));
+                    assert!(PACK.assets.contains_key(&key), "{key} is on no page");
+                }
+            }
+        }
     }
 
     #[test]
