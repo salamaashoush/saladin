@@ -128,6 +128,11 @@ fn listen(heard: &mut Heard, cam: &CameraState, scene: &ActorScene, shore: Optio
         fire = fire.max(near * draw.fire.min(1.0).sqrt());
         town += near * if draw.busy { 0.8 } else { 0.25 };
     }
+    for trench in scene.grounds.iter().filter(|g| g.fire) {
+        if let Some(near) = earshot(cam, Vec3::new(trench.at.x, cam.center.y, trench.at.y)) {
+            fire = fire.max(near);
+        }
+    }
     // The sea lies lower than any water that runs into it.
     let sea = shore.map_or(f32::MAX, |s| s.0.iter().map(|p| p.y).fold(f32::MAX, f32::min)) + 0.05;
     let water = |salt: bool| {

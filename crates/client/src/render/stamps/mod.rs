@@ -289,7 +289,7 @@ fn lay_yards(scene: Res<ActorScene>, mut log: ResMut<StampLog>, mut known: Local
         .chain(scene.grounds.iter().map(|dug| match dug.look {
             GroundLook::Road => Stamp::paving(dug.at, 0.98),
             GroundLook::Ditch => Stamp { amount: Vec4::new(0.0, 0.0, 0.45, 0.6), ..Stamp::yard(dug.at, 1.0) },
-            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.9, 0.0, 0.3), ..Stamp::yard(dug.at, 0.75) },
+            GroundLook::Pitch => Stamp { amount: Vec4::new(0.0, 0.55, 0.0, 0.6), ..Stamp::yard(dug.at, 0.9) },
         }))
         .collect();
     log.yards_changed = true;

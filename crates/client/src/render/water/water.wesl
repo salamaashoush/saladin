@@ -104,7 +104,10 @@ fn surf(p: vec2<f32>, off: f32, rocky: f32, crest: f32) -> f32 {
     let beat = off * 0.52 + frame.time.x * mix(0.13, 0.2, rocky) + bend;
     let step_ = fract(beat);
     let life = floor(beat);
-    let line = smoothstep(0.55, 0.92, step_) * (1.0 - smoothstep(0.94, 1.0, step_));
+    // Thick where it breaks, and lace behind, with holes that open as it dies.
+    let bubbles = value_noise(p * 5.3 + life * 3.1) * 0.45 + value_noise(p * 12.7 - life) * 0.35 + value_noise(p * 2.3 + life * 7.3) * 0.20;
+    let thick = smoothstep(0.45, 0.93, step_ + (bubbles - 0.5) * 0.10) * (1.0 - smoothstep(0.95, 0.99, step_ + (bubbles - 0.5) * 0.10));
+    let line = smoothstep(0.70 - thick * 0.45, 0.86 - thick * 0.45, bubbles) * smoothstep(0.02, 0.25, thick);
     let torn = smoothstep(0.32, 0.62, value_noise(p * 1.7 + life * 7.3) * 0.65 + value_noise(p * 4.9 + life) * 0.35);
     let reach = 1.0 - smoothstep(mix(1.4, 2.0, rocky), mix(4.2, 5.5, rocky), off);
     let lace = 1.0 - smoothstep(0.05, 0.42 + rocky * 0.4, off + (value_noise(p * 2.9 + frame.time.x * 0.3) - 0.5) * 0.55);

@@ -1078,7 +1078,7 @@ impl Describer<'_> {
                 if matches!(k.state, BuildState::Standing | BuildState::Rising) {
                     let done = if k.state == BuildState::Standing { 1.0 } else { k.risen.clamp(0.0, 1.0) };
                     let wet = self.works.cell(k.at).is_some_and(|c| c.flooded);
-                    self.scene.grounds.push(GroundDraw { look: ground_look(k.kind), at, done, wet });
+                    self.scene.grounds.push(GroundDraw { look: ground_look(k.kind), at, done, wet, fire: k.fire });
                 }
                 continue;
             };

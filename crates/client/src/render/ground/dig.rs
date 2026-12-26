@@ -1,4 +1,4 @@
-//! Ditches are dug out of the land itself, so that men go down into them, grass
+//! Ditches and trenches are dug out of the land itself, so that men go down into them, grass
 //! hangs over their lips and shadow lies in them. The bed lies on the lattice the
 //! ground is drawn from: only the chunks a spade has touched are made again.
 
@@ -14,7 +14,7 @@ use saladin_sim::scale;
 use super::GroundChunk;
 use super::mesh::{self, CHUNK};
 use crate::render::actors::ActorSystems;
-use crate::render::actors::scene::{ActorScene, GroundLook};
+use crate::render::actors::scene::{ActorScene, GroundDraw, GroundLook};
 use crate::render::core::sim_source::{APRON, LATTICE};
 use crate::render::core::world_maps::WorldMaps;
 use crate::terrain::HeightField;
@@ -31,7 +31,40 @@ fn tiles(name: &str) -> f32 {
 #[derive(Clone, Copy, PartialEq)]
 struct Cut {
     deep: f32,
-    wet: bool,
+    fill: Option<Fill>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fill {
+    Water,
+    Pitch,
+}
+
+impl Fill {
+    /// From the lip down to it.
+    fn under(self) -> f32 {
+        tiles(match self {
+            Self::Water => "ditch_water",
+            Self::Pitch => "pitch_fill",
+        })
+    }
+
+    fn look(self) -> StandardMaterial {
+        let (base_color, perceptual_roughness) = match self {
+            Self::Water => (Color::srgb(0.13, 0.23, 0.25), 0.12),
+            Self::Pitch => (Color::srgb(0.045, 0.038, 0.034), 0.30),
+        };
+        StandardMaterial { base_color, perceptual_roughness, reflectance: 0.5, ..default() }
+    }
+}
+
+fn cut(ground: &GroundDraw) -> Option<Cut> {
+    let (deep, fill) = match ground.look {
+        GroundLook::Road => return None,
+        GroundLook::Ditch => ("ditch_deep", ground.wet.then_some(Fill::Water)),
+        GroundLook::Pitch => ("pitch_deep", (ground.done >= 1.0).then_some(Fill::Pitch)),
+    };
+    Some(Cut { deep: (ground.done * SPITS).ceil() / SPITS * tiles(deep), fill })
 }
 
 #[derive(Default)]
@@ -40,7 +73,7 @@ struct Dug {
     land: u64,
     mapped: bool,
     cuts: BTreeMap<(i32, i32), Cut>,
-    water: Option<Entity>,
+    pools: Vec<Entity>,
 }
 
 pub(super) fn plugin(app: &mut App) {
@@ -68,12 +101,10 @@ fn dig(
         return;
     }
     *waited = 0.0;
-    let deep = tiles("ditch_deep");
     let cuts: BTreeMap<(i32, i32), Cut> = scene
         .grounds
         .iter()
-        .filter(|g| g.look == GroundLook::Ditch)
-        .map(|g| ((g.at.x.floor() as i32, g.at.y.floor() as i32), Cut { deep: (g.done * SPITS).ceil() / SPITS * deep, wet: g.wet }))
+        .filter_map(|g| Some(((g.at.x.floor() as i32, g.at.y.floor() as i32), cut(g)?)))
         .collect();
     let mapped = maps.ready(land);
     let same = cuts == dug.cuts;
@@ -95,18 +126,12 @@ fn dig(
                 let _ = meshes.insert(shade.id(), mesh::shadow_proxy(&field, cx, cz));
             }
         }
-        if let Some(old) = dug.water.take() {
-            commands.entity(old).try_despawn();
+        dug.pools.drain(..).for_each(|old| commands.entity(old).try_despawn());
+        for fill in [Fill::Water, Fill::Pitch] {
+            let Some(sheet) = pool(&cuts, fill, &field.fields().ground) else { continue };
+            let look = MeshMaterial3d(plain.add(fill.look()));
+            dug.pools.push(commands.spawn((Mesh3d(meshes.add(sheet)), look, NotShadowCaster, MatchScoped)).id());
         }
-        dug.water = moat(&cuts, field.fields().ground.as_slice()).map(|sheet| {
-            let water = StandardMaterial {
-                base_color: Color::srgb(0.13, 0.23, 0.25),
-                perceptual_roughness: 0.12,
-                reflectance: 0.5,
-                ..default()
-            };
-            commands.spawn((Mesh3d(meshes.add(sheet)), MeshMaterial3d(plain.add(water)), NotShadowCaster, MatchScoped)).id()
-        });
     }
     maps.show_ground(field.ground(), &mut images);
     (dug.cuts, dug.mapped) = (cuts, mapped);
@@ -118,9 +143,9 @@ fn chunks_about((x, z): (i32, i32)) -> impl Iterator<Item = (usize, usize)> {
     [(-1, -1), (1, -1), (-1, 1), (1, 1)].into_iter().map(move |(dx, dz)| (of(x + dx), of(z + dz)))
 }
 
-/// Water standing in the ditches a river has found. It lies under the lowest lip
-/// of each tile, and falls evenly from one to the next.
-fn moat(cuts: &BTreeMap<(i32, i32), Cut>, ground: &[f32]) -> Option<Mesh> {
+/// What stands in the tiles filled with this. It lies under the lowest lip of
+/// each, and falls evenly from one to the next.
+fn pool(cuts: &BTreeMap<(i32, i32), Cut>, fill: Fill, ground: &[f32]) -> Option<Mesh> {
     const CORNERS: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
     let lip = |x: i32, z: i32| {
         let place = |v: i32| ((v + APRON as i32) * 2).clamp(0, LATTICE as i32 - 1) as usize;
@@ -128,12 +153,12 @@ fn moat(cuts: &BTreeMap<(i32, i32), Cut>, ground: &[f32]) -> Option<Mesh> {
     };
     let levels: BTreeMap<(i32, i32), f32> = cuts
         .iter()
-        .filter(|(_, cut)| cut.wet)
+        .filter(|(_, cut)| cut.fill == Some(fill))
         .map(|(&(x, z), _)| ((x, z), CORNERS.map(|(dx, dz)| lip(x + dx, z + dz)).into_iter().fold(f32::MAX, f32::min)))
         .collect();
     let level = |x: i32, z: i32| {
         let about: Vec<f32> = CORNERS.iter().filter_map(|(dx, dz)| levels.get(&(x - dx, z - dz)).copied()).collect();
-        about.iter().sum::<f32>() / about.len() as f32 - tiles("ditch_water")
+        about.iter().sum::<f32>() / about.len() as f32 - fill.under()
     };
     let (mut positions, mut indices) = (Vec::new(), Vec::new());
     for &(x, z) in levels.keys() {

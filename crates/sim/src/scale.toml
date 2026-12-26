@@ -79,3 +79,6 @@ tower_every = 3000
 # the water in one that a river has found.
 ditch_deep = 210
 ditch_water = 60
+# A trench for pitch, and how far under its lip the pitch lies.
+pitch_deep = 75
+pitch_fill = 25

@@ -264,8 +264,8 @@ fn story(me: &Me, war: &WarFacts, past: &Past, won: bool) -> Vec<Line> {
             What::Told(Event::RealmFell { player }) => {
                 let words = match (player == me.id, mine(player)) {
                     (true, _) => "you laid down your arms, and your host dissolved.".into(),
-                    (_, true) => format!("{} laid down his arms, and you fought on without him.", name(player)),
-                    _ => format!("{} laid down his arms, and his host dissolved.", name(player)),
+                    (_, true) => format!("{} laid down their arms, and you fought on without them.", name(player)),
+                    _ => format!("{} laid down their arms, and their host dissolved.", name(player)),
                 };
                 add(t, Icon::WhiteFlag, words, None, GRAVE);
             }
@@ -796,7 +796,7 @@ mod tests {
                 "Raymond's gate was broken in.",
                 "A breach was opened in Raymond's wall.",
                 "Your men stormed in, as far as Raymond's Keep.",
-                "Raymond laid down his arms, and his host dissolved.",
+                "Raymond laid down their arms, and their host dissolved.",
             ]
         );
     }

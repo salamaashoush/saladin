@@ -340,6 +340,7 @@ pub struct GroundDraw {
     pub done: f32,
     /// The water has found it.
     pub wet: bool,
+    pub fire: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]

@@ -15,6 +15,7 @@ use crate::render::actors::scene::{ActorId, ActorScene, BurstDraw, BurstLook, St
 use crate::render::actors::structures::Structure;
 use crate::render::actors::view::{Eye, Lens};
 use crate::render::core::frame::Frame;
+use crate::terrain::{HeightField, bed_height_at};
 
 /// Pixels per tile below which small work effects are not worth a particle.
 const SMALL_WORK: f32 = 22.0;
@@ -267,11 +268,55 @@ fn small_fire(particles: &mut Particles, at: Vec3, near: f32, dt: f32) {
     }
 }
 
+/// One seat of a great fire: flames, soot and sparks.
+fn blaze(particles: &mut Particles, at: Vec3, heat: f32, strength: f32, near: f32, dt: f32) {
+    for _ in 0..arrivals(particles, 22.0 * heat * near, dt) {
+        let from = at + particles.scatter() * Vec3::new(0.34, 0.06, 0.34);
+        let size = 0.15 + 0.30 * particles.roll().powi(2) * strength;
+        let one = Particle {
+            kind: Kind::Flame,
+            velocity: Vec3::Y * 0.5,
+            seconds: 0.45 + particles.roll() * 0.55,
+            size: Vec2::new(size, size * 0.55),
+            lift: 1.1,
+            ..puff(from, Vec3::ONE)
+        };
+        particles.add(one);
+    }
+    for _ in 0..arrivals(particles, 2.6 * heat * near, dt) {
+        let velocity = particles.scatter() * 0.18 + Vec3::Y * 0.9;
+        let shade = 0.7 + 1.2 * particles.roll();
+        let one = Particle {
+            velocity,
+            seconds: 4.5 + particles.roll() * 2.5,
+            size: Vec2::new(0.20, 0.85 + 0.5 * particles.roll()),
+            drag: 0.7,
+            lift: 0.55,
+            ..puff(at + Vec3::Y * 0.3, SOOT * shade)
+        };
+        particles.add(one);
+    }
+    for _ in 0..arrivals(particles, 2.0 * heat * near, dt) {
+        let velocity = particles.scatter() * 0.5 + Vec3::Y * 1.3;
+        let one = Particle {
+            kind: Kind::Spark,
+            velocity,
+            seconds: 0.9 + particles.roll() * 0.9,
+            size: Vec2::new(0.010, 0.004),
+            drag: 0.8,
+            lift: 0.5,
+            ..puff(at, Vec3::ONE)
+        };
+        particles.add(one);
+    }
+}
+
 pub fn keep_burning(
     frame: Res<Frame>,
     lens: Lens,
     mut particles: ResMut<Particles>,
     mut hearths: ResMut<Hearths>,
+    (scene, field): (Res<ActorScene>, Option<Res<HeightField>>),
     structures: Query<(&Structure, &Transform)>,
     props: Query<&Prop>,
 ) {
@@ -294,6 +339,25 @@ pub fn keep_burning(
                 ..puff(at + Vec3::Y * 0.5, HEARTH * (0.8 + 0.3 * particles.roll()))
             };
             particles.add(one);
+        }
+    }
+    for trench in scene.grounds.iter().filter(|g| g.fire) {
+        let Some(field) = &field else { break };
+        let lip = |away: Vec2| {
+            let at = trench.at + away;
+            Vec3::new(at.x, bed_height_at(field, at.x, at.y), at.y)
+        };
+        if !in_view(&eye, lip(Vec2::ZERO), 4.0) {
+            continue;
+        }
+        let near = (eye.pixels(lip(Vec2::ZERO), 1.0) / 60.0).clamp(0.25, 1.0);
+        let own = trench.at.x * 1.7 + trench.at.y * 2.9;
+        for (seat, away) in [Vec2::new(-0.22, 0.12), Vec2::new(0.24, -0.10)].into_iter().enumerate() {
+            let heat = 0.7 + 0.3 * (frame.time.x * 0.9 + own + seat as f32 * 2.4).sin();
+            blaze(particles, lip(away) + Vec3::Y * 0.1, heat, 0.8, near, dt);
+        }
+        if (trench.at.x + trench.at.y) as i32 % 2 == 0 {
+            hearths.0.push((lip(Vec2::ZERO) + Vec3::Y * 0.4, 0.9));
         }
     }
     for (structure, place) in &structures {
@@ -338,45 +402,7 @@ pub fn keep_burning(
                 if seat % 3 == 0 {
                     hearths.0.push((at + Vec3::Y * 0.2, heat));
                 }
-                for _ in 0..arrivals(particles, 22.0 * heat * near, dt) {
-                    let from = at + particles.scatter() * Vec3::new(0.34, 0.06, 0.34);
-                    let size = 0.15 + 0.30 * particles.roll().powi(2) * draw.fire;
-                    let one = Particle {
-                        kind: Kind::Flame,
-                        velocity: Vec3::Y * 0.5,
-                        seconds: 0.45 + particles.roll() * 0.55,
-                        size: Vec2::new(size, size * 0.55),
-                        lift: 1.1,
-                        ..puff(from, Vec3::ONE)
-                    };
-                    particles.add(one);
-                }
-                for _ in 0..arrivals(particles, 2.6 * heat * near, dt) {
-                    let velocity = particles.scatter() * 0.18 + Vec3::Y * 0.9;
-                    let shade = 0.7 + 1.2 * particles.roll();
-                    let one = Particle {
-                        velocity,
-                        seconds: 4.5 + particles.roll() * 2.5,
-                        size: Vec2::new(0.20, 0.85 + 0.5 * particles.roll()),
-                        drag: 0.7,
-                        lift: 0.55,
-                        ..puff(at + Vec3::Y * 0.3, SOOT * shade)
-                    };
-                    particles.add(one);
-                }
-                for _ in 0..arrivals(particles, 2.0 * heat * near, dt) {
-                    let velocity = particles.scatter() * 0.5 + Vec3::Y * 1.3;
-                    let one = Particle {
-                        kind: Kind::Spark,
-                        velocity,
-                        seconds: 0.9 + particles.roll() * 0.9,
-                        size: Vec2::new(0.010, 0.004),
-                        drag: 0.8,
-                        lift: 0.5,
-                        ..puff(at, Vec3::ONE)
-                    };
-                    particles.add(one);
-                }
+                blaze(particles, at, heat, draw.fire, near, dt);
             }
         } else if draw.stage == Stage::Standing && draw.health < 0.4 {
             for _ in 0..arrivals(particles, 1.6 * near, dt) {
