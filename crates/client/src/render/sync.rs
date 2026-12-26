@@ -29,7 +29,7 @@ use super::actors::catalogue::{CATALOGUE, long};
 use super::actors::clips::{THROWN_FLIGHT, THROWN_SECS};
 use super::actors::figures::seed;
 use super::actors::scene::*;
-use super::actors::structures::{aslant, stands_back};
+use super::actors::structures::{LIP, aslant};
 use super::flora::plants::BuiltOver;
 use super::footsteps::{LEVEL, Step, Walker, Way};
 use super::landmarks;
@@ -51,8 +51,14 @@ const RUIN_TICKS: u64 = 600;
 const STAGGER_TICKS: u64 = 7;
 /// How far out from the middle of a wall a ladder touches it, and how far out
 /// it stands.
-const LADDER_HEAD: f32 = 0.46;
+pub const LADDER_HEAD: f32 = LIP + 0.035;
 const LADDER_FOOT: f32 = 0.95;
+
+/// From the walk of a wall up to where a ladder leans on it and a man steps over.
+pub fn sill() -> f32 {
+    long("sill")
+}
+
 /// How far along a wall a man goes to a ladder, and how much farther he goes
 /// rather than wait behind one more man.
 const LADDER_REACH: f32 = 2.5;
@@ -796,25 +802,26 @@ impl Describer<'_> {
         }
         // One stands on that side already, or they let one down there.
         let edge = to.at - from.at.floor() - Vec2::splat(0.5);
-        let sides = STRAIGHT.map(|(x, z)| Vec2::new(x as f32, z as f32));
-        let (side, out) = sides.into_iter().enumerate().max_by(|a, b| a.1.dot(edge).total_cmp(&b.1.dot(edge)))?;
         let mut best: Option<(f32, LadderDraw, ActorId)> = None;
         for l in self.scene.ladders.iter().filter(|l| l.up >= 1.0 && row_of(l.id) == l.id) {
             let there = (l.foot - l.head).xz().normalize_or_zero();
+            let sides = [there, there.perp(), -there, -there.perp()].into_iter().enumerate();
+            let Some((side, out)) = sides.max_by(|a, b| a.1.dot(edge).total_cmp(&b.1.dot(edge))) else { continue };
             let wall = l.head.xz() - there * LADDER_HEAD;
-            let walk = l.head.y - self.ground(l.head.xz()).y;
-            let foot = wall + out;
+            let walk = l.head.y - sill() - self.ground(l.head.xz()).y;
+            // The next tile that way, whether the wall runs straight or aslant.
+            let foot = wall + out * 1.3;
             let clear = self.works.cell(Tile::new(foot.x as i32, foot.y as i32)).is_none();
             if wall.distance(from.at) > LADDER_REACH || (walk - from.lift).abs() > LEVEL || !clear {
                 continue;
             }
-            let draw = if out.dot(there) > 0.5 {
+            let draw = if side == 0 {
                 *l
             } else {
                 LadderDraw {
-                    id: l.id | (side as u64 + 1) << EXTRA,
+                    id: l.id | (side as u64) << EXTRA,
                     foot: self.ground(wall + out * LADDER_FOOT),
-                    head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * walk,
+                    head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * (walk + sill()),
                     up: 1.0,
                 }
             };
@@ -1002,12 +1009,15 @@ impl Describer<'_> {
                 continue;
             }
             let walk = deck(building.kind, building.level, building.facing, building.at, wall);
-            let leans = self.memory.standing.get(&id.0).filter(|draw| draw.slant.is_some());
-            let wall = wall - out * leans.map_or(0.0, |draw| stands_back(draw.links, out));
+            let runs = self.memory.standing.get(&id.0).filter(|draw| draw.slant.is_some()).and_then(|draw| aslant(draw.links));
+            let (wall, out) = match runs {
+                Some((middle, face)) => (wall + middle, face * face.dot(out).signum()),
+                None => (wall, out),
+            };
             self.scene.ladders.push(LadderDraw {
                 id: id.0,
                 foot: self.ground(wall + out * LADDER_FOOT),
-                head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * walk,
+                head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * (walk + sill()),
                 up: (ladder.done / LADDER_SECS).to_num(),
             });
         }

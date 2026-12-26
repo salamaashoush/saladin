@@ -563,6 +563,8 @@ const BEND: f32 = 1.4;
 
 /// Depth of a parapet.
 const RAIL: f32 = 0.13;
+/// How far out from the middle of a wall its coping reaches.
+pub const LIP: f32 = FACE + 0.045;
 /// How far into its tile the end of a slanting walk is squared off.
 const PATCH: f32 = FACE - RAIL;
 
@@ -617,14 +619,6 @@ fn ways(links: u8) -> Option<[(Vec2, u8); 2]> {
 pub fn aslant(links: u8) -> Option<(Vec2, Vec2)> {
     let [(a, _), (b, _)] = ways(links)?;
     Some(((a + b) * 0.25, -(a + b).normalize_or_zero()))
-}
-
-/// How far nearer than that of a square tile the face of a slanting wall is to
-/// whoever comes straight at one of its open edges.
-pub fn stands_back(links: u8, side: Vec2) -> f32 {
-    let Some((middle, out)) = aslant(links) else { return 0.0 };
-    let along = side.dot(out);
-    if along > 0.1 { FACE - (FACE + middle.dot(out)) / along } else { 0.0 }
 }
 
 /// A step in a wall that runs aslant: from the middle of one edge of its tile to

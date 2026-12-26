@@ -9,7 +9,9 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 
+use super::actors::catalogue::long;
 use super::actors::scene::LadderDraw;
+use super::sync::{LADDER_HEAD, sill};
 
 /// Tiles a tick at which he climbs a ladder, takes the stairs inside a wall or a
 /// tower, and walks to the one or the other.
@@ -18,8 +20,12 @@ const STAIRS: f32 = 0.24;
 const WALK: f32 = 0.14;
 /// Lift between two steps at which the second is on another level.
 pub const LEVEL: f32 = 0.3;
-/// Ticks between two men on the same ladder.
-const APART: f32 = 5.0;
+
+/// Ticks between two men on the same ladder: none has his feet on another's head.
+fn apart() -> f32 {
+    long("height") / CLIMB
+}
+
 /// Steps after which he gives up on following and is simply there.
 const LOST: usize = 240;
 
@@ -40,10 +46,12 @@ pub enum Way {
 /// From one level to another: along the first, up or down, and along the second.
 #[derive(Clone, Copy, Debug)]
 pub struct Passage {
-    from: Step,
-    /// Where he leaves the first level and where he comes to the second.
-    by: [Vec2; 2],
-    to: Step,
+    from: f32,
+    /// His way on the first level, to where he leaves it, and that on the second.
+    ways: [[Vec2; 3]; 2],
+    to: f32,
+    /// At the higher end of the ladder, which is the sill and not the walk behind it.
+    brim: f32,
     pub ladder: Option<LadderDraw>,
     clock: f32,
 }
@@ -59,36 +67,53 @@ impl Passage {
     fn new(from: Step, to: Step, way: Way) -> Self {
         let up = to.lift > from.lift;
         let l = match way {
-            Way::Stairs(at) => return Self { from, by: [at; 2], to, ladder: None, clock: 0.0 },
+            Way::Stairs(at) => {
+                return Self { from: from.lift, ways: [[from.at, at, at], [at, at, to.at]], to: to.lift, brim: from.lift.max(to.lift), ladder: None, clock: 0.0 };
+            }
             Way::Ladder(l) => l,
         };
         let (foot, head) = (l.foot.xz(), l.head.xz());
+        // Over the parapet and onto the walk before he turns along it.
+        let walk = head + (head - foot).normalize_or_zero() * LADDER_HEAD;
         // A ladder ends at the head of its wall. What lies above has stairs.
-        let to = Step { lift: to.lift.min(l.head.y - l.foot.y), ..to };
-        Self { from, by: if up { [foot, head] } else { [head, foot] }, to, ladder: Some(l), clock: 0.0 }
+        let walk_at = l.head.y - l.foot.y - sill();
+        let lift = to.lift.min(walk_at);
+        let ways = if up { [[from.at, foot, foot], [head, walk, to.at]] } else { [[from.at, walk, head], [foot, foot, to.at]] };
+        Self { from: from.lift, ways, to: lift, brim: from.lift.max(lift) + sill(), ladder: Some(l), clock: 0.0 }
     }
 
     /// Ticks he takes for each of the three parts.
     fn parts(&self) -> [f32; 3] {
         let pace = if self.ladder.is_some() { CLIMB } else { STAIRS };
-        let rise = (self.to.lift - self.from.lift).abs();
-        [self.from.at.distance(self.by[0]) / WALK, rise / pace, self.by[1].distance(self.to.at) / WALK]
+        let [near, far] = self.ways.map(|[a, b, c]| (a.distance(b) + b.distance(c)) / WALK);
+        [near, (self.brim - self.from.min(self.to)) / pace, far]
     }
 
     fn place(&self) -> Step {
-        let [near, rise, far] = self.parts();
-        let part = |since: f32, long: f32| if long > 0.0 { ((self.clock - since) / long).clamp(0.0, 1.0) } else { 1.0 };
+        let [near, rise, _] = self.parts();
+        let [before, after] = self.ways;
+        let along = |[a, b, c]: [Vec2; 3], since: f32| {
+            let gone = since * WALK;
+            let first = a.distance(b);
+            if gone < first { a.move_towards(b, gone) } else { b.move_towards(c, gone - first) }
+        };
         if self.clock < near {
-            return Step { at: self.from.at.lerp(self.by[0], part(0.0, near)), lift: self.from.lift };
+            let at = along(before, self.clock);
+            return Step { at, lift: if self.up() { self.from } else { self.over(at, before[2], before[1], self.from) } };
         }
         if self.clock < near + rise {
-            let done = part(near, rise);
-            return Step {
-                at: self.by[0].lerp(self.by[1], done),
-                lift: self.from.lift + (self.to.lift - self.from.lift) * done,
-            };
+            let done = (self.clock - near) / rise;
+            let ends = if self.up() { [self.from, self.brim] } else { [self.brim, self.to] };
+            return Step { at: before[2].lerp(after[0], done), lift: ends[0] + (ends[1] - ends[0]) * done };
         }
-        Step { at: self.by[1].lerp(self.to.at, part(near + rise, far)), lift: self.to.lift }
+        let at = along(after, self.clock - near - rise);
+        Step { at, lift: if self.up() { self.over(at, after[0], after[1], self.to) } else { self.to } }
+    }
+
+    /// How high he is on the few steps between the sill and the walk.
+    fn over(&self, at: Vec2, sill: Vec2, walk: Vec2, level: f32) -> f32 {
+        let left = 1.0 - (at.distance(sill) / sill.distance(walk).max(1e-3)).min(1.0);
+        level + (self.brim - level) * left
     }
 
     /// Ticks since he took hold of the ladder, less than nothing before that.
@@ -97,14 +122,14 @@ impl Passage {
     }
 
     fn up(&self) -> bool {
-        self.to.lift > self.from.lift
+        self.to > self.from
     }
 
     /// Whether another man is too close before him on the same ladder.
     fn behind(&self, me: u64, other: u64, his: &Passage) -> bool {
         let same = self.ladder.zip(his.ladder).is_some_and(|(a, b)| a.id == b.id) && self.up() == his.up();
         let ahead = his.held() - self.held();
-        same && me != other && (ahead > 0.0 && ahead < APART || ahead == 0.0 && other < me)
+        same && me != other && (ahead > 0.0 && ahead < apart() || ahead == 0.0 && other < me)
     }
 }
 
@@ -188,7 +213,7 @@ mod tests {
     const WALK_AT: f32 = 1.9;
 
     fn ladder() -> LadderDraw {
-        LadderDraw { id: 1, foot: Vec3::new(5.5, 0.0, 5.05), head: Vec3::new(5.5, WALK_AT, 5.54), up: 1.0 }
+        LadderDraw { id: 1, foot: Vec3::new(5.5, 0.0, 5.05), head: Vec3::new(5.5, WALK_AT + sill(), 5.48), up: 1.0 }
     }
 
     /// Everywhere he is drawn as his row goes this way at this pace.
@@ -233,7 +258,21 @@ mod tests {
         for step in &seen {
             let hangs = step.at.y > 5.0 && step.at.y < 5.6;
             assert!(step.lift < 0.05 || hangs || step.at.y > 5.0, "in the air before the wall: {step:?}");
-            assert!(step.lift <= WALK_AT || step.at.y > 7.0, "above the walk of the wall: {step:?}");
+            assert!(step.lift <= WALK_AT || step.at.y > 7.0 || step.at.y < 6.0 && step.lift <= WALK_AT + sill(), "above the walk of the wall: {step:?}");
+        }
+    }
+
+    #[test]
+    fn he_steps_over_the_parapet_before_he_turns_along_the_walk() {
+        let foot = Step { at: Vec2::new(5.5, 4.5), lift: 0.0 };
+        let spot = Step { at: Vec2::new(9.5, 6.0), lift: WALK_AT };
+        for way in [[foot, spot], [spot, foot]] {
+            let seen = film(Walker::new(way[0].at, way[0].lift), &way, Some(ladder()));
+            smooth(&seen);
+            assert_eq!(seen.last(), way.last());
+            for step in seen.iter().filter(|s| s.lift >= WALK_AT) {
+                assert!(step.at.y > 5.9 || (step.at.x - 5.5).abs() < 0.05, "beside the wall: {step:?}");
+            }
         }
     }
 
@@ -243,7 +282,7 @@ mod tests {
         let seen = film(Walker::new(way[0].at, way[0].lift), &way, Some(ladder()));
         smooth(&seen);
         assert_eq!(seen.last(), way.last());
-        assert!(seen.iter().all(|s| s.lift <= WALK_AT || s.at.y > 6.9), "he leaves the tower above the wall");
+        assert!(seen.iter().all(|s| s.lift <= WALK_AT || s.at.y > 6.9 || s.at.y < 6.0 && s.lift <= WALK_AT + sill()), "he leaves the tower above the wall");
         assert!(seen.iter().all(|s| s.lift < 0.05 || s.at.y > 5.0), "he is in the air before the wall");
     }
 

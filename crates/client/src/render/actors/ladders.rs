@@ -12,9 +12,8 @@ use super::shape::{Shape, class, solid};
 
 const RUNG: f32 = 0.17;
 const HALF_WIDTH: f32 = 0.13;
-/// How far past the walk the rails reach: over the parapet, so they show above
-/// the crowd at their foot.
-const OVER: f32 = 0.7;
+/// How far past the sill it leans on the rails reach, for a hand to hold.
+const OVER: f32 = 0.28;
 /// Radians short of flat on the ground at which the men take hold of it.
 const LIFTED: f32 = 0.12;
 
