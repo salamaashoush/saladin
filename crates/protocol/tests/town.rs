@@ -475,6 +475,37 @@ fn townsmen_walk_to_the_hall_and_men_walk_out_one_by_one() {
 }
 
 #[test]
+fn men_still_arming_find_no_room_in_a_company_joined_full_and_make_their_own() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &EVERYTHING);
+    grant(&mut app, &EVERYTHING);
+    let hall = raise(&mut app, BuildingKind::Barracks, 6, 0);
+    let kind = CompanyKind::Sergeants;
+    let whole = usize::from(company_def(kind).men);
+    grant(&mut app, &[(Good::Arms, 24)]);
+    let old: Vec<u64> = app.world_mut().query_filtered::<&GameId, With<Company>>().iter(app.world()).map(|i| i.0).collect();
+    ask(&mut app, C::Raise { at: hall, kind, count: 1 }).unwrap();
+    let ours = |w: &mut World| -> Vec<u64> {
+        let mut all: Vec<_> = w.query_filtered::<&GameId, With<Company>>().iter(w).map(|i| i.0).filter(|i| !old.contains(i)).collect();
+        all.sort_unstable();
+        all
+    };
+    until(&mut app, 120, "half of them are out", |w| ours(w).first().is_some_and(|&c| commands::men_of(w, c).len() == whole / 2));
+    let first = ours(app.world_mut())[0];
+    let at = get::<Route>(app.world(), first).unwrap().anchor;
+    let mut rest = companies::COMPANY_MAX - whole / 2;
+    while rest > 0 {
+        let more = rest.min(whole);
+        let other = setup::raise_company(app.world_mut(), 1, kind, more, at, 0);
+        ask(&mut app, C::Merge { into: first, from: vec![other] }).unwrap();
+        rest -= more;
+    }
+    until(&mut app, 90, "the hall is empty", |w| get::<Yard>(w, hall).unwrap().queue.is_empty());
+    let sizes: Vec<usize> = ours(app.world_mut()).iter().map(|&c| commands::men_of(app.world(), c).len()).collect();
+    assert_eq!(sizes.iter().sum::<usize>(), companies::COMPANY_MAX + whole - whole / 2, "{sizes:?}");
+}
+
+#[test]
 fn a_company_called_off_sends_its_recruits_home_and_gives_back_the_price() {
     let mut app = meadow(&[]);
     grant(&mut app, &EVERYTHING);

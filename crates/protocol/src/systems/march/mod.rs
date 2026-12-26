@@ -516,4 +516,7 @@ fn next_order(world: &mut World, e: Entity, tick: u64) {
         orders.queue.push(done);
     }
     orders.now = next;
+    if let Some(mut d) = world.get_mut::<DrillState>(e).filter(|d| d.drill == Drill::Brace) {
+        d.rise(tick);
+    }
 }

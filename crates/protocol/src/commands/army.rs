@@ -9,8 +9,8 @@ pub(crate) const HONOURS_AT: [u16; 3] = [20, 60, 140];
 const YARD_QUEUE: usize = 5;
 /// How long men who were told to run hear nothing else.
 const RUNNING_BLIND: u64 = 8 * TICKS_PER_SECOND;
-/// Shields and spears take this long to come up off the ground.
-const UNBRACE: u64 = TICKS_PER_SECOND;
+/// An order to hold no further off than this moves nobody.
+const SAME_GROUND: Fx = saladin_sim::fx!("1");
 const STANDARD_PRICE: Goods = Goods::of(&[(Good::Gold, 60)]);
 
 pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) -> Result<(), Why> {
@@ -245,6 +245,12 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
             pace: if intent.task == Task::Withdraw { Fx::ZERO } else { pace },
             issued: tick,
         };
+        // Set spears stay down only for men told to hold the ground and face they have.
+        let stays = intent.task == Task::Hold
+            && get::<Route>(world, s.id).is_some_and(|r| {
+                dist2(r.anchor, order.at) <= SAME_GROUND * SAME_GROUND
+                    && (intent.facing.is_none() || r.heading == order.facing)
+            });
         if !get_mut::<Orders>(world, s.id).ok_or(Why::Gone)?.give(order, queued) {
             continue;
         }
@@ -256,9 +262,9 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
         if let Some(mut d) = get_mut::<DrillState>(world, s.id)
             && !queued
             && d.drill == Drill::Brace
-            && !matches!(intent.task, Task::Hold)
+            && !stays
         {
-            (d.drill, d.until) = (Drill::None, tick + UNBRACE);
+            d.rise(tick);
         }
     }
     if given { Ok(()) } else { Err(Why::QueueFull) }
@@ -334,16 +340,42 @@ fn drill_all(world: &mut World, player: u64, ids: Vec<u64>, drill: Drill) -> Res
         let set = state.drill == Drill::Brace;
         state.drill = drill;
         state.until = match drill {
-            Drill::None => if set { tick + UNBRACE } else { 0 },
+            Drill::None => if set { tick + DrillState::RISING } else { 0 },
             Drill::Brace => u64::MAX,
             Drill::Charge | Drill::Feign => tick + secs * TICKS_PER_SECOND,
         };
         if rest > 0 {
             state.ready_at = tick + rest * TICKS_PER_SECOND;
         }
+        if drill == Drill::Brace {
+            halt(world, id, tick)?;
+        }
         given = true;
     }
     if given { Ok(()) } else { Err(last) }
+}
+
+/// Spears are set where the standard is now, toward the front last asked for.
+fn halt(world: &mut World, id: u64, tick: u64) -> Result<(), Why> {
+    let route = get::<Route>(world, id).ok_or(Why::Gone)?.clone();
+    let now = get::<Orders>(world, id).ok_or(Why::Gone)?.now;
+    if route.arrived && route.order == Some(now) {
+        return Ok(());
+    }
+    let holds = now.task == Task::Hold && dist2(route.anchor, now.at) <= SAME_GROUND * SAME_GROUND;
+    let facing = if holds { now.facing } else { route.heading };
+    let order = Order { shape: now.shape, files: now.files, ..Order::stand(route.anchor, facing, tick) };
+    *get_mut::<Orders>(world, id).ok_or(Why::Gone)? = Orders::stand(order);
+    *get_mut::<Route>(world, id).ok_or(Why::Gone)? = Route {
+        order: Some(order),
+        heading: facing,
+        points: Vec::new(),
+        next: 0,
+        arrived: true,
+        short: false,
+        ..route
+    };
+    Ok(())
 }
 
 fn detach(world: &mut World, player: u64, mut men: Vec<u64>) -> Result<(), Why> {

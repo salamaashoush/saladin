@@ -109,6 +109,15 @@ pub struct DrillState {
     pub ready_at: u64,
 }
 
+impl DrillState {
+    /// Shields and spears take this long to come up off the ground.
+    pub const RISING: u64 = crate::TICKS_PER_SECOND;
+
+    pub fn rise(&mut self, tick: u64) {
+        (self.drill, self.until) = (Drill::None, tick + Self::RISING);
+    }
+}
+
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nerve {
     pub now: Fx,

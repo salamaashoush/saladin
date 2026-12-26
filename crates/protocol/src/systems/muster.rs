@@ -117,9 +117,12 @@ fn way_out(map: &Map, town: &Town, n: usize, flag: Option<V2>) -> Option<V2> {
 fn step_forward(world: &mut World, map: &Map, player: u64, hall: &Building, m: &mut Muster, (door, flag): (V2, Option<V2>), mail: bool) {
     let def = company_def(m.kind);
     let near = get::<Route>(world, m.company).is_some_and(|r| dist2(r.anchor, door) <= GONE * GONE || Some(r.anchor) == flag);
-    if get::<Company>(world, m.company).is_none_or(|c| c.kind != m.kind) || !near {
+    let there = commands::men_of(world, m.company).len();
+    // Joined with another, or made whole again, while its last men were arming.
+    let full = get::<Company>(world, m.company).is_some_and(|c| there >= usize::from(c.size));
+    if get::<Company>(world, m.company).is_none_or(|c| c.kind != m.kind) || !near || full {
         if let Some(mut old) = get_mut::<Company>(world, m.company) {
-            old.size = old.size.min(m.out);
+            old.size = old.size.saturating_sub(def.men - m.out).max(there as u8);
         }
         let ahead = door.sub(hall.centre());
         let facing = heading_of(ahead);

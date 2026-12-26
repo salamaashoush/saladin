@@ -332,3 +332,45 @@ fn a_company_wheels_into_line_as_it_arrives() {
         assert!(off < fx!("0.3"), "man {slot} is {off} from any place");
     }
 }
+
+#[test]
+fn set_spears_come_up_for_any_order_that_moves_them() {
+    let mut app = meadow(70);
+    let id = raise(&mut app, 1, CompanyKind::SpearGuard, (30, 30), 0);
+    let brace = PlayerCommand::Drill { companies: vec![id], drill: Drill::Brace };
+    let hold = |at: V2, facing: u8, queued: bool| PlayerCommand::Order {
+        companies: vec![id],
+        intent: Intent { facing: Some(facing), ..Intent::to(Task::Hold, at) },
+        queued,
+    };
+    tick(&mut app, 40);
+    ask(&mut app, 1, brace.clone()).unwrap();
+    let at = part::<Route>(&app, id).anchor;
+    let braced = |app: &App| part::<DrillState>(app, id).drill == Drill::Brace;
+
+    ask(&mut app, 1, hold(at, 0, false)).unwrap();
+    tick(&mut app, 40);
+    assert!(braced(&app), "told to stay where they are, they rose");
+
+    ask(&mut app, 1, hold(at, 8, false)).unwrap();
+    tick(&mut app, 60);
+    assert_eq!((braced(&app), part::<Route>(&app, id).heading), (false, 8), "they never turned about");
+
+    ask(&mut app, 1, brace.clone()).unwrap();
+    let there = Tile::new(40, 30).centre();
+    ask(&mut app, 1, hold(there, 0, false)).unwrap();
+    tick(&mut app, 300);
+    assert!(dist2(part::<Route>(&app, id).anchor, there) < 1, "they never went");
+
+    send(&mut app, 1, &[id], Task::March, (20, 30));
+    tick(&mut app, 60);
+    ask(&mut app, 1, brace).unwrap();
+    let halted = part::<Route>(&app, id);
+    assert!(halted.arrived && halted.anchor.x > 21, "{halted:?}");
+    tick(&mut app, 60);
+    assert_eq!(part::<Route>(&app, id).anchor, halted.anchor, "set spears walked on");
+
+    ask(&mut app, 1, hold(there, 0, true)).unwrap();
+    tick(&mut app, 400);
+    assert!(dist2(part::<Route>(&app, id).anchor, there) < 1, "the order in line was never taken up");
+}
