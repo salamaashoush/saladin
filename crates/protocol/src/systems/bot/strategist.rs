@@ -63,6 +63,8 @@ struct Table {
 
 /// Tiles from the body of the host within which a company belongs to it.
 const BODY: i32 = 55;
+/// Tiles from which companies come in to a muster.
+const CALLED: i32 = BODY * 2;
 
 /// The companies that go where the plan goes.
 pub struct Force {
@@ -92,7 +94,13 @@ pub fn force(h: &Hand, mind: &Mind) -> Force {
         let crosses = |b: &Own| {
             !mind.wits.passages.is_empty() && marshal::duty(mind, b.id).is_some_and(|d| d.post == Post::Host)
         };
-        let with = |b: &Own| dist2(b.at, at) <= BODY * BODY || crosses(b);
+        let mut reach = BODY;
+        // While a host gathers it is everybody who was called and not whichever part
+        // of it happens to be the largest just now.
+        if let Some(Step::Muster { at: place, .. }) = mind.plan.as_ref().and_then(|p| p.step()).map(|s| s.step) {
+            (at, reach) = (place.centre(), CALLED);
+        }
+        let with = |b: &Own| dist2(b.at, at) <= reach * reach && !h.overseas(b.at, at) || crosses(b);
         late = all.iter().filter(|b| !with(b)).map(|b| b.id).collect();
         all.retain(|b| with(b));
     }
@@ -193,7 +201,10 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // What is nearly reached is not let go for something half as good again
         // at the other end of the country.
         let near = if dist2(f.at, p.place.centre()) < 3600 { FIRM } else { Fx::ZERO };
-        let firm = near + if young { FIRM * 2 + gain } else { LOOSE + gain / 4 };
+        // Nor is a host turned back that has set out against a castle: what makes that
+        // hopeless is among the doubts.
+        let out = p.goal == Goal::Besiege && !p.step().is_some_and(|s| matches!(s.step, Step::Muster { .. }));
+        let firm = near + if young || out { FIRM * 2 + gain } else { LOOSE + gain / 4 };
         (p.goal, p.place.centre(), worth, firm, p.goal == Goal::Learn)
     });
     see_the_castle(desk, h, mind, &f, &table);

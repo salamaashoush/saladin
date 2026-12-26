@@ -456,11 +456,12 @@ fn castles(matches: u64, minutes: u64) {
                             *up.entry((o.0, b.kind)).or_default() += 1;
                         }
                         for p in 1..=4 {
+                            let open = leak(w, p).map_or("SHUT".into(), |t| format!("open at {},{}", t.tx, t.ty));
                             let Some(m) = get::<Mind>(w, p) else { continue };
                             let of = |kind| up.get(&(p, kind)).copied().unwrap_or(0);
                             let plan = &m.wits.town;
                             told.entry(p).or_default().push_str(&format!(
-                                "\n      {:>2} min: laid {} ring {} drawn {} snags {} | gates {} walls {} high {} towers {} | stone {} camps {} {:?}",
+                                "\n      {:>2} min: laid {} ring {} drawn {} snags {} | gates {} walls {} high {} towers {} | {open} | stone {} camps {} {:?}",
                                 tick / 1200, plan.laid, !plan.line.is_empty(), plan.drawn, plan.snags.len(),
                                 of(BuildingKind::Gatehouse), of(BuildingKind::Wall), high.get(&p).copied().unwrap_or(0), of(BuildingKind::Tower) + of(BuildingKind::GreatTower),
                                 get::<Treasury>(w, p).map_or(0, |s| s.0.get(Good::Stone)), of(BuildingKind::Camp), m.wits.persona,
@@ -476,6 +477,45 @@ fn castles(matches: u64, minutes: u64) {
     let mut done = done.into_inner().unwrap();
     done.sort();
     done.iter().for_each(|(_, l)| println!("{l}"));
+}
+
+/// Whether an enemy can walk to the Keep of `p` without breaking anything, and
+/// the narrowest place he does it through.
+fn leak(w: &mut World, p: u64) -> Option<Tile> {
+    let team = get::<Realm>(w, p)?.team;
+    let seat = w.query::<(&Owner, &Building)>().iter(w).find(|(o, b)| o.0 == p && b.kind == BuildingKind::Keep).map(|(_, b)| b.centre())?;
+    let (map, works) = (w.resource::<Map>(), w.resource::<Works>());
+    let way = |t: Tile| {
+        map.passable(Domain::Land, t)
+            && works.cell(t).is_none_or(|c| {
+                let shut = c.state == BuildState::Standing && matches!(c.footing(), structures::Footing::Walkway(_) | structures::Footing::Climb(_) | structures::Footing::Gate(_));
+                c.team != team || !shut
+            })
+    };
+    let middle = Tile::under(seat);
+    let mut from = std::collections::HashMap::from([(middle, middle)]);
+    let mut edge = std::collections::VecDeque::from([middle]);
+    let ours = |t: Tile| works.cell(t).is_some_and(|c| c.team == team && matches!(c.kind, BuildingKind::Wall | BuildingKind::Tower | BuildingKind::Gatehouse));
+    while let Some(t) = edge.pop_front() {
+        if dist(t.centre(), seat) > 40 {
+            let mut at = t;
+            while from[&at] != at {
+                let near = (-3..=3).flat_map(|x| (-3..=3).map(move |y| (x, y))).filter(|&(x, y)| ours(at.step(x, y))).count();
+                if near > 0 {
+                    return Some(at);
+                }
+                at = from[&at];
+            }
+            return Some(t);
+        }
+        for next in [t.step(1, 0), t.step(-1, 0), t.step(0, 1), t.step(0, -1)] {
+            if !from.contains_key(&next) && (way(next) || dist(next.centre(), seat) < 5) {
+                from.insert(next, t);
+                edge.push_back(next);
+            }
+        }
+    }
+    None
 }
 
 /// Six matches at a time. Each pairing is played from both seats.
