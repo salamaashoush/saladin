@@ -11,7 +11,7 @@ use saladin_protocol::{
     Building, Burning, Company, Errand, Field, GameId, GameIndex, Gate, Health, Housed, Mine, Muster, Node, Owner, Passage, Raising, Settler, Struck,
     TICKS_PER_SECOND, Tick, Workshop, Yard,
 };
-use saladin_sim::labour::{SHOP_HANDS, SHOP_STACK, elbow_room, work_of, work_to_raise};
+use saladin_sim::labour::{shop_hands, SHOP_STACK, elbow_room, work_of, work_to_raise};
 use saladin_sim::fortress::{door_secs, sap_secs};
 use saladin_sim::structures::Recipe;
 use saladin_sim::{BuildState, BuildingKind, Calling, CompanyKind, Fx, GateStance, Good, Goods, NodeKind, Role, Wait, company_def};
@@ -240,7 +240,7 @@ impl Rows<'_, '_> {
             hands: i32::from(match b.kind {
                 _ if raising.is_some() => elbow_room(b.kind),
                 _ if field.is_some() => saladin_sim::farming::husbandry(b.kind).map_or(0, |c| c.tenders.max(c.reapers)),
-                _ if shop.is_some() => SHOP_HANDS,
+                _ if shop.is_some() => shop_hands(b.kind),
                 _ => 0,
             }),
             raising,

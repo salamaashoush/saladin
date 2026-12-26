@@ -261,7 +261,7 @@ fn strike_figure(world: &mut World, figure: Entity, probe: &Probe) -> Option<f32
     let near = probe.within(&place)?;
     let known = world.get::<Figure>(figure)?;
     let (low, high) = figure_box(world, known, world.get::<Aabb>(figure));
-    if !matches!(known.motion.skeleton(), Skeleton::Hull | Skeleton::Cart) {
+    if !matches!(known.motion.skeleton(), Skeleton::Hull | Skeleton::Boat | Skeleton::Cart) {
         return near.enters(low, high);
     }
     let (look, files) = (known.draw.look, figure_files(known));

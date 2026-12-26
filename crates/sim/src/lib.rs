@@ -9,6 +9,7 @@ pub mod companies;
 pub mod constants;
 pub mod enums;
 pub mod farming;
+pub mod fishing;
 pub mod flow;
 pub mod formation;
 pub mod fortress;

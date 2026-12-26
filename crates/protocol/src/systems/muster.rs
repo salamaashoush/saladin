@@ -92,7 +92,7 @@ fn call_up(world: &mut World, town: &mut Town, l: usize, hall: u64, at: V2, shor
             h.lord == l
                 && !h.s.pinned
                 && h.host == 0
-                && !matches!(h.s.errand, Errand::Enlisting { .. } | Errand::Sheltering)
+                && !matches!(h.s.errand, Errand::Enlisting { .. } | Errand::Sheltering | Errand::Afloat(_))
         };
         let pick = town.hands.iter_mut().filter(|h| free(h)).min_by_key(|h| {
             (h.s.wait.is_none(), h.s.calling == Calling::Craft, h.s.load.is_some(), dist2(h.body.pos, at), h.id)

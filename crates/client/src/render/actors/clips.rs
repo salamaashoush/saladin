@@ -37,9 +37,11 @@ pub enum Clip {
     Hammer,
     Graze,
     Climb,
+    Row,
+    Haul,
 }
 
-pub const CLIPS: [Clip; 23] = [
+pub const CLIPS: [Clip; 25] = [
     Clip::Idle,
     Clip::Shift,
     Clip::Watch,
@@ -63,6 +65,8 @@ pub const CLIPS: [Clip; 23] = [
     Clip::Hammer,
     Clip::Graze,
     Clip::Climb,
+    Clip::Row,
+    Clip::Haul,
 ];
 
 /// Which body moves, and what it holds while it does.
@@ -89,10 +93,12 @@ pub enum Motion {
     Camel,
     Ox,
     Hull,
+    Skiff,
     Gull,
+    Fish,
 }
 
-pub const MOTIONS: [Motion; 20] = [
+pub const MOTIONS: [Motion; 22] = [
     Motion::Tool,
     Motion::Spear,
     Motion::Sword,
@@ -112,7 +118,9 @@ pub const MOTIONS: [Motion; 20] = [
     Motion::Camel,
     Motion::Ox,
     Motion::Hull,
+    Motion::Skiff,
     Motion::Gull,
+    Motion::Fish,
 ];
 
 /// How long the game keeps a thrown man down.
@@ -139,7 +147,9 @@ impl Motion {
             Self::Deer | Self::Boar | Self::Camel | Self::Ox => Skeleton::Beast,
             Self::Ram | Self::Mangonel | Self::Trebuchet | Self::Cart => Skeleton::Cart,
             Self::Hull => Skeleton::Hull,
+            Self::Skiff => Skeleton::Boat,
             Self::Gull => Skeleton::Bird,
+            Self::Fish => Skeleton::Fish,
         }
     }
 
@@ -166,6 +176,8 @@ impl Motion {
                 Clip::Chop | Clip::Dig => turning(1.5, 0.0),
                 Clip::Reap => turning(1.7, 0.0),
                 Clip::Climb => turning(0.7, 0.0),
+                Clip::Row => turning(STROKE, 0.0),
+                Clip::Haul => turning(PULL, 0.0),
                 Clip::CarryIdle | Clip::Graze => turning(4.0, 0.0),
             },
             Skeleton::Mounted => match clip {
@@ -198,6 +210,12 @@ impl Motion {
                 _ => turning(4.0, 0.0),
             },
             Skeleton::Bird => turning(3.2, 0.0),
+            Skeleton::Fish => turning(0.62, 0.0),
+            Skeleton::Boat => match clip {
+                Clip::Row => turning(STROKE, 0.0),
+                Clip::Fall | Clip::Topple => once(5.0),
+                _ => turning(5.0, 0.0),
+            },
             Skeleton::Hull => match clip {
                 Clip::Fall | Clip::Topple => once(5.0),
                 _ => turning(5.0, 0.0),
@@ -230,7 +248,9 @@ impl Motion {
             }
             Skeleton::Cart => cart(self, clip, t).to_vec(),
             Skeleton::Hull => vec![hull(clip, t)],
+            Skeleton::Boat => skiff(clip, t).to_vec(),
             Skeleton::Bird => bird(t).to_vec(),
+            Skeleton::Fish => fish(t).to_vec(),
             Skeleton::Still => Vec::new(),
         }
     }
@@ -485,6 +505,40 @@ fn foot(motion: Motion, clip: Clip, t: f32) -> Man {
             man.feet = [v(0.08, 0.16 - 0.13 * reach, 0.20), v(-0.08, 0.16 + 0.13 * reach, 0.20)];
             man.held[1] = x(-0.10) * z(-0.12);
             man
+        }
+        Clip::Row => {
+            let mut man = Man::default();
+            let (reach, _) = stroke(t);
+            // He leans astern to reach for the water and comes back on the pull.
+            man.hips = v(0.0, seat() - man::HIPS.y + 0.075, 0.0);
+            man.hips_turn = v(0.18 * reach, 0.0, 0.0);
+            man.chest = v(0.10 + 0.26 * reach, 0.0, 0.0);
+            man.head = v(-0.10 - 0.22 * reach, 0.10 * wave(t, 1.0, 0.3), 0.0);
+            // He looks astern: his left hand has the oar on the boat's right.
+            man.hands = [-1.0, 1.0].map(|side| {
+                let grip = oar(side, t).apply(v(side * GRIP.x, GRIP.y, THOLE.z)) * boat_unit();
+                v(-grip.x, grip.y, -grip.z) - man.hips
+            });
+            man.elbows = [v(0.9, -0.5, -0.5), v(-0.9, -0.5, -0.5)];
+            man.feet = [v(0.10, 0.075, 0.36), v(-0.10, 0.075, 0.36)];
+            man
+        }
+        Clip::Haul => {
+            let mut out = at_ease(Motion::Tool);
+            // Beside the thwart, not on it.
+            out.ground.shift = v(0.36, 0.0, -0.06);
+            out.feet = [v(0.13, 0.055, 0.10), v(-0.13, 0.055, -0.08)];
+            out.hips = v(0.0, -0.09, 0.04);
+            out.hips_turn = v(0.30, 0.0, 0.0);
+            out.chest = v(0.42, 0.10, 0.0);
+            out.head = v(-0.10, 0.0, 0.0);
+            out.hands = [v(0.10, 0.52, 0.42), v(-0.10, 0.46, 0.38)];
+            let mut up = out;
+            up.hips = v(0.0, -0.03, -0.05);
+            up.hips_turn = v(0.0, 0.0, 0.0);
+            up.chest = v(0.02, -0.10, 0.0);
+            up.hands = [v(0.09, 0.70, 0.20), v(-0.09, 0.66, 0.17)];
+            keyed(&[(0.0, out), (0.45, up), (0.6, up), (1.0, out)], t)
         }
         Clip::Strike => strike(motion, t),
         Clip::Hammer | Clip::Build => {
@@ -1154,6 +1208,81 @@ fn hull(clip: Clip, t: f32) -> Bone {
     Bone { turn, shift: v(0.0, wave(t, 1.0, 0.25) * 0.022, 0.0) }
 }
 
+/// Seconds from one stroke of the oars to the next, and between two pulls at a net.
+pub const STROKE: f32 = 1.9;
+pub const PULL: f32 = 1.5;
+
+/// Where the right oar turns, as `scripts/art/people/works.py` made it, how far
+/// the hand holds it from there and how high its seat is.
+const THOLE: Vec3 = Vec3::new(0.375, 0.300, -0.17);
+const GRIP: Vec2 = Vec2::new(0.115, 0.375);
+const THWART: f32 = 0.183;
+
+/// What a unit of the boat's model is in the proportions of the man in it.
+fn boat_unit() -> f32 {
+    use super::catalogue::{CATALOGUE, man as grown};
+    use super::scene::FigureLook;
+    /// From stem to stern of the file.
+    const LONG: f32 = 1.91;
+    super::catalogue::drawn(CATALOGUE.figure(FigureLook::Skiff).long.unwrap_or(5.5)) / LONG / (grown() / man::TALL)
+}
+
+fn seat() -> f32 {
+    THWART * boat_unit()
+}
+
+/// How far astern the hands are, 1 at the catch and -1 at the finish, and how
+/// far the blades are out of the water.
+fn stroke(t: f32) -> (f32, f32) {
+    const PULLS: f32 = 0.46;
+    let (reach, lift) =
+        if t < PULLS { ((t / PULLS * PI).cos(), 0.0) } else { (-((t - PULLS) / (1.0 - PULLS) * PI).cos(), ((t - PULLS) / (1.0 - PULLS) * PI).sin()) };
+    (reach, lift)
+}
+
+/// Where the blade of an oar goes into the water, in units of the boat's model.
+pub fn dips(side: f32) -> Vec3 {
+    oar(side, 0.0).apply(v(1.2 * side, 0.0, THOLE.z))
+}
+
+/// The oar on one side of the boat, 1 for the side of +x.
+fn oar(side: f32, t: f32) -> Bone {
+    let (reach, lift) = stroke(t);
+    let at = v(THOLE.x * side, THOLE.y, THOLE.z);
+    Bone::about(at, at, y(-reach * 0.52 * side) * z((lift * 0.20 - 0.03) * side))
+}
+
+fn skiff(clip: Clip, t: f32) -> [Bone; 3] {
+    let body = match clip {
+        // He stands in her and pulls: she gives to his side.
+        Clip::Haul => Bone { turn: z(-0.02 + 0.015 * wave(t, 1.0, 0.0)), shift: Vec3::ZERO },
+        _ => hull(clip, t),
+    };
+    let oars = match clip {
+        Clip::Row => {
+            // She checks a little between strokes.
+            let body = Bone { turn: x(-0.012 * wave(t, 1.0, 0.1)), shift: v(0.0, 0.006 * wave(t, 1.0, 0.3), 0.0) };
+            return [body, oar(1.0, t).then(&body), oar(-1.0, t).then(&body)];
+        }
+        // Drawn in along her sides.
+        _ => [1.0, -1.0].map(|side| {
+            let at = v(THOLE.x * side, THOLE.y, THOLE.z);
+            Bone::about(at, v(0.33 * side, THOLE.y + 0.03, -0.05), y(1.32 * side) * z(0.30 * side))
+        }),
+    };
+    [body, oars[0].then(&body), oars[1].then(&body)]
+}
+
+/// Head, middle and tail. The bend runs down it from the head.
+fn fish(t: f32) -> [Bone; 3] {
+    let bend = |lag: f32, most: f32| y(wave(t, 1.0, -lag) * most);
+    let (waist, root) = (v(0.0, 0.0, 0.06), v(0.0, 0.0, -0.24));
+    let head = Bone { turn: bend(0.0, 0.07), shift: v(wave(t, 1.0, 0.0) * -0.012, 0.0, 0.0) };
+    let middle = Bone::about(waist, waist, bend(0.18, 0.16)).then(&head);
+    let tail = Bone::about(root, root, bend(0.38, 0.42)).then(&middle);
+    [head, middle, tail]
+}
+
 fn bird(t: f32) -> [Bone; 3] {
     // A few beats, then a glide.
     let beat = ease((0.45 - t) * 12.0).min(ease(t * 14.0));
@@ -1281,7 +1410,7 @@ mod tests {
                         lowest = lowest.min(bones[bone::SHIN[side]].apply(flip(man::ANKLE)).y);
                     }
                     assert!(lowest > 0.0, "{motion:?} {clip:?} sinks to {lowest}");
-                    let limit = if matches!(clip, Clip::Run | Clip::Charge | Clip::Rout | Clip::Climb) { 0.2 } else { 0.06 };
+                    let limit = if matches!(clip, Clip::Run | Clip::Charge | Clip::Rout | Clip::Climb | Clip::Row | Clip::Haul) { 0.2 } else { 0.06 };
                     assert!(lowest < limit, "{motion:?} {clip:?} floats at {lowest}");
                 }
             }

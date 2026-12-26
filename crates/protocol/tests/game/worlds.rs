@@ -130,13 +130,13 @@ fn an_island_town_can_live_by_its_boats() {
         let mut app = lay(seed, Theatre::Isles, 4);
         let map = map(&app);
         for (slot, s) in map.seats().iter().enumerate() {
-            let shoals = |t: &Tile| map.nodes().iter().filter(|n| n.kind == NodeKind::Fish && dist(n.pos, t.centre()) <= labour::FISHING_REACH).count();
+            let shoals = |t: &Tile| map.nodes().iter().filter(|n| n.kind == NodeKind::Fish && dist(n.pos, t.centre()) <= saladin_sim::fishing::REACH).count();
             let sites = places(&map, s.keep, BuildingKind::Fishery);
             assert!(!sites.is_empty(), "seed {seed} seat {slot}: no shore to fish from");
             let best = sites.iter().map(shoals).max().unwrap();
             assert!(best >= 2, "seed {seed} seat {slot}: {best} shoals off the best of {} sites", sites.len());
         }
-        let at = *places(&map, map.seats()[0].keep, BuildingKind::Fishery).iter().max_by_key(|t| (map.nodes().iter().filter(|n| n.kind == NodeKind::Fish && dist(n.pos, t.centre()) <= labour::FISHING_REACH).count(), std::cmp::Reverse(**t))).unwrap();
+        let at = *places(&map, map.seats()[0].keep, BuildingKind::Fishery).iter().max_by_key(|t| (map.nodes().iter().filter(|n| n.kind == NodeKind::Fish && dist(n.pos, t.centre()) <= saladin_sim::fishing::REACH).count(), std::cmp::Reverse(**t))).unwrap();
         let work = build(&mut app, 1, BuildingKind::Fishery, (at.tx, at.ty), 0);
         // Those who already hunt go on with their herd until it is gone.
         let w = app.world_mut();

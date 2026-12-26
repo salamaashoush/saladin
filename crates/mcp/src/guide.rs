@@ -67,6 +67,9 @@ const ECONOMY: &str = "\
 - An orchard grows on ground too poor for wheat, needs nobody until its fruit is ripe, and gives food at once. The first
   fruit takes longest. A noria (water wheel) beside a river or lake makes every farm and orchard within 11 tiles grow 40%
   faster; a second one over the same fields adds nothing.
+- A fishery sends out three boats, one hand to each. They row to schools within 16 tiles, so build it as near to the
+  schools as the shore allows; the placement tells how much food a minute to expect. A school fished down to two fifths
+  is left alone until it has bred again. Enemy ships drive the boats home.
 - A varied table lifts the mood: bread, fish, game and fruit, 4 for every kind after the first that came in lately.
 - Goods are carried on backs. A store beside the timber and a road to it are worth more than more hands.
 - Wood, stone and iron near home run out. Look for the next deposit before that.

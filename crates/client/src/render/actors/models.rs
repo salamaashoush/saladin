@@ -497,7 +497,7 @@ fn bake_figure(spec: &FigureSpec, files: Vec<Vec<Part>>) -> Result<Baked, String
             v.part = kit::STANDARD;
         }
     }
-    let mut levels = levels(bound.shape, if skeleton == Skeleton::Hull { SHIP_TRIANGLES } else { FIGURE_TRIANGLES });
+    let mut levels = levels(bound.shape, if matches!(skeleton, Skeleton::Hull | Skeleton::Boat) { SHIP_TRIANGLES } else { FIGURE_TRIANGLES });
     if spec.kit == Kit::Worker {
         let gear: Vec<_> = files.map(|parts| bake_prop(vec![parts], 1, None, false).levels[0].clone()).collect();
         let kits = self::levels(worker_kit(gear, bound.unit), KIT_TRIANGLES);
@@ -697,7 +697,7 @@ pub mod tests {
             if let Key::Figure(look, ..) = key {
                 assert!(triangles[3] < 1600, "{key:?} {triangles:?}");
                 if CATALOGUE.figure(*look).motion.skeleton() == Skeleton::Foot {
-                    let stands = model.unit * man::CROWN / grown_man();
+                    let stands = model.unit * man::TALL / grown_man();
                     assert!((0.75..1.15).contains(&stands), "{key:?} stands {stands} of a man");
                 }
             }

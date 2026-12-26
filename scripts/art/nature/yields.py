@@ -1,4 +1,4 @@
-"""What the land gives: lodes to dig, wheat through its year, fish, and what older people left standing."""
+"""What the land gives: lodes to dig, wheat through its year, and what older people left standing."""
 
 import math
 
@@ -296,67 +296,6 @@ def grove_fruit():
     return _grove("grove_fruit", 7, 0.040, FRUIT)
 
 
-# -- fish ---------------------------------------------------------------
-
-BACK, SILVER, FOAM = linear(0x3E6470), linear(0xC9D6D4), linear(0xF2F6F3)
-
-
-def _fish(s, at, way, long, pitch=0.0, bend=0.0):
-    """`way` is the angle it swims at, `pitch` how steeply it leaps."""
-    spine = ((0.0, 0.012, 0.010), (0.08, 0.075, 0.050), (0.30, 0.135, 0.080), (0.55, 0.105, 0.062), (0.80, 0.045, 0.026), (0.90, 0.032, 0.014))
-    turn = Matrix.Rotation(-way, 3, "Y") @ Matrix.Rotation(pitch, 3, "Z")
-    seg = 10
-
-    def set_down(p):
-        curve = bend * (p.x + 0.0) ** 2
-        return Vector(at) + turn @ (Vector((p.x, p.y, p.z + curve)) * long)
-
-    points, colors, faces = [], [], []
-    for t, tall, wide in spine:
-        for i in range(seg):
-            a = math.tau * i / seg
-            points.append(set_down(Vector((0.45 - t, math.sin(a) * tall, math.cos(a) * wide))))
-            colors.append(mixed(SILVER, BACK, max(0.0, min(1.0, 0.45 + math.sin(a) * 1.3))))
-    for k in range(len(spine) - 1):
-        for i in range(seg):
-            a, b = k * seg + i, k * seg + (i + 1) % seg
-            faces.append((a, b, b + seg, a + seg))
-    faces.append(tuple(range(seg))[::-1])
-    s.add(points, faces, colors, METAL)
-    fin = scaled(BACK, 0.8)
-    for outline in (((-0.42, 0.0), (-0.60, 0.15), (-0.53, 0.0), (-0.60, -0.13)), ((0.12, 0.11), (-0.02, 0.21), (-0.14, 0.10))):
-        flat = [set_down(Vector((x, y, 0.012))) for x, y in outline] + [set_down(Vector((x, y, -0.012))) for x, y in outline]
-        n = len(outline)
-        s.add(flat, [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1)), *((i, i + n, (i + 1) % n + n, (i + 1) % n) for i in range(n))], fin, METAL)
-
-
-def _ripple(s, x, z, wide):
-    seg = 16
-    for r, thick in ((wide, 0.012), (wide * 1.7, 0.007)):
-        points = [(x + math.cos(math.tau * i / seg) * (r + d), 0.012 + h, z + math.sin(math.tau * i / seg) * (r + d)) for d, h in ((-thick, 0), (0, 0.010), (thick, 0)) for i in range(seg)]
-        s.add(points, [(k * seg + i, k * seg + (i + 1) % seg, (k + 1) * seg + (i + 1) % seg, (k + 1) * seg + i) for k in range(2) for i in range(seg) if (i + k * 5) % 8 != 3], linear(0x9CC6CF), STONE)
-
-
-def _shoal(name, count, reach, long, leaps):
-    """They circle; the whole of it is turned slowly by whoever draws it."""
-    s = Sculpt(name)
-    for i in range(count):
-        a = math.tau * (i + s.random.uniform(-0.3, 0.3)) / count
-        r = reach * s.random.uniform(0.45, 1.0)
-        x, z = math.cos(a) * r, math.sin(a) * r
-        ahead = math.atan2(-x, z)
-        size = long * s.random.uniform(0.8, 1.15)
-        if i in leaps:
-            _fish(s, (x, 0.13 + size * 0.22, z), ahead, size, pitch=0.55 if i % 2 else -0.35, bend=0.25)
-            _ripple(s, x - math.cos(ahead) * size * 0.45, z - math.sin(ahead) * size * 0.45, size * 0.24)
-            for _ in range(5):
-                drop = s.random.uniform(0.008, 0.018)
-                s.ball((x + s.random.uniform(-0.16, 0.16), s.random.uniform(0.03, 0.18), z + s.random.uniform(-0.16, 0.16)), drop, FOAM, STONE, seg=5, rings=3)
-        else:
-            _fish(s, (x, -0.02, z), ahead, size, bend=0.18)
-    return s
-
-
 # -- ruins --------------------------------------------------------------
 
 OLD = linear(0xD2C19C)
@@ -470,4 +409,3 @@ def _one(build):
 
 YIELDS = {f"{build.__name__}_{n}": _one(lambda build=build, n=n: build(n)) for build, count in ((lode_stone, 3), (lode_iron, 2), (lode_gold, 2), (lode_pitch, 2)) for n in range(1, count + 1)}
 YIELDS |= {build.__name__: _one(build) for build in (crop_stubble, crop_shoots, crop_green, crop_ripe, crop_lodged, grove_leaf, grove_blossom, grove_fruit, ruin_columns, ruin_arch, ruin_circle)}
-YIELDS |= {"fish_school": _one(lambda: _shoal("fish_school", 7, 0.44, 0.30, (1, 4))), "fish_shoal": _one(lambda: _shoal("fish_shoal", 13, 0.74, 0.40, (1, 5, 10)))}

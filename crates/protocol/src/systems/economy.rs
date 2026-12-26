@@ -6,12 +6,13 @@ use super::work::{Dest, Town};
 use super::{every, running};
 use crate::*;
 use saladin_sim::companies::{hire_pay, strength_of};
+use saladin_sim::fishing;
 use saladin_sim::farming::{husbandry, lodge_loss, watered};
 use saladin_sim::flow::{Aim, TILE};
 use saladin_sim::labour::beds;
 use saladin_sim::mood::*;
 use saladin_sim::prospect::{FOUL_REACH, fouls};
-use saladin_sim::{BuildingKind, Domain, Fx, Good, Ration, Tile};
+use saladin_sim::{BuildingKind, Domain, Fx, Good, NodeKind, Ration, Tile};
 
 const BEAT: u64 = 40;
 const BEAT_SECS: u64 = BEAT / TICKS_PER_SECOND;
@@ -61,8 +62,12 @@ fn grow(
 /// Fish swim back and merchants forget.
 fn recover(tick: Res<Tick>, mut nodes: Query<&mut Node>, mut prices: Query<&mut Prices>) {
     for mut n in &mut nodes {
-        if n.regen > 0 && n.left < n.cap {
-            n.left = (n.left + n.regen).min(n.cap);
+        let grown = match n.kind {
+            NodeKind::Fish => fishing::breed(n.left, n.cap, tick.0 / BEAT),
+            _ => n.regen.min(n.cap - n.left),
+        };
+        if grown > 0 {
+            n.left += grown;
         }
     }
     if tick.0.is_multiple_of(2 * BEAT) {

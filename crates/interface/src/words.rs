@@ -164,7 +164,7 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::Farm => ("Grows grain on fertile ground.", "Better soil gives a bigger crop. More hands ripen it sooner. A ripe field left uncut is lost."),
         BuildingKind::Mill => ("Turns grain into flour.", "Half of the chain that doubles your bread. Place it between farm and bakery."),
         BuildingKind::Bakery => ("Bakes flour into bread, two for one.", "Also lifts the mood of houses it reaches."),
-        BuildingKind::Fishery => ("Its boats bring food from the water.", "Look for schools within 16 tiles of the shore."),
+        BuildingKind::Fishery => ("Three boats row out to the schools and bring home fish.", "Each boat wants a hand. The nearer the school, the more trips a day. Enemy ships drive boats home."),
         BuildingKind::Smithy => ("Beats iron and wood into arms.", "The difference between a levy and an army. Keep it behind a wall."),
         BuildingKind::PitchWorks => ("Boils pitch from a seep.", "For pitch trenches and naffatun."),
         BuildingKind::Barracks => ("Raises companies on foot.", "Townsmen enlist, one for every four men who march out."),
@@ -269,6 +269,8 @@ pub fn worth(effects: &[Effect], faction: Faction) -> Vec<Worth> {
                 };
                 (good_icon(g), n.to_string(), if pct > 0 { format!("{what}, {pct:+}% a load") } else { what })
             }
+            Effect::Schools { count: 0, .. } => (Icon::Food, "None".into(), "no school in reach: the boats would lie idle".into()),
+            Effect::Schools { count: n, food } => (Icon::Food, format!("{food} a minute"), format!("from {}", if n == 1 { "1 school".into() } else { format!("{n} schools") })),
             Effect::Serves(n) => (Icon::Mood, n.to_string(), format!("more {} served", if n == 1 { "home" } else { "homes" })),
             Effect::Fouls(n) => (Icon::MoodLow, n.to_string(), format!("{} under its smoke", if n == 1 { "home" } else { "homes" })),
             Effect::Tinder(n) => (Icon::Fire, "Dry".into(), format!("fire leaps between this and {n} more")),
@@ -563,7 +565,7 @@ pub fn deposit(kind: NodeKind) -> (Good, &'static str, &'static str) {
         NodeKind::Iron => (Good::Iron, "Iron vein", "Smithies turn it into arms."),
         NodeKind::Gold => (Good::Gold, "Gold", "Worth a wall of its own."),
         NodeKind::Herd => (Good::Food, "A herd", "Early meat, soon eaten."),
-        NodeKind::Fish => (Good::Food, "A school of fish", "Worked from a Fishery on the shore."),
+        NodeKind::Fish => (Good::Food, "A school of fish", "Boats of a Fishery within 16 tiles come here to cast."),
         NodeKind::Pitch => (Good::Pitch, "A pitch seep", "Build a Pitch works beside it."),
     }
 }

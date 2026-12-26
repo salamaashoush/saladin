@@ -2,6 +2,7 @@
 //! ghost shows them, so what a player is promised is what he gets.
 
 use crate::farming::{WATERED, husbandry, watered};
+use crate::fishing;
 use crate::flow::TILE;
 use crate::fortress::{FIRE_REACH, catches};
 use crate::goods::Good;
@@ -130,6 +131,8 @@ pub enum Effect {
     Carry { tiles: i32, seconds: i32 },
     /// Deposits a depot would serve, and how much richer than common.
     Deposits { good: Good, count: i32, pct: i32 },
+    /// Schools the boats can row to, and food a minute from a full crew.
+    Schools { count: i32, food: i32 },
     /// Homes this would serve that nothing of its kind serves yet, and those
     /// under its smoke.
     Serves(i32),
@@ -152,6 +155,7 @@ impl Effect {
             Effect::Waters(n) => if n > 0 { 1 } else { -1 },
             Effect::Carry { tiles, .. } => if tiles > 12 { -1 } else { 0 },
             Effect::Deposits { pct, .. } => i32::from(pct >= 25),
+            Effect::Schools { count, .. } => if count > 0 { 1 } else { -1 },
             Effect::Serves(n) => n.signum(),
             Effect::Fouls(_) | Effect::Fouled(_) | Effect::Unserved(_) | Effect::Tinder(_) => -1,
         }
@@ -172,6 +176,8 @@ impl std::fmt::Display for Effect {
             Effect::Carry { tiles, seconds } => write!(f, "{seconds} s a load: the nearest store is {tiles} tiles off"),
             Effect::Deposits { good, count, pct } if pct > 0 => write!(f, "{count} {good:?} deposits near, {pct:+}% a load"),
             Effect::Deposits { good, count, .. } => write!(f, "{count} {good:?} deposits near"),
+            Effect::Schools { count: 0, .. } => write!(f, "No school of fish in reach of its boats"),
+            Effect::Schools { count, food } => write!(f, "{count} schools in reach: {food} food a minute"),
             Effect::Serves(n) => write!(f, "Mood: {n} more homes served"),
             Effect::Fouls(n) => write!(f, "Mood: smoke over {n} homes"),
             Effect::Served(k) => write!(f, "Mood: {} in reach", label(k)),
@@ -192,7 +198,7 @@ pub fn effects(
     map: &GameMap,
     this: Neighbour,
     town: &[Neighbour],
-    deposits: &[(NodeKind, Tile)],
+    deposits: &[(NodeKind, Tile, i32)],
     walk: impl Fn(Tile) -> Option<u32>,
     serve: impl Fn(Tile) -> Option<u32>,
 ) -> Vec<Effect> {
@@ -225,7 +231,7 @@ pub fn effects(
     let works = def.recipe.is_some() || matches!(this.kind, BuildingKind::Farm | BuildingKind::Orchard | BuildingKind::Fishery | BuildingKind::PitchWorks | BuildingKind::Market);
     if works {
         let key = (this.kind, this.at, this.facing);
-        if !matches!(this.kind, BuildingKind::Farm | BuildingKind::Orchard | BuildingKind::Market) && stores().any(|s| one_yard(key, (s.kind, s.at, s.facing))) {
+        if !matches!(this.kind, BuildingKind::Farm | BuildingKind::Orchard | BuildingKind::Market | BuildingKind::Fishery) && stores().any(|s| one_yard(key, (s.kind, s.at, s.facing))) {
             out.push(Effect::Yard(YARD_PCT));
         } else {
             let doors: Vec<Tile> = stores().flat_map(sides).collect();
@@ -245,6 +251,12 @@ pub fn effects(
                 out.push(Effect::Deposits { good: crate::labour::haul(kind).0, count, pct: sum / count });
             }
         }
+    }
+    if this.kind == BuildingKind::Fishery {
+        let chart = fishing::berth(map, sides(&this)).map(|b| fishing::Chart::to(map, b)).unwrap_or_default();
+        let near = deposits.iter().filter(|d| d.0 == NodeKind::Fish && fishing::in_reach(at, d.1.centre()));
+        let schools: Vec<(i32, u32)> = near.filter_map(|d| Some((d.2, chart.from(d.1)?))).collect();
+        out.push(Effect::Schools { count: schools.len() as i32, food: fishing::worth(&schools) });
     }
     let limit = SERVICE_REACH as u32 * TILE;
     let homes = || town.iter().filter(|n| n.kind == BuildingKind::House);

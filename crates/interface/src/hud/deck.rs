@@ -968,6 +968,14 @@ fn settlers(c: &Common, men: &[Worker]) -> El {
         )
 }
 
+fn school(left: i32, cap: i32) -> &'static str {
+    match left * 100 / cap.max(1) {
+        75.. => "Teeming. The nets come up full.",
+        45..75 => "Well fished. It breeds fast at this size, and gives the most in the long run.",
+        _ => "Thin. The boats leave it alone until it has bred.",
+    }
+}
+
 fn deposit(c: &Common, kind: NodeKind, left: i32, cap: i32, regrows: bool) -> El {
     let l = &c.me.livery;
     let (good, name, line) = words::deposit(kind);
@@ -975,7 +983,7 @@ fn deposit(c: &Common, kind: NodeKind, left: i32, cap: i32, regrows: bool) -> El
         .w(WIDE)
         .kid(row(space::SMALL).kid(kit::bar(l, None, 10., left as f32 / cap.max(1) as f32, theme::BRASS_LIGHT).grow()).kid(text(format!("{left} left"), Type::Strong)))
         .kid(prose(line, Type::Body))
-        .kid(prose(if regrows { "It renews itself." } else { "Hands walk 45 tiles from a store at most. Build a Store nearby to shorten the way." }, Type::Small))
+        .kid(prose(if kind == NodeKind::Fish { school(left, cap) } else if regrows { "It renews itself." } else { "Hands walk 45 tiles from a store at most. Build a Store nearby to shorten the way." }, Type::Small))
 }
 
 fn stranger(c: &Common, war: &WarFacts, owner: u64, name: &str, device: Icon, line: &str, detail: El) -> El {

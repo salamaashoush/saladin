@@ -95,7 +95,7 @@ fn fullness(sum: f32, half: f32) -> f32 {
 }
 
 fn afoot(draw: &FigureDraw) -> bool {
-    !matches!(draw.look, FigureLook::Gull | FigureLook::Deer | FigureLook::Boar | FigureLook::Settler) && draw.look.hull().is_none()
+    !matches!(draw.look, FigureLook::Gull | FigureLook::Deer | FigureLook::Boar | FigureLook::Settler | FigureLook::Tunny | FigureLook::Carp) && draw.look.hull().is_none()
 }
 
 fn mounted(look: FigureLook) -> bool {

@@ -8,14 +8,16 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use saladin_bridge::Selection;
 use saladin_protocol::{
-    Body, Building, Burning, Caravan, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map, Mine,
+    Body, Building, Burning, Caravan, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Leg, Map, Mine,
     Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Site, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
     Yard, systems::LADDER_SECS,
 };
+use saladin_sim::biomes::biome_sailable;
 use saladin_sim::combat::THROWN;
 use saladin_sim::companies::Role;
 use saladin_sim::farming::{WHEAT, husbandry};
 use saladin_sim::formation::HEADINGS;
+use saladin_sim::fishing::NET_SECS;
 use saladin_sim::fortress::STAIR_FOOT;
 use saladin_sim::rules::PLAYER_COLORS;
 use saladin_sim::sight::Memory;
@@ -26,7 +28,7 @@ use saladin_sim::{
 };
 
 use super::actors::catalogue::{CATALOGUE, long};
-use super::actors::clips::{THROWN_FLIGHT, THROWN_SECS};
+use super::actors::clips::{PULL, STROKE, THROWN_FLIGHT, THROWN_SECS};
 use super::actors::figures::seed;
 use super::actors::scene::*;
 use super::actors::structures::{LIP, aslant};
@@ -34,6 +36,7 @@ use super::flora::plants::BuiltOver;
 use super::footsteps::{LEVEL, Step, Walker, Way};
 use super::landmarks;
 use super::town_life;
+use crate::camera::CameraState;
 use crate::environment::{self, Flock};
 use crate::game::sight::Eyes;
 use crate::game::{Happenings, Pace};
@@ -147,6 +150,29 @@ struct Life {
     found: usize,
 }
 
+/// The country in view, in steps, so that looking about does not mean telling
+/// everything anew.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Watched {
+    middle: Vec2,
+    reach: f32,
+}
+
+impl Watched {
+    const STEP: f32 = 12.0;
+    /// Views from higher up than this show no fish.
+    const FAR: f32 = 48.0;
+
+    fn by(camera: &CameraState) -> Self {
+        let reach = if camera.view_size > Self::FAR { 0.0 } else { ((camera.view_size * 2.4 / Self::STEP).ceil() + 1.0) * Self::STEP };
+        Self { middle: (camera.center.xz() / Self::STEP).round() * Self::STEP, reach }
+    }
+
+    fn has(&self, at: Vec2) -> bool {
+        at.distance_squared(self.middle) < self.reach * self.reach
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Survey {
     sight: bevy::ecs::change_detection::Tick,
@@ -159,6 +185,7 @@ struct Survey {
 #[derive(Resource, Default)]
 pub struct SyncMemory {
     tick: Option<u64>,
+    watched: Watched,
     men: HashMap<u64, Man>,
     hung: HashMap<ActorId, Hung>,
     strides: HashMap<u64, Stride>,
@@ -570,6 +597,7 @@ fn crop_rise(stage: usize, grown: f32) -> f32 {
 enum Find {
     Prop(&'static str),
     Herd(FigureLook),
+    School(FigureLook),
 }
 
 /// What a deposit looks like in the country it lies in.
@@ -596,8 +624,8 @@ fn find(kind: NodeKind, biome: Biome, roll: usize) -> Find {
             _ if roll % 4 == 3 => FigureLook::Boar,
             _ => FigureLook::Deer,
         }),
-        NodeKind::Fish if biome == Biome::DeepWater => Find::Prop("fish_shoal"),
-        NodeKind::Fish => Find::Prop("fish_school"),
+        NodeKind::Fish if biome_sailable(biome) => Find::School(FigureLook::Tunny),
+        NodeKind::Fish => Find::School(FigureLook::Carp),
         NodeKind::Stone => of(&["lode_stone_1", "lode_stone_2", "lode_stone_3"]),
         NodeKind::Iron => of(&["lode_iron_1", "lode_iron_2"]),
         NodeKind::Gold => of(&["lode_gold_1", "lode_gold_2"]),
@@ -631,6 +659,44 @@ fn amble(id: ActorId, home: Vec2, clock: f32, clear: impl Fn(Vec2) -> bool) -> (
     let at = if walking { from + leg.normalize_or_zero() * gone } else { to };
     let facing = if leg.length() > 0.05 { yaw_toward(leg) } else { seed(id, spell as u64 + 7) * std::f32::consts::TAU };
     (at, facing, walking)
+}
+
+/// How far down a school swims, how far round, and how high one leaps out of it.
+const DEEP: f32 = 0.13;
+const ROUND: f32 = 1.25;
+const LEAP: f32 = 0.42;
+const LEAP_SECS: f32 = 0.9;
+const LEAP_EVERY: f32 = 11.0;
+
+struct Swim {
+    at: Vec2,
+    way: Vec2,
+    /// Over the water, or under it.
+    lift: f32,
+    /// How steeply it rises.
+    climb: f32,
+}
+
+/// Where a fish is at a moment, a pure function of the clock: round its school
+/// with the others, and now and then out of the water.
+fn swim(id: ActorId, school: u64, home: Vec2, clock: f32, room: f32, place: f32) -> Swim {
+    let turning = if seed(school, 8) < 0.5 { 1.0 } else { -1.0 };
+    // Laid out like seeds in a sunflower, so that none swims through another.
+    const GOLDEN: f32 = 2.399_963;
+    let reach = ROUND * room * place.sqrt();
+    let phase = seed(school, 62) * std::f32::consts::TAU;
+    let own = ((id >> EXTRA) as f32) * GOLDEN + 0.35 * (clock * 0.21 + seed(id, 61) * 40.0).sin();
+    let turn = 0.62;
+    let pace = turn * reach;
+    let angle = turning * (turn * clock + own) + phase;
+    let drift = Vec2::new((clock * 0.13 + phase).sin(), (clock * 0.17 + phase).cos()) * 0.16 * room;
+    let (sin, cos) = angle.sin_cos();
+    let spell = clock / LEAP_EVERY + seed(id, 64) * 7.0;
+    let gone = spell.fract() * LEAP_EVERY / LEAP_SECS;
+    let leaps = gone < 1.0 && seed(id, spell as u64 + 70) < 0.35;
+    let (up, climb) =
+        if leaps { (4.0 * gone * (1.0 - gone) * (LEAP + DEEP), 4.0 * (1.0 - 2.0 * gone) * (LEAP + DEEP) / LEAP_SECS / pace.max(0.3)) } else { (0.0, 0.0) };
+    Swim { at: home + drift + Vec2::new(cos, sin) * reach, way: Vec2::new(-sin, cos) * turning, lift: up - DEEP, climb }
 }
 
 /// Camels in a caravan.
@@ -731,6 +797,10 @@ impl Describer<'_> {
 
     fn ground(&self, at: Vec2) -> Vec3 {
         Vec3::new(at.x, bed_height_at(self.field, at.x, at.y), at.y)
+    }
+
+    fn afloat(&self, at: Vec2) -> Vec3 {
+        Vec3::new(at.x, water_height_at(self.field, at.x, at.y), at.y)
     }
 
     /// Whether water stands here or within half a tile: a cart needs that much room.
@@ -1160,9 +1230,96 @@ impl Describer<'_> {
             draw.load = settler.load.filter(|(_, n)| *n > 0).map(|(good, _)| load(good));
             draw.health = (health.hp as f32 / health.max.max(1) as f32).clamp(0.0, 1.0);
             draw.selected = self.selection.settlers.contains(&id.0) || self.selection.other == Some(id.0);
+            if let Errand::Afloat(trip) = settler.errand {
+                self.boat(draw, trip.leg, settler.timer);
+                continue;
+            }
             self.scene.figures.push(draw);
         }
         self.memory.strides = strides;
+    }
+
+    /// A fisher in his boat, and his net when it is out.
+    fn boat(&mut self, mut man: FigureDraw, leg: Leg, timer: u16) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let id = man.id;
+        man.at = self.afloat(man.at.xz());
+        man.up = Vec3::Y;
+        man.load = None;
+        let mut boat = FigureDraw::new(id | 1 << EXTRA, FigureLook::Skiff, man.livery, man.at, man.facing);
+        // The ring goes round the boat, where it can be seen.
+        boat.selected = std::mem::take(&mut man.selected);
+        let seconds = if leg == Leg::Netting { PULL } else { STROKE };
+        let phase = (self.tick as f32 * TICK / seconds + seed(id, 9)).fract();
+        (boat.beat, man.beat) = (Some(Beat { phase, seconds }), Some(Beat { phase, seconds }));
+        if leg == Leg::Netting {
+            (boat.activity, man.activity) = (Activity::Haul, Activity::Haul);
+            // Over whichever side the fish are.
+            let schools = self.memory.deposits.values().filter(|d| d.kind == NodeKind::Fish).map(|d| d.draw.at.xz() - man.at.xz());
+            let fish = schools.min_by(|a, b| a.length_squared().total_cmp(&b.length_squared())).unwrap_or_default();
+            let left = Vec2::new(boat.facing.cos(), -boat.facing.sin());
+            man.facing = boat.facing + if fish.dot(left) < 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
+            let left = (f32::from(timer) * WORK_TICKS * TICK / NET_SECS.to_num::<f32>()).clamp(0.0, 1.0);
+            // Thrown wide, then drawn in to the side.
+            let wide = long("net") * 0.5 * ((1.0 - left) * 12.0).clamp(0.2, 1.0) * (0.3 + 0.7 * (left * 1.2).min(1.0));
+            let beam = FigureLook::Skiff.hull().unwrap_or_default().0.x;
+            let over = Vec2::new(man.facing.sin(), man.facing.cos()) * (beam + wide);
+            self.scene.props.push(PropDraw {
+                id: id | 2 << EXTRA,
+                look: "cast_net",
+                at: self.afloat(man.at.xz() + over),
+                turn: Quat::from_rotation_y(seed(id, 10) * PI),
+                scale: Vec3::new(wide, 1.0, wide),
+                tint: Vec3::ONE,
+            });
+        } else {
+            (boat.activity, man.activity) = (Activity::Row, Activity::Row);
+            man.facing = boat.facing + PI;
+        }
+        self.scene.figures.extend([boat, man]);
+    }
+
+    /// A school going round, with gulls over it where it is in the sea.
+    fn school(&mut self, id: u64, look: FigureLook, home: Vec2, share: f32, seen: bool) {
+        let whole = if look == FigureLook::Carp { 12.0 } else { 9.0 };
+        let clock = self.tick as f32 * TICK;
+        // Beside a beach they keep to the deeper side.
+        let around = (0..8).map(|n| home + Vec2::from_angle(n as f32 * std::f32::consts::FRAC_PI_4) * ROUND);
+        let shallow = around.clone().any(|at| self.draught(at) < DEEP * 2.5);
+        let deepest = around.max_by(|a, b| self.draught(*a).total_cmp(&self.draught(*b)));
+        let (home, room) = if shallow { (deepest.unwrap_or(home), 0.6) } else { (home, 1.0) };
+        let alive = (whole * share * room).ceil() as u64;
+        for n in 0..alive {
+            let own = id | (n + 1) << EXTRA;
+            let place = (n as f32 + 0.5) / alive as f32;
+            let now = swim(own, id, home, clock, room, place);
+            if self.draught(now.at) < DEEP * 1.6 {
+                continue;
+            }
+            let mut at = self.afloat(now.at);
+            if seen && (now.lift > 0.0) != (swim(own, id, home, clock - TICK, room, place).lift > 0.0) {
+                self.burst(BurstLook::Splash, at, Vec3::Y, 0.3);
+            }
+            at.y += now.lift;
+            let mut draw = FigureDraw::new(own, look, Livery::default(), at, yaw_toward(now.way));
+            let back = Vec3::new(-now.way.x, 0.0, -now.way.y);
+            draw.up = (Vec3::Y + back * now.climb.clamp(-1.4, 1.4)).normalize();
+            self.scene.figures.push(draw);
+        }
+        if look == FigureLook::Tunny && share > 0.4 {
+            for n in 0..2 {
+                let own = id | (whole as u64 + n + 1) << EXTRA;
+                let way = if n == 0 { 1.0 } else { -1.0 };
+                let round = clock * way * (0.5 + 0.15 * seed(own, 1)) + seed(own, 2) * std::f32::consts::TAU;
+                let reach = 1.0 + 0.7 * seed(own, 3);
+                let out = Vec2::from_angle(round);
+                let mut at = self.afloat(home + out * reach);
+                at.y += 1.7 + 0.8 * seed(own, 4) + 0.35 * (clock * 0.6 + n as f32).sin();
+                let mut draw = FigureDraw::new(own, FigureLook::Gull, Livery::default(), at, yaw_toward(out.perp() * way));
+                draw.up = Vec3::new(-out.x * 0.35, 1.0, -out.y * 0.35).normalize();
+                self.scene.figures.push(draw);
+            }
+        }
     }
 
     fn structures(&mut self, rows: &SimRows) {
@@ -1429,7 +1586,7 @@ impl Describer<'_> {
         let mut foot = self.ground(at);
         let mut turn = Quat::from_rotation_y(salt(1) * std::f32::consts::TAU);
         match node.kind {
-            NodeKind::Fish => foot.y = water_height_at(self.field, foot.x, foot.z),
+            NodeKind::Fish => foot = self.afloat(at),
             NodeKind::Stone | NodeKind::Iron | NodeKind::Gold | NodeKind::Pitch => {
                 // Outcrops settle into a slope rather than perch on it.
                 let lean = Vec3::Y.lerp(normal_at(self.field, at.x, at.y), 0.75).normalize();
@@ -1466,15 +1623,10 @@ impl Describer<'_> {
             self.memory.restless.push(e);
             let Some(known) = self.memory.deposits.get(&id.0).copied() else { continue };
             let seen = self.eyes.sees(node.at);
-            if let Find::Herd(look) = known.look {
-                if seen {
-                    self.herd(id.0, look, flat(node.at), known.share, hunted.contains(&id.0));
-                }
-                continue;
-            }
-            self.scene.props.push(self.lying(&known));
-            if seen && (self.tick + id.0 * 7).is_multiple_of(40) && seed(id.0, self.tick) < 0.12 {
-                self.burst(BurstLook::Splash, known.draw.at, Vec3::Y, 0.15);
+            match known.look {
+                Find::Herd(look) if seen => self.herd(id.0, look, flat(node.at), known.share, hunted.contains(&id.0)),
+                Find::School(look) if self.memory.watched.has(flat(node.at)) => self.school(id.0, look, flat(node.at), known.share, seen),
+                _ => {}
             }
         }
     }
@@ -1526,13 +1678,7 @@ impl Describer<'_> {
 
     fn lying(&self, deposit: &Deposit) -> PropDraw {
         let base = deposit.draw;
-        let mut draw = PropDraw { scale: base.scale * (0.5 + 0.5 * deposit.share), ..base };
-        if deposit.kind == NodeKind::Fish {
-            let clock = self.tick as f32 * TICK;
-            draw.turn = Quat::from_rotation_y(clock * 0.16) * base.turn;
-            draw.at.y += 0.02 * (clock * 1.3 + seed(base.id, 3) * 6.0).sin();
-        }
-        draw
+        PropDraw { scale: base.scale * (0.5 + 0.5 * deposit.share), ..base }
     }
 
     fn herd(&mut self, id: u64, look: FigureLook, at: Vec2, share: f32, hunted: bool) {
@@ -1661,6 +1807,7 @@ pub struct Setting<'w> {
     works: Res<'w, Works>,
     happened: Res<'w, Happenings>,
     flock: Option<Res<'w, Flock>>,
+    camera: Res<'w, CameraState>,
 }
 
 pub fn describe(
@@ -1672,10 +1819,12 @@ pub fn describe(
     mut built: ResMut<BuiltOver>,
     mut scene: ResMut<ActorScene>,
 ) {
-    let Setting { map, field, tick, pace, works, happened, flock } = setting;
-    if memory.tick == Some(tick.0) && !selection.is_changed() {
+    let Setting { map, field, tick, pace, works, happened, flock, camera } = setting;
+    let watched = Watched::by(&camera);
+    if memory.tick == Some(tick.0) && !selection.is_changed() && memory.watched == watched {
         return;
     }
+    memory.watched = watched;
     let again = memory.tick == Some(tick.0);
     let gone = match memory.tick {
         // The same moment, told again with something else in hand.

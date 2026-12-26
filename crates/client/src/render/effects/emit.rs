@@ -42,7 +42,7 @@ impl Plugin for EmitPlugin {
     }
 }
 
-fn in_view(eye: &Eye, at: Vec3, reach: f32) -> bool {
+pub fn in_view(eye: &Eye, at: Vec3, reach: f32) -> bool {
     let from = at - eye.at;
     let depth = from.dot(eye.toward);
     depth > -reach && (from - eye.toward * depth).length() < depth * 0.95 + reach
@@ -529,6 +529,7 @@ fn travel(
         let skeleton = figure.motion.skeleton();
         let every = match skeleton {
             Skeleton::Hull => 0.30,
+            Skeleton::Boat => 0.45,
             Skeleton::Mounted => 0.75,
             Skeleton::Cart => 0.6,
             Skeleton::Foot if speed > 1.5 => 1.1,
@@ -543,16 +544,17 @@ fn travel(
             continue;
         }
         let back = place.rotation * Vec3::NEG_Z;
-        if skeleton == Skeleton::Hull {
+        if matches!(skeleton, Skeleton::Hull | Skeleton::Boat) {
+            let small = if skeleton == Skeleton::Boat { 0.45 } else { 1.0 };
             let stern = place.translation + back * figure.radius() * 0.7;
             for side in [-1.0, 1.0] {
                 let out = place.rotation * Vec3::X * side;
                 for _ in 0..2 {
                     let at = stern + out * (0.05 + 0.18 * particles.roll()) + back * 0.4 * particles.roll();
-                    let wide = 0.25 + 0.5 * particles.roll();
+                    let wide = small * (0.25 + 0.5 * particles.roll());
                     let seconds = 1.6 + 1.8 * particles.roll();
                     let velocity = out * (0.10 + 0.18 * particles.roll()) + back * 0.1;
-                    particles.add(Particle { velocity, ..foam(at, 0.10, wide, seconds) });
+                    particles.add(Particle { velocity, ..foam(at, 0.10 * small, wide, seconds) });
                 }
             }
             continue;

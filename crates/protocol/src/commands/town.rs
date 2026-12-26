@@ -78,11 +78,13 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
                 own(world, player, work)?;
             }
             settle(world, player, settlers, |s| {
-                (s.work, s.pinned, s.errand, s.wait) = (work, true, Errand::ToWork, None);
+                (s.work, s.pinned, s.wait) = (work, true, None);
+                ashore(s, Errand::ToWork);
             })
         }
         C::Release { settlers } => settle(world, player, settlers, |s| {
-            (s.work, s.pinned, s.errand, s.wait) = (0, false, Errand::Idle, None);
+            (s.work, s.pinned, s.wait) = (0, false, None);
+            ashore(s, Errand::Idle);
         }),
         C::Alarm { on } => {
             get_mut::<Policy>(world, player).ok_or(Why::Gone)?.alarm = on;
@@ -405,7 +407,7 @@ pub fn prospect(world: &World, player: u64, kind: BuildingKind, at: Tile, facing
     }
     let mut deposits = Vec::new();
     if let Some(mut q) = world.try_query::<&Node>() {
-        deposits.extend(q.iter(world).filter(|n| n.left > 0).map(|n| (n.kind, Tile::under(n.at))));
+        deposits.extend(q.iter(world).filter(|n| n.left > 0).map(|n| (n.kind, Tile::under(n.at), n.cap)));
     }
     let team = team_of(world, player);
     let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
@@ -460,6 +462,14 @@ fn pull_down(world: &mut World, id: u64) {
     }
     super::turn_out(world, id);
     despawn(world, id);
+}
+
+/// Nobody steps out of a boat on the water: he turns for home and does it there.
+fn ashore(s: &mut Settler, then: Errand) {
+    s.errand = match s.errand {
+        Errand::Afloat(trip) => Errand::Afloat(Voyage { leg: Leg::Home, ..trip }),
+        _ => then,
+    };
 }
 
 fn settle(world: &mut World, player: u64, ids: Vec<u64>, change: impl Fn(&mut Settler)) -> Result<(), Why> {

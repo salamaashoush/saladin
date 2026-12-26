@@ -282,7 +282,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
     let crews: i32 = h.buildings.iter().filter(plain).filter(|p| p.rising).map(|p| crew(world, p)).sum();
     let mut shares = town::labour(&Labour {
         heads: h.heads,
-        farms: i32::from(standing[BuildingKind::Farm as usize]),
+        farms: i32::from(standing[BuildingKind::Farm as usize] + standing[BuildingKind::Fishery as usize]),
         shops,
         builders: crews + trek * 2 + ((walls + 11) / 12).min(4) * 2,
         short,

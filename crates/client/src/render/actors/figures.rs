@@ -108,7 +108,7 @@ pub fn swell(view: f32) -> f32 {
 
 /// Somebody's man, engine or hull, and not game.
 fn owned(look: FigureLook) -> bool {
-    !matches!(look, FigureLook::Deer | FigureLook::Boar | FigureLook::Gull)
+    !matches!(look, FigureLook::Deer | FigureLook::Boar | FigureLook::Gull | FigureLook::Tunny | FigureLook::Carp)
 }
 
 pub struct FiguresPlugin;
@@ -277,7 +277,7 @@ impl Figure {
     }
 
     fn transform(&self, at: Vec3) -> Transform {
-        let level = matches!(self.motion.skeleton(), Skeleton::Foot | Skeleton::Hull | Skeleton::Bird);
+        let level = matches!(self.motion.skeleton(), Skeleton::Foot | Skeleton::Hull | Skeleton::Boat | Skeleton::Bird);
         let lean = if level { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, self.draw.up.normalize_or(Vec3::Y)) };
         Transform { translation: at, rotation: lean * Quat::from_rotation_y(self.yaw), scale: Vec3::splat(self.size * self.swell) }
     }
@@ -291,6 +291,8 @@ impl Figure {
         }
         match self.draw.activity {
             Activity::Climb => return Clip::Climb,
+            Activity::Row => return Clip::Row,
+            Activity::Haul => return Clip::Haul,
             Activity::Down => return Clip::Thrown,
             _ => {}
         }
@@ -339,6 +341,8 @@ impl Figure {
             Activity::Reap => Clip::Reap,
             Activity::Graze => Clip::Graze,
             Activity::Climb => Clip::Climb,
+            Activity::Row => Clip::Row,
+            Activity::Haul => Clip::Haul,
             Activity::Down => Clip::Thrown,
         }
     }
@@ -377,7 +381,7 @@ impl Figure {
                 () => seed(self.draw.id, 5),
             };
         }
-        if wanted == Clip::Strike && let Some(beat) = self.draw.beat {
+        if matches!(wanted, Clip::Strike | Clip::Row | Clip::Haul) && let Some(beat) = self.draw.beat {
             rate = 1.0 / beat.seconds.max(0.2);
             let due = beat.phase + self.age * rate;
             let off = (phase - due + 0.5).rem_euclid(1.0) - 0.5;
@@ -439,7 +443,8 @@ impl Figure {
         self.swell * match self.motion.skeleton() {
             Skeleton::Mounted => 0.52 * self.unit,
             Skeleton::Cart => 0.72,
-            Skeleton::Hull => self.draw.look.hull().map_or(1.25, |h| h.0.y),
+            Skeleton::Hull | Skeleton::Boat => self.draw.look.hull().map_or(1.25, |h| h.0.y),
+            Skeleton::Fish => 0.5 * self.unit,
             Skeleton::Beast => 0.4,
             _ => 0.30 * self.unit,
         }
@@ -449,7 +454,8 @@ impl Figure {
         self.swell * match self.motion.skeleton() {
             Skeleton::Mounted => 1.78 * self.unit,
             Skeleton::Cart => 1.25,
-            Skeleton::Hull => self.draw.look.hull().map_or(1.5, |h| h.1 + 0.4),
+            Skeleton::Hull | Skeleton::Boat => self.draw.look.hull().map_or(1.5, |h| h.1 + 0.4),
+            Skeleton::Fish => 0.3 * self.unit,
             Skeleton::Beast => 0.9,
             _ => 1.12 * self.unit,
         }
@@ -479,7 +485,7 @@ impl Figure {
     }
 
     pub fn afloat(look: FigureLook) -> bool {
-        Self::is_ship(look) || look == FigureLook::Gull
+        Self::is_ship(look) || matches!(look, FigureLook::Gull | FigureLook::Tunny | FigureLook::Carp)
     }
 
     /// Tiles per second, as drawn.
@@ -489,6 +495,11 @@ impl Figure {
 
     pub fn level(&self) -> usize {
         self.level
+    }
+
+    /// What a unit of its model is drawn at, before it is grown.
+    pub fn unit(&self) -> f32 {
+        self.unit
     }
 
     /// Its place in the table the shader reads.

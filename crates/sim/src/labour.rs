@@ -27,6 +27,15 @@ const HALL_HANDS: u8 = 8;
 const GREAT_HANDS: u8 = 12;
 /// Merchants and porters at one market.
 pub const MARKET_HANDS: u8 = 4;
+
+/// People a workshop has places for.
+pub fn shop_hands(kind: BuildingKind) -> u8 {
+    match kind {
+        BuildingKind::Market => MARKET_HANDS,
+        BuildingKind::Fishery => crate::fishing::BOATS,
+        _ => SHOP_HANDS,
+    }
+}
 /// Turns of work a workshop keeps material for, and finished loads it may stack.
 pub const SHOP_TURNS: i32 = 3;
 pub const SHOP_STACK: i32 = 40;
@@ -103,15 +112,10 @@ pub fn haul(kind: NodeKind) -> (Good, i32, Fx) {
         NodeKind::Iron => (Good::Iron, 4, crate::fx!("10")),
         NodeKind::Gold => (Good::Gold, 3, crate::fx!("10")),
         NodeKind::Herd => (Good::Food, 6, crate::fx!("12")),
-        NodeKind::Fish => (Good::Food, 6, crate::fx!("9")),
+        NodeKind::Fish => (Good::Food, crate::fishing::FULL_NET, crate::fishing::NET_SECS),
         NodeKind::Pitch => (Good::Pitch, 4, crate::fx!("12")),
     }
 }
-
-/// What a shore gives when no school is near: thin, but never nothing.
-pub const POOR_CATCH: i32 = 2;
-/// How far a fishery's boats go.
-pub const FISHING_REACH: Fx = crate::fx!("16");
 
 /// Room one standing store adds for each good. Coin takes no room.
 pub fn room_in(kind: BuildingKind, level: u8) -> i32 {

@@ -8,9 +8,10 @@ use saladin_sim::{Domain, Tile, company_def};
 pub fn check(world: &World) -> Vec<String> {
     let mut out = Vec::new();
     let Some(map) = world.get_resource::<Map>() else { return out };
-    if let Some(mut q) = world.try_query_filtered::<(&GameId, &Body, Option<&Soldier>), Without<Housed>>() {
-        for (id, b, s) in q.iter(world) {
-            let domain = s.map_or(Domain::Land, |s| company_def(s.kind).domain);
+    if let Some(mut q) = world.try_query_filtered::<(&GameId, &Body, Option<&Soldier>, Option<&Settler>), Without<Housed>>() {
+        for (id, b, s, hand) in q.iter(world) {
+            let afloat = hand.is_some_and(|h| matches!(h.errand, Errand::Afloat(_)));
+            let domain = if afloat { Domain::Sea } else { s.map_or(Domain::Land, |s| company_def(s.kind).domain) };
             if !map.point_clear(domain, b.pos) {
                 out.push(format!("{} stands off its ground at {:?}", id.0, Tile::under(b.pos)));
             }

@@ -707,33 +707,149 @@ fn a_store_that_falls_takes_its_share_and_one_pulled_down_does_not() {
     assert!(stock(&app).get(Good::Stone) >= before);
 }
 
-#[test]
-fn boats_bring_home_more_from_a_school_than_from_empty_water() {
-    let caught = |put: &[(usize, usize, char)]| {
-        let mut app = coast(put);
-        grant(&mut app, &EVERYTHING);
-        raise(&mut app, BuildingKind::Fishery, 9, 0);
-        ask(&mut app, C::SetLabour { shares: [1, 0, 0, 0, 0] }).unwrap();
-        let before = get::<Tally>(app.world(), 1).unwrap().gathered;
-        until(&mut app, 60, "fish on a shoulder", |w| settlers(w).iter().any(|s| s.2.load.is_some_and(|l| l.0 == Good::Food)));
-        let mut thinnest = i32::MAX;
-        for _ in 0..3 * MINUTE {
-            run(&mut app, 1);
-            thinnest = thinnest.min(app.world_mut().query::<&Node>().iter(app.world()).map(|n| n.left).sum());
+/// A fishery on the shore with three to man it, and `put` drawn on the sea.
+fn fishery(put: &[(usize, usize, char)]) -> (App, u64) {
+    let mut app = coast(put);
+    grant(&mut app, &EVERYTHING);
+    let id = raise(&mut app, BuildingKind::Fishery, 9, 0);
+    ask(&mut app, C::SetLabour { shares: [1, 0, 0, 0, 0] }).unwrap();
+    (app, id)
+}
+
+fn boats(w: &mut World) -> Vec<(u64, V2, Voyage)> {
+    let voyage = |s: &(u64, V2, Settler, bool)| if let Errand::Afloat(trip) = s.2.errand { Some((s.0, s.1, trip)) } else { None };
+    settlers(w).iter().filter_map(voyage).collect()
+}
+
+fn schools(app: &mut App) -> Vec<i32> {
+    let mut all: Vec<_> = app.world_mut().query::<(&GameId, &Node)>().iter(app.world()).map(|(id, n)| (id.0, n.left)).collect();
+    all.sort_unstable();
+    all.into_iter().map(|n| n.1).collect()
+}
+
+/// Food landed in so many minutes, after the boats have found their stride.
+fn landed(app: &mut App, minutes: u64) -> u64 {
+    let gathered = |app: &App| get::<Tally>(app.world(), 1).unwrap().gathered;
+    // Stores with room in them, or nobody would put out.
+    let live = |app: &mut App, minutes: u64| {
+        for _ in 0..minutes * 6 {
+            get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::of(&[(Good::Food, 100), (Good::Wood, 100)]);
+            run(app, MINUTE / 6);
         }
-        (get::<Tally>(app.world(), 1).unwrap().gathered - before, thinnest)
     };
-    let (rich, left) = caught(&[(44, 30, 'F'), (45, 33, 'F')]);
-    let (poor, _) = caught(&[]);
-    assert!(rich > 60 && poor < rich / 2, "a school gave {rich}, empty water {poor}");
-    assert!((1..240).contains(&left), "a school shrinks and is never fished out: {left}");
+    live(app, 1);
+    let before = gathered(app);
+    live(app, minutes);
+    gathered(app) - before
+}
+
+#[test]
+fn three_boats_row_to_a_school_cast_and_carry_their_catch_to_the_store() {
+    let (mut app, id) = fishery(&[(50, 30, 'F'), (52, 34, 'F')]);
+    until(&mut app, 60, "three boats at the school", |w| boats(w).iter().filter(|b| b.2.leg == Leg::Netting).count() == 3);
+    let mut at: Vec<V2> = boats(app.world_mut()).iter().map(|b| b.1).collect();
+    assert!(at.iter().all(|p| p.x > 46), "far out: {at:?}");
+    at.dedup();
+    assert_eq!(at.len(), 3, "no two in one place");
+    let sailor = boats(app.world_mut())[0].0;
+    until(&mut app, 60, "a catch on a shoulder, ashore", |w| {
+        settlers(w).iter().any(|s| s.0 == sailor && matches!(s.2.errand, Errand::Hauling { .. }) && s.2.load == Some((Good::Food, 12)))
+    });
+    assert!(boats(app.world_mut()).iter().all(|b| b.0 != sailor));
+    until(&mut app, 60, "him out again", |w| boats(w).iter().any(|b| b.0 == sailor));
+    assert_eq!(settlers(app.world_mut()).iter().filter(|s| s.2.work == id).count(), 3);
+}
+
+#[test]
+fn boats_keep_clear_of_one_another() {
+    let (mut app, _) = fishery(&[(50, 30, 'F'), (52, 34, 'F')]);
+    let mut most = 0;
+    for _ in 0..2 * MINUTE {
+        run(&mut app, 1);
+        for leg in [Leg::Out, Leg::Netting] {
+            let there: Vec<V2> = boats(app.world_mut()).iter().filter(|b| b.2.leg == leg).map(|b| b.1).collect();
+            most = most.max(there.len());
+            for (n, a) in there.iter().enumerate() {
+                assert!(there[..n].iter().all(|b| saladin_sim::dist2(*a, *b) > 3), "{leg:?}: {there:?}");
+            }
+        }
+    }
+    assert_eq!(most, 3);
+}
+
+#[test]
+fn a_near_school_feeds_more_than_a_far_one_and_empty_water_nobody() {
+    let near = landed(&mut fishery(&[(43, 28, 'F'), (43, 32, 'F')]).0, 5);
+    let far = landed(&mut fishery(&[(54, 27, 'F'), (54, 33, 'F')]).0, 5);
+    assert!(near > 5 * 50 && near * 10 > far * 12, "{near} near by, {far} far out");
+    let (mut app, id) = fishery(&[]);
+    assert_eq!(landed(&mut app, 1), 0);
+    assert!(ledger(app.world(), 1).held_up.contains(&(id, Wait::NoDeposit(NodeKind::Fish))));
+}
+
+#[test]
+fn a_school_is_let_be_while_it_is_thin_and_breeds_again() {
+    let (mut app, id) = fishery(&[(44, 30, 'F')]);
+    landed(&mut app, 5);
+    let mut least = i32::MAX;
+    for n in 0..4 * MINUTE {
+        if n % 200 == 0 {
+            get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::of(&[(Good::Food, 100)]);
+        }
+        run(&mut app, 1);
+        least = least.min(schools(&mut app)[0]);
+    }
+    assert!((30..70).contains(&least), "fished down to {least}");
+    assert!(landed(&mut app, 4) > 4 * 25, "and feeds them for good");
+    ask(&mut app, C::Demolish { buildings: vec![id] }).unwrap();
+    until(&mut app, 420, "a full school", |w| w.query::<&Node>().iter(w).all(|n| n.left == n.cap));
+}
+
+#[test]
+fn boats_come_home_when_the_bell_rings_or_an_enemy_ship_comes() {
+    let (mut app, _) = fishery(&[(52, 30, 'F')]);
+    until(&mut app, 60, "a net down", |w| boats(w).iter().any(|b| b.2.leg == Leg::Netting));
+    ask(&mut app, C::Alarm { on: true }).unwrap();
+    run(&mut app, 4);
+    assert!(boats(app.world_mut()).iter().all(|b| b.2.leg == Leg::Home));
+    until(&mut app, 30, "everybody ashore and indoors", |w| settlers(w).iter().all(|s| s.3));
+    ask(&mut app, C::Alarm { on: false }).unwrap();
+    until(&mut app, 60, "boats out again", |w| boats(w).iter().any(|b| b.1.x > 48));
+    let galley = setup::raise_company(app.world_mut(), 2, CompanyKind::Galley, 1, Tile::new(56, 36).centre(), 0);
+    until(&mut app, 30, "none out there", |w| boats(w).is_empty());
+    run(&mut app, 20 * TICKS_PER_SECOND);
+    assert!(boats(app.world_mut()).is_empty(), "nobody sets out while she lies there");
+    for (id, _) in commands::men_of(app.world(), galley) {
+        despawn(app.world_mut(), id);
+    }
+    despawn(app.world_mut(), galley);
+    until(&mut app, 60, "boats out once she is gone", |w| !boats(w).is_empty());
+}
+
+#[test]
+fn whoever_is_out_in_a_boat_rows_home_first_whatever_is_asked_of_them() {
+    let (mut app, id) = fishery(&[(52, 30, 'F'), (52, 33, 'F')]);
+    let out = |app: &mut App| {
+        until(app, 60, "three far out", |w| boats(w).iter().filter(|b| b.1.x > 50).count() == 3);
+        boats(app.world_mut()).iter().map(|b| b.0).collect::<Vec<u64>>()
+    };
+    let crew = out(&mut app);
+    ask(&mut app, C::Release { settlers: crew.clone() }).unwrap();
+    let home = |w: &mut World| boats(w).iter().all(|b| b.2.leg == Leg::Home || !crew.contains(&b.0));
+    assert!(home(app.world_mut()));
+    until(&mut app, 30, "them on dry ground", |w| boats(w).iter().all(|b| b.1.x < 52));
+    out(&mut app);
+    // Their fishery falls behind them.
+    ask(&mut app, C::Demolish { buildings: vec![id] }).unwrap();
+    until(&mut app, 40, "all of them ashore", |w| boats(w).is_empty());
+    assert_eq!(settlers(app.world_mut()).iter().filter(|s| s.2.work == id).count(), 0);
 }
 
 #[test]
 fn hunters_leave_the_herd_for_a_new_field_or_boat() {
     let herds = [(25, 24, 'H'), (27, 24, 'H'), (29, 24, 'H'), (31, 24, 'H')];
-    for (kind, dx, places) in [(BuildingKind::Fishery, 9, 2), (BuildingKind::Farm, 5, 3)] {
-        let mut app = coast(&herds);
+    for (kind, dx, places) in [(BuildingKind::Fishery, 9, 3), (BuildingKind::Farm, 5, 3)] {
+        let mut app = coast(&[&herds[..], &[(46, 30, 'F')]].concat());
         grant(&mut app, &EVERYTHING);
         let id = raise(&mut app, kind, dx, 0);
         get_mut::<Building>(app.world_mut(), id).unwrap().state = BuildState::Rubble;

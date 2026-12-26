@@ -13,7 +13,9 @@ pub fn figure_size(draw: &FigureDraw) -> (Vec2, f32) {
         Skeleton::Foot => men(0.18, 0.18, 1.0),
         Skeleton::Mounted => men(0.25, 0.58, 1.53),
         Skeleton::Cart => men(0.47, 0.84, 1.26),
-        Skeleton::Hull => draw.look.hull().unwrap_or_default(),
+        Skeleton::Hull | Skeleton::Boat => draw.look.hull().unwrap_or_default(),
+        // One is a small thing to hit from above, and swims.
+        Skeleton::Fish => men(0.5, 0.75, 0.4),
         Skeleton::Beast => men(0.25, 0.58, 1.0),
         Skeleton::Still | Skeleton::Bird => (Vec2::ZERO, 0.0),
     }

@@ -67,13 +67,16 @@ pub enum FigureLook {
     Deer,
     Boar,
     Gull,
+    /// In the sea, and in rivers and lakes.
+    Tunny,
+    Carp,
 }
 
 impl FigureLook {
     /// Half the width and length of a ship and the height of her side, in tiles.
     pub fn hull(self) -> Option<(Vec2, f32)> {
         Some(match self {
-            Self::Skiff => (Vec2::new(0.35, 0.8), 0.9),
+            Self::Skiff => (Vec2::new(0.4, 0.9), 0.4),
             Self::Barge => (Vec2::new(0.5, 1.2), 1.1),
             Self::Galley => (Vec2::new(0.65, 1.9), 1.2),
             Self::FireGalley => (Vec2::new(0.6, 1.7), 1.2),
@@ -126,6 +129,10 @@ pub enum Activity {
     Graze,
     /// Up a ladder.
     Climb,
+    /// At the oars, with his back to where he goes.
+    Row,
+    /// Drawing a net over the side.
+    Haul,
     /// Ridden down, until he is on his feet again.
     Down,
 }

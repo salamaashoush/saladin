@@ -278,29 +278,54 @@ def barge(faction):
     return m
 
 
+# Where an oar of the skiff turns, and how far in and out of the boat it goes.
+# `clips.rs` rows with the same numbers.
+THOLE, HANDLE, BLADE = (0.375, 0.300, -0.17), (0.085, 0.385), (1.30, -0.055)
+
+
 def skiff(faction):
+    """Clinker boat for one hand, who sits on the middle thwart and looks astern."""
     m = Sculpt(f"skiff_{faction}")
-    half, sheer = hull(m, 1.75, 0.40, 0.25, 0.14, PINE, TEAM, 0.1, planks=3)
-    for z in (-0.42, 0.02, 0.40):
-        m.box((0, 0.17, z), (half(z) * 1.85, 0.026, 0.12), OAK, TIMBER)
+    half, sheer = hull(m, 1.75, 0.40, 0.25, 0.14, PINE, TEAM, 0.1, planks=4)
+    for z, high in ((-0.50, 0.165), (0.0, 0.170), (0.46, 0.170)):
+        m.box((0, high, z), (half(z) * 1.86, 0.026, 0.12), OAK, TIMBER)
     for i in range(6):
         z = -0.55 + i * 0.22
         m.box((0, 0.02, z), (half(z) * 1.5, 0.020, 0.20), scaled(OAK, 0.8), TIMBER)
-    m.tube([(0, 0.05, 0.18), (0, 1.25, 0.12)], [0.028, 0.018], PINE, TIMBER, 7)
-    a, b, foot = Vector((0, 0.60, 0.62)), Vector((0, 1.42, -0.32)), Vector((0.06, 0.38, -0.55))
-    m.tube([a, b], [0.013, 0.012], PINE, TIMBER, 5)
-    m.sheet(lambda u, v: a.lerp(b, u).lerp(a.lerp(foot, u), v) + Vector((0.13 * math.sin(math.pi * min(1, u * 1.1)) * math.sin(math.pi * v), 0, 0)), 6, 5, CREAM if faction == "crusader" else TEAM, STONE if faction == "crusader" else CLOTH)
-    m.loft([(0.03, 0.10, 0.10), (0.16, 0.13, 0.13)], linear(0xB08A4E), TIMBER, 10, at=(0.05, -0.24), caps=(True, False))
-    for i in range(6):
-        t = i * 1.05
-        c = Vector((0.05 + 0.055 * math.cos(t), 0.165, -0.24 + 0.055 * math.sin(t)))
+    for z in (-0.32, -0.02, 0.28, 0.58):
+        for x in (-1, 1):
+            w = half(z)
+            m.tube([(x * w * 0.97, sheer(z) - 0.01, z), (x * w * 0.88, 0.10, z), (x * w * 0.55, 0.005, z)], 0.014, scaled(OAK, 0.75), TIMBER, 5)
+    # A mast with its yard lowered and the sail rolled round it, out of the oars' way.
+    m.tube([(0, 0.03, 0.46), (0, 1.02, 0.44)], [0.026, 0.017], PINE, TIMBER, 8)
+    roll = [(0.03, 0.34, 0.72), (0.035, 0.44, 0.52), (0.04, 0.56, 0.30), (0.04, 0.70, 0.02)]
+    m.tube(roll, [0.018, 0.045, 0.040, 0.014], CREAM if faction == "crusader" else TEAM, STONE if faction == "crusader" else CLOTH, 8)
+    m.tube([(0.03, 0.31, 0.80), (0.04, 0.76, -0.08)], [0.011, 0.009], PINE, TIMBER, 5)
+    for z, y in ((0.60, 0.40), (0.42, 0.49), (0.20, 0.61)):
+        m.tube([(-0.012, y, z), (0.036, y + 0.05, z), (0.084, y, z), (0.036, y - 0.05, z), (-0.012, y, z)], 0.006, ROPE, CLOTH, 4, caps=False)
+    m.tube([(0, 0.98, 0.44), (0, 0.30, 0.84)], 0.004, ROPE, CLOTH, 3)
+    # A basket of the last catch in the stern, and a heap of net with its corks.
+    m.loft([(0.03, 0.10, 0.10), (0.16, 0.13, 0.13), (0.175, 0.135, 0.135)], linear(0xB08A4E), TIMBER, 12, at=(-0.11, -0.56), caps=(True, False))
+    for i in range(7):
+        t = i * 0.95
+        c = Vector((-0.11 + 0.055 * math.cos(t), 0.165 + 0.008 * (i % 3), -0.56 + 0.055 * math.sin(t)))
         m.tube([c - Vector((0.07, 0, 0.02)), c, c + Vector((0.06, 0.015, 0.03)), c + Vector((0.09, 0.02, 0.04))], [(0.004, 0.004), (0.014, 0.024), (0.006, 0.008), (0.003, 0.022)], linear(0x9FB0B8), METAL, 6, side=(0, 1, 0))
-    m.ball((-0.12, 0.13, -0.58), (0.13, 0.07, 0.12), linear(0x6F7A62), CLOTH, 9, 4)
-    for i in range(5):
-        m.ball((-0.20 + 0.05 * i, 0.185, -0.56 + 0.03 * (i % 2)), 0.020, linear(0xC58B4A), TIMBER, 6, 3)
+    m.ball((0.12, 0.08, -0.58), (0.12, 0.085, 0.13), linear(0x6F7A62), CLOTH, 10, 5, fold=lambda a, t: 1 + 0.09 * math.sin(a * 5))
+    for i in range(6):
+        a = i * 1.1
+        m.ball((0.12 + 0.075 * math.cos(a), 0.145, -0.58 + 0.08 * math.sin(a)), 0.020, linear(0xC58B4A), TIMBER, 6, 3)
+    x0, y0, z0 = THOLE
     for x in (-1, 1):
-        m.tube([(x * 0.18, 0.40, 0.02), (x * 0.72, 0.03, -0.12)], 0.011, OAK, TIMBER, 5)
-        m.box((x * 0.78, -0.02, -0.135), (0.026, 0.17, 0.07), OAK, TIMBER, spin(0.9 * x, "Z"))
+        m.part = "Body"
+        for off in (-0.022, 0.022):
+            m.tube([(x * x0, y0 - 0.05, z0 + off), (x * x0, y0 + 0.045, z0 + off)], 0.009, TARRED, TIMBER, 5)
+        m.part = m.joint("OarR" if x < 0 else "OarL", (x * x0, y0, z0))
+        grip, tip = Vector((x * HANDLE[0], HANDLE[1], z0)), Vector((x * BLADE[0], BLADE[1], z0))
+        along = tip - grip
+        m.tube([grip, grip + along * 0.10, grip + along * 0.13, grip + along * 0.72], [0.012, 0.012, 0.017, 0.012], [LINEN, LINEN, OAK, OAK], TIMBER, 7)
+        flat = [(0.70, 0.013), (0.76, 0.040), (0.90, 0.052), (0.985, 0.046), (1.0, 0.020)]
+        m.tube([grip + along * t for t, _ in flat], [(w, 0.008) for _, w in flat], [OAK, OAK, scaled(OAK, 0.85), scaled(OAK, 0.8), scaled(OAK, 0.8)], TIMBER, 8, side=(0, 0, 1))
+    m.part = "Body"
     return m
 
 

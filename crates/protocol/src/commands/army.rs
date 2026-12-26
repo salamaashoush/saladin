@@ -592,7 +592,7 @@ fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
     let mut all = world.query::<(&GameId, &Owner, &Body, &Settler)>();
     let mut near: Vec<(Fx, u64, V2)> = all
         .iter(world)
-        .filter(|(_, o, ..)| o.0 == player)
+        .filter(|(_, o, _, s)| o.0 == player && !matches!(s.errand, Errand::Afloat(_)))
         .map(|(id, _, b, _)| (dist2(b.pos, keep), id.0, b.pos))
         .collect();
     if near.len() < men {

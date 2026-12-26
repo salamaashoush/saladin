@@ -1,10 +1,10 @@
-"""Deer, boar and gulls, and what a hunter leaves lying."""
+"""Deer, boar, gulls and fish, and what those who hunt them leave lying."""
 
 import math
 
 from mathutils import Matrix, Vector
 
-from sculpt import LEATHER, STONE, Sculpt, linear, mixed, scaled
+from sculpt import CLOTH, LEATHER, STONE, TIMBER, Sculpt, linear, mixed, scaled
 
 from . import mounts
 from .body import CREAM, SOOT
@@ -202,12 +202,102 @@ def gull_wing(side):
     return m
 
 
+def swimmer(name, back, flank, belly, tall, wide, fork, extras):
+    """A fish along z, a unit long with its tail: head forward, its spine at
+    the origin's height. `fork` is how far the tail is cut in."""
+    m = Sculpt(name)
+    # Along the fish: where, how tall, how wide.
+    spine = [(0.500, 0.012, 0.010), (0.470, 0.40, 0.42), (0.400, 0.72, 0.76), (0.290, 0.95, 0.97), (0.150, 1.0, 1.0), (0.000, 0.88, 0.86), (-0.150, 0.62, 0.58), (-0.270, 0.33, 0.30), (-0.350, 0.15, 0.17), (-0.385, 0.13, 0.10)]
+    seg, points, colors, faces = 14, [], [], []
+    for n, (z, h, w) in enumerate(spine):
+        h, w = (h * tall, w * wide) if n else (h, w)
+        for i in range(seg):
+            a = math.tau * i / seg
+            up = math.sin(a)
+            points.append((math.cos(a) * w, up * h * (1.0 if up > 0 else 1.08), z))
+            tone = mixed(flank, back, min(1.0, max(0.0, up * 2.2 - 0.25))) if up > 0 else mixed(flank, belly, min(1.0, -up * 1.8))
+            colors.append(scaled(tone, 0.94 + 0.10 * m.random.random()))
+    for k in range(len(spine) - 1):
+        for i in range(seg):
+            a, b = k * seg + i, k * seg + (i + 1) % seg
+            faces.append((a, b, b + seg, a + seg))
+    faces += [tuple(range(seg))[::-1], tuple(range((len(spine) - 1) * seg, len(spine) * seg))]
+    m.add(points, faces, colors, STONE)
+
+    def fin(outline, color, thick=0.006, lie=False):
+        """A blade standing on the middle line, or lying out to both sides."""
+        sides = ((1, 0), (-1, 0)) if lie else ((0, 0),)
+        for x, _ in sides:
+            place = (lambda u, v, d: (x * u, v[0] + d, v[1])) if lie else (lambda u, v, d: (d, u, v))
+            rows = [[place(*(p if lie else (p[0], p[1])), d) for p in outline] for d in (thick, -thick)]
+            n = len(outline)
+            rim = [(i, i + n, (i + 1) % n + n, (i + 1) % n) for i in range(n)]
+            sheets = [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1)), *rim]
+            m.add(rows[0] + rows[1], sheets, color, STONE)
+            # Seen from either side, whichever way the outline was drawn.
+            m.add(rows[0] + rows[1], [f[::-1] for f in sheets], color, STONE)
+
+    fin([(0.030, -0.370), (tall * 1.55, -0.500), (tall * 1.50, -0.520), (0.0, -0.500 + fork), (-tall * 1.50, -0.520), (-tall * 1.55, -0.500), (-0.030, -0.370)], extras["tail"])
+    fin([(tall * 0.92, 0.140), (tall * extras["sail"], 0.060), (tall * (extras["sail"] * 0.62), -0.030), (tall * 0.72, -0.100)], extras["fin"])
+    fin([(-tall * 0.80, -0.060), (-tall * 1.50, -0.150), (-tall * 0.55, -0.180)], extras["fin"])
+    fin([(wide * 0.80, (-0.020, 0.270)), (wide * extras["reach"], (-0.045, 0.110)), (wide * 0.80, (-0.030, 0.190))], extras["fin"], lie=True)
+    for x in (-1, 1):
+        m.ball((x * wide * 0.70, tall * 0.20, 0.405), 0.012, INK, STONE, 6, 4)
+    if "finlets" in extras:
+        for i in range(5):
+            z = -0.18 - i * 0.038
+            h = tall * (0.56 - i * 0.10)
+            for up in (1, -1):
+                fin([(up * h, z + 0.012), (up * (h + 0.030), z - 0.016), (up * (h - 0.010), z - 0.014)], extras["finlets"], 0.004)
+    if "barbels" in extras:
+        for x in (-1, 1):
+            m.tube([(x * wide * 0.36, -0.018, 0.470), (x * wide * 1.10, -0.040, 0.420), (x * wide * 1.35, -0.040, 0.330)], [0.006, 0.004, 0.002], extras["fin"], STONE, 4)
+    return m
+
+
+def tunny():
+    blue = linear(0x24405F)
+    return swimmer("tunny", blue, linear(0x9DB4C2), linear(0xE8EDEB), 0.120, 0.088, 0.105,
+                   {"tail": scaled(blue, 0.8), "fin": scaled(blue, 0.85), "sail": 1.75, "reach": 3.0, "finlets": linear(0xD9B23C)})
+
+
+def carp():
+    olive = linear(0x5A5227)
+    return swimmer("carp", olive, linear(0xBD9A4B), linear(0xE6D8A8), 0.138, 0.088, 0.060,
+                   {"tail": linear(0x94602F), "fin": linear(0x8A5A30), "sail": 1.55, "reach": 2.3, "barbels": True})
+
+
+def net():
+    """A cast net from above: a ring of corks a unit across its half, and what
+    of the mesh shows through the water."""
+    m = Sculpt("cast_net")
+    cork, mesh = linear(0xD9A45A), linear(0xC9BE9C)
+    count = 26
+    ring = [(math.cos(math.tau * i / count), 0.02, math.sin(math.tau * i / count)) for i in range(count + 1)]
+    m.tube(ring, 0.010, mesh, CLOTH, 4, caps=False)
+    for x, y, z in ring[:-1]:
+        m.ball((x, 0.026, z), (0.042, 0.036, 0.042), cork, TIMBER, 7, 4)
+    for turn in range(2):
+        for i in range(-4, 5):
+            off = i / 5 * 1.12
+            if abs(off) >= 0.98:
+                continue
+            reach = math.sqrt(1 - off * off)
+            line = [(off, -0.05 - 0.20 * (1 - (t * 2 - 1) ** 2) * reach, (t * 2 - 1) * reach) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
+            spun = [(x * 0.7071 - z * 0.7071, y, x * 0.7071 + z * 0.7071) if turn else (x * 0.7071 + z * 0.7071, y, -x * 0.7071 + z * 0.7071) for x, y, z in line]
+            m.tube(spun, 0.0045, mesh, CLOTH, 3, caps=False)
+    return m
+
+
 WILD = {
     **{f"deer_{n}": ("units", lambda n=n: deer(n)) for n in (1, 2, 3)},
     **{f"boar_{n}": ("units", lambda n=n: boar(n)) for n in (1, 2)},
     "gull_body": ("units", gull_body),
     "gull_wing_left": ("units", lambda: gull_wing("left")),
     "gull_wing_right": ("units", lambda: gull_wing("right")),
+    "tunny": ("units", tunny),
+    "carp": ("units", carp),
+    "cast_net": ("props", net),
     "carcass_deer": ("props", lambda: fallen(lambda: deer(2), "carcass_deer", 0.9)),
     "carcass_boar": ("props", lambda: fallen(lambda: boar(1), "carcass_boar", 0.6)),
 }

@@ -9,6 +9,7 @@ use super::ground::Ground;
 use crate::companies::{Role, company_def};
 use crate::enums::{Faction, Persona};
 use crate::farming::watered;
+use crate::fishing;
 use crate::fortress::STAIR_FOOT;
 use crate::goods::{Good, Goods};
 use crate::labour::CALLINGS;
@@ -27,6 +28,7 @@ const LOOK: i32 = 27;
 const AFIELD: i32 = 46;
 
 const MOST_STORES: i32 = 8;
+const MOST_FISHERIES: i32 = 3;
 
 /// Tiles between two lots worth weighing against each other.
 const APART: i32 = 5;
@@ -42,6 +44,7 @@ pub fn favour(effects: &[Effect]) -> i32 {
             Effect::Wind(pct) | Effect::Yard(pct) => pct / 3,
             Effect::Carry { tiles, .. } => -tiles / 2,
             Effect::Deposits { count, pct, .. } => count.min(6) + pct / 10,
+            Effect::Schools { food, .. } => food / 4,
             Effect::Serves(n) => n * 5,
             Effect::Fouls(n) => n * -4,
             Effect::Served(_) => 4,
@@ -152,6 +155,10 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     if s.bread < 60 + s.heads * 4 && have(Farm) <= s.heads / 8 && have(Farm) > 0 {
         ask(Farm);
     }
+    // Boats feed a town at once, with no mill and no oven to wait for.
+    if have(Farm) > 0 && have(House) > 0 && s.fish > 1 && have(Fishery) < (s.fish / 2).min(1 + s.heads / 24).min(MOST_FISHERIES) {
+        ask(Fishery);
+    }
     if s.crammed && have(Store) < 5 || s.felled && have(Store) < MOST_STORES {
         ask(Store);
     }
@@ -188,7 +195,7 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
         ask(PitchWorks);
     }
     let spare = if s.idle > s.heads / 6 { (s.idle / 5).max(2) } else { 0 };
-    if (s.heads / 7 + s.led / 3).min(11) + spare > have(Farm) && have(Farm) < 16 {
+    if (s.heads / 7 + s.led / 3).min(11) + spare > have(Farm) + have(Fishery) && have(Farm) < 16 {
         ask(Farm);
     }
     // Trees feed a town that has hands for little else, and please it.
@@ -372,6 +379,19 @@ impl<S: Site> Town<'_, S> {
         plots.filter(|&q| watered(q, std::iter::once(p)) && !watered(q, self.all(Noria))).count()
     }
 
+    /// How near the three nearest schools lie that nobody fishes yet, or
+    /// nothing where a boat would have none in reach.
+    fn schools(&self, p: V2) -> Option<Fx> {
+        const COUNTED: usize = 3;
+        let fished = |q: V2| self.all(Fishery).any(|f| dist2(f, q) < 100);
+        let fish = self.deposits.iter().filter(|d| d.0 == NodeKind::Fish && fishing::in_reach(p, d.1) && !fished(d.1));
+        let mut near: Vec<Fx> = fish.map(|d| dist(p, d.1)).collect();
+        near.sort_unstable();
+        near.truncate(COUNTED);
+        let missing = COUNTED - near.len();
+        (missing < COUNTED).then(|| (near.iter().sum::<Fx>() + fishing::REACH * 2 * missing as i64) / COUNTED as i64)
+    }
+
     /// Lower is better.
     fn score(&self, kind: BuildingKind, t: Tile, p: V2, works: &[V2]) -> Fx {
         let home = dist(p, self.keep.centre());
@@ -395,6 +415,7 @@ impl<S: Site> Town<'_, S> {
                 home / 4 - Fx::from_num(self.dry_plots(p) * 6)
             }
             Store | Camp => self.haul(p, works) + home / 8,
+            Fishery => self.schools(p).unwrap_or(fishing::REACH * 4) + home / 3,
             Mill => to(Farm) + home / 2 + out,
             Bakery => to(Mill) * 2 + home / 2 + out,
             Smithy => home + out + self.stink(p, &[House]),
@@ -442,13 +463,18 @@ impl<S: Site> Town<'_, S> {
         let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((look + 1) * (look + 1)) as usize);
         // A quay has to touch the water, which leaves no tile to spare.
         let ways = self.ways(look);
-        let stride = if matches!(structure_def(kind).needs, Need::SeaBerth | Need::Stream) { 1 } else { 2 };
+        let stride = if matches!(structure_def(kind).needs, Need::SeaBerth | Need::Stream | Need::Shore) { 1 } else { 2 };
         for dy in (-look..=look).step_by(stride) {
             for dx in (-look..=look).step_by(stride) {
                 let t = self.keep.step(dx, dy);
                 let p = placement::centre(kind, t, 0);
                 let ground = self.map.contains(t) && (self.map.buildable(t) || placement::is_bank(self.map, t));
-                if ground && (kind != Noria || self.dry_plots(p) > 0) {
+                let of_use = match kind {
+                    Noria => self.dry_plots(p) > 0,
+                    Fishery => self.schools(p).is_some(),
+                    _ => true,
+                };
+                if ground && of_use {
                     spots.push((self.score(kind, t, p, &works) + self.astray(&ways, kind, t, p), t));
                 }
             }
@@ -630,6 +656,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_fishery_stands_on_the_shore_where_the_schools_are() {
+        let mut rows = vec![".".repeat(60) + &"~".repeat(36); 96];
+        let schools = [(64, 30), (66, 34), (65, 62)];
+        for (x, y) in schools {
+            rows[y].replace_range(x..=x, "F");
+        }
+        let map = GameMap::from_ascii(&(rows.join("\n") + "\n"));
+        let deposits: Vec<(NodeKind, V2)> = map.nodes().iter().map(|n| (n.kind, n.pos)).collect();
+        assert_eq!(deposits.len(), 3);
+        let ground = Ground::lay(&map);
+        let plot = Plot { pieces: vec![Piece { kind: Keep, at: placement::astride(Keep, KEEP, 0), facing: 0 }], anchors: vec![KEEP.centre()] };
+        let ring = castle::ring(KEEP, girth(character(Faction::Crusader, Persona::Steward)), &[0; RAYS], |_| castle::Plot::Free).unwrap();
+        let mut town = Town {
+            map: &map, ground: &ground, site: &plot, keep: KEEP, front: 0, door: 0, ring: &ring, wall: &[], gates: &[],
+            mine: &plot.pieces, deposits: &deposits, outlying: false,
+        };
+        let at = town.lot(Fishery).expect("a shore with schools before it");
+        assert!((24..42).contains(&at.ty) && at.tx > 54, "{at:?}");
+        town.deposits = &[];
+        assert_eq!(town.lot(Fishery), None, "nobody fishes empty water");
+
+        let mut s = state(Persona::Steward);
+        (s.have[Farm as usize], s.have[House as usize], s.fish) = (1, 1, 3);
+        s.standing = s.have;
+        assert!(wants(&s).contains(&Fishery));
+        s.fish = 0;
+        assert!(!wants(&s).contains(&Fishery));
     }
 
     #[test]

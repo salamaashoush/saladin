@@ -35,6 +35,8 @@ spear = 300
 # head.
 string = 390
 driver = 260
+# Across a cast net lying spread on the water.
+net = 450
 
 # What a man touches, wherever it is found.
 [touch]

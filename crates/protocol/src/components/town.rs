@@ -146,6 +146,23 @@ pub enum Errand {
     Sheltering,
     /// Going to this hall, or waiting inside it, to take up arms.
     Enlisting { at: u64 },
+    /// Out in a boat. Whatever else is asked of him waits until he is ashore.
+    Afloat(Voyage),
+}
+
+/// Where a fishing boat came from, where it casts its net, and how far it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voyage {
+    pub pier: Tile,
+    pub cast: Tile,
+    pub leg: Leg,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Leg {
+    Out,
+    Netting,
+    Home,
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

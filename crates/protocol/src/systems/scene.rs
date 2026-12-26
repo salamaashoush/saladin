@@ -22,8 +22,11 @@ pub enum Doing {
     Reaping,
     Building,
     Mending,
-    /// At the stone, the oven, the anvil, the nets or the pitch kettle.
+    /// At the stone, the oven, the anvil or the pitch kettle.
     Crafting,
+    /// Out in a boat, at the oars or at the nets.
+    Rowing,
+    Netting,
     /// Running from the enemy.
     Fleeing,
     /// Inside a building, out of sight.
@@ -112,7 +115,7 @@ pub fn scene(world: &World, out: &mut Scene) {
         for (id, o, body, s, housed) in q.iter(world) {
             let place = out.places.binary_search_by_key(&s.work, |p| p.id).ok();
             let doing = if housed { Doing::Within } else { doing(world, s, place.map(|p| &out.places[p])) };
-            if let Some(p) = place.filter(|_| s.errand == Errand::Working) {
+            if let Some(p) = place.filter(|_| matches!(s.errand, Errand::Working | Errand::Afloat(_))) {
                 out.places[p].hands += 1;
                 out.places[p].working |= !matches!(doing, Doing::Resting);
             }
@@ -134,6 +137,9 @@ pub fn scene(world: &World, out: &mut Scene) {
 fn doing(world: &World, s: &Settler, place: Option<&Bustle>) -> Doing {
     if s.errand == Errand::Sheltering {
         return Doing::Fleeing;
+    }
+    if let Errand::Afloat(trip) = s.errand {
+        return if trip.leg == Leg::Netting { Doing::Netting } else { Doing::Rowing };
     }
     if s.wait.is_some() || s.errand == Errand::Idle {
         return Doing::Resting;
@@ -162,7 +168,6 @@ fn part(n: Fx, of: Fx) -> Fx {
 fn turn_secs(kind: BuildingKind) -> Fx {
     match kind {
         BuildingKind::PitchWorks => haul(NodeKind::Pitch).2,
-        BuildingKind::Fishery => haul(NodeKind::Fish).2,
         _ => saladin_sim::structure_def(kind).recipe.map_or(REAP_SECS, |r| r.secs),
     }
 }

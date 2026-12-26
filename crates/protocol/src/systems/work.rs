@@ -8,6 +8,7 @@ use bevy_platform::collections::HashMap;
 use std::collections::VecDeque;
 use saladin_sim::farming::{Husbandry, REAP_SECS, WHEAT, husbandry};
 use saladin_sim::mood::{DISHES, Dish};
+use saladin_sim::fishing::{self, Chart};
 use saladin_sim::flow::{Aim, Dread, Flow, PAVED, Piece, TILE, Walk};
 use saladin_sim::labour::*;
 use saladin_sim::structures::{Footing, Pen, Recipe};
@@ -156,8 +157,11 @@ pub(super) struct Place {
     pub crew: i32,
     /// Hundredths added to its pace by where it stands.
     lie: i32,
-    /// Its seep has run out.
+    /// Its seep has run out, or the schools it fishes are thin and no boat is out.
     dry: bool,
+    /// Where its boats lie, and the nets its schools can spare now.
+    berth: Option<Tile>,
+    nets: i32,
     /// The enemy can walk to every side of it in no time.
     pub feared: bool,
     /// Somebody is at the millstone, the oven or the anvil.
@@ -246,6 +250,14 @@ pub(super) struct Hand {
 /// How far from the nearest store as the crow flies, which node, and where.
 type Deposit = (Fx, u64, Tile);
 
+#[derive(Clone, Copy)]
+struct School {
+    id: u64,
+    at: Tile,
+    left: i32,
+    cap: i32,
+}
+
 /// Everything the town systems share within one tick. Read afresh every time, so
 /// it is no more state than a local variable; it is kept only for its buffers.
 #[derive(Resource, Default)]
@@ -275,6 +287,13 @@ pub(super) struct Town {
     at_node: HashMap<u64, u8>,
     /// Team, whether on foot, and where.
     foes: Vec<(u8, bool, V2)>,
+    /// Every ship afloat: team and where.
+    ships: Vec<(u8, V2)>,
+    /// Every school, once somebody could fish it.
+    schools: Vec<School>,
+    /// Ways over the water by the tile they lead to, and the map they are of.
+    charts: HashMap<Tile, Chart>,
+    charted: u64,
     /// How near the enemy is, one for each lord.
     dread: Vec<Dread>,
     /// Every realm, whoever's turn it is.
@@ -447,6 +466,7 @@ impl Town {
         self.hands.clear();
         self.at_node.clear();
         self.foes.clear();
+        self.ships.clear();
         self.near.clear();
         let mood_on = world.resource::<Match>().rules.has(Rules::MOOD);
         self.teams.clear();
@@ -513,6 +533,8 @@ impl Town {
                 crew: 0,
                 lie: 0,
                 dry: false,
+                berth: None,
+                nets: 0,
                 feared: false,
                 busy: false,
                 coming: Goods::NONE,
@@ -542,7 +564,7 @@ impl Town {
             let yard = self.stores.iter().any(|s| s.0 == lord && prospect::one_yard(spot(&b), spot(&self.places[s.1].b)));
             let wind = if b.kind == BuildingKind::Mill { prospect::wind_pct(map, b.centre()) } else { 0 };
             self.places[n].lie = wind + if yard { prospect::YARD_PCT } else { 0 };
-            self.places[n].dry = b.kind == BuildingKind::PitchWorks && Self::fullest_catch(world, &b).is_none();
+            self.places[n].dry = b.kind == BuildingKind::PitchWorks && Self::fullest_seep(world, &b).is_none();
         }
         for (id, entity, o, b, s, h) in
             world.query::<(&GameId, Entity, &Owner, &Body, &Settler, Option<&Housed>)>().iter(world)
@@ -567,11 +589,15 @@ impl Town {
             }
         }
         let mut all = world.query_filtered::<(&Owner, &Body, &Soldier), Without<Housed>>();
-        for (o, b, s) in all.iter(world).filter(|s| company_def(s.2.kind).domain == Domain::Land) {
+        for (o, b, s) in all.iter(world) {
             let team = self.teams.iter().find(|t| t.0 == o.0).map_or(works::NEUTRAL, |t| t.1);
-            self.foes.push((team, company_def(s.kind).role != Role::Horse, b.pos));
+            match company_def(s.kind).domain {
+                Domain::Land => self.foes.push((team, company_def(s.kind).role != Role::Horse, b.pos)),
+                Domain::Sea => self.ships.push((team, b.pos)),
+            }
         }
         self.look_out(map);
+        self.sound(world, map);
     }
 
     /// See how near the enemy is to everything and everybody.
@@ -615,6 +641,177 @@ impl Town {
             p.feared = !sides.is_empty() && sides.iter().all(|&t| dread[p.lord].at(t) < WARY);
         }
         self.dread = dread;
+    }
+
+    /// What there is to fish for each fishery, and whether it is safe out there.
+    fn sound(&mut self, world: &mut World, map: &Map) {
+        if self.charted != map.digest() {
+            self.charted = map.digest();
+            self.charts.clear();
+        }
+        self.schools.clear();
+        let shore: Vec<usize> = (0..self.places.len()).filter(|&n| self.places[n].b.kind == BuildingKind::Fishery && self.places[n].b.standing()).collect();
+        if shore.is_empty() {
+            return;
+        }
+        let mut all = world.query::<(&GameId, &Node)>();
+        let fish = all.iter(world).filter(|(_, n)| n.kind == NodeKind::Fish);
+        self.schools.extend(fish.map(|(id, n)| School { id: id.0, at: Tile::under(n.at), left: n.left, cap: n.cap }));
+        self.schools.sort_unstable_by_key(|s| s.id);
+        for n in shore {
+            let b = self.places[n].b;
+            let Some(berth) = fishing::berth(map, placement::border(b.kind, b.at, b.facing)) else {
+                self.places[n].dry = true;
+                continue;
+            };
+            let id = self.places[n].id;
+            let out = self.hands.iter().any(|h| h.s.work == id && matches!(h.s.errand, Errand::Afloat(_)));
+            let nets = self.in_reach(map, n, berth).iter().map(|s| fishing::ready(s.0.left, s.0.cap)).sum();
+            let threatened = self.stalked(self.places[n].lord, berth.centre());
+            let p = &mut self.places[n];
+            (p.berth, p.nets, p.dry) = (Some(berth), nets, nets == 0 && !out);
+            p.feared |= threatened;
+        }
+    }
+
+    /// Whether a hostile ship is near enough to this water to keep boats off it.
+    fn stalked(&self, l: usize, at: V2) -> bool {
+        let team = self.lords[l].team;
+        self.ships.iter().any(|s| saladin_sim::hostile(team, s.0) && dist2(s.1, at) < fishing::SHY * fishing::SHY)
+    }
+
+    fn chart(&mut self, map: &Map, to: Tile) -> &Chart {
+        self.charts.entry(to).or_insert_with(|| Chart::to(map, to))
+    }
+
+    /// The schools boats of a fishery can row to, with the length of the way.
+    fn in_reach(&mut self, map: &Map, p: usize, berth: Tile) -> Vec<(School, u32)> {
+        let at = self.places[p].b.centre();
+        let near: Vec<School> = self.schools.iter().filter(|s| fishing::in_reach(at, s.at.centre())).copied().collect();
+        let chart = self.chart(map, berth);
+        near.into_iter().filter_map(|s| Some((s, chart.from(s.at)?))).collect()
+    }
+
+    /// The water beside the school that gives most for the time, clear of the
+    /// boats already there.
+    fn where_to_cast(&mut self, map: &Map, h: &Hand, p: usize, berth: Tile) -> Option<Tile> {
+        const ROUND: [(i32, i32); 8] = [(2, 0), (0, 2), (-2, 0), (0, -2), (2, 2), (-2, 2), (-2, -2), (2, -2)];
+        let schools = self.in_reach(map, p, berth);
+        let taken: Vec<Tile> = self.hands.iter().filter(|o| o.id != h.id).filter_map(|o| match o.s.errand {
+            Errand::Afloat(trip) if trip.leg != Leg::Home => Some(trip.cast),
+            _ => None,
+        }).collect();
+        let beside = |s: &School, t: Tile| (s.at.tx - t.tx).abs().max((s.at.ty - t.ty).abs()) <= 2;
+        let mut best: Option<(Fx, u64, Tile)> = None;
+        for (s, way) in schools {
+            let there = taken.iter().filter(|t| beside(&s, **t)).count() as i32;
+            let left = s.left - there * fishing::FULL_NET;
+            if fishing::ready(left, s.cap) == 0 || self.stalked(h.lord, s.at.centre()) {
+                continue;
+            }
+            let gain = Fx::from_num(fishing::net(left, s.cap)) / fishing::trip_secs(way);
+            if best.is_some_and(|b| gain <= b.0) {
+                continue;
+            }
+            let chart = self.chart(map, berth);
+            let clear = |t: &Tile| taken.iter().all(|o| dist2(o.centre(), t.centre()) >= fishing::ROOM * fishing::ROOM);
+            let spots = ROUND.iter().map(|&(x, y)| s.at.step(x, y)).filter(clear);
+            if let Some((_, t)) = spots.filter_map(|t| Some((chart.from(t)?, t))).min() {
+                best = Some((gain, s.id, t));
+            }
+        }
+        best.map(|b| b.2)
+    }
+
+    /// Into the boat and away, if there is a school worth it.
+    fn put_out(&mut self, map: &Map, h: &mut Hand, p: usize) {
+        if let Some(pier) = self.places[p].berth {
+            let near = |o: &Hand| matches!(o.s.errand, Errand::Afloat(Voyage { leg: Leg::Out, .. })) && dist2(o.body.pos, pier.centre()) < fishing::ROOM * fishing::ROOM;
+            if self.hands.iter().any(|o| o.id != h.id && near(o)) {
+                return;
+            }
+        }
+        let why = match (self.shop_waits(p), self.places[p].berth) {
+            (Some(why), _) => why,
+            (None, Some(pier)) => match self.where_to_cast(map, h, p, pier) {
+                Some(cast) => {
+                    let out = Voyage { pier, cast, leg: Leg::Out };
+                    (h.s.errand, h.s.wait, h.s.timer) = (Errand::Afloat(out), None, 0);
+                    h.body.pos = pier.centre();
+                    // The rest of the crew sees where he is bound.
+                    if let Ok(n) = self.hands.binary_search_by_key(&h.id, |o| o.id) {
+                        self.hands[n] = *h;
+                    }
+                    return;
+                }
+                None => Wait::NoDeposit(NodeKind::Fish),
+            },
+            (None, None) => Wait::NoDeposit(NodeKind::Fish),
+        };
+        if h.s.pinned {
+            h.s.wait = Some(why);
+        } else {
+            self.set_work(h, 0);
+            Self::rest(h, why);
+        }
+    }
+
+    /// Out, the net down and up again, and home. Nets are left behind when an
+    /// enemy ship comes or the alarm is rung.
+    fn afloat(&mut self, world: &mut World, map: &Map, h: &mut Hand, mut trip: Voyage) {
+        let stalked = |t: &Self, at: V2| t.stalked(h.lord, at);
+        let flee = self.lords[h.lord].policy.alarm || stalked(self, h.body.pos) || stalked(self, trip.cast.centre());
+        if trip.leg != Leg::Home && flee {
+            trip.leg = Leg::Home;
+        }
+        h.s.wait = None;
+        let goal = if trip.leg == Leg::Home { trip.pier } else { trip.cast };
+        match trip.leg {
+            Leg::Netting => {
+                h.s.timer = h.s.timer.saturating_sub(1);
+                if h.s.timer == 0 {
+                    self.haul_in(world, h, trip.cast);
+                    trip.leg = Leg::Home;
+                }
+            }
+            _ if h.body.pos == goal.centre() => match trip.leg {
+                Leg::Out => (trip.leg, h.s.timer) = (Leg::Netting, self.takes(h.lord, fishing::NET_SECS)),
+                _ => return self.land(map, h),
+            },
+            _ => match self.chart(map, goal).row(map, h.body.pos, fishing::BOAT_SPEED * WORK_DT) {
+                Some(p) => Self::stride(h, p),
+                None => return self.land(map, h),
+            },
+        }
+        h.s.errand = Errand::Afloat(trip);
+    }
+
+    fn haul_in(&mut self, world: &mut World, h: &mut Hand, cast: Tile) {
+        let near = |s: &&School| (s.at.tx - cast.tx).abs().max((s.at.ty - cast.ty).abs()) <= 2;
+        let Some(id) = self.schools.iter().filter(near).max_by_key(|s| (s.left, std::cmp::Reverse(s.id))).map(|s| s.id) else { return };
+        let Some(mut n) = get_mut::<Node>(world, id) else { return };
+        let got = fishing::net(n.left, n.cap);
+        n.left -= got;
+        if got > 0 {
+            self.lords[h.lord].gathered += got as u64;
+            self.lords[h.lord].serve(Dish::Fish);
+            h.s.load = Some((haul(NodeKind::Fish).0, got));
+        }
+    }
+
+    /// Out of the boat onto the nearest dry ground, and on with what he has.
+    fn land(&mut self, map: &Map, h: &mut Hand) {
+        let team = self.lords[h.lord].team;
+        let here = Tile::under(h.body.pos);
+        let dry = |t: &Tile| self.flow.walkable(team, *t);
+        let about = (-3..=3).flat_map(|y| (-3..=3).map(move |x| here.step(x, y))).filter(dry);
+        if let Some(t) = about.min_by_key(|t| (dist2(t.centre(), h.body.pos), *t)) {
+            h.body.pos = t.centre();
+        }
+        (h.s.errand, h.s.timer) = (if h.s.work == 0 { Errand::Idle } else { Errand::ToWork }, 0);
+        if h.s.load.is_some() {
+            self.carry_off(map, h);
+        }
     }
 
     /// Enter somebody at his work, or strike him off it.
@@ -830,7 +1027,7 @@ impl Town {
             return Some(Wait::NeedsWorks(BuildingKind::Bakery));
         }
         if p.dry && shop.output == 0 {
-            return Some(Wait::NoDeposit(NodeKind::Pitch));
+            return Some(Wait::NoDeposit(quarry(p.b.kind)));
         }
         let ends_as = if made == Good::Flour { Good::Food } else { made };
         if lord.full(ends_as) {
@@ -878,6 +1075,10 @@ impl Town {
         if p.b.kind == BuildingKind::Market {
             let load = self.surplus(p.lord).map_or(0, |s| s.0);
             return (load / CART + 1).min(i32::from(MARKET_HANDS));
+        }
+        if p.b.kind == BuildingKind::Fishery {
+            let at = |h: &&Hand| h.s.work == p.id && matches!(h.s.errand, Errand::Afloat(_) | Errand::Hauling { .. });
+            return (self.hands.iter().filter(at).count() as i32 + p.nets).min(i32::from(fishing::BOATS));
         }
         let Some(r) = p.recipe() else { return i32::from(SHOP_HANDS) };
         let goods = &self.lords[p.lord].goods;
@@ -1102,6 +1303,9 @@ impl Town {
     }
 
     fn act(&mut self, world: &mut World, map: &Map, tick: u64, h: &mut Hand) {
+        if let Errand::Afloat(trip) = h.s.errand {
+            return self.afloat(world, map, h, trip);
+        }
         let l = h.lord;
         let near = self.dread[l].at(Tile::under(h.body.pos));
         let afraid = h.host == 0 && near < FLEE;
@@ -1162,7 +1366,7 @@ impl Town {
             Errand::Working => self.at_work(world, map, tick, h),
             Errand::Fetching { from, good } => self.fetch(map, h, from, good),
             Errand::Hauling { to } => self.deliver(world, map, h, to),
-            Errand::Sheltering | Errand::Enlisting { .. } => {}
+            Errand::Sheltering | Errand::Enlisting { .. } | Errand::Afloat(_) => {}
         }
     }
 
@@ -1782,6 +1986,9 @@ impl Town {
         if self.places[p].b.kind == BuildingKind::Market {
             return self.at_market(map, h, p);
         }
+        if self.places[p].b.kind == BuildingKind::Fishery {
+            return self.put_out(map, h, p);
+        }
         let place = &mut self.places[p];
         let pace = 100 + self.lords[h.lord].pace + place.lie;
         let shop = place.shop.as_mut().expect("a workshop has one");
@@ -1793,25 +2000,23 @@ impl Town {
             shop.progress += WORK_DT * i64::from(pace) / 100;
             let (secs, made) = match &place.b.def().recipe {
                 Some(r) => (r.secs, r.gives.1),
-                None => (haul(quarry(place.b.kind)).2, 0),
+                None => (haul(NodeKind::Pitch).2, 0),
             };
             if shop.progress < secs {
                 return;
             }
             shop.progress = Fx::ZERO;
             h.s.timer = 0;
-            let made = if made > 0 { made } else { self.catch(world, h.lord, p) };
-            match self.places[p].b.kind {
-                BuildingKind::Bakery => self.lords[h.lord].serve(Dish::Bread),
-                BuildingKind::Fishery => self.lords[h.lord].serve(Dish::Fish),
-                _ => {}
+            let made = if made > 0 { made } else { self.draw_pitch(world, h.lord, p) };
+            if self.places[p].b.kind == BuildingKind::Bakery {
+                self.lords[h.lord].serve(Dish::Bread);
             }
             self.places[p].shop.as_mut().expect("read above").output += made;
         }
         if h.s.timer == 1 {
             h.s.timer = 0;
         }
-        // Two boats fish side by side; two millers cannot share a stone.
+        // Two draw pitch side by side; two millers cannot share a stone.
         self.places[p].busy = self.places[p].recipe().is_some() && self.hands.iter().any(|o| o.id != h.id && o.s.work == h.s.work && o.s.errand == Errand::Working && o.s.timer == 1);
         self.next_at_shop(map, h, p);
     }
@@ -2037,28 +2242,26 @@ impl Town {
         h.s.errand = Errand::ToWork;
     }
 
-    /// The fullest school or seep a workshop without a recipe can reach.
-    fn fullest_catch(world: &mut World, b: &Building) -> Option<u64> {
-        let (kind, at) = (quarry(b.kind), b.centre());
-        let reach = if kind == NodeKind::Fish { FISHING_REACH } else { placement::DEPOSIT_REACH };
+    /// The fullest seep a pitch works can reach.
+    fn fullest_seep(world: &mut World, b: &Building) -> Option<u64> {
+        let (at, reach) = (b.centre(), placement::DEPOSIT_REACH);
         let mut all = world.query::<(&GameId, &Node)>();
         all.iter(world)
-            .filter(|(_, n)| n.kind == kind && n.left > 0 && dist2(n.at, at) <= reach * reach)
+            .filter(|(_, n)| n.kind == NodeKind::Pitch && n.left > 0 && dist2(n.at, at) <= reach * reach)
             .map(|(id, n)| (std::cmp::Reverse(n.left), id.0))
             .min()
             .map(|n| n.1)
     }
 
-    /// What the boats or the seep give in one turn.
-    fn catch(&mut self, world: &mut World, l: usize, p: usize) -> i32 {
+    /// What the seep gives in one turn.
+    fn draw_pitch(&mut self, world: &mut World, l: usize, p: usize) -> i32 {
         let b = self.places[p].b;
-        let kind = quarry(b.kind);
-        let Some(id) = Self::fullest_catch(world, &b) else { return if kind == NodeKind::Fish { POOR_CATCH } else { 0 } };
+        let Some(id) = Self::fullest_seep(world, &b) else { return 0 };
         let mut n = get_mut::<Node>(world, id).expect("just listed");
-        let got = haul(kind).1.min(n.left);
+        let got = haul(NodeKind::Pitch).1.min(n.left);
         n.left -= got;
         self.lords[l].gathered += got as u64;
-        if kind == NodeKind::Fish { got.max(POOR_CATCH) } else { got }
+        got
     }
 }
 

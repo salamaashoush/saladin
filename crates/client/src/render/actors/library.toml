@@ -141,7 +141,7 @@ long = 16.0
 
 [figures.skiff]
 files = ["models_v2/units/skiff_{side}"]
-motion = "hull"
+motion = "skiff"
 tunic = 0.8
 long = 5.5
 
@@ -174,6 +174,16 @@ variants = 2
 files = ["models_v2/units/gull_body"]
 join = ["models_v2/units/gull_wing_left", "models_v2/units/gull_wing_right"]
 motion = "gull"
+
+[figures.tunny]
+files = ["models_v2/units/tunny"]
+motion = "fish"
+long = 2.0
+
+[figures.carp]
+files = ["models_v2/units/carp"]
+motion = "fish"
+long = 1.3
 
 # `ground` names the plot in scale.toml that the simulation builds it on; `plot` is
 # the front and depth in metres of what stands on none. `metres` is how tall the
@@ -542,8 +552,7 @@ lode_pitch_1 = { sculpted = true, metres = 0.5, wide = 0.8 }
 lode_pitch_2 = { sculpted = true, metres = 0.5, wide = 0.8 }
 carcass_deer = { sculpted = true, metres = 0.61, wide = 0.6 }
 carcass_boar = { sculpted = true, metres = 0.72, wide = 0.55 }
-fish_school = { sculpted = true, metres = 0.3, wide = 0.6 }
-fish_shoal = { sculpted = true, metres = 0.35, wide = 0.9 }
+cast_net = { sculpted = true, metres = 0.1, level = true, wide = 0.0 }
 crop_stubble = { sculpted = true, metres = 0.2, level = true, wide = 0.85 }
 crop_shoots = { sculpted = true, sway = 0.03, metres = 0.45, level = true, wide = 0.85 }
 crop_green = { sculpted = true, sway = 0.07, metres = 0.9, level = true, wide = 0.85 }

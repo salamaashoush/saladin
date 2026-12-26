@@ -39,7 +39,10 @@ pub enum Skeleton {
     Beast,
     Cart,
     Hull,
+    /// A hull and its two oars.
+    Boat,
     Bird,
+    Fish,
 }
 
 impl Skeleton {
@@ -51,7 +54,7 @@ impl Skeleton {
             Self::Beast => 12,
             Self::Cart => 6,
             Self::Hull => 1,
-            Self::Bird => 3,
+            Self::Boat | Self::Bird | Self::Fish => 3,
         }
     }
 }
@@ -63,8 +66,7 @@ pub mod man {
     pub const HIPS: Vec3 = Vec3::new(0.0, 0.46, 0.0);
     pub const WAIST: Vec3 = Vec3::new(0.0, 0.60, 0.0);
     /// Top of the head.
-    #[cfg(test)]
-    pub const CROWN: f32 = 1.12;
+    pub const TALL: f32 = 1.12;
     pub const NECK: Vec3 = Vec3::new(0.0, 0.88, 0.0);
     pub const SHOULDER: Vec3 = Vec3::new(0.186, 0.85, 0.0);
     pub const ELBOW: Vec3 = Vec3::new(0.186, 0.68, 0.0);
@@ -220,6 +222,19 @@ pub fn assemble(skeleton: Skeleton, parts: Vec<Part>) -> Result<Bound, String> {
                 None => shape,
             },
             Skeleton::Hull => shape,
+            Skeleton::Boat => {
+                let b = match name.as_str() {
+                    "OarL" => 1,
+                    "OarR" => 2,
+                    _ => 0,
+                };
+                shape.map(|v| v.bones = [b; 2])
+            }
+            Skeleton::Fish => shape.map(|v| {
+                // Two joints, and the flesh between them bends.
+                let (a, b, low, high) = if v.position.z > -0.09 { (0, 1, -0.02, 0.14) } else { (1, 2, -0.34, -0.16) };
+                (v.bones, v.weight) = ([a, b], smooth(low, high, v.position.z));
+            }),
             Skeleton::Bird => {
                 let b = match name.as_str() {
                     "gull_wing_left" => 1,
