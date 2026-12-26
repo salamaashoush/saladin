@@ -142,9 +142,13 @@ pub(super) fn fall_in(band: &Band, route: &mut Route, order: &Order, from_amid: 
     let ranks = battle_line::ranks(men as i32, route.files);
     let mut left = pitch(band.kind) * Fx::from_num(ranks - 1) / 2;
     while let Some(&goal) = route.points.get(usize::from(route.next)) {
+        // Up or down a wall the standard goes only on the march, step by step.
+        if goal.layer != route.layer {
+            return;
+        }
         let gap = dist(route.anchor, goal.at);
-        if gap > left || goal.layer != route.layer {
-            route.anchor = step_toward(route.anchor, goal.at, left.min(gap), Fx::ZERO).pos;
+        if gap > left {
+            route.anchor = step_toward(route.anchor, goal.at, left, Fx::ZERO).pos;
             return;
         }
         left -= gap;

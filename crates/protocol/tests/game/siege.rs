@@ -110,6 +110,23 @@ fn a_plain_march_onto_ones_own_wall_mans_it_from_without_and_within() {
 }
 
 #[test]
+fn men_called_back_as_they_leave_a_wall_still_come_down_from_it() {
+    for (y, wait) in [27, 28, 32, 33].into_iter().flat_map(|y| [5, 10, 15, 20, 30, 40].map(|w| (y, w))) {
+        let mut app = meadow(70);
+        castle(&mut app);
+        let id = raise(&mut app, 1, CompanyKind::Archers, (30, 32), 0);
+        against(&mut app, 1, id, Task::Occupy, (24, y));
+        tick(&mut app, 700);
+        assert!(aloft(&app, id) > 8, "at {y}");
+        send(&mut app, 1, &[id], Task::March, (30, 32));
+        tick(&mut app, wait);
+        send(&mut app, 1, &[id], Task::March, (14, 28));
+        tick(&mut app, 700);
+        assert_eq!(aloft(&app, id), 0, "from {y} after {wait}: {:?}", part::<Route>(&app, id));
+    }
+}
+
+#[test]
 fn bows_and_engines_sent_against_a_wall_stop_within_range_of_it() {
     for kind in [CompanyKind::Archers, CompanyKind::Mangonel] {
         let mut app = meadow(70);
