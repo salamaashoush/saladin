@@ -546,12 +546,11 @@ fn strike(desk: &mut Desk, h: &Hand, mind: &mut Mind, p: &Plan, at: Tile) {
         _ => mark,
     };
     let (horse, rest) = apart(h, &f.ids);
-    if p.method == Method::Flank && !horse.is_empty() && !rest.is_empty() && dist(f.at, mark) > 18 {
-        let way = mark.sub(f.at);
-        let len = way.len().max(Fx::ONE);
-        let side = V2::new(way.y, -way.x).scale(fx!("15") / len);
-        let ground = desk.study.ground();
-        let wing = ground.at(ground.cell(mark.add(side)));
+    let way = mark.sub(f.at);
+    let far = way.len().max(Fx::ONE);
+    let side = V2::new(way.y, -way.x).scale(fx!("15") / far);
+    let round = p.method == Method::Flank && !horse.is_empty() && !rest.is_empty() && far > 18;
+    if let Some(wing) = desk.study.ground().foothold(mark.add(side)).filter(|_| round) {
         send(desk, h, mind, &horse, Bid { post: Post::Screen, task: Task::Advance, at: wing, subject: 0 }, &[]);
         send(desk, h, mind, &rest, Bid { post: Post::Host, task: Task::Advance, at: mark, subject: 0 }, &[]);
         return;
@@ -631,10 +630,12 @@ pub fn rally(desk: &Desk, h: &Hand, mind: &Mind) -> V2 {
     let near = mind.wits.rivals.iter().min_by_key(|r| (dist2(r.seat.centre(), h.seat), r.player));
     let to = near.map_or(Tile::new(desk.map.size() / 2, desk.map.size() / 2), |r| r.came_by.unwrap_or(r.seat)).centre();
     let gate = h.standing(BuildingKind::Gatehouse).map(|p| p.b.centre()).min_by_key(|g| (dist2(*g, to), g.x, g.y));
-    let Some(gate) = gate else { return ground.stand_off(h.seat, to, Fx::from_num(RALLY)) };
-    let out = gate.sub(h.seat);
-    let far = out.len().max(Fx::ONE);
-    ground.at(ground.cell(h.seat.add(out.scale((far + fx!("7")) / far))))
+    let before = gate.and_then(|gate| {
+        let out = gate.sub(h.seat);
+        let far = out.len().max(Fx::ONE);
+        ground.foothold(h.seat.add(out.scale((far + fx!("7")) / far)))
+    });
+    before.unwrap_or_else(|| ground.stand_off(h.seat, to, Fx::from_num(RALLY)))
 }
 
 /// The host waits in the City while that is his: whoever holds it wins by

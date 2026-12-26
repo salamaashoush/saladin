@@ -24,6 +24,10 @@ const TOGETHER: i32 = 14;
 /// while the old one is young, and afterwards.
 const FIRM: Fx = fx!("2.5");
 const LOOSE: Fx = fx!("0.8");
+/// How much better something else has to look, or how much worse the siege, before a
+/// host marching on a castle is called off. A siege given up on the way has cost the
+/// march and won nothing.
+const SWORN: Fx = fx!("24");
 /// Worth of striking where an ally strikes at the same time.
 const TOGETHER_WORTH: Fx = fx!("2.5");
 /// Worth over staying at home that makes a march worth the trouble.
@@ -208,8 +212,8 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // Nor is a host turned back that has been called up against a castle: what makes
         // that hopeless is among the doubts.
         let sworn = p.goal == Goal::Besiege;
-        let firm = near + if young || sworn { FIRM * 2 + gain } else { LOOSE + gain / 4 };
-        let least = if sworn { -(FIRM * 2 + gain) } else { -FIRM };
+        let firm = near + if sworn { SWORN } else if young { FIRM * 2 + gain } else { LOOSE + gain / 4 };
+        let least = if sworn { -SWORN } else { -FIRM };
         (p.goal, p.place.centre(), worth, firm, least)
     });
     see_the_castle(desk, h, mind, &f, &table);

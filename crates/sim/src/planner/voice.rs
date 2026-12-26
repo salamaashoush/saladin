@@ -89,7 +89,7 @@ pub fn why(r: &Reason, against: u64, n: &Names) -> String {
         Reason::Away { secs } => format!("his army is {} away", span(secs)),
         Reason::WeakGate => "the gate is the weakest part of his wall".into(),
         Reason::WeakWall => "his wall is thin on that side".into(),
-        Reason::NoWall => "there is no wall in our way".into(),
+        Reason::NoWall => "I have seen no wall in our way".into(),
         Reason::TooStrong => "his walls would cost us too many men".into(),
         Reason::Thirsty => "the men need water".into(),
         Reason::Hungry => "the men are hungry".into(),

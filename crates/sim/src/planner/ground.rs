@@ -251,7 +251,7 @@ impl Ground {
         (t.ty.clamp(0, last) / CELL * self.side + t.tx.clamp(0, last) / CELL) as usize
     }
 
-    /// A place to stand in a cell.
+    /// A place to stand in an open cell.
     pub fn at(&self, c: usize) -> V2 {
         self.foot[c].centre()
     }
@@ -541,15 +541,18 @@ impl Ground {
     pub fn stand_off(&self, centre: V2, toward: V2, r: Fx) -> V2 {
         let way = toward.sub(centre);
         let len = way.len().max(Fx::ONE);
-        let want = centre.add(way.scale(r / len));
+        self.foothold(centre.add(way.scale(r / len))).unwrap_or(centre)
+    }
+
+    /// An open place at `want` or close to it, unless that lies well out on the
+    /// water or in the cliffs.
+    pub fn foothold(&self, want: V2) -> Option<V2> {
         let c = self.cell(want);
         if self.open(c) {
-            return self.at(c);
+            return Some(self.at(c));
         }
-        self.beside(c, 3)
-            .filter(|&(n, _)| self.open(n))
-            .min_by_key(|&(n, _)| (dist2(self.at(n), want), n))
-            .map_or(centre, |(n, _)| self.at(n))
+        let near = self.beside(c, 3).map(|(n, _)| n).filter(|&n| self.open(n));
+        near.map(|n| self.at(n)).min_by_key(|&p| (dist2(p, want), Tile::under(p)))
     }
 }
 
@@ -637,6 +640,16 @@ mod tests {
         let points = g.waypoints(&way, 5);
         assert!(points.len() <= 5 && points.iter().any(|p| p.y > 54), "{points:?}");
         assert!(dist2(*points.last().unwrap(), v(70, 10)) < 20);
+    }
+
+    #[test]
+    fn nobody_is_told_to_stand_on_the_water() {
+        let row = format!("{}{}\n", ".".repeat(24), "~".repeat(40));
+        let map = GameMap::from_ascii(&row.repeat(64));
+        let g = Ground::lay(&map);
+        let near = g.foothold(v(27, 30)).unwrap();
+        assert!(map.passable(Domain::Land, Tile::under(near)) && dist2(near, v(27, 30)) < 100, "{near:?}");
+        assert_eq!(g.foothold(v(55, 30)), None);
     }
 
     #[test]
