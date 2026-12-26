@@ -182,6 +182,7 @@ fn town(world: &mut World, me: LocalPlayer, out: &mut String) {
         .collect();
     let stuck = facts.held_up.iter().filter(|(id, _, why)| *why != Wait::NoHands || !begun.contains(id));
     idle.extend(stuck.take(6).map(|(id, kind, why)| format!("{} #{id} stands still ({why})", name(*kind))));
+    idle.extend(facts.cut_off.iter().map(|kind| Wait::CutOff(*kind).to_string().to_lowercase()));
     if !idle.is_empty() {
         let _ = writeln!(out, "Held up: {}.", idle.join("; "));
     }

@@ -269,6 +269,9 @@ pub(super) struct Town {
     pub hands: Vec<Hand>,
     /// Deposits in reach of a store, by lord and kind, gathered when first asked for.
     near: Vec<(usize, NodeKind, Vec<Deposit>)>,
+    /// What lies in reach of a store with no way to it, by lord. For the ledger
+    /// only: people out of work move on to another calling and forget.
+    cut_off: Vec<(u64, NodeKind)>,
     at_node: HashMap<u64, u8>,
     /// Team, whether on foot, and where.
     foes: Vec<(u8, bool, V2)>,
@@ -919,11 +922,17 @@ impl Town {
                 room[Calling::Building as usize] += ready.clamp(1, i32::from(p.elbow_room()));
             }
         }
+        let id = self.lords[l].id;
+        self.cut_off.retain(|c| c.0 != id);
         for kind in [NodeKind::Timber, NodeKind::Stone, NodeKind::Iron, NodeKind::Gold, NodeKind::Herd] {
             let good = haul(kind).0;
             let useful = kind != NodeKind::Iron || self.wants_iron(l);
             if useful && !self.lords[l].full(good) {
-                let free = self.diggings(world, map, l, kind) * i32::from(NODE_HANDS);
+                let open = self.diggings(world, map, l, kind);
+                if open == 0 && self.shut_away(world, l, kind) {
+                    self.cut_off.push((id, kind));
+                }
+                let free = open * i32::from(NODE_HANDS);
                 let places = free.min(if kind == NodeKind::Herd { 6 } else { 60 });
                 room[calling_for(kind) as usize] += self.lords[l].headroom(good, places);
             }
@@ -1053,6 +1062,13 @@ impl Town {
         }
         // Where there are many, those further off are taken on trust.
         if open == 0 { 0 } else { open + (all.len() - looked) as i32 }
+    }
+
+    /// Whether there is any that no enemy stands over. Asked where none can be
+    /// worked, it is walls, water or cliffs that keep people from it.
+    fn shut_away(&mut self, world: &World, l: usize, kind: NodeKind) -> bool {
+        let there = |n: &Deposit| self.dread[l].at(n.2) >= WARY && get::<Node>(world, n.1).is_some_and(|n| n.left > 0);
+        self.near.iter().any(|n| (n.0, n.1) == (l, kind) && n.2.iter().any(there))
     }
 
     /// The deposit that gives most for the time.
@@ -1415,6 +1431,7 @@ impl Town {
         Err(match held {
             true => Wait::Enemy,
             false if self.diggings(world, map, l, kind) > 0 => Wait::NoPlace,
+            false if self.shut_away(world, l, kind) => Wait::CutOff(kind),
             false => Wait::NoDeposit(kind),
         })
     }
@@ -1429,7 +1446,9 @@ impl Town {
             }
             match self.find_node(world, map, l, kind) {
                 Ok(id) => return Ok(id),
-                Err(e) => why = e,
+                // What can be put right is told before what is not there.
+                Err(e) if matches!(why, Wait::NoDeposit(_)) || !matches!(e, Wait::NoDeposit(_)) => why = e,
+                Err(_) => {}
             }
         }
         Err(why)
@@ -2095,6 +2114,8 @@ pub struct Ledger {
     pub resting: Vec<(u64, Wait)>,
     /// Every building where nothing gets done: which, and why.
     pub held_up: Vec<(u64, Wait)>,
+    /// What the town wants and has near a store, with no way to it.
+    pub cut_off: Vec<NodeKind>,
 }
 
 /// Reads only. As of the last work tick, a fifth of a second ago at most.
@@ -2102,6 +2123,7 @@ pub fn ledger(world: &World, player: u64) -> Ledger {
     let mut out = Ledger::default();
     let Some((town, l)) = town_of(world, player) else { return out };
     out.room = town.lords[l].room;
+    out.cut_off.extend(town.cut_off.iter().filter(|c| c.0 == player).map(|c| c.1));
     for h in town.hands.iter().filter(|h| h.lord == l) {
         out.people += 1;
         out.callings[h.s.calling as usize] += 1;

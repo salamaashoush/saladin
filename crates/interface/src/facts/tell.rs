@@ -15,6 +15,7 @@ use saladin_protocol::{Body, Building, Event, GameIndex, Health, Member, Owner, 
 use saladin_sim::mood::WELCOMING;
 use saladin_sim::market::worth;
 use saladin_sim::structures::price_at;
+use saladin_sim::labour::Wait;
 use saladin_sim::{BuildingKind, Good, SiteKind, company_def, structure_def};
 use std::collections::VecDeque;
 
@@ -507,6 +508,11 @@ fn household(town: &TownFacts, say: &mut impl FnMut(i32, Icon, String, &'static 
     if town.people == 0 {
         return;
     }
+    if town.waiting() >= 2
+        && let Some(kind) = town.cut_off.first()
+    {
+        say(56, Icon::Gate, format!("{}.", Wait::CutOff(*kind)), "A wall, a ditch or water stands between. Set a gate in the wall, tear a piece down, or build a Store on the far side.", None);
+    }
     let stock = |good: Good| town.stock[good as usize];
     if town.hired > 0
         && let Some(left) = stock(Good::Gold).lasts().filter(|&t| t < 120)
@@ -603,6 +609,7 @@ pub(super) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
     use crate::facts::army::LordFact;
+    use saladin_sim::NodeKind;
 
     #[test]
     fn the_same_alarm_is_told_once_and_a_grave_one_is_never_pushed_off() {
@@ -633,6 +640,15 @@ mod tests {
             out.join(" ")
         };
         assert_eq!(said(&town), "");
+        (town.idle, town.cut_off) = (vec![(Wait::NoPlace, 1)], vec![NodeKind::Timber]);
+        assert_eq!(said(&town), "", "one idler is no news");
+        town.idle = vec![(Wait::NoPlace, 4)];
+        assert_eq!(said(&town), "The way to the timber is shut or too long.");
+        town.stock[Good::Wood as usize] = super::super::town::Stock { amount: 3, room: 700, gain: 0, loss: 0 };
+        assert!(crate::facts::town::why_short(Good::Wood, &town).unwrap().contains("Open a gate"));
+        town.stock[Good::Wood as usize] = town.stock[Good::Stone as usize];
+        town.cut_off.clear();
+        town.idle.clear();
         town.stock[Good::Wood as usize].amount = 690;
         assert!(said(&town).contains("wood. Build a Market"), "{}", said(&town));
         town.standing[BuildingKind::Market as usize] = 1;

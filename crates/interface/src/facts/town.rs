@@ -64,6 +64,8 @@ pub struct TownFacts {
     pub prices: Prices,
     pub idle: Vec<(Wait, i32)>,
     pub held_up: Vec<(u64, BuildingKind, Wait)>,
+    /// Lies near a store, with no way to it.
+    pub cut_off: Vec<NodeKind>,
     pub keep: u8,
     pub cap: i32,
     /// Strength led or in training, in hundredths, and what of it is paid for.
@@ -252,6 +254,7 @@ fn gather(
         beds: books.beds,
         callings: books.callings,
         idle,
+        cut_off: books.cut_off.clone(),
         held_up: books.held_up.iter().filter_map(|(id, w)| Some((*id, pieces.iter().find(|p| p.0.0 == *id)?.2.kind, *w))).collect(),
         keep,
         cap,
@@ -320,7 +323,8 @@ pub fn why_short(good: Good, f: &TownFacts) -> Option<String> {
     };
     let idle = |want: &dyn Fn(&Wait) -> bool| f.idle.iter().map(|(w, _)| w).chain(f.held_up.iter().map(|(.., w)| w)).any(want);
     let dig = |kind: NodeKind| {
-        nobody(calling_for(kind)).or_else(|| {
+        let shut = f.cut_off.contains(&kind).then(|| format!("{}. Open a gate or build a Store beyond.", Wait::CutOff(kind)));
+        shut.or_else(|| nobody(calling_for(kind))).or_else(|| {
             idle(&|w| *w == Wait::NoDeposit(kind))
                 .then(|| format!("No {} within reach of a store. Build a Store nearer.", format!("{kind:?}").to_lowercase()))
         })

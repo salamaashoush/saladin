@@ -196,6 +196,8 @@ pub enum Wait {
     /// Every place his calling offers is taken.
     NoPlace,
     NoDeposit(NodeKind),
+    /// There is some, but walls, water or cliffs make it no walk to take.
+    CutOff(NodeKind),
     /// The town is short of this many more.
     Needs(Good, i32),
     /// The stores hold all they can of it.
@@ -220,6 +222,7 @@ impl std::fmt::Display for Wait {
         match self {
             Wait::NoPlace => write!(f, "No work left in the callings you allow"),
             Wait::NoDeposit(kind) => write!(f, "No {} within reach of a store", low(kind)),
+            Wait::CutOff(kind) => write!(f, "The way to the {} is shut or too long", low(kind)),
             Wait::Needs(good, n) => write!(f, "Waiting for {n} {}", low(good)),
             Wait::Full(good) => write!(f, "The stores are full of {}", low(good)),
             Wait::NeedsWorks(kind) => write!(f, "Of no use without a {}", structure_def(*kind).label),

@@ -344,7 +344,8 @@ fn higher(world: &World, desk: &mut Desk, h: &Hand, plan: &Plan, stone: i32) {
         works.cell(*t).filter(|c| c.kind == BuildingKind::Wall && c.owner == h.player && c.level == 1 && c.state == BuildState::Standing)
     };
     let next = plan.walls.iter().find_map(|s| line_tiles(s, 1).into_iter().find_map(|t| low(&t).map(|c| (t, c.id))));
-    let Some((at, building)) = next else { return };
+    // Those under way are finished before the next are begun.
+    let Some((at, building)) = next.filter(|n| !h.buildings.iter().any(|p| p.id == n.1 && p.rising)) else { return };
     let each = saladin_sim::labour::work_to_raise(BuildingKind::Wall, 2).0.get(Good::Stone);
     if stone >= 120 + each * works.stretch(at).len() as i32 {
         desk.orders.push(PlayerCommand::Upgrade { building });

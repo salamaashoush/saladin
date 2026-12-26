@@ -258,8 +258,10 @@ fn a_tree_belongs_to_the_store_with_the_shortest_way_to_it() {
     let settlers_work = |w: &mut World| settlers(w).iter().any(|s| s.2.calling == Calling::Wood && s.2.work != 0);
     run(&mut app, 20 * TICKS_PER_SECOND);
     assert!(!settlers_work(app.world_mut()), "too far round from the Keep");
+    assert_eq!(ledger(app.world(), 1).cut_off, [NodeKind::Timber], "the town is told that it is there");
     setup::raise_piece(app.world_mut(), 1, BuildingKind::Store, Tile::new(42, 14), 0, 1);
     until(&mut app, 60, "somebody goes for the tree", settlers_work);
+    until(&mut app, 60, "nothing is cut off any more", |w| ledger(w, 1).cut_off.is_empty());
 }
 
 #[test]
