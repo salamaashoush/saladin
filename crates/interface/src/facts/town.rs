@@ -7,7 +7,7 @@ use saladin_protocol::{Building, Deputies, Famine, Feast, GameId, Mood, Owner, P
 use saladin_sim::companies::{hire_cap, hire_pay};
 use saladin_sim::goods::GOODS;
 use saladin_sim::labour::{CALLINGS, calling_at, calling_for};
-use saladin_sim::mood::{Comfort, DISHES, Dish, FEAST, PRIDE, SERVICES, eaten, gloom, taxed};
+use saladin_sim::mood::{Comfort, DISHES, Dish, FEAST, PRIDE, SERVICES, eaten, gloom_ahead, taxed};
 use saladin_sim::{BuildingKind, Calling, Fx, Good, Goods, NodeKind, Ration, Tax, Wait, structure_def};
 use std::collections::VecDeque;
 
@@ -274,7 +274,7 @@ fn gather(
     let larder: i32 = [Good::Food, Good::Grain, Good::Flour].iter().map(|&g| stock.0.get(g)).sum();
     let ration = if larder == 0 { Ration::None } else { policy.ration };
     let cheer = pride + if next.feast > 0 { FEAST } else { 0 };
-    next.mood_to = ((comfort.mood(ration, policy.tax) + cheer).min(100) - gloom(famine.0)).max(0);
+    next.mood_to = ((comfort.mood(ration, policy.tax) + cheer).min(100) - gloom_ahead(books.people == 0 || ration != Ration::None)).max(0);
     for &good in Good::ALL {
         let i = good as usize;
         let (gain, loss) = meter.rate(i);

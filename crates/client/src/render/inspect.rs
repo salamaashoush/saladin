@@ -324,20 +324,21 @@ pub fn inventory(world: &mut World) -> Value {
     };
     let mut teams = world.query::<(&GameId, &Realm)>();
     let teams: std::collections::HashMap<u64, u8> = teams.iter(world).map(|(id, realm)| (id.0, realm.team)).collect();
-    let mut rows = world.query::<(&GameId, &Owner, &Body, Has<Housed>, Option<&Soldier>, Has<saladin_protocol::Caravan>)>();
+    let mut rows = world.query::<(&GameId, &Owner, &Body, Has<Housed>, Option<&Soldier>, Has<saladin_protocol::Caravan>, Option<&saladin_protocol::Commander>)>();
     let mut buildings = world.query::<(&GameId, &Owner, &Building)>();
     let mut nodes = world.query::<(&GameId, &Node)>();
     let mut eyes: SystemState<crate::game::sight::Eyes> = SystemState::new(world);
     let eyes = eyes.get(world).expect("the match has eyes while its map is here");
     let own = |owner: &Owner| eyes.all() || teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
     let planned = |owner: &Owner| teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
-    for (id, owner, body, aboard, soldier, leads) in rows.iter(world) {
+    for (id, owner, body, aboard, soldier, leads, commander) in rows.iter(world) {
         placed.insert(id.0, Placed {
             at: flat(body.pos),
             afloat: soldier.is_some_and(|s| saladin_sim::company_def(s.kind).domain == saladin_sim::Domain::Sea),
             aboard,
             train: if leads { crate::render::sync::train() } else { 0.0 },
-            shown: own(owner),
+            // A commander taken captive is off the field.
+            shown: own(owner) && commander.is_none_or(|c| c.fate == saladin_protocol::Fate::Free),
         });
     }
     for (id, owner, building) in buildings.iter(world) {

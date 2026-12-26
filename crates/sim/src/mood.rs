@@ -29,6 +29,10 @@ pub const DESERT_SECS: u64 = 16;
 pub fn gloom(famine: i32) -> i32 {
     famine.min(FAMINE_MOST) / 6
 }
+/// Gloom a town comes to when it goes on eating, or not eating, as it does now.
+pub fn gloom_ahead(ate: bool) -> i32 {
+    gloom(famine(0, FAMINE_MOST, ate))
+}
 /// Famine after `secs` more seconds in which the town did or did not eat. One
 /// good loaf does not make up for a lean month.
 pub fn famine(was: i32, secs: i32, ate: bool) -> i32 {
@@ -152,6 +156,8 @@ mod tests {
         let best = Comfort { homes: 1, served: [1; 4], smoked: 0, dishes: 4 }.mood(Ration::None, Tax::None);
         assert!(best >= LEAVING, "one empty day must not drive them out");
         assert!(best - gloom(FAMINE_MOST) < LEAVING);
+        // Hunger still deepens, so the end of it is told and not the middle.
+        assert_eq!((gloom_ahead(false), gloom_ahead(true)), (gloom(FAMINE_MOST), 0));
         let mut f = 0;
         for _ in 0..100 {
             f = famine(f, 2, false);
