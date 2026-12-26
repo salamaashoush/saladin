@@ -201,7 +201,9 @@ pub fn hired(world: &mut World, player: u64) -> (Vec<u64>, Fx) {
 /// the newest go home, a man at every beat; once there is room they are his own.
 fn serve_for_pay(world: &mut World, player: u64, beat: u64) {
     let (companies, weight) = hired(world, player);
-    let Some(&newest) = companies.last() else { return };
+    if companies.is_empty() {
+        return;
+    }
     if weight == Fx::ZERO {
         for id in companies {
             if let Some(mut c) = get_mut::<Company>(world, id) {
@@ -217,6 +219,8 @@ fn serve_for_pay(world: &mut World, player: u64, beat: u64) {
     if held >= owed {
         return;
     }
+    // No captain leaves with others aboard.
+    let Some(newest) = companies.into_iter().rev().find(|&c| !commands::laden(world, c)) else { return };
     let men = commands::men_of(world, newest);
     if let Some(&(man, _)) = men.last() {
         despawn(world, man);

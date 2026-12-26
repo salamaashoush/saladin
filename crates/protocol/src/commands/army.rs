@@ -48,6 +48,9 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
         }
         C::Disband { company } => {
             own_company(world, player, company)?;
+            if laden(world, company) {
+                return Err(Why::Laden);
+            }
             for (id, _) in men_of(world, company) {
                 despawn(world, id);
             }
@@ -93,6 +96,11 @@ pub(super) fn carry_out(world: &mut World, player: u64, command: PlayerCommand) 
         C::Unload { host, to } => unload(world, player, host, to),
         _ => Err(Why::WrongKind),
     }
+}
+
+/// Whether anybody is inside this building or hull.
+pub(crate) fn laden(world: &mut World, host: u64) -> bool {
+    world.query::<&Housed>().iter(world).any(|h| h.host == host)
 }
 
 /// Men of a company in rank order: id and entity.
@@ -629,7 +637,7 @@ fn unload(world: &mut World, player: u64, host: u64, to: V2) -> Result<(), Why> 
     }
     let from = place_of_subject(world, host).ok_or(Why::Gone)?;
     let map = world.resource::<Map>().clone();
-    if !world.query::<&Housed>().iter(world).any(|h| h.host == host) {
+    if !laden(world, host) {
         return Err(Why::Nothing);
     }
     let landing = map

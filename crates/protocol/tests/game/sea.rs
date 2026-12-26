@@ -114,6 +114,30 @@ fn whoever_goes_down_with_a_ship_leaves_nothing_behind() {
 }
 
 #[test]
+fn no_ship_is_sent_home_with_men_aboard() {
+    for laden in [true, false] {
+        let mut app = coast();
+        for n in 0..8 {
+            raise(&mut app, 1, CompanyKind::Sergeants, (4 + n * 4, 4), 0);
+        }
+        let party = raise(&mut app, 1, CompanyKind::Sergeants, (10, 20), 0);
+        let ship = raise(&mut app, 1, CompanyKind::Barge, (50, 14), 0);
+        for id in [party, ship] {
+            get_mut::<Company>(app.world_mut(), id).unwrap().hired = true;
+        }
+        if laden {
+            load(&mut app, party, ship);
+            assert_eq!(ask(&mut app, 1, PlayerCommand::Disband { company: ship }), Err(Why::Laden));
+        }
+        get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::NONE;
+        get_mut::<Policy>(app.world_mut(), 1).unwrap().tax = Tax::None;
+        tick(&mut app, 10 * TICKS_PER_SECOND);
+        assert_eq!(get::<Company>(app.world(), ship).is_some(), laden, "laden: {laden}");
+        assert!(strength(&app, party) < 12, "the pay is short, so others go");
+    }
+}
+
+#[test]
 fn a_galley_off_the_beach_shoots_the_men_on_it() {
     let mut app = coast();
     let foot = raise(&mut app, 2, CompanyKind::Levy, (36, 40), 0);
