@@ -294,6 +294,26 @@ fn the_commander_rides_with_his_company() {
 }
 
 #[test]
+fn the_commander_waits_where_his_men_went_up_the_wall() {
+    let mut app = meadow(60);
+    for x in 26..46 {
+        build(&mut app, 1, BuildingKind::Wall, (x, 30), 0);
+    }
+    build(&mut app, 1, BuildingKind::Stair, (30, 31), 0);
+    let id = raise(&mut app, 1, CompanyKind::Crossbows, (30, 40), 12);
+    let top = app.world().resource::<Works>().cell(Tile::new(40, 30)).unwrap().id;
+    assert_eq!(ask(&mut app, 1, PlayerCommand::Ride { with: id, to: None }), Ok(()));
+    let intent = Intent { subject: top, ..Intent::to(Task::Occupy, Tile::new(40, 30).centre()) };
+    ask(&mut app, 1, PlayerCommand::Order { companies: vec![id], intent, queued: false }).unwrap();
+    tick(&mut app, 900);
+    assert!(bodies(&app, id).iter().any(|b| b.layer == Layer::Walkway));
+    let w = app.world_mut();
+    let him = *w.query::<(&Commander, &Owner, &Body)>().iter(w).find(|c| c.1.0 == 1).unwrap().2;
+    let gap = dist(him.pos, Tile::new(30, 32).centre());
+    assert!(him.layer == Layer::Ground && him.pos.y > 31 && gap < fx!("3"), "{gap} tiles off: {him:?}");
+}
+
+#[test]
 fn an_army_sent_round_a_wall_sets_off_at_once_and_arrives_whole() {
     let mut app = meadow(100);
     for y in 0..70 {

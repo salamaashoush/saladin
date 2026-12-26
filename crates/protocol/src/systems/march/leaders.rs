@@ -27,6 +27,11 @@ pub(super) fn lead(world: &mut World) {
         }
         let fighting = get::<Contact>(world, him.with).is_some_and(|c| c.foe != 0);
         let banner = get::<Route>(world, him.with).map(|r| {
+            // His horse takes no stair: he waits where they went up.
+            if r.layer != Layer::Ground {
+                let foot = r.points.iter().rev().find(|p| p.layer == Layer::Ground);
+                return foot.copied().unwrap_or(Spot::ground(body.pos));
+            }
             // Behind the ranks on the march, at their right hand in a fight.
             let ahead = heading_dir(r.heading);
             let place = if fighting {
@@ -34,7 +39,7 @@ pub(super) fn lead(world: &mut World) {
             } else {
                 ahead.scale(-places(4, 1))
             };
-            Spot { at: r.anchor.add(place), layer: r.layer }
+            Spot::ground(r.anchor.add(place))
         });
         if him.with != 0 && banner.is_none() {
             world.get_mut::<Commander>(e).expect("listed above").with = 0;
