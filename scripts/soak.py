@@ -48,7 +48,9 @@ def standstills(rows: dict, last: dict) -> dict[tuple, str]:
     before = last.get("Raising", {})
     for site, row in rows["Raising"].items():
         crew = [k for k, s in rows["Settler"].items() if s["work"] == int(site) and s["errand"] == "Working" and s["calling"] == "Building"]
-        if crew and site in before and row["done"] <= before[site]["done"]:
+        # Whoever waits for a load that somebody is bringing is not stuck.
+        coming = any(s["work"] == int(site) and isinstance(s["errand"], dict) and s["errand"].keys() & {"Fetching", "Hauling"} for s in rows["Settler"].values())
+        if crew and not coming and site in before and row["done"] <= before[site]["done"]:
             out["masons get nothing done", site] = f"{len(crew)} at work, {row['done']:.2f} done"
     for player in rows["Mind"]:
         town = [s for k, s in rows["Settler"].items() if rows["Owner"][k] == int(player)]
