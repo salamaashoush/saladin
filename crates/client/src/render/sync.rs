@@ -36,7 +36,7 @@ use crate::environment::{self, Flock};
 use crate::game::sight::Eyes;
 use crate::game::{Happenings, Pace};
 use crate::render::core::sim_source::flat;
-use crate::terrain::{HeightField, bed_height_at, normal_at, water_height_at};
+use crate::terrain::{HeightField, bed_height_at, height_at, normal_at, water_height_at};
 
 const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
 /// Combat thinks once every this many ticks, and townsfolk walk as often.
@@ -683,6 +683,12 @@ impl Describer<'_> {
         Vec3::new(at.x, bed_height_at(self.field, at.x, at.y), at.y)
     }
 
+    /// Whether water stands here or within half a tile: a cart needs that much room.
+    fn wet(&self, at: Vec2) -> bool {
+        const ROUND: [Vec2; 5] = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y];
+        ROUND.map(|to| at + to * 0.5).into_iter().any(|p| height_at(self.field, p.x, p.y) - bed_height_at(self.field, p.x, p.y) > 0.02)
+    }
+
     fn burst(&mut self, look: BurstLook, at: Vec3, toward: Vec3, force: f32) {
         self.scene.bursts.push(BurstDraw { look, at, toward, force });
     }
@@ -1181,10 +1187,10 @@ impl Describer<'_> {
         for n in 0..town_life::MOST as u64 {
             let id = draw.id | (town_life::FIRST + n) << EXTRA;
             let piece = pieces.next().filter(|p| p.homes <= homes).and_then(|p| {
-                let at = draw.at.xz() + (turn * p.at.extend(0.0).xzy()).xz();
+                let at = draw.at.xz() + (turn * p.place(draw.look).extend(0.0).xzy()).xz();
                 let t = tile(at);
                 // Its own yard may hold it, but nobody else's.
-                let free = self.works.cell(t).is_none_or(|c| c.id == draw.id) && self.map.passable(Domain::Land, t)
+                let free = self.works.cell(t).is_none_or(|c| c.id == draw.id) && self.map.passable(Domain::Land, t) && !self.wet(at)
                     && taken.iter().all(|(there, room)| there.distance(at) > *room);
                 free.then(|| PropDraw {
                     id,

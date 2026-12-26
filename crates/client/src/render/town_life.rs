@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use bevy::prelude::*;
 use serde::Deserialize;
 
+use super::actors::catalogue::CATALOGUE;
 use super::actors::scene::{ActorId, Side, StructureLook};
 
 /// Extras of a building from here on are its town life.
@@ -26,7 +27,8 @@ struct Told {
 
 pub struct Piece {
     looks: [&'static str; 2],
-    pub at: Vec2,
+    /// In the space its building was drawn in.
+    at: Vec2,
     pub turn: f32,
     /// It is there once the town has so many houses.
     pub homes: usize,
@@ -35,6 +37,15 @@ pub struct Piece {
 impl Piece {
     pub fn look(&self, side: Side) -> &'static str {
         self.looks[side as usize]
+    }
+
+    /// Tiles from the middle of the building. It keeps its place along the walls
+    /// and its distance from them, whatever size the building is on the ground.
+    pub fn place(&self, about: StructureLook) -> Vec2 {
+        let spec = CATALOGUE.structure(about);
+        let (now, then) = (spec.size * 0.5, spec.size * 0.5 / spec.stretch());
+        let along = |c: f32| c.signum() * if c.abs() > then { now + c.abs() - then } else { c.abs() * now / then };
+        Vec2::new(along(self.at.x), along(self.at.y))
     }
 }
 
@@ -60,8 +71,7 @@ static LIFE: LazyLock<HashMap<String, Vec<Piece>>> = LazyLock::new(|| {
     told.into_iter().map(|(about, pieces)| (about, pieces.into_iter().map(&mut piece).collect())).collect()
 });
 
-/// What belongs about a building of this look, in tiles from its middle with its
-/// front toward +z.
+/// What belongs about a building of this look, its front toward +z.
 pub fn about(look: StructureLook, side: Side, id: u64) -> &'static [Piece] {
     let name = match look {
         StructureLook::LowKeep | StructureLook::Keep | StructureLook::HighKeep => "keep",
@@ -86,6 +96,21 @@ pub fn about(look: StructureLook, side: Side, id: u64) -> &'static [Piece] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_that_was_put_before_a_building_ends_up_inside_it() {
+        for look in [StructureLook::Keep, StructureLook::Barracks, StructureLook::Market, StructureLook::Shrine, StructureLook::House] {
+            let half = CATALOGUE.structure(look).size * 0.5;
+            for piece in about(look, Side::Crusader, 0) {
+                let drawn = half / CATALOGUE.structure(look).stretch();
+                let out = |at: Vec2, half: f32| at.abs().max_element() - half;
+                let (was, is) = (out(piece.at, drawn), out(piece.place(look), half));
+                assert!(was <= 0.0 || (was - is).abs() < 1e-3, "{look:?}: {} went from {was} to {is} tiles off", piece.looks[1]);
+            }
+        }
+        let fire = &about(StructureLook::Keep, Side::Crusader, 0)[0];
+        assert!(fire.place(StructureLook::Keep).y > CATALOGUE.structure(StructureLook::Keep).size * 0.5);
+    }
 
     #[test]
     fn every_piece_has_its_model() {
