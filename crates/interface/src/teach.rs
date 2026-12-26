@@ -171,7 +171,7 @@ fn teach(
     mut lessons: ResMut<Lessons>,
     mut cues: MessageWriter<Cue>,
 ) {
-    if !prefs.lessons || me.watching {
+    if !prefs.lessons || me.watching || me.fallen || war.over {
         if lessons.now.is_some() {
             lessons.now = None;
         }

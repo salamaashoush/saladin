@@ -196,7 +196,9 @@ pub fn judge(
     realms: Query<(&GameId, &Realm)>,
     mut outcome: ResMut<Outcome>,
 ) {
-    let fallen = realms.iter().any(|(id, realm)| id.0 == local.id && realm.fallen_at.is_some());
+    // Whoever has fallen may still win by his allies.
+    let fallen = realms.iter().any(|(id, realm)| id.0 == local.id && realm.fallen_at.is_some())
+        && !realms.iter().any(|(_, realm)| realm.team == local.team && realm.fallen_at.is_none());
     let now = match game.winner {
         Some(_) if local.id == 0 => Outcome::Watched,
         Some(team) if team == local.team => Outcome::Won,

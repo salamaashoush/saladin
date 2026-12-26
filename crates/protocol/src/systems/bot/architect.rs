@@ -323,10 +323,11 @@ fn inside(line: &[Tile], size: i32) -> Vec<Tile> {
 /// The first stretch, going out from the gate, that has tiles without a wall.
 fn next_stretch(plan: &Plan, works: &Works, player: u64, wanted: impl Fn(&[Tile]) -> bool) -> Option<(Vec<Tile>, usize)> {
     plan.walls.iter().filter(|s| wanted(s)).find_map(|s| {
+        let brick = |t: Tile| plan.bricks.binary_search(&t).is_ok();
         let bare = |t: &Tile| {
-            plan.bricks.binary_search(t).is_ok() && works.cell(*t).is_none() && works.plan(player, *t).is_none()
+            brick(*t) && works.cell(*t).is_none() && works.plan(player, *t).is_none()
         };
-        let n = line_tiles(s, 1).iter().filter(|t| bare(t)).count();
+        let n = placement::line_on(s, 1, brick).iter().filter(|t| bare(t)).count();
         (n > 0).then(|| (s.clone(), n))
     })
 }

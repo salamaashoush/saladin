@@ -165,6 +165,11 @@ pub fn check_build(world: &World, player: u64, kind: BuildingKind, at: Tile, fac
     placement::check(world.resource::<Map>(), &Plot::read(world, player), kind, at, facing)
 }
 
+/// The tiles a line through `corners` would take.
+pub fn laid(world: &World, player: u64, kind: BuildingKind, corners: &[Tile], thick: u8) -> Vec<Tile> {
+    placement::laid(world.resource::<Map>(), &Plot::read(world, player), kind, corners, thick)
+}
+
 /// The same question for every tile of a line, with one look at the town. A
 /// line's own tiles cannot collide.
 pub fn check_line(world: &World, player: u64, kind: BuildingKind, tiles: &[Tile]) -> Vec<Result<(), Fault>> {
@@ -297,7 +302,7 @@ fn draw(
         return Err(Why::TooMany);
     }
     let towers = if towers && kind == BuildingKind::Wall { towers_along(world, player, corners) } else { Vec::new() };
-    let tiles = placement::line_tiles(corners, thick);
+    let tiles = laid(world, player, kind, corners, thick);
     let verdicts = check_line(world, player, kind, &tiles);
     let fault = verdicts.iter().find_map(|v| v.err());
     // A gap where a cliff or an older wall already stands is the wish.

@@ -3,7 +3,7 @@
 //! goes back over it.
 
 use saladin_sim::Tile;
-use saladin_sim::placement::{LINE_CORNERS, bent, line_tiles};
+use saladin_sim::placement::{LINE_CORNERS, bent, line_tiles, slanted};
 
 /// Tiles off the ruler's edge before the hand is taken to have turned.
 const TURNED: i32 = 2;
@@ -119,10 +119,12 @@ impl Stroke {
         out
     }
 
-    /// The same with the last stretch straight to the hand, slanting or not.
-    pub fn freely(&self, to: Tile) -> Vec<Tile> {
+    /// The same with the last stretch taking the slant.
+    pub fn slanting(&self, to: Tile, met: bool) -> Vec<Tile> {
         let mut out = self.corners.clone();
-        out.push(to);
+        let last = self.last();
+        let long_x = (to.tx - last.tx).abs() >= (to.ty - last.ty).abs();
+        out.extend(slanted(last, to, self.along_x.is_none_or(|x| x == long_x), met).into_iter().skip(1));
         out.dedup();
         out
     }
@@ -170,6 +172,15 @@ mod tests {
     fn a_slanting_pull_bends_once() {
         assert_eq!(laid(&[(0, 0), (14, 14)], false).len(), 3);
         assert_eq!(laid(&[(0, 0), (20, 8)], false), [(0, 0), (20, 0), (20, 8)]);
+    }
+
+    #[test]
+    fn with_the_slant_asked_for_it_cuts_the_corner() {
+        let mut stroke = pull(&[(0, 0), (14, 8)]);
+        let laid = |s: &Stroke| s.slanting(Tile::new(14, 8), false).iter().map(|t| (t.tx, t.ty)).collect::<Vec<_>>();
+        assert_eq!(laid(&stroke), [(0, 0), (8, 8), (14, 8)]);
+        stroke.flip();
+        assert_eq!(laid(&stroke), [(0, 0), (6, 0), (14, 8)]);
     }
 
     #[test]

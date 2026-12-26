@@ -80,7 +80,7 @@ GATES = ("gatehouse_wide",)
 TEAM_FREE = SMALL
 # Lances reach higher, but the client lowers them at a gate.
 RIDER = scale.GATE * 0.8
-BELOW_GROUND = {"gallery": 0.12, "bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "noria": 0.46, "wall_top_damaged": 0.80}
+BELOW_GROUND = {"wall_rise": scale.deck("wall") + 0.01, "gallery": 0.12, "bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "noria": 0.46, "wall_top_damaged": 0.80}
 BELOW_GROUND |= {f"{kind}_{state}": BELOW_GROUND[kind] for kind in ("harbour", "fishing_hut", "noria") for state in ("frame", "burnt")}
 LEAVES = {"GateLeafL": 1, "GateLeafR": -1}
 

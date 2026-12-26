@@ -680,7 +680,12 @@ fn after(c: Common, war: Res<WarFacts>, outcome: Res<Outcome>) -> Option<El> {
     }
     let l = &c.me.livery;
     let done = *outcome != Outcome::Undecided;
-    let words = if done { "The war is over. Look around as long as you like." } else { "Your host has dissolved. Your allies fight on, and you see with their eyes." };
+    let words = if done && war.over {
+        "The war is over. Look around as long as you like."
+    } else if done {
+        "The war is over for you. Look around while the others fight on."
+    } else { "Your host has dissolved. Your allies fight on, and you see with their eyes."
+    };
     let tall = war.council.is_some();
     Some(
         row(0.).justify(JustifyContent::Center).pin(Some(0.), None, Some(0.), Some(if tall { 190. } else { 150. })).kid(

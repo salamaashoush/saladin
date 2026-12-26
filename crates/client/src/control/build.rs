@@ -3,9 +3,9 @@
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use saladin_bridge::{BuildHint, Mode, Notice, Plan};
-use saladin_protocol::commands::{check_build, check_line, fit, prospect, ring, towers_along};
+use saladin_protocol::commands::{check_build, check_line, fit, laid, prospect, ring, towers_along};
 use saladin_protocol::{PlayerCommand, Tick, Treasury, Why, Works};
-use saladin_sim::placement::{self, Fault, LINE_THICK, covered, line_tiles};
+use saladin_sim::placement::{self, Fault, LINE_THICK, covered};
 use saladin_sim::structures::{Pen as PenKind, price_at, structure_def};
 use saladin_sim::{BuildState, BuildingKind, Goods, Tile, V2};
 
@@ -94,7 +94,7 @@ fn spot(world: &World, plan: Plan) -> Option<(Tile, u8)> {
 /// it jumps to a piece close by, so walls close without a gap.
 fn aim(world: &World, plan: Plan) -> Option<(Tile, bool)> {
     let here = Tile::under(to_sim(world.resource::<Pointer>().ground?));
-    if !matches!(plan.kind, BuildingKind::Wall | BuildingKind::Palisade) || freehand(world) {
+    if !matches!(plan.kind, BuildingKind::Wall | BuildingKind::Palisade) {
         return Some((here, false));
     }
     let near = |t: Tile| (t.tx - here.tx).abs().max((t.ty - here.ty).abs()) <= SNAP;
@@ -119,7 +119,7 @@ fn aim(world: &World, plan: Plan) -> Option<(Tile, bool)> {
     Some(met.map_or((here, false), |(_, t)| (t, true)))
 }
 
-fn freehand(world: &World) -> bool {
+fn slanting(world: &World) -> bool {
     select::ctrl(world)
 }
 
@@ -128,8 +128,8 @@ fn freehand(world: &World) -> bool {
 fn stretch(world: &World, plan: Plan, from: Tile, to: Tile, met: bool) -> Vec<Tile> {
     if from == to {
         vec![to]
-    } else if freehand(world) {
-        vec![from, to]
+    } else if slanting(world) {
+        placement::slanted(from, to, plan.facing % 2 == 0, met)
     } else {
         placement::squared(from, to, plan.facing % 2 == 1, met)
     }
@@ -140,7 +140,7 @@ fn corners(world: &World, plan: Plan, at: Tile, met: bool) -> Vec<Tile> {
     let pen = world.resource::<Pen>();
     match &pen.stroke {
         Some(stroke) if stroke.turns() || stroke.start() != at => {
-            if freehand(world) { stroke.freely(at) } else { stroke.corners(at, met) }
+            if slanting(world) { stroke.slanting(at, met) } else { stroke.corners(at, met) }
         }
         _ => stretch(world, plan, pen.from.unwrap_or(at), at, met),
     }
@@ -159,7 +159,7 @@ fn serves(world: &World, mine: u64, kind: BuildingKind, t: Tile) -> bool {
 /// The tiles a line would newly cover, why each may be refused, and how many
 /// are served already.
 fn survey(world: &World, mine: u64, plan: Plan, corners: &[Tile]) -> (Vec<(Tile, Option<Fault>)>, usize) {
-    let all = line_tiles(corners, plan.thick);
+    let all = laid(world, mine, plan.kind, corners, plan.thick);
     let fresh: Vec<Tile> = all.iter().copied().filter(|&t| !serves(world, mine, plan.kind, t)).collect();
     let verdicts = check_line(world, mine, plan.kind, &fresh);
     let kept = all.len() - fresh.len();
@@ -215,7 +215,7 @@ pub fn pointer(world: &mut World, plan: Plan, presses: Presses) {
 /// Lets the line in hand bend after it.
 fn follow(world: &mut World) {
     let Some(ground) = world.resource::<Pointer>().ground else { return };
-    let free = freehand(world);
+    let free = slanting(world);
     if let Some(stroke) = world.resource_mut::<Pen>().stroke.as_mut().filter(|_| !free) {
         stroke.follow(Tile::under(to_sim(ground)));
     }

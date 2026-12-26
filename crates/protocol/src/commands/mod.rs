@@ -326,4 +326,4 @@ fn team_of(world: &World, player: u64) -> u8 {
 
 pub use army::{men_of, place_of_subject, stations, strength_led};
 pub(crate) use army::{HONOURS_AT, dress, laden, refuge, turn_out};
-pub use town::{check_build, check_line, fit, home_keep, prospect, raze, recovers, ring, towers_along};
+pub use town::{check_build, check_line, fit, home_keep, laid, prospect, raze, recovers, ring, towers_along};

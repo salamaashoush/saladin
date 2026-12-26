@@ -275,6 +275,30 @@ pub fn line_tiles(corners: &[Tile], thick: u8) -> Vec<Tile> {
     out
 }
 
+/// The same line where the ground may fail it. Of a step aslant either tile will
+/// do, so where the one it would take holds nothing it takes the other, and a
+/// wall along a river bank is one wall and not a row of single stones.
+pub fn line_on(corners: &[Tile], thick: u8, holds: impl Fn(Tile) -> bool) -> Vec<Tile> {
+    let mut out = line_tiles(corners, thick);
+    if thick > 1 {
+        return out;
+    }
+    for i in 1..out.len().saturating_sub(1) {
+        let (a, t, b) = (out[i - 1], out[i], out[i + 1]);
+        let other = Tile::new(a.tx + b.tx - t.tx, a.ty + b.ty - t.ty);
+        let steps = (a.tx - b.tx).abs() == 1 && (a.ty - b.ty).abs() == 1;
+        if steps && !holds(t) && holds(other) && !out.contains(&other) {
+            out[i] = other;
+        }
+    }
+    out
+}
+
+/// Where a line drawn through `corners` comes to stand.
+pub fn laid(map: &GameMap, site: &impl Site, kind: BuildingKind, corners: &[Tile], thick: u8) -> Vec<Tile> {
+    line_on(corners, thick, |t| map.contains(t) && bears(map, kind, t) && !site.deposit(t))
+}
+
 /// Tiles from tower to tower along a drawn curtain: a bowshot covers the wall
 /// between two of them from both sides.
 pub const TOWER_EVERY: usize = crate::scale::tiles("tower_every") as usize;
@@ -300,6 +324,23 @@ pub fn bent(from: Tile, to: Tile, x_first: bool, firm: bool) -> Vec<Tile> {
         return vec![from, if long_x { Tile::new(to.tx, from.ty) } else { Tile::new(from.tx, to.ty) }];
     }
     let bend = if x_first { Tile::new(to.tx, from.ty) } else { Tile::new(from.tx, to.ty) };
+    vec![from, bend, to]
+}
+
+/// Corners of a line that takes the slant: one leg even in both ways and one
+/// straight one, in place of a wavering line at any angle between. Near enough to
+/// either alone it is that alone, unless it is `firm`.
+pub fn slanted(from: Tile, to: Tile, slant_first: bool, firm: bool) -> Vec<Tile> {
+    let (x, y) = (to.tx - from.tx, to.ty - from.ty);
+    let (long, short) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+    if short == 0 || !firm && short * 6 <= long {
+        return bent(from, to, true, firm);
+    }
+    let even = (x.signum() * short, y.signum() * short);
+    if long == short || !firm && (long - short) * 6 <= long {
+        return vec![from, from.step(even.0, even.1)];
+    }
+    let bend = if slant_first { from.step(even.0, even.1) } else { to.step(-even.0, -even.1) };
     vec![from, bend, to]
 }
 
@@ -602,6 +643,40 @@ mod tests {
         assert_eq!(check(&map, &t, BuildingKind::House, wall, 0), Err(Fault::Occupied));
         t.pieces[0].2 = false;
         assert_eq!(check(&map, &t, BuildingKind::Tower, wall, 0), Err(Fault::Occupied));
+    }
+
+    #[test]
+    fn a_wall_along_a_bank_steps_where_the_ground_holds() {
+        let holds = |t: Tile| t.ty <= t.tx;
+        let line = line_on(&[Tile::new(0, 0), Tile::new(8, 8)], 1, holds);
+        assert!(line.iter().all(|&t| holds(t)), "{line:?}");
+        let above = line_on(&[Tile::new(0, 0), Tile::new(8, 8)], 1, |t| t.ty >= t.tx);
+        assert!(above.iter().all(|t| t.ty >= t.tx), "{above:?}");
+        for w in line.windows(2).chain(above.windows(2)) {
+            assert_eq!((w[0].tx - w[1].tx).abs() + (w[0].ty - w[1].ty).abs(), 1, "{line:?} {above:?}");
+        }
+        // Straight into the water it runs on, for the gap to be seen.
+        let straight = line_on(&[Tile::new(0, 0), Tile::new(0, 4)], 1, holds);
+        assert_eq!(straight, line_tiles(&[Tile::new(0, 0), Tile::new(0, 4)], 1));
+    }
+
+    #[test]
+    fn a_slanting_line_is_one_even_leg_and_one_straight() {
+        let t = Tile::new;
+        for (x, y) in [(6, 11), (-6, 11), (11, -6), (-11, -6), (9, 9), (12, 1), (0, 7), (10, 9)] {
+            for first in [true, false] {
+                let line = slanted(t(3, 3), t(3 + x, 3 + y), first, true);
+                assert_eq!((line[0], line[line.len() - 1]), (t(3, 3), t(3 + x, 3 + y)));
+                for w in line.windows(2) {
+                    let (a, b) = ((w[1].tx - w[0].tx).abs(), (w[1].ty - w[0].ty).abs());
+                    assert!(a == b || a == 0 || b == 0, "{line:?}");
+                }
+            }
+        }
+        assert_eq!(slanted(t(0, 0), t(6, 11), true, false), [t(0, 0), t(6, 6), t(6, 11)]);
+        assert_eq!(slanted(t(0, 0), t(6, 11), false, false), [t(0, 0), t(0, 5), t(6, 11)]);
+        assert_eq!(slanted(t(0, 0), t(12, 11), true, false), [t(0, 0), t(11, 11)]);
+        assert_eq!(slanted(t(0, 0), t(12, 1), true, false), [t(0, 0), t(12, 0)]);
     }
 
     #[test]

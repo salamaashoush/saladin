@@ -19,7 +19,7 @@ use super::{me, orders, row, team_of};
 use crate::render::actors::scene::{ActorScene, LineDraw, Livery, RingDraw, Stage, StructureDraw};
 use crate::render::core::sim_source::flat;
 use crate::render::flora::plants::PlannedOver;
-use crate::render::sync::{drawn_centre, links, livery_of, structure_look, structure_yaw, top};
+use crate::render::sync::{drawn_centre, links, livery_of, slant, structure_look, structure_yaw, top};
 use crate::terrain::{HeightField, height_at};
 
 pub const ALLOWED: u32 = 0x4FBF6A;
@@ -104,14 +104,14 @@ impl Sketch {
     }
 
     /// One piece as a plan, coloured by whether it may stand.
-    fn piece(&mut self, map: &saladin_sim::GameMap, field: &HeightField, plan: saladin_bridge::Plan, at: Tile, livery: Livery, neighbours: u8) {
+    fn piece(&mut self, map: &saladin_sim::GameMap, field: &HeightField, plan: saladin_bridge::Plan, at: Tile, livery: Livery, (neighbours, slant): (u8, Option<u8>)) {
         let Some(look) = structure_look(plan.kind, plan.level) else { return };
         let facing = saladin_sim::placement::fronting(map, plan.kind, at, plan.facing);
         let middle = drawn_centre(plan.kind, at, facing);
         let foot = Vec3::new(middle.x, height_at(field, middle.x, middle.y), middle.y);
         let id = FIRST_PLAN + self.plans.len() as u64;
         let draw = StructureDraw::new(id, look, livery, foot, structure_yaw(plan.kind, facing));
-        self.plans.push(StructureDraw { stage: Stage::Plan, links: neighbours, ..draw });
+        self.plans.push(StructureDraw { stage: Stage::Plan, links: neighbours, slant, ..draw });
     }
 
     fn line(&mut self, field: &HeightField, line: &[(Muster, Station)], shape: Shape, colour: u32, fade: f32) {
@@ -146,7 +146,7 @@ pub fn draw(world: &mut World) {
         let (tiles, plan) = (&pen.tiles, saladin_bridge::Plan { facing: pen.facing, ..plan });
         let tower = saladin_bridge::Plan::of(BuildingKind::Tower);
         for at in &pen.towers {
-            sketch.piece(map, field, tower, *at, tint(true), 0);
+            sketch.piece(map, field, tower, *at, tint(true), (0, None));
         }
         let hidden = |t: Tile| pen.towers.iter().any(|at| covered(BuildingKind::Tower, *at, 0).any(|c| c == t));
         for (tile, fault) in tiles {
@@ -157,11 +157,13 @@ pub fn draw(world: &mut World) {
             let line = |t: Tile| line.contains(&t) || hidden(t) || curtain(world, mine, t) >= Some(top(plan.kind, plan.level));
             let palisade = plan.kind == BuildingKind::Palisade;
             for (tile, fault) in tiles.iter().filter(|t| !hidden(t.0)) {
-                let joined = links(*tile, palisade, line);
-                sketch.piece(map, field, plan, *tile, tint(fault.is_none()), joined);
+                let own = Some(top(plan.kind, plan.level));
+                let height = |t: Tile| if line(t) && !hidden(t) && curtain(world, mine, t).is_none() { own } else { curtain(world, mine, t) };
+                let aslant = slant(*tile, |t| !hidden(t) && height(t) == own, |t| hidden(t) || height(t).is_some_and(|h| Some(h) != own));
+                sketch.piece(map, field, plan, *tile, tint(fault.is_none()), (links(*tile, palisade, line), aslant));
             }
         } else if let Some((corner, fault)) = tiles.first() {
-            sketch.piece(map, field, plan, *corner, tint(fault.is_none()), 0);
+            sketch.piece(map, field, plan, *corner, tint(fault.is_none()), (0, None));
             for (radius, colour) in reaches(plan.kind) {
                 let at = flat(centre(plan.kind, *corner, plan.facing));
                 let at = Vec3::new(at.x, height_at(field, at.x, at.y), at.y);
@@ -188,12 +190,17 @@ pub fn draw(world: &mut World) {
 
     let echo = world.resource::<Echo>();
     let laid = echo.laid.iter().filter(|laid| is_curtain(laid.plan.kind));
-    let laid: std::collections::HashSet<Tile> = laid.flat_map(|laid| covered(laid.plan.kind, laid.at, laid.plan.facing)).collect();
+    let laid: std::collections::HashMap<Tile, u8> = laid
+        .flat_map(|laid| covered(laid.plan.kind, laid.at, laid.plan.facing).map(|t| (t, top(laid.plan.kind, laid.plan.level))))
+        .collect();
     let first = sketch.plans.len();
     for piece in &echo.laid {
         let palisade = piece.plan.kind == BuildingKind::Palisade;
-        let joined = links(piece.at, palisade, |t| laid.contains(&t) || curtain(world, mine, t) >= Some(top(piece.plan.kind, piece.plan.level)));
-        sketch.piece(map, field, piece.plan, piece.at, side, joined);
+        let own = Some(top(piece.plan.kind, piece.plan.level));
+        let joined = links(piece.at, palisade, |t| laid.contains_key(&t) || curtain(world, mine, t) >= own);
+        let height = |t: Tile| laid.get(&t).copied().or_else(|| curtain(world, mine, t));
+        let aslant = slant(piece.at, |t| height(t) == own, |t| height(t).is_some_and(|h| Some(h) != own));
+        sketch.piece(map, field, piece.plan, piece.at, side, (joined, aslant));
         let laid = piece;
         if structure_look(laid.plan.kind, 1).is_none() {
             sketch.stroke(DRAFTED, outline(laid.at));

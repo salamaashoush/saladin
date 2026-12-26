@@ -29,6 +29,7 @@ use super::actors::catalogue::{CATALOGUE, long};
 use super::actors::clips::{THROWN_FLIGHT, THROWN_SECS};
 use super::actors::figures::seed;
 use super::actors::scene::*;
+use super::actors::structures::{aslant, stands_back};
 use super::flora::plants::BuiltOver;
 use super::footsteps::{LEVEL, Step, Walker, Way};
 use super::landmarks;
@@ -389,6 +390,9 @@ pub fn top(kind: BuildingKind, level: u8) -> u8 {
     }
 }
 
+/// A step between two walks too low for grass to show through.
+const SEAM: f32 = 0.002;
+
 /// Which neighbours a piece runs on to. A wall takes every one, corners too,
 /// since what it draws there depends on them. Posts reach across a corner only
 /// where no straight neighbour closes the gap.
@@ -401,6 +405,31 @@ pub fn links(at: Tile, posts: bool, joined: impl Fn(Tile) -> bool) -> u8 {
     (0..8)
         .filter(|&bit| there(bit) && (!posts || bit % 2 == 0 || (!there(bit + 7) && !there(bit + 1))))
         .fold(0, |mask, bit| mask | 1 << bit)
+}
+
+/// Whether the piece here is a step in a line that runs aslant, one tile across
+/// and one down, and where that line bends: the `links` by which it goes on to
+/// something else. `same` tells which tiles hold a piece like it, `other` which
+/// hold what it has to meet squarely.
+pub fn slant(at: Tile, same: impl Fn(Tile) -> bool, other: impl Fn(Tile) -> bool) -> Option<u8> {
+    // The two neighbours of a piece that turns there and does nothing else.
+    let turns = |t: Tile| -> Option<[usize; 2]> {
+        if !same(t) || STRAIGHT.iter().any(|&(x, z)| other(t.step(x, z))) {
+            return None;
+        }
+        let mut ways = (0..4).filter(|&n| same(t.step(STRAIGHT[n].0, STRAIGHT[n].1)));
+        let (a, b) = (ways.next()?, ways.next()?);
+        let within = t.step(STRAIGHT[a].0 + STRAIGHT[b].0, STRAIGHT[a].1 + STRAIGHT[b].1);
+        (ways.next().is_none() && (b - a) % 2 == 1 && !same(within) && !other(within)).then_some([a, b])
+    };
+    let [a, b] = turns(at)?;
+    // The next one goes on aslant if it turns back the way this one came.
+    let goes_on = |by: usize, from: usize| {
+        let next = turns(at.step(STRAIGHT[by].0, STRAIGHT[by].1));
+        next.is_some_and(|n| n.contains(&((from + 2) % 4)) && n.contains(&((by + 2) % 4)))
+    };
+    let bends: u8 = [(a, b), (b, a)].into_iter().filter(|&(by, from)| !goes_on(by, from)).fold(0, |mask, (by, _)| mask | 1 << (by * 2));
+    (bends.count_ones() < 2).then_some(bends)
 }
 
 /// What the lengths of wall join that a wall runs on by into whatever is higher
@@ -636,7 +665,7 @@ struct Describer<'a> {
     map: &'a GameMap,
     works: &'a Works,
     field: &'a HeightField,
-    eyes: &'a Eyes<'a>,
+    eyes: &'a Eyes<'a, 'a>,
     selection: &'a Selection,
     realms: HashMap<u64, (Livery, u8)>,
     places: HashMap<u64, Vec2>,
@@ -721,8 +750,14 @@ impl Describer<'_> {
             let middle = self.places.get(&cell.id).copied().unwrap_or(at);
             return Step { at: middle + (at - middle).clamp_length_max(walk), lift };
         }
-        // Along the walk he may go, and not over its sides.
         let mut stands = at - flat(t.centre());
+        let runs = self.memory.standing.get(&cell.id).filter(|draw| draw.slant.is_some()).and_then(|draw| aslant(draw.links));
+        if let Some((middle, out)) = runs {
+            // His row goes from tile to tile. He goes along the line.
+            let off = (stands - middle).dot(out);
+            return Step { at: flat(t.centre()) + stands - out * off * (1.0 - walk), lift };
+        }
+        // Along the walk he may go, and not over its sides.
         for (x, z) in STRAIGHT {
             let next = t.step(x, z);
             if self.works.cell(next).is_some_and(|c| c.kind == BuildingKind::Stair || height(c, next) > lift - LEVEL) {
@@ -967,6 +1002,8 @@ impl Describer<'_> {
                 continue;
             }
             let walk = deck(building.kind, building.level, building.facing, building.at, wall);
+            let leans = self.memory.standing.get(&id.0).filter(|draw| draw.slant.is_some());
+            let wall = wall - out * leans.map_or(0.0, |draw| stands_back(draw.links, out));
             self.scene.ladders.push(LadderDraw {
                 id: id.0,
                 foot: self.ground(wall + out * LADDER_FOOT),
@@ -1164,6 +1201,8 @@ impl Describer<'_> {
         let walled = |t: Tile, of: &HashMap<Tile, u8>| of.get(&t).is_some_and(|&h| h != u8::MAX && h > 0);
         let fallen = known.iter().filter(|k| joins(k.kind) && k.state == BuildState::Rubble);
         let fallen: HashSet<Tile> = fallen.flat_map(|k| saladin_sim::placement::covered(k.kind, k.at, k.facing)).collect();
+        let stairs = known.iter().filter(|k| k.kind == BuildingKind::Stair && k.state != BuildState::Rubble);
+        let stairs: HashSet<Tile> = stairs.map(|k| k.at).collect();
         let mut homes: HashMap<u64, usize> = HashMap::new();
         for k in known.iter().filter(|k| k.kind == BuildingKind::House && k.state == BuildState::Standing) {
             *homes.entry(k.owner).or_default() += 1;
@@ -1213,7 +1252,15 @@ impl Describer<'_> {
                 let along = if k.state == BuildState::Blueprint { &drawn } else { &joined };
                 draw.links = links(k.at, k.kind == BuildingKind::Palisade, |t| along.get(&t).is_some_and(|&t| t >= top(k.kind, k.level)));
                 draw.torn = links(k.at, false, |t| fallen.contains(&t));
+                let mine = Some(top(k.kind, k.level));
+                draw.slant = slant(
+                    k.at,
+                    |t| along.get(&t).copied() == mine,
+                    |t| along.get(&t).is_some_and(|&h| Some(h) != mine) || fallen.contains(&t) || stairs.contains(&t),
+                );
                 if k.kind == BuildingKind::Wall {
+                    let lower = |t: Tile| walled(t, along) && self.ground(flat(t.centre())).y < draw.at.y - SEAM;
+                    draw.drops = links(k.at, true, lower) & draw.links;
                     draw.roots = roots(k.at, |t| along.get(&t) == Some(&u8::MAX), |t| walled(t, along));
                 }
             }
@@ -1726,6 +1773,26 @@ mod tests {
         assert_eq!(back_along(&way, Vec2::Y, 3.0), (Vec2::new(2.0, 0.0), Vec2::X));
         assert_eq!(back_along(&way, Vec2::Y, 6.0), (Vec2::new(-1.0, 0.0), Vec2::X));
         assert_eq!(back_along(&way[..1], Vec2::Y, 1.0), (Vec2::new(3.0, 1.0), Vec2::Y));
+    }
+
+    #[test]
+    fn a_wall_that_goes_down_in_steps_is_one_slanting_line() {
+        let of = |tiles: &'static [(i32, i32)]| move |t: Tile| tiles.contains(&(i32::from(t.tx), i32::from(t.ty)));
+        let run = |tiles: &'static [(i32, i32)], other: &'static [(i32, i32)]| -> Vec<Option<u8>> {
+            tiles.iter().map(|&(x, z)| slant(Tile::new(x, z), of(tiles), of(other))).collect()
+        };
+        let (east, west) = (1 << 2, 1 << 6);
+        const STEPS: &[(i32, i32)] = &[(1, 5), (2, 5), (2, 6), (3, 6), (3, 7), (4, 7)];
+        // It bends only where it leaves the straight piece at each end.
+        assert_eq!(run(STEPS, &[]), [None, Some(west), Some(0), Some(0), Some(east), None]);
+        // A tower at the second step is met squarely by both beside it.
+        assert_eq!(run(STEPS, &[(2, 4)]), [None, None, Some(1), Some(0), Some(east), None]);
+        // A plain corner stays a corner, and so does the bulge of a ring.
+        assert_eq!(run(&[(1, 5), (2, 5), (2, 6), (2, 7)], &[]), [None; 4]);
+        assert_eq!(run(&[(1, 5), (2, 5), (2, 6), (1, 6)], &[]), [None; 4]);
+        // Two tiles thick is no line.
+        assert_eq!(run(&[(1, 5), (2, 5), (2, 6), (3, 6), (1, 6), (3, 5)], &[]), [None; 6]);
+        assert_eq!(run(&[(1, 5), (2, 5), (2, 6), (3, 6)], &[])[1..3], [Some(west), Some(east)]);
     }
 
     #[test]

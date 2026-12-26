@@ -291,9 +291,14 @@ pub struct StructureDraw {
     pub links: u8,
     /// Neighbours it was joined to until they fell, in the same order.
     pub torn: u8,
+    /// Those of its `links` where the next walk lies lower than its own.
+    pub drops: u8,
     /// North, east, south and west of it: what the length of wall joins that it
     /// runs on by into a tower or gate standing there, or nothing.
     pub roots: [u8; 4],
+    /// It is a step in a wall that runs aslant, and is drawn as a length of that
+    /// line. Holds those of its two `links` where the line bends.
+    pub slant: Option<u8>,
     pub selected: bool,
 }
 
@@ -312,7 +317,9 @@ impl StructureDraw {
             busy: false,
             links: 0,
             torn: 0,
+            drops: 0,
             roots: [0; 4],
+            slant: None,
             selected: false,
         }
     }

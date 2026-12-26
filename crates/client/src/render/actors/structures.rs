@@ -556,6 +556,16 @@ fn posts(file: &str, arm: &str, links: u8) -> Vec<Piece> {
     out
 }
 
+/// From the middle of a wall to its face, `FACE` in `scripts/art/fort/tiles.py`.
+const FACE: f32 = 0.44;
+/// How much wider than the pier of a corner that of a bend is.
+const BEND: f32 = 1.4;
+
+/// Depth of a parapet.
+const RAIL: f32 = 0.13;
+/// How far into its tile the end of a slanting walk is squared off.
+const PATCH: f32 = FACE - RAIL;
+
 /// Height of the walk along a wall.
 fn walk(high: bool) -> f32 {
     CATALOGUE.structure(if high { StructureLook::HighWall } else { StructureLook::Wall }).deck()
@@ -590,6 +600,93 @@ fn tiles(height: &str, links: u8, torn: u8) -> Vec<Piece> {
         }
     }
     out
+}
+
+/// The two ways a length of slanting wall leads out of its tile, as directions on
+/// the ground with their bits in `links`.
+fn ways(links: u8) -> Option<[(Vec2, u8); 2]> {
+    let mut of = [(NORTH, Vec2::NEG_Y), (EAST, Vec2::X), (SOUTH, Vec2::Y), (WEST, Vec2::NEG_X)]
+        .into_iter()
+        .filter(|(bit, _)| links & bit != 0)
+        .map(|(bit, way)| (way, bit));
+    Some([of.next()?, of.next()?])
+}
+
+/// The middle of the line that a length of slanting wall follows, from the middle
+/// of its tile, and which way its outer face looks.
+pub fn aslant(links: u8) -> Option<(Vec2, Vec2)> {
+    let [(a, _), (b, _)] = ways(links)?;
+    Some(((a + b) * 0.25, -(a + b).normalize_or_zero()))
+}
+
+/// How far nearer than that of a square tile the face of a slanting wall is to
+/// whoever comes straight at one of its open edges.
+pub fn stands_back(links: u8, side: Vec2) -> f32 {
+    let Some((middle, out)) = aslant(links) else { return 0.0 };
+    let along = side.dot(out);
+    if along > 0.1 { FACE - (FACE + middle.dot(out)) / along } else { 0.0 }
+}
+
+/// A step in a wall that runs aslant: from the middle of one edge of its tile to
+/// the middle of the next, which in a row of them makes one straight line. Where
+/// that line meets a wall that runs straight a pier closes the bend.
+fn slanting(height: &str, links: u8, bends: u8, drops: u8) -> Vec<Piece> {
+    let (Some([(a, one), (b, other)]), Some((middle, out))) = (ways(links), aslant(links)) else { return Vec::new() };
+    let head = walk(height == "high");
+    let long = std::f32::consts::FRAC_1_SQRT_2;
+    // Authored to look south.
+    let facing = |way: Vec2| Quat::from_rotation_y(way.x.atan2(way.y));
+    let at = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
+    let mut pieces = vec![Piece {
+        file: "wall_top".into(),
+        // The walks of its neighbours run in under it.
+        at: Transform::from_translation(at(middle, head + 0.005)).with_rotation(facing(out)).with_scale(Vec3::new(long, 1.0, 0.86)),
+    }];
+    pieces.extend([out, -out].map(|way| Piece {
+        file: format!("wall_side_{height}"),
+        at: Transform::from_translation(at(middle, 0.0)).with_rotation(facing(way)).with_scale(Vec3::new(long, 1.0, 1.0)),
+    }));
+    for (way, bit, beside) in [(a, one, -b), (b, other, -a)] {
+        if drops & bit != 0 {
+            // The line leaves by the middle of that edge, across it at a bend.
+            let turn = facing(if bends & bit != 0 { way } else { (way + beside).normalize() });
+            let edge = at(way * 0.5, head) - turn * Vec3::new(0.0, 0.0, 0.5);
+            pieces.push(Piece { file: "wall_rise".into(), at: Transform::from_translation(edge).with_rotation(turn) });
+        }
+        if bends & bit != 0 {
+            // Squares off the end of the walk against the edge of the tile.
+            pieces.push(Piece {
+                file: "wall_top".into(),
+                at: Transform::from_translation(at(way * (0.5 - PATCH * 0.5), head)).with_rotation(facing(way)).with_scale(Vec3::new(2.0 * (FACE - RAIL), 1.0, PATCH)),
+            });
+            let toward = (beside + out).normalize();
+            // The pier is authored at the south-east corner of a tile.
+            let turn = facing(toward) * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_4);
+            let pier = Vec3::new(0.392, 0.0, 0.392);
+            let wide = Vec3::new(BEND, 1.0, BEND);
+            let foot = at(way * 0.5 + toward * 0.36, 0.0) - turn * (pier * wide);
+            pieces.push(Piece {
+                file: format!("wall_corner_{height}"),
+                at: Transform::from_translation(foot).with_rotation(turn).with_scale(wide),
+            });
+        }
+    }
+    pieces
+}
+
+/// Stakes that run aslant in one row.
+fn slanting_stakes(arm: &str, links: u8) -> Vec<Piece> {
+    let (Some([(a, _), (b, _)]), Some((middle, _))) = (ways(links), aslant(links)) else { return Vec::new() };
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    [a - b, b - a]
+        .map(|way| Piece {
+            file: arm.into(),
+            // Authored toward the east.
+            at: Transform::from_xyz(middle.x, 0.0, middle.y)
+                .with_rotation(Quat::from_rotation_y(-way.y.atan2(way.x)))
+                .with_scale(Vec3::new(half, 1.0, 1.0)),
+        })
+        .into()
 }
 
 /// Stones over the tiles a piece stood on, no two heaps alike.
@@ -639,7 +736,16 @@ pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
         return (if of_timber(draw.look) { Vec::new() } else { breach(draw) }, 0);
     }
     if let Some(height) = &spec.tiles {
-        let mut out = tiles(height, draw.links, draw.torn);
+        let mut out = match draw.slant {
+            Some(bends) => slanting(height, draw.links, bends, draw.drops),
+            None => tiles(height, draw.links, draw.torn),
+        };
+        if draw.slant.is_none() {
+            out.extend([SOUTH, WEST, NORTH, EAST].into_iter().enumerate().filter(|(_, side)| draw.drops & side != 0).map(|(i, _)| Piece {
+                file: "wall_rise".into(),
+                at: Transform::from_xyz(0.0, walk(height == "high"), 0.0).with_rotation(quarter(i as f32 * 2.0)),
+            }));
+        }
         // Towers are round or stand back from the edge of their plot, so the wall
         // goes on under them and closes the gap whatever their shape.
         for (root, (x, z)) in draw.roots.into_iter().zip([(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]) {
@@ -653,7 +759,8 @@ pub fn pieces(draw: &StructureDraw) -> (Vec<Piece>, usize) {
         return (out, 0);
     }
     if let Some(arm) = &spec.arm {
-        return (posts(&spec.file, arm, draw.links), 0);
+        let out = if draw.slant.is_some() { slanting_stakes(arm, draw.links) } else { posts(&spec.file, arm, draw.links) };
+        return (out, 0);
     }
     if draw.stage == Stage::Rubble {
         let burnt = format!("{shared}_burnt");
@@ -827,7 +934,7 @@ fn match_structures(
             let old = structure.draw;
             let same = old.look == draw.look
                 && old.livery.side == draw.livery.side
-                && (old.links, old.torn, old.roots) == (draw.links, draw.torn, draw.roots)
+                && (old.links, old.torn, old.drops, old.roots, old.slant) == (draw.links, draw.torn, draw.drops, draw.roots, draw.slant)
                 && holed(&old) == holed(draw)
                 && std::mem::discriminant(&old.stage) == std::mem::discriminant(&draw.stage);
             if same {
@@ -1075,7 +1182,7 @@ fn animate_structures(
         };
         if let (Some(core), StructureLook::Wall | StructureLook::HighWall) = (core, draw.look) {
             for (entity, file) in structure.pieces.iter().zip(&structure.files) {
-                if file == "wall_top"
+                if matches!(file.as_str(), "wall_top" | "wall_rise")
                     && let Ok((_, mut place)) = pieces.get_mut(*entity)
                 {
                     place.translation.y = core;
@@ -1152,10 +1259,27 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_that_steps_down_shows_stone_and_not_the_grass() {
+        let livery = Livery { side: Side::Crusader, colour: 0 };
+        let rises = |links, drops, slant| {
+            let draw = StructureDraw { links, drops, slant, ..StructureDraw::new(1, StructureLook::Wall, livery, Vec3::ZERO, 0.0) };
+            let edge = |p: Piece| p.at.transform_point(Vec3::Z * 0.5).xz();
+            pieces(&draw).0.into_iter().filter(|p| p.file == "wall_rise").map(edge).collect::<Vec<_>>()
+        };
+        assert!(rises(EAST | WEST, 0, None).is_empty());
+        for (slant, links) in [(None, EAST | WEST), (Some(EAST), EAST | SOUTH), (Some(0), EAST | SOUTH)] {
+            let at = rises(links, EAST, slant);
+            assert_eq!(at.len(), 1, "{slant:?}");
+            assert!(at[0].distance(Vec2::new(0.5, 0.0)) < 1e-4, "{slant:?} hangs at {}", at[0]);
+        }
+    }
+
+    #[test]
     fn every_way_walls_can_meet_has_its_models() {
         for (height, side) in ["low", "high"].into_iter().flat_map(|h| [(h, Side::Ayyubid), (h, Side::Crusader)]) {
             for links in 0..=u8::MAX {
-                for piece in tiles(height, links, 0).into_iter().chain(tiles(height, links, !links)) {
+                let aslant = slanting(height, links, links, links);
+                for piece in tiles(height, links, 0).into_iter().chain(tiles(height, links, !links)).chain(aslant) {
                     let key = asset(&piece.file, side).unwrap_or_else(|| panic!("nothing called {}", piece.file));
                     assert!(PACK.assets.contains_key(&key), "{key} is on no page");
                 }

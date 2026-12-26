@@ -5,6 +5,7 @@ for each of its edges:
     wall_side    where the neighbour is not wall; authored on the -Y edge
     wall_broken  where the neighbour has fallen: the core laid open in ragged steps
     wall_end     where the neighbour is a gate or tower: closes the core, leaves the walkway open
+    wall_rise    besides, where the walk of the next tile lies lower
     wall_corner  where two such edges meet; authored at (+X, -Y)
     wall_inner   where both neighbours are wall but the diagonal is not; same corner:
                  the faces stand back from the tile's edge, and it fills the notch
@@ -142,6 +143,16 @@ def wall_top(faction, low):
     return kit
 
 
+def wall_rise(faction, low):
+    """The step down to a walk that lies lower, hung from the -Y edge."""
+    kit = Kit(f"wall_rise_{faction}", STYLES[faction], low, seed=46)
+    y, deep, rows = -0.499, HEIGHTS["low"], 1 if low else round(HEIGHTS["low"] / 0.15)
+    for row in range(rows):
+        z0, z1 = -deep * (row + 1) / rows, -deep * row / rows
+        kit.add([(-FACE, y, z0), (FACE, y, z0), (FACE, y, z1), (-FACE, y, z1)], [(0, 1, 2, 3)], scaled(mixed(kit.stone, kit.warm, 0.5), kit.random.uniform(0.80, 0.92)))
+    return kit
+
+
 def stair(faction, height, low):
     top = HEIGHTS[height]
     kit = Kit(f"stair_{height}_{faction}", STYLES[faction], low, seed=45)
@@ -259,7 +270,7 @@ def stakes(faction, low):
 
 BUILDERS = {}
 for faction in STYLES:
-    for piece in (wall_top, breach, palisade, palisade_arm, stakes):
+    for piece in (wall_top, wall_rise, breach, palisade, palisade_arm, stakes):
         BUILDERS[f"{piece.__name__}_{faction}"] = lambda low=False, piece=piece, faction=faction: piece(faction, low)
     for piece in (wall_side, wall_broken, wall_end, wall_corner, wall_inner, stair):
         for height in HEIGHTS:

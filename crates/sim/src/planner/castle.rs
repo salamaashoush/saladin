@@ -6,7 +6,7 @@
 use crate::fortress::STAIR_FOOT;
 use crate::map::Tile;
 use crate::math::{Fx, V2, fx_sqrt};
-use crate::placement::{TOWER, TOWER_APART, line_tiles};
+use crate::placement::{TOWER, TOWER_APART, line_on};
 use crate::structures::BuildingKind;
 use serde::{Deserialize, Serialize};
 
@@ -248,13 +248,14 @@ pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
         let from = first + turn % count * STRETCH;
         let mut corners: Vec<Tile> = (0..=STRETCH).map(|k| points[(from + k) % RAYS]).collect();
         corners.dedup();
-        let tiles = line_tiles(&corners, 1);
+        let holds = |t: Tile| matches!(plot(t), Plot::Free | Plot::Rough);
+        let tiles = line_on(&corners, 1, holds);
         for (n, &t) in tiles.iter().enumerate() {
             if n % TOWER_GAP == TOWER_GAP / 2 && plot(t) == Plot::Free {
                 tower(&mut out.towers, &mut taken, t, &plot);
             }
         }
-        let bricks = tiles.into_iter().filter(|t| matches!(plot(*t), Plot::Free | Plot::Rough) && !taken.contains(t));
+        let bricks = tiles.into_iter().filter(|t| holds(*t) && !taken.contains(t));
         let before = out.bricks.len();
         out.bricks.extend(bricks);
         if out.bricks.len() > before {
@@ -498,7 +499,7 @@ mod tests {
         for front in 0..4 {
             let line = gated(KEEP, front, ring(KEEP, (13, 16, 24), &[0; RAYS], plain).unwrap(), plain);
             let w = works(KEEP, &line, plain);
-            let dug: Vec<Tile> = outworks(KEEP, &line).iter().flat_map(|c| line_tiles(c, 1)).collect();
+            let dug: Vec<Tile> = outworks(KEEP, &line).iter().flat_map(|c| crate::placement::line_tiles(c, 1)).collect();
             let apart = |a: Tile, b: Tile| (a.tx - b.tx).abs().max((a.ty - b.ty).abs());
             assert!(dug.len() > 12, "front {front}: {} tiles", dug.len());
             assert!(dug.iter().all(|t| w.bricks.iter().all(|b| apart(*t, *b) >= 2)), "front {front}: dug under the wall");
@@ -516,7 +517,7 @@ mod tests {
         for w in [drawn(0, plain), drawn(1, valley)] {
             for s in &w.walls {
                 assert!(s.len() <= crate::placement::LINE_CORNERS);
-                assert!(line_tiles(s, 1).len() <= crate::placement::LINE_TILES);
+                assert!(crate::placement::line_tiles(s, 1).len() <= crate::placement::LINE_TILES);
             }
         }
     }
