@@ -236,7 +236,7 @@ fn lay_marks(
         if draw.selected {
             wanted.push(ring(transform.translation, spec.size * 0.74, colour(CHOSEN), false));
         }
-        let over = transform.translation + Vec3::Y * (spec.crest() + 0.3);
+        let over = transform.translation + Vec3::Y * (structure.stands() + 0.3);
         let width = 0.5 + spec.size * 0.35;
         match draw.stage {
             Stage::Rising(done) => wanted.push(bar(over, width, BUILDING, done)),

@@ -19,7 +19,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bytemuck::{Pod, Zeroable};
 use saladin_bridge::GraphicsQuality;
 
-use super::catalogue::{CATALOGUE, long};
+use super::catalogue::{CATALOGUE, long, man};
 use super::figures::seed;
 use super::material::{Rows, SHOT_MATERIAL, pack_colour};
 use super::models::{Geometry, Node, load_geometry};
@@ -819,6 +819,22 @@ pub struct DrawnPiece<'a> {
 }
 
 impl Structure {
+    /// Share of the walls that stand when the site is this far on.
+    fn walls(&self, done: f32) -> f32 {
+        // Without a frame the first courses are there as soon as work begins.
+        if self.works.is_some() { risen(done).1 } else { 0.2 + 0.799 * done.clamp(0.0, 1.0) }
+    }
+
+    /// Height of what one sees of it now: of a site its walls, and no less than
+    /// the men at work on it.
+    pub fn stands(&self) -> f32 {
+        let crest = CATALOGUE.structure(self.draw.look).crest();
+        match self.draw.stage {
+            Stage::Rising(done) => (crest * self.walls(done)).max(man() * 1.5).min(crest),
+            _ => crest,
+        }
+    }
+
     pub fn level(&self) -> usize {
         self.level
     }
@@ -1139,9 +1155,7 @@ fn animate_structures(
         let (built, flags) = match draw.stage {
             Stage::Plan => (1.0, FLAG_PLAN),
             Stage::Laid => (1.0, FLAG_LAID),
-            Stage::Rising(done) if structure.works.is_some() => (risen(done).1, 0),
-            // The first courses are there as soon as work begins.
-            Stage::Rising(done) => (0.2 + 0.799 * done.clamp(0.0, 1.0), 0),
+            Stage::Rising(done) => (structure.walls(done), 0),
             Stage::Standing | Stage::Rubble => (1.0, 0),
         };
         let row = StructureRow {

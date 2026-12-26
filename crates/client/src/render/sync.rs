@@ -638,19 +638,45 @@ const ROAM: f32 = 1.15;
 const SPELL: f32 = 10.0;
 const AMBLE: f32 = 0.45;
 
+/// Where each beast of a herd is at home, and which way is outward from there:
+/// all round the middle, or crowded to the open side of a wall.
+fn lairs(id: u64, at: Vec2, many: u64, clear: impl Fn(Vec2) -> bool) -> Vec<(Vec2, f32)> {
+    const SIDES: u64 = 12;
+    const APART: f32 = 0.55;
+    let first = seed(id, 2) * 6.0;
+    let open: Vec<(Vec2, f32)> = (0..SIDES)
+        .map(|k| first + k as f32 * std::f32::consts::TAU / SIDES as f32)
+        .map(|round| (at + Vec2::new(round.sin(), round.cos()) * APART, round))
+        .filter(|(spot, _)| clear(*spot))
+        .collect();
+    if open.is_empty() {
+        return vec![(at, first)];
+    }
+    let mut out: Vec<(Vec2, f32)> = vec![open[0]];
+    while (out.len() as u64) < many {
+        let room = |spot: Vec2| out.iter().map(|o| o.0.distance(spot)).fold(f32::INFINITY, f32::min);
+        let next = open.iter().copied().max_by(|a, b| room(a.0).total_cmp(&room(b.0)));
+        // Those with no room of their own lie somewhere out of sight.
+        let Some(next) = next.filter(|n| room(n.0) > APART * 0.9) else { break };
+        out.push(next);
+    }
+    out
+}
+
 /// Where a beast is at a moment, a pure function of the clock: it wanders out
 /// from its patch to somewhere clear, grazes, and wanders home. Every leg runs
-/// through the middle, so none can cross ground that was not checked.
-fn amble(id: ActorId, home: Vec2, clock: f32, clear: impl Fn(Vec2) -> bool) -> (Vec2, f32, bool) {
+/// through the middle, so none can cross ground that was not checked. `out` is
+/// the side of the herd it keeps to, so that none walks through another.
+fn amble(id: ActorId, home: Vec2, out: f32, clock: f32, clear: impl Fn(Vec2) -> bool) -> (Vec2, f32, bool) {
     let own = clock / SPELL + seed(id, 21) * 40.0;
     let spell = own.floor();
     let spot = |n: f32| {
         if n as i64 % 2 == 0 {
             return home;
         }
-        let round = seed(id, n as u64 * 2 + 30) * std::f32::consts::TAU;
+        let round = out + (seed(id, n as u64 * 2 + 30) - 0.5) * std::f32::consts::FRAC_PI_6;
         let away = Vec2::new(round.sin(), round.cos()) * ROAM * (0.45 + 0.55 * seed(id, n as u64 * 2 + 31));
-        if clear(home + away) { home + away } else { home }
+        if clear(home + away) && clear(home + away * 0.5) { home + away } else { home }
     };
     let (from, to) = (spot(spell - 1.0), spot(spell));
     let leg = to - from;
@@ -1687,16 +1713,16 @@ impl Describer<'_> {
         let alive = if felled { ((whole - 1) as f32 * share) as u64 } else { whole };
         let clock = self.tick as f32 * TICK;
         let (map, works) = (self.map, self.works);
+        let muzzle = long("muzzle");
         let clear = |spot: Vec2| {
-            let t = tile(spot);
-            map.passable(Domain::Land, t) && works.cell(t).is_none()
+            [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y].into_iter().all(|side| {
+                let t = tile(spot + side * muzzle);
+                map.passable(Domain::Land, t) && works.cell(t).is_none()
+            })
         };
-        for n in 0..alive {
+        for (n, (home, out)) in (0..alive).zip(lairs(id, at, whole, clear)) {
             let own = id | (n + 1) << EXTRA;
-            let round = n as f32 * std::f32::consts::TAU / whole as f32 + seed(id, 2) * 6.0;
-            let beside = at + Vec2::new(round.sin(), round.cos()) * 0.55;
-            let home = if clear(beside) { beside } else { at };
-            let (spot, facing, walking) = amble(own, home, clock, clear);
+            let (spot, facing, walking) = amble(own, home, out, clock, clear);
             let mut draw = FigureDraw::new(own, look, Livery::default(), self.ground(spot), facing);
             draw.up = normal_at(self.field, spot.x, spot.y);
             draw.activity = match () {
@@ -2004,13 +2030,33 @@ mod tests {
         let home = Vec2::new(40.0, 40.0);
         let clear = |at: Vec2| at.x > 39.7;
         for id in 0..12 {
-            let mut last = amble(id, home, 0.0, clear).0;
+            let mut last = amble(id, home, id as f32, 0.0, clear).0;
             for step in 1..4000 {
-                let (at, _, walking) = amble(id, home, step as f32 * TICK, clear);
+                let (at, _, walking) = amble(id, home, id as f32, step as f32 * TICK, clear);
                 assert!(at.distance(home) <= ROAM + 1e-3);
                 assert!(at.distance(last) <= AMBLE * TICK + 1e-3, "beast {id} jumped at {step}");
                 assert!(walking || clear(at));
                 last = at;
+            }
+        }
+    }
+
+    #[test]
+    fn beasts_of_a_herd_never_stand_in_one_another() {
+        let at = Vec2::new(40.5, 40.5);
+        for id in 0..40 {
+            for wall in [f32::INFINITY, 40.6] {
+                let clear = |spot: Vec2| spot.x < wall;
+                let herd = lairs(id, at, 3, clear);
+                assert_eq!(herd.len(), 3);
+                for step in 0..2000 {
+                    let now = step as f32 * TICK * 4.0;
+                    let spots: Vec<Vec2> =
+                        herd.iter().zip(1..).map(|((home, out), n)| amble(id | n << EXTRA, *home, *out, now, clear).0).collect();
+                    for (n, a) in spots.iter().enumerate() {
+                        assert!(spots[n + 1..].iter().all(|b| a.distance(*b) > 0.4), "herd {id} at {now}: {spots:?}");
+                    }
+                }
             }
         }
     }
