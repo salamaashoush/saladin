@@ -909,16 +909,34 @@ fn main() {
 fn field(w: &mut World, p: u64) {
     let tick = w.resource::<Tick>().0;
     let step = get::<Mind>(w, p).and_then(|m| m.plan.as_ref()?.step().map(|s| format!("{:?}", s.step)));
-    println!("{} {p} {}  [{}]", clock(tick), bot::says(w, p).unwrap_or_default(), step.unwrap_or_default());
+    let leg = get::<Mind>(w, p).and_then(|m| m.wits.leg);
+    println!("{} {p} {}  [{}] by {leg:?}", clock(tick), bot::says(w, p).unwrap_or_default(), step.unwrap_or_default());
     let mut ids: Vec<u64> = w.query::<(&GameId, &Owner, &Company)>().iter(w).filter(|(_, o, _)| o.0 == p).map(|(i, ..)| i.0).collect();
     ids.sort_unstable();
     for id in ids {
         let (c, o, r) = (get::<Company>(w, id).unwrap(), get::<Orders>(w, id).unwrap(), get::<Route>(w, id).unwrap());
         let (n, s) = (get::<Nerve>(w, id).unwrap(), get::<Supply>(w, id).unwrap());
-        let post = get::<Mind>(w, p).and_then(|m| m.wits.duties.iter().find(|d| d.company == id).map(|d| d.post));
+        let post = get::<Mind>(w, p).and_then(|m| m.wits.duties.iter().find(|d| d.company == id).map(|d| (d.post, format!("{},{}", d.at.x.to_num::<i32>(), d.at.y.to_num::<i32>()), d.since)));
         let t = |v: V2| format!("{},{}", v.x.to_num::<i32>(), v.y.to_num::<i32>());
         let anchor = r.anchor;
         let men = commands::men_of(w, id);
+        if number("MEN", 0) == id {
+            let at: Vec<String> = men.iter().filter_map(|m| w.get::<Body>(m.1)).map(|b| format!("{:.1},{:.1} {:?}", b.pos.x, b.pos.y, b.layer)).collect();
+            let way: Vec<String> = r.points.iter().map(|p| format!("{:.1},{:.1}", p.at.x, p.at.y)).collect();
+            println!("      standard {:.1},{:.1} arrived {} short {} next {} of {way:?}\n      men {at:?}", anchor.x, anchor.y, r.arrived, r.short, r.next);
+            let map = w.resource::<Map>().clone();
+            let works = w.resource::<saladin_protocol::works::Works>();
+            let home = Tile::under(anchor);
+            for dy in -16..=24 {
+                let row: String = (-24..=24).map(|dx| home.step(dx, dy)).map(|t| match works.cell(t) {
+                    Some(c) => format!("{:?}", c.kind).chars().next().unwrap_or('?'),
+                    None if map.passable(Domain::Land, t) => '.',
+                    None if map.passable(Domain::Sea, t) => '~',
+                    None => '^',
+                }).collect();
+                println!("      {row}");
+            }
+        }
         let last = men.iter().filter_map(|m| Some(dist(w.get::<Body>(m.1)?.pos, anchor))).max().unwrap_or_default();
         println!(
             "      {id} {:?} {} men (last {last:.0} off) at {} {:?}->{} on {} q{} nerve {} {}thirst {} fed {:.1} {post:?}",

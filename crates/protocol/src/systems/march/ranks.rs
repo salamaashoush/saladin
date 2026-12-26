@@ -382,8 +382,10 @@ fn follow(line: &Trail, lie: &Lie, from: Spot, exact: bool) -> Option<Spot> {
         }
     }
     let mut ahead = line.anchor;
+    // Beyond its first point nobody has been: a wall may stand across it.
+    let most = line.gone().min(LOST);
     let mut back = Fx::ZERO;
-    while back < LOST {
+    loop {
         let at = line.along(-back);
         if at.layer == from.layer && lie.holds(at) {
             if dist2(at.at, from.at) < fx!("0.4") {
@@ -393,10 +395,12 @@ fn follow(line: &Trail, lie: &Lie, from: Spot, exact: bool) -> Option<Spot> {
                 return Some(at);
             }
         }
+        if back >= most {
+            return None;
+        }
         ahead = at;
-        back += Fx::ONE;
+        back = (back + Fx::ONE).min(most);
     }
-    None
 }
 
 /// Where to go first on a way of one's own. It begins with the middle of the tile

@@ -76,6 +76,12 @@ impl Trail<'_> {
         Spot { at: here.at.add(back.scale(left)), layer: here.layer }
     }
 
+    /// How much way lies behind the standard.
+    pub fn gone(&self) -> Fx {
+        let mut here = self.anchor.at;
+        self.points[..self.next.min(self.points.len())].iter().rev().map(|p| dist(std::mem::replace(&mut here, p.at), p.at)).sum()
+    }
+
     /// Which way the line runs at a place on it, eased round corners.
     pub fn course(&self, ahead: Fx) -> V2 {
         let (a, b) = (self.along(ahead - BEND), self.along(ahead + BEND));

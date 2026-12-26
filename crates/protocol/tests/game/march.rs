@@ -449,6 +449,25 @@ fn two_companies_in_one_alley_do_not_melt_together() {
 }
 
 #[test]
+fn men_cut_off_by_a_wall_go_round_it() {
+    let mut app = meadow(60);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (30, 28), 0);
+    tick(&mut app, 20);
+    for tx in 20..=40 {
+        build(&mut app, 1, BuildingKind::Wall, (tx, 32), 0);
+    }
+    for (n, (_, e)) in commands::men_of(app.world(), id).into_iter().enumerate().skip(6) {
+        let x = Fx::from_num(28 + n as i64 % 6);
+        app.world_mut().get_mut::<Body>(e).unwrap().pos = V2::new(x, fx!("34.5"));
+    }
+    send(&mut app, 1, &[id], Task::March, (30, 16));
+    tick(&mut app, 40 * 20);
+    let there = Tile::new(30, 16).centre();
+    let left: Vec<V2> = bodies(&app, id).iter().map(|b| b.pos).filter(|&p| dist(p, there) > 6).collect();
+    assert!(left.is_empty(), "still behind the wall: {left:?}");
+}
+
+#[test]
 fn halted_men_step_out_of_what_is_built_over_them() {
     let mut app = meadow(70);
     let id = raise(&mut app, 1, CompanyKind::Sergeants, (30, 30), 0);
