@@ -307,13 +307,14 @@ def jar(kit, x, y, z=0.0, r=0.07, h=0.22, color=CLAY):
 
 
 def crate(kit, x, y, z=0.0, size=0.18, yaw=0.0):
+    """A nailed box. Gives back how high its lid is, for what stands on it."""
     size = size * GOODS * kit.man
     c = scaled(linear(0x86623C), kit.placement.uniform(0.85, 1.15))
     kit.block((x, y, z + size / 2), (size, size, size), color=c, yaw=yaw, surface=WOOD, chamfer=0.004)
-    if kit.low:
-        return
-    for k in (0.12, 0.88):
-        kit.block((x, y, z + size * k), (size + 0.016, size + 0.016, 0.028), color=scaled(c, 0.8), yaw=yaw, surface=WOOD, chamfer=0.004)
+    if not kit.low:
+        for k in (0.12, 0.88):
+            kit.block((x, y, z + size * k), (size + 0.016, size + 0.016, 0.028), color=scaled(c, 0.8), yaw=yaw, surface=WOOD, chamfer=0.004)
+    return z + size
 
 
 def basket(kit, x, y, z, color, r=0.075):

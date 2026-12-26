@@ -72,12 +72,14 @@ LIMITS |= LANDMARKS
 for kind in ("keep", "keep_low", "keep_high", "noria", "great_tower", "tower_large", "gatehouse_wide", "fishing_hut"):
     x, y, budget, _ = LIMITS[kind]
     LIMITS |= {f"{kind}_{state}": (x, y, max(3000, budget), 0) for state in ("frame", "burnt")}
+# Turf runs out over the grass beside it.
+LIMITS["postern"] = (0.55, 0.55, 900, 0)
 LIMITS |= {f"wall_side_{height}_damaged": (0.5, 0.67, 1000, 0) for height in ("low", "high")}
 GATES = ("gatehouse_wide",)
 TEAM_FREE = SMALL
 # Lances reach higher, but the client lowers them at a gate.
 RIDER = scale.GATE * 0.8
-BELOW_GROUND = {"bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "noria": 0.46, "wall_top_damaged": 0.80}
+BELOW_GROUND = {"gallery": 0.12, "bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "noria": 0.46, "wall_top_damaged": 0.80}
 BELOW_GROUND |= {f"{kind}_{state}": BELOW_GROUND[kind] for kind in ("harbour", "fishing_hut", "noria") for state in ("frame", "burnt")}
 LEAVES = {"GateLeafL": 1, "GateLeafR": -1}
 

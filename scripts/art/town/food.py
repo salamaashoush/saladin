@@ -479,8 +479,8 @@ def harbour(faction, low):
     _crane(kit, 0.58, -0.10, 0.17)
     for x in (-0.80, -0.28, 0.24, 0.80):
         p.lathe(kit, x, -0.76, 0.17, [(0.05, 0), (0.045, 0.10), (0.065, 0.12), (0.05, 0.15)], scaled(IRON, 1.2), METAL, sides=7)
-    for x, y, z, s in ((-0.60, -0.32, 0.17, 0.19), (-0.40, -0.34, 0.17, 0.17), (-0.50, -0.33, 0.36, 0.16), (0.72, 0.62, 0.17, 0.2)):
-        p.crate(kit, x, y, z, s, yaw=x)
+    lids = [p.crate(kit, x, y, 0.17, s, yaw=x) for x, y, s in ((-0.565, -0.32, 0.19), (-0.435, -0.34, 0.17), (0.72, 0.62, 0.2))]
+    p.crate(kit, -0.50, -0.33, max(lids[:2]), 0.16, yaw=-0.5)
     for x, y in ((0.46, 0.66), (0.58, 0.80), (-0.78, -0.42)):
         p.barrel(kit, x, y, 0.17)
     p.logs(kit, 0.0, -0.56, 0.5, 2, 0.04, axis="x", z=0.17)
@@ -496,8 +496,8 @@ def _crane(kit, x, y, z):
     for a, b in (((x - 0.17, y, z + 0.1), (x, y, z + 0.6)), ((x + 0.17, y, z + 0.1), (x, y, z + 0.6))):
         kit.beam(a, b, 0.045)
     p.wheel(kit, (x + 0.10, y + 0.22, z + 0.40), (1, 0, 0), 0.24, 0.036, 8)
-    kit.beam((x + 0.04, y - 0.71, z + 1.24), (x + 0.04, y - 0.71, z + 0.50), 0.014, p.SACKING)
-    p.crate(kit, x + 0.04, y - 0.71, z + 0.32, 0.17, 0.4)
+    lid = p.crate(kit, x + 0.04, y - 0.71, z + 0.32, 0.17, 0.4)
+    kit.beam((x + 0.04, y - 0.71, z + 1.24), (x + 0.04, y - 0.71, lid - 0.01), 0.014, p.SACKING)
 
 
 BUILDERS = {"mill_crusader": mill_crusader, "mill_ayyubid": mill_ayyubid}

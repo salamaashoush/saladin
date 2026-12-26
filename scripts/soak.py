@@ -47,7 +47,7 @@ def standstills(rows: dict, last: dict) -> dict[tuple, str]:
     out = {}
     before = last.get("Raising", {})
     for site, row in rows["Raising"].items():
-        crew = [k for k, s in rows["Settler"].items() if s["work"] == int(site) and s["errand"] == "Working"]
+        crew = [k for k, s in rows["Settler"].items() if s["work"] == int(site) and s["errand"] == "Working" and s["calling"] == "Building"]
         if crew and site in before and row["done"] <= before[site]["done"]:
             out["masons get nothing done", site] = f"{len(crew)} at work, {row['done']:.2f} done"
     for player in rows["Mind"]:
