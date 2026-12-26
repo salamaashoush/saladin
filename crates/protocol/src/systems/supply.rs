@@ -173,14 +173,15 @@ fn nearest(lay: &Lay, owner: u64, at: V2) -> (u64, Option<Fx>) {
     }
 }
 
-/// Seats and camps of one's own side, the City for whoever holds it, and any well
+/// Seats, camps and town wells of one's own side, the City for whoever holds it, and any well
 /// an enemy does not.
 fn cistern_near(lay: &Lay, team: u8, at: V2) -> bool {
     let close = |p: V2| dist2(p, at) <= CISTERN_REACH * CISTERN_REACH;
     let ours = |owner: u64| owner != 0 && !hostile(lay.team(owner), team);
     lay.posts.iter().any(|p| {
         matches!(p.kind, BuildingKind::Keep | BuildingKind::Camp) && ours(p.owner) && close(p.at)
-    }) || lay.sites.iter().any(|(_, owner, s)| {
+    }) || lay.wells.iter().any(|w| ours(w.owner) && close(w.at))
+        || lay.sites.iter().any(|(_, owner, s)| {
         let open = match s.kind {
             SiteKind::Well => *owner == 0 || ours(*owner),
             SiteKind::City => ours(*owner),

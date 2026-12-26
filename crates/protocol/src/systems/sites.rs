@@ -62,6 +62,8 @@ pub struct Lay {
     pub bands: Vec<Band>,
     /// Standing stores and markets.
     pub posts: Vec<Post>,
+    /// Wells dug in the towns.
+    pub wells: Vec<Post>,
     pub sites: Vec<(u64, u64, Site)>,
 }
 
@@ -100,15 +102,19 @@ impl Lay {
         }
         bands.sort_unstable_by_key(|b| b.id);
 
-        let mut posts = Vec::new();
+        let (mut posts, mut wells) = (Vec::new(), Vec::new());
         if let Some(mut q) = world.try_query::<(&GameId, &Owner, &Building)>() {
-            posts.extend(
-                q.iter(world)
-                    .filter(|(_, _, b)| b.standing() && (b.def().store || b.kind == BuildingKind::Market))
-                    .map(|(id, o, b)| Post { id: id.0, owner: o.0, kind: b.kind, at: b.centre() }),
-            );
+            for (id, o, b) in q.iter(world).filter(|(_, _, b)| b.standing()) {
+                let post = Post { id: id.0, owner: o.0, kind: b.kind, at: b.centre() };
+                if b.kind == BuildingKind::Well {
+                    wells.push(post);
+                } else if b.def().store || b.kind == BuildingKind::Market {
+                    posts.push(post);
+                }
+            }
         }
         posts.sort_unstable_by_key(|p| p.id);
+        wells.sort_unstable_by_key(|p| p.id);
 
         let mut sites = Vec::new();
         if let Some(mut q) = world.try_query::<(&GameId, &Owner, &Site)>() {
@@ -126,7 +132,7 @@ impl Lay {
                 .or_else(|| camp.map(|p| Seated { id: p.id, at: p.at }));
         }
         let tick = world.resource::<Tick>().0;
-        Lay { tick, sides, bands, posts, sites }
+        Lay { tick, sides, bands, posts, wells, sites }
     }
 
     pub fn side(&self, player: u64) -> Option<&Side> {

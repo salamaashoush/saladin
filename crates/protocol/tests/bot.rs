@@ -9,7 +9,7 @@ use saladin_protocol::setup::{raise_company, raise_piece, spawn_settler};
 use saladin_protocol::systems::bot::{says, story};
 use saladin_protocol::*;
 use saladin_sim::sight::Memory;
-use saladin_sim::mind::{Goal, Method, Reason, Step};
+use saladin_sim::mind::{self, Goal, Method, Plan, PlannedStep, Reason, Step, Test};
 use saladin_sim::planner::castle::{self, Plot};
 use saladin_sim::*;
 use std::sync::Arc;
@@ -746,6 +746,37 @@ fn a_company_near_a_fight_has_one_master() {
         }
     }
     assert!(told.iter().all(|&n| n <= 8), "{told:?} orders in half a minute: {:?}", mind(&app, 1).wits.duties);
+}
+
+#[test]
+fn a_host_that_musters_before_a_desert_town_goes_in_to_drink() {
+    let map = meadow(&[(0, 0, SIDE, SIDE, 'd')]);
+    let mut app = field(map, &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
+    let host = army(&mut app, 1, CompanyKind::Sergeants, 3, 38, 14);
+    let muster = Plan {
+        goal: Goal::Besiege,
+        method: Method::Direct,
+        subject: 0,
+        against: 2,
+        spot: mind::Spot::Seat,
+        place: t(95, 95),
+        reason: Reason::Growing,
+        doubts: Vec::new(),
+        steps: vec![PlannedStep { step: Step::Muster { at: t(40, 16), strength: 9 }, test: Test::Elapsed, patience: 100_000 }],
+        at: 0,
+        made: 0,
+        since: 0,
+        hope: 50,
+        worth: Fx::ZERO,
+    };
+    let mut worst = Fx::ZERO;
+    for _ in 0..240 {
+        get_mut::<Mind>(app.world_mut(), 1).unwrap().plan = Some(muster.clone());
+        run(&mut app, SECOND);
+        worst = host.iter().filter_map(|&c| get::<Supply>(app.world(), c)).map(|s| s.thirst).fold(worst, Fx::max);
+    }
+    assert!(worst > 20, "the country was not dry, or nobody mustered: {worst}");
+    assert!(worst < 75, "thirst rose to {worst} with a well at hand");
 }
 
 #[test]

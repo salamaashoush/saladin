@@ -325,7 +325,8 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     let all = f.ids.len();
     let how = match now.step {
         Step::Muster { at, strength } => {
-            send(desk, h, mind, &f.ids, bid(Task::Advance, at), &[]);
+            let ready = water_at_home(desk, h, mind, &f.ids, Post::Host);
+            send(desk, h, mind, &ready, bid(Task::Advance, at), &[]);
             let here = near_all(h, &f.ids, at.centre(), spread(all));
             if here >= usize::from(strength).min(all) || late { How::Done } else { How::Going }
         }
@@ -412,7 +413,8 @@ fn carry_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         Step::Withdraw => {
             let home = rally(desk, h, mind);
-            let away: Vec<u64> = f.ids.iter().copied().filter(|&id| h.band(id).is_some_and(|b| dist(b.at, home) > 14)).collect();
+            let rest = water_at_home(desk, h, mind, &f.ids, Post::Host);
+            let away: Vec<u64> = rest.into_iter().filter(|&id| h.band(id).is_some_and(|b| dist(b.at, home) > 14)).collect();
             send_round(desk, h, mind, &away, Bid { post: Post::Host, task: Task::March, at: home, subject: 0 }, f.at);
             let sound = h.bands.iter().filter(|b| b.nerve > 60 && b.thirst < 20).count() * 3 >= h.bands.len() * 2;
             // Half a host sent out again is beaten again: the ranks fill first while
@@ -671,21 +673,34 @@ fn wait_together(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64]) {
 fn wait_at_home(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64]) {
     let at = rally(desk, h, mind);
     let post = |b: &Own| dist(b.at, at) > 14;
-    // Beyond the gate there may be nothing to drink: whoever is dry goes in to
-    // the well and stays by it until he has had his fill.
-    let within = |b: &Own| dist(b.at, h.seat) < 9;
-    let (dry, rest): (Vec<u64>, Vec<u64>) = ids
-        .iter()
-        .copied()
-        .partition(|&id| h.band(id).is_some_and(|b| dist(b.at, h.seat) < 40 && b.thirst > if within(b) { 5 } else { 35 }));
-    let well = desk.study.ground().stand_off(h.seat, at, fx!("5"));
-    send(desk, h, mind, &dry, Bid { post: Post::Reserve, task: Task::March, at: well, subject: 0 }, &[]);
+    let rest = water_at_home(desk, h, mind, ids, Post::Reserve);
     let away: Vec<u64> = rest.into_iter().filter(|&id| h.band(id).is_some_and(post)).collect();
     if away.is_empty() {
         return;
     }
     let from = h.band(away[0]).map_or(at, |b| b.at);
     send_round(desk, h, mind, &away, Bid { post: Post::Reserve, task: Task::Advance, at, subject: 0 }, from);
+}
+
+/// Beyond the gate there may be nothing to drink: whoever is dry goes in to the
+/// nearest well and stays by it until he has had his fill. Gives back the others.
+fn water_at_home(desk: &mut Desk, h: &Hand, mind: &mut Mind, ids: &[u64], post: Post) -> Vec<u64> {
+    let reach = saladin_sim::water::CISTERN_REACH - Fx::ONE;
+    let mut wells = vec![h.seat];
+    wells.extend(h.standing(BuildingKind::Well).map(|w| w.b.centre()));
+    let mut rest = Vec::new();
+    for &id in ids {
+        let Some(b) = h.band(id) else { continue };
+        let well = wells.iter().copied().min_by_key(|w| (dist2(*w, b.at), w.x, w.y)).unwrap_or(h.seat);
+        let by_it = dist2(b.at, well) < reach * reach;
+        if dist(b.at, h.seat) >= 40 || b.thirst <= if by_it { 5 } else { 35 } {
+            rest.push(id);
+            continue;
+        }
+        let at = desk.study.ground().stand_off(well, b.at, fx!("4"));
+        send(desk, h, mind, &[id], Bid { post, task: Task::March, at, subject: 0 }, &[]);
+    }
+    rest
 }
 
 /// Broken-down companies go home to be filled up, and come back when they are.

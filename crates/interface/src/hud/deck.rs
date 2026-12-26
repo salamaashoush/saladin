@@ -335,7 +335,7 @@ fn one_company(c: &Common, f: &CompanyFact, town: &TownFacts) -> Vec<El> {
             .kid(gauge(l, Icon::Nerve, "Nerve", f.nerve as f32 / 100., f.spirit.word().into(), spirit_colour(f.spirit), Tip::new("Nerve", format!("{} of 100. Somewhere near 20 they run.", f.nerve)).deep("Lost to casualties, to blows from the flank or behind, to thirst and hunger, and to seeing friends flee. Regained near the commander and out of the fight.")))
             ,
         row(space::BASE)
-            .kid(gauge(l, Icon::Thirst, "Water", water as f32 / 100., format!("{water}%"), if f.dry() { theme::BAD } else { theme::WATER }, Tip::new("Water", "Full within reach of a river, a well you hold, a Camp or a town.").deep("Dry men eat twice as much and lose heart by the second. Drink before the battle, and hold the well during it.")))
+            .kid(gauge(l, Icon::Thirst, "Water", water as f32 / 100., format!("{water}%"), if f.dry() { theme::BAD } else { theme::WATER }, Tip::new("Water", "Full within reach of a river, a well you hold, a Camp, your Keep or a town well.").deep("Dry men eat twice as much and lose heart by the second. Drink before the battle, and hold the well during it.")))
             .kid(gauge(l, Icon::Supply, "Supply", f.fed as f32 / 100., if f.strain == 0 { "At home".into() } else { format!("{}%", f.fed) }, if f.hungry() { theme::BAD } else { theme::WARN }, Tip::new("Supply", if f.strain == 0 { "Close to a store. They cost no food here.".to_string() } else { format!("Far from a store: they draw {}.{:02} rations.", f.strain / 100, f.strain % 100) }).deep("Beyond 34 tiles from your nearest store a company eats from your stock, more with every step. Plant a Camp and the bill is nothing."))),
     ];
     if f.owed() {

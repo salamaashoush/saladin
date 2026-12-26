@@ -96,6 +96,21 @@ fn a_famine_empties_the_town_and_then_the_ranks_and_bread_ends_it() {
 }
 
 #[test]
+fn a_town_well_waters_its_own_soldiers() {
+    let map = Country::of('d', 160).put(&[('1', 20, 20), ('2', 20, 140)]).map();
+    let mut app = begin(map, &[0, 1]);
+    build(&mut app, 1, BuildingKind::Well, 60, 60);
+    let ours = host(&mut app, 1, CompanyKind::Sergeants, 1, 63, 60)[0];
+    let theirs = host(&mut app, 2, CompanyKind::Levy, 1, 60, 69)[0];
+    for id in [ours, theirs] {
+        get_mut::<Supply>(app.world_mut(), id).unwrap().thirst = fx!("50");
+    }
+    secs(&mut app, 4);
+    assert!(supply(&app, ours).thirst < fx!("50"), "{:?}", supply(&app, ours));
+    assert!(supply(&app, theirs).thirst > fx!("50"), "an enemy drank at the town's well");
+}
+
+#[test]
 fn a_held_well_feeds_and_waters_its_own_side_and_nobody_else() {
     let map = Country::of('d', 160).put(&[('1', 20, 20), ('2', 20, 140), ('W', 80, 80)]).map();
     let mut app = begin(map, &[0, 1]);

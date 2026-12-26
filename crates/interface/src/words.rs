@@ -181,7 +181,7 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::Gatehouse => ("Opens for you and your allies.", "Auto shuts it when an enemy comes near. Enemies on top of it open it."),
         BuildingKind::Ditch => ("Stops engines and slows men.", "Joined to fresh water it floods, and then nothing crosses."),
         BuildingKind::PitchTrench => ("Hidden until a fire arrow lights it.", "Burns for 20 seconds. Mud and rain spoil it."),
-        BuildingKind::Well => ("Clean water. Lifts the mood of houses it reaches.", "Cheap and small. Set it among the houses."),
+        BuildingKind::Well => ("Clean water. Lifts the mood of houses it reaches, and soldiers near it drink.", "Cheap and small. Set it among the houses, or by the gate where your army waits."),
         BuildingKind::GreatWork => ("Raised in three stages, each of which wins Cause. Finished, it drains every enemy.", "Everybody sees it rise, whatever the fog. If it falls, the Cause it won is lost with it."),
         BuildingKind::Orchard => ("Fruit from ground too poor for wheat. Nobody need tend it.", "Young trees take their time. After that they bear every two and a half minutes, and want hands only at the picking."),
         BuildingKind::Noria => ("Waters every field and orchard within 11 tiles.", "They ripen two fifths sooner. It stands beside a river or a lake, and burns."),
