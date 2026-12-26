@@ -49,6 +49,8 @@ struct About {
     spot: Spot,
     foes: Vec<Band>,
     way: Option<WayIn>,
+    /// What it knows him to have built, for a castle.
+    pieces: Vec<Memory>,
     keep: u64,
     /// Seconds our host needs to bring the Keep down once it stands before it.
     hew: Fx,
@@ -608,7 +610,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
     let quality = quality.clamp(fx!("0.65"), fx!("1.6"));
     let spare: Fx = h.bands.iter().filter(|b| !f.ids.contains(&b.id) && !b.broken && dist(b.at, h.seat) < 30).map(Own::points).sum();
     let walls = h.buildings.iter().filter(|p| p.b.standing() && matches!(p.b.kind, BuildingKind::Wall | BuildingKind::Palisade)).count();
-    about.push(About { at: h.seat, id: 0, owner: h.player, spot: Spot::Home, foes: Vec::new(), way: None, keep: 0, hew: Fx::ZERO, walled: walls > 20 });
+    about.push(About { at: h.seat, id: 0, owner: h.player, spot: Spot::Home, foes: Vec::new(), way: None, pieces: Vec::new(), keep: 0, hew: Fx::ZERO, walled: walls > 20 });
     places.push(Place {
         ground: war::Ground::Seat,
         hold: Fx::ONE,
@@ -646,7 +648,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         let hew = hew.unwrap_or(fx!("900")).min(fx!("900"));
         let siege = (siege + fx!("60")).to_num::<i32>().clamp(60, 900) as u16;
         let hidden = unseen(h, mind, r.player);
-        about.push(About { at, id: r.player, owner: r.player, spot: Spot::Seat, foes: Vec::new(), way, keep, hew, walled });
+        about.push(About { at, id: r.player, owner: r.player, spot: Spot::Seat, foes: Vec::new(), way, pieces: theirs, keep, hew, walled });
         places.push(Place {
             ground: war::Ground::Seat,
             hold: -Fx::ONE,
@@ -689,6 +691,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
             spot: Spot::Site(s.kind),
             foes: Vec::new(),
             way: None,
+            pieces: Vec::new(),
             keep: 0,
             hew: Fx::ZERO,
             walled: false,
@@ -710,7 +713,7 @@ fn lay_out(world: &mut World, desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force)
         });
     }
     let open = |at, id, owner, foes| (
-        About { at, id, owner, spot: Spot::Field, foes, way: None, keep: 0, hew: Fx::ZERO, walled: false },
+        About { at, id, owner, spot: Spot::Field, foes, way: None, pieces: Vec::new(), keep: 0, hew: Fx::ZERO, walled: false },
         Place {
             ground: war::Ground::Open,
             hold: Fx::ZERO,
@@ -906,14 +909,17 @@ fn devise(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force, (a, hope): (&About,
                     return Some(q);
                 }
             }
-            let stage = stage(&ground, &fields, &road, a.at);
+            let stage = stage(&ground, &fields, &road, a.at, &a.pieces);
             p.steps.push(step(Step::Move { to: Tile::under(stage) }, Test::Arrived, travel(far) + over));
             if a.keep == 0 {
                 p.reason = Reason::Outnumbered { ours, theirs };
                 p.steps.push(step(Step::Strike { at: p.place }, Test::Cleared { at: p.place }, 120));
                 return Some(p);
             }
-            match &a.way {
+            // Only the nearest castles are looked at while weighing up. The one we
+            // go for is looked at now, before calling it too strong.
+            let way = a.way.clone().or_else(|| way_in(desk.map, &a.pieces, p.place, f.at, &f.means));
+            match &way {
                 Some(w) => {
                     if let Some(first) = w.blows.first() {
                         p.method = first.how;
@@ -996,12 +1002,22 @@ fn unseen_and_seen(h: &Hand, mind: &Mind, player: u64) -> Fx {
     seen + unseen(h, mind, player) / 2
 }
 
-/// The last place on the road that is still out of reach of his walls, or where
-/// the ships land when that is nearer.
-fn stage(ground: &saladin_sim::planner::Ground, field: &[u16], road: &[u16], goal: V2) -> V2 {
+/// The last place on the road that is still out of bowshot of his walls, or where
+/// the ships land when that is nearer. An open gate on the way is a trap: it
+/// shuts behind whoever goes in.
+fn stage(ground: &saladin_sim::planner::Ground, field: &[u16], road: &[u16], goal: V2, his: &[Memory]) -> V2 {
     let far = (STAGE * 10) as u16;
-    let ashore = || road.iter().rev().map(|&c| usize::from(c)).take_while(|&c| c < ground.cells());
-    ashore().find(|&c| field[c] >= far).or(ashore().last()).map_or(goal, |c| ground.at(c))
+    let shot = company_def(saladin_sim::CompanyKind::Archers).range;
+    let line: Vec<V2> = his
+        .iter()
+        .filter(|m| m.state == BuildState::Standing && matches!(m.kind, BuildingKind::Wall | BuildingKind::Palisade | BuildingKind::Gatehouse | BuildingKind::Tower | BuildingKind::GreatTower))
+        .map(|m| saladin_sim::placement::centre(m.kind, m.at, m.facing))
+        .collect();
+    let ashore: Vec<usize> = road.iter().rev().map(|&c| usize::from(c)).take_while(|&c| c < ground.cells()).collect();
+    let under = |&c: &usize| line.iter().any(|&w| dist2(w, ground.at(c)) <= shot * shot);
+    let clear = ashore.iter().rposition(under).map_or(0, |i| i + 1);
+    let off = ashore.iter().position(|&c| field[c] >= far).unwrap_or(ashore.len());
+    ashore.get(clear.max(off)).or(ashore.last()).map_or(goal, |&c| ground.at(c))
 }
 
 /// Water that costs the least to go round by.

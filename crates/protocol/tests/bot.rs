@@ -127,6 +127,20 @@ fn told(app: &App, player: u64) -> String {
     format!("{}\nnow {clock:?}: {:?}", lines.join("\n"), says(w, player))
 }
 
+/// A wall about the Keep of player 2, `out` tiles from it, with the gate at `gate`.
+fn wall_in(app: &mut App, out: i32, gate: Tile, facing: u8) -> u64 {
+    let id = raise_piece(app.world_mut(), 2, BuildingKind::Gatehouse, gate, facing, 1);
+    let (from, to) = (95 - out, 95 + out);
+    for n in from..=to {
+        for at in [t(n, from), t(n, to), t(from, n), t(to, n)] {
+            if app.world().resource::<Works>().cell(at).is_none() {
+                raise_piece(app.world_mut(), 2, BuildingKind::Wall, at, 0, 3);
+            }
+        }
+    }
+    id
+}
+
 /// Player 1 has just had a good look at the castle of player 2.
 fn look_at_castle(app: &mut App) {
     run(app, SECOND);
@@ -614,6 +628,38 @@ fn it_keeps_its_transports_in_while_warships_hold_the_strait() {
     push(&mut app, 2, C::Order { companies: galleys, intent: gone, queued: false });
     let landed = within(&mut app, 500, |a| host.iter().any(|&c| over(a, c)));
     assert!(landed.is_some(), "nobody came once they were gone: {}", told(&app, 1));
+}
+
+#[test]
+fn it_looks_at_the_walls_of_a_castle_that_is_not_the_nearest() {
+    let mut app = field(meadow(&[]), &[(hard(Persona::Besieger), 0), (Control::Human, 1), (Control::Human, 2)]);
+    army(&mut app, 1, CompanyKind::Sergeants, 7, 60, 60);
+    company(&mut app, 1, CompanyKind::Ram, 56, 60);
+    army(&mut app, 3, CompanyKind::Sergeants, 9, 24, 80);
+    wall_in(&mut app, 11, t(84, 94), 1);
+    look_at_castle(&mut app);
+    let blows = |a: &App| mind(a, 1).plan.as_ref().is_some_and(|p| p.goal == Goal::Besiege && p.steps.iter().any(|s| matches!(s.step, Step::Breach { .. })));
+    let seen = within(&mut app, 60, |a| blows(a));
+    assert!(seen.is_some(), "{}", told(&app, 1));
+}
+
+#[test]
+fn it_camps_out_of_bowshot_and_not_behind_an_open_gate() {
+    let hills = meadow(&[(68, 68, 23, 44, '^'), (68, 68, 44, 23, '^')]);
+    let mut app = field(hills, &[(hard(Persona::Besieger), 0), (Control::Human, 1)]);
+    army(&mut app, 1, CompanyKind::Sergeants, 7, 40, 88);
+    company(&mut app, 1, CompanyKind::Ram, 36, 88);
+    let gate = wall_in(&mut app, 15, t(80, 94), 1);
+    push(&mut app, 2, C::SetGate { building: gate, stance: GateStance::Open });
+    look_at_castle(&mut app);
+    let camp = |a: &App| {
+        let p = mind(a, 1).plan.as_ref().filter(|p| p.goal == Goal::Besiege)?;
+        p.steps.iter().find_map(|s| if let Step::Move { to } = s.step { Some(to) } else { None })
+    };
+    assert!(within(&mut app, 60, |a| camp(a).is_some()).is_some(), "{}", told(&app, 1));
+    let at = camp(&app).unwrap();
+    let out = (at.tx - 95).abs().max((at.ty - 95).abs()) - 15;
+    assert!(Fx::from_num(out) + Fx::ONE >= company_def(CompanyKind::Archers).range, "it camps at {at:?}");
 }
 
 #[test]

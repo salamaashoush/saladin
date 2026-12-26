@@ -33,10 +33,15 @@ pub fn before_water(h: &Hand, b: &Own, to: V2) -> bool {
     b.host != 0 || h.overseas(b.at, to)
 }
 
-/// The far shore those who are already over wait at for the others.
+/// The far shore those who are already over wait at for the others, unless most
+/// of them stand before the place itself: nobody goes back to the boats from there.
 pub fn beach(h: &Hand, mind: &Mind, ids: &[u64], to: V2) -> Option<V2> {
     let land = h.land(to)?;
     let p = mind.wits.passages.iter().find(|p| p.to == land)?;
+    let before = |b: &&Own| !before_water(h, b, to) && dist(b.at, to) < CLOSE_BEHIND;
+    if ids.iter().filter_map(|&id| h.band(id)).filter(before).count() * 2 >= ids.len() {
+        return None;
+    }
     ids.iter().filter_map(|&id| h.band(id)).any(|b| before_water(h, b, to)).then(|| p.beach.centre())
 }
 
@@ -209,5 +214,49 @@ fn look_out(desk: &mut Desk, h: &Hand, mind: &Mind, idle: &[&Own]) {
         if let Some(at) = home.filter(|&at| dist(at, ship.at) > 6) {
             go(desk, ship, Task::March, at, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::raise_company;
+    use saladin_sim::{CompanyKind, GameMap, Rules, Tile};
+    use std::sync::Arc;
+
+    #[test]
+    fn nobody_who_stands_before_the_castle_goes_back_to_the_beach() {
+        let mut rows = vec![".".repeat(96); 96];
+        rows[40..50].fill("~".repeat(96));
+        rows[16].replace_range(16..17, "1");
+        rows[80].replace_range(80..81, "2");
+        let map = GameMap::from_ascii(&rows.join("\n"));
+        let seat = |player: u64| SeatSetup {
+            player,
+            name: format!("Salama {player}"),
+            faction: Default::default(),
+            team: player as u8 - 1,
+            control: Control::Human,
+        };
+        let setup = MatchSetup { map: map.spec(), rules: Rules::ALL, seats: vec![seat(1), seat(2)] };
+        let mut app = bevy_app::App::new();
+        app.add_plugins(SimPlugin);
+        app.insert_resource(Map(Arc::new(map)));
+        app.world_mut().resource_mut::<CommandQueue>().0.push((0, PlayerCommand::Begin(setup)));
+        step(app.world_mut());
+        let mut raise = |x, y| raise_company(app.world_mut(), 1, CompanyKind::Sergeants, 12, Tile::new(x, y).centre(), 0);
+        let behind = raise(20, 24);
+        let ashore = [raise(30, 54), raise(36, 54)];
+        let before = [raise(60, 72), raise(60, 78)];
+        let h = Hand::read(app.world_mut(), 1);
+        let to = Tile::new(66, 76).centre();
+        let (from, land) = (h.land(h.seat).unwrap(), h.land(to).unwrap());
+        assert_ne!(from, land);
+        let [quay, berth, off, beach_at] = [38, 41, 48, 51].map(|y| Tile::new(30, y));
+        let mut mind = Mind::default();
+        mind.wits.passages = vec![Passage { from, to: land, quay, berth, off, beach: beach_at }];
+        assert_eq!(beach(&h, &mind, &[behind, ashore[0], ashore[1]], to), Some(beach_at.centre()));
+        assert_eq!(beach(&h, &mind, &[behind, before[0], before[1]], to), None);
+        assert_eq!(beach(&h, &mind, &before, to), None);
     }
 }
