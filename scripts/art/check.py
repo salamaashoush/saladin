@@ -19,7 +19,7 @@ from mathutils.bvhtree import BVHTree
 
 import scale
 from assets import ASSETS
-from bake import SMALL
+from bake import LEAST, SMALL
 
 ROOT = Path(__file__).resolve().parents[2]
 UNITS = ROOT / "assets" / "models_v2" / "units"
@@ -209,7 +209,7 @@ def check(name, folder):
             problems.append(f"LOD{level} has {len(primitives)} primitives")
     if counts[0] > budget:
         problems.append(f"{counts[0]} triangles over budget {budget}")
-    if counts[1] > max(12, counts[0] * 0.5) or counts[2] > max(60, counts[0] * (0.45 if kind.startswith("stair") else 0.22)):
+    if counts[1] > max(LEAST / 0.45, counts[0] * 0.5) or counts[2] > max(LEAST / 0.18, counts[0] * 0.22):
         problems.append(f"weak LOD reduction {counts}")
 
     objects = load(folder / f"{name}.glb")

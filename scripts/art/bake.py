@@ -35,6 +35,9 @@ SMALL = ("wall", "wall_arm", "wall_top", "wall_side_low", "wall_side_high", "wal
 SUPERSAMPLE = 2
 # Pieces this plain have nothing left to collapse.
 FLAT = 12
+# A coarser mesh of fewer triangles than this saves the card nothing and costs a
+# wall its battlements, so the finer one serves in its place.
+LEAST = 350
 CAGE, REACH = 0.045, 0.13
 ROUGHNESS = {WOOD: 0.80, METAL: 0.42, CLOTH: 0.92}
 
@@ -360,8 +363,10 @@ def bake(name, folder, draft=False):
     save(folder / f"{name}_normal.png", normal)
     source, counts = triangles(high), []
     high.name, game.name = "source", "game"
+    mesh = game
     for level in (0, 1, 2):
-        mesh = game if level == 0 else reduced(game, level)
+        coarser = reduced(game, level) if level else game
+        mesh = coarser if triangles(coarser) >= LEAST else mesh
         counts.append(triangles(mesh))
         suffix = f"_lod{level}" if level else ""
         export(mesh, folder / f"{name}{suffix}.glb", name, coarse)
