@@ -4,7 +4,7 @@
 use super::Desk;
 use super::eyes::{HOME, foes_near};
 use super::hand::Hand;
-use super::steward::{at_war, promised};
+use super::steward::{SULK, at_war, promised};
 use crate::*;
 use saladin_sim::placement::{self, centre, covered, line_tiles};
 use saladin_sim::planner::Ground;
@@ -93,7 +93,20 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
     let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
     let t = &mind.wits.town;
     let plan = castle::works(keep, &t.line, look);
-    if castle::holds(keep, &plan, look, OUTSIDE) != (true, true) {
+    let barred = |p: &castle::Piece| covered(p.kind, p.at, p.facing).any(|t| works.cell(t).is_some_and(|c| c.owner != h.player || !is_wall(c.kind)));
+    let sound = castle::holds(keep, &plan, look, OUTSIDE) == (true, true);
+    // A town that has grown over the line before its gate stood gets a new line.
+    if t.drawn == 0 && h.standing(BuildingKind::Gatehouse).next().is_none() && (!sound || plan.gates.iter().any(barred)) {
+        let kind = BuildingKind::Gatehouse as u8;
+        if !t.refused.iter().any(|&(k, at)| k == kind && h.tick < at + SULK) {
+            let refused = &mut mind.wits.town.refused;
+            refused.retain(|r| r.0 != kind);
+            refused.push((kind, h.tick));
+            lay(world, desk, h, mind);
+        }
+        return;
+    }
+    if !sound {
         return;
     }
     let promised = promised(world, h);

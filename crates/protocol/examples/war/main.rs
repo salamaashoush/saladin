@@ -442,10 +442,12 @@ fn castles(matches: u64, minutes: u64) {
                     }
                     let mut t = Table::set(11 + n * 7, 4, &digits("LEVELS"), &digits("PERSONAS"), number("SIDE", 2));
                     let mut told = BTreeMap::<u64, String>::new();
+                    let mut sallies = std::collections::BTreeSet::<(u64, u64, u64)>::new();
                     while !t.over() && t.world().resource::<Tick>().0 < minutes * 1200 {
                         step(t.world());
                         let w = t.world();
                         let tick = w.resource::<Tick>().0;
+                        sallies.extend(w.query::<(&Owner, &Passage)>().iter(w).filter(|(_, p)| !p.inward).map(|(o, p)| (o.0, p.began, p.company)));
                         if !tick.is_multiple_of(6000) {
                             continue;
                         }
@@ -456,14 +458,19 @@ fn castles(matches: u64, minutes: u64) {
                             *up.entry((o.0, b.kind)).or_default() += 1;
                         }
                         for p in 1..=4 {
-                            let open = leak(w, p).map_or("SHUT".into(), |t| format!("open at {},{}", t.tx, t.ty));
+                            let hole = leak(w, p);
+                            if let Some(t) = hole.filter(|_| tick >= 25 * 1200) {
+                                eprintln!("seed {} lord {p} at {},{}\n{}", 11 + n * 7, t.tx, t.ty, ground(w, t));
+                            }
+                            let open = hole.map_or("SHUT".into(), |t| format!("open at {},{}", t.tx, t.ty));
                             let Some(m) = get::<Mind>(w, p) else { continue };
                             let of = |kind| up.get(&(p, kind)).copied().unwrap_or(0);
                             let plan = &m.wits.town;
                             told.entry(p).or_default().push_str(&format!(
-                                "\n      {:>2} min: laid {} ring {} drawn {} snags {} | gates {} walls {} high {} towers {} | {open} | stone {} camps {} {:?}",
+                                "\n      {:>2} min: laid {} ring {} drawn {} snags {} | gates {} walls {} high {} towers {} ports {} sallies {} | {open} | stone {} camps {} {:?}",
                                 tick / 1200, plan.laid, !plan.line.is_empty(), plan.drawn, plan.snags.len(),
                                 of(BuildingKind::Gatehouse), of(BuildingKind::Wall), high.get(&p).copied().unwrap_or(0), of(BuildingKind::Tower) + of(BuildingKind::GreatTower),
+                                of(BuildingKind::Postern), sallies.iter().filter(|s| s.0 == p).count(),
                                 get::<Treasury>(w, p).map_or(0, |s| s.0.get(Good::Stone)), of(BuildingKind::Camp), m.wits.persona,
                             ));
                         }
@@ -477,6 +484,26 @@ fn castles(matches: u64, minutes: u64) {
     let mut done = done.into_inner().unwrap();
     done.sort();
     done.iter().for_each(|(_, l)| println!("{l}"));
+}
+
+/// The land about a tile: `.` ground, `~` none, `d` a deposit, `#` wall, `T`
+/// tower, `G` gate, `h` any other piece, `K` a Keep, `X` the tile itself.
+fn ground(w: &mut World, at: Tile) -> String {
+    let taken: Vec<Tile> = w.query::<&Node>().iter(w).map(|n| Tile::under(n.at)).collect();
+    let (map, works) = (w.resource::<Map>(), w.resource::<Works>());
+    let look = |t: Tile| match works.cell(t).map(|c| c.kind) {
+        _ if t == at => 'X',
+        Some(BuildingKind::Wall | BuildingKind::Stair) => '#',
+        Some(BuildingKind::Tower | BuildingKind::GreatTower) => 'T',
+        Some(BuildingKind::Gatehouse) => 'G',
+        Some(BuildingKind::Keep) => 'K',
+        Some(BuildingKind::Ditch | BuildingKind::Road | BuildingKind::Stakes) => ',',
+        Some(_) => 'h',
+        None if taken.contains(&t) => 'd',
+        None if map.passable(Domain::Land, t) => '.',
+        None => '~',
+    };
+    (-22..=22).map(|y| (-34..=34).map(|x| look(at.step(x, y))).collect::<String>() + "\n").collect()
 }
 
 /// Whether an enemy can walk to the Keep of `p` without breaking anything, and

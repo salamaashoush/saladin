@@ -22,7 +22,7 @@ const SECOND: u64 = TICKS_PER_SECOND;
 /// Tiles between two links of a chain, a little under what the law allows.
 const CHAIN: Fx = fx!("64");
 /// Ticks before it asks again for a place that could not be found.
-const SULK: u64 = 60 * SECOND;
+pub const SULK: u64 = 60 * SECOND;
 /// Ticks the people stay in at most.
 const SHUT_IN: u64 = 40 * SECOND;
 /// Mood below which nobody new comes to live in a town.
