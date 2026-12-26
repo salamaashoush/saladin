@@ -346,6 +346,9 @@ fn higher(world: &World, desk: &mut Desk, h: &Hand, plan: &Plan, stone: i32) {
     }
 }
 
+/// Least, best and greatest radius of the line about the Keep itself.
+const INNER: (i32, i32, i32) = (5, 7, 10);
+
 /// A second line close round the Keep for lords who trust in stone. Whether there
 /// is any work on it left.
 fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone: i32) -> bool {
@@ -362,12 +365,12 @@ fn second_line(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, stone:
     let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
     let t = &mut mind.wits.town;
     if t.inner.is_empty() {
-        let Some(ring) = castle::ring(middle, (5, 6, 9), &[0; RAYS], look) else { return false };
+        let Some(ring) = castle::ring(middle, INNER, &castle::round_the_keep(), look) else { return false };
         t.inner = castle::gated(middle, t.front, ring, look);
     }
     let plan = castle::works(middle, &t.inner, look);
     // Houses may have closed the ground meanwhile; then there is no second line.
-    if castle::holds(middle, &plan, look, 12) != (true, true) {
+    if castle::holds(middle, &plan, look, INNER.2 + 4) != (true, true) {
         return false;
     }
     let gate = plan.gates.first().copied();

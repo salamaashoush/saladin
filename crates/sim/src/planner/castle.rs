@@ -376,47 +376,41 @@ fn tower(out: &mut Vec<Piece>, taken: &mut Vec<Tile>, on: Tile, plot: &impl Fn(T
     out.push(Piece { kind: BuildingKind::Tower, at, facing: 0 });
 }
 
+/// Tiles from the middle of the Keep to the lane about its foot.
+const LANE: i32 = crate::map::KEEP_FOOTPRINT / 2 + 1;
+
+/// The least radius on every ray of a line close about the Keep, which leaves the
+/// lane at its foot open round every corner.
+pub fn round_the_keep() -> [u8; RAYS] {
+    std::array::from_fn(|i| {
+        let clear = |r: &u8| {
+            let t = on_ray(Tile::new(0, 0), i, i32::from(*r));
+            t.tx.abs().max(t.ty.abs()) > LANE + 1
+        };
+        (0..=u8::MAX).find(clear).unwrap_or(u8::MAX)
+    })
+}
+
 /// Whether the finished line shuts the Keep in with its gates barred, and still
-/// lets people out with them open. A line is worth its stone only when both hold.
+/// lets out whoever stands at any side of it with them open. A line is worth its
+/// stone only when both hold.
 pub fn holds(keep: Tile, w: &Works, plot: impl Fn(Tile) -> Plot, reach: i32) -> (bool, bool) {
     let mut wall: Vec<Tile> = w.bricks.clone();
     let covers = |p: &Piece| crate::placement::covered(p.kind, p.at, p.facing);
     wall.extend(w.towers.iter().flat_map(covers));
     wall.sort_unstable();
-    let gates: Vec<Tile> = w.gates.iter().flat_map(covers).collect();
-    let side = (reach * 2 + 1) as usize;
-    let out = |barred: bool| {
-        let index = |t: Tile| {
-            let (x, y) = (t.tx - keep.tx + reach, t.ty - keep.ty + reach);
-            (y as usize) * side + x as usize
-        };
-        let mut seen = vec![false; side * side];
-        let foot = crate::map::KEEP_FOOTPRINT / 2 + 1;
-        let mut line: Vec<Tile> = (-foot..=foot)
-            .flat_map(|y| (-foot..=foot).map(move |x| (x, y)))
-            .filter(|&(x, y): &(i32, i32)| x.abs().max(y.abs()) == foot)
-            .map(|(x, y)| keep.step(x, y))
-            .filter(|&t| plot(t) != Plot::Shut)
-            .collect();
-        while let Some(t) = line.pop() {
-            if (t.tx - keep.tx).abs().max((t.ty - keep.ty).abs()) >= reach {
-                return true;
-            }
-            if std::mem::replace(&mut seen[index(t)], true) {
-                continue;
-            }
-            for (dx, dy) in STAIR_FOOT {
-                let n = t.step(dx, dy);
-                let gate = gates.contains(&n);
-                let shut = plot(n) == Plot::Shut || wall.binary_search(&n).is_ok() || (gate && barred);
-                if !shut {
-                    line.push(n);
-                }
-            }
-        }
-        false
+    let mut barred = wall.clone();
+    barred.extend(w.gates.iter().flat_map(covers));
+    barred.sort_unstable();
+    let edge = |r: i32| (-r..=r).flat_map(move |k| [(k, -r), (k, r), (-r, k), (r, k)]).map(|(x, y)| keep.step(x, y));
+    let from_outside = |shut: &[Tile]| {
+        let open = |t: Tile| plot(t) != Plot::Shut && shut.binary_search(&t).is_err();
+        let far = Steps::from(edge(reach), keep, reach, open);
+        edge(LANE).filter(|&t| far.to(t) != u16::MAX).collect::<Vec<Tile>>()
     };
-    (!out(true), out(false))
+    let (free, let_in, stormed) = (from_outside(&[]), from_outside(&wall), from_outside(&barred));
+    let out = free.iter().filter(|t| wall.binary_search(t).is_err()).all(|t| let_in.contains(t));
+    (stormed.is_empty(), out && !let_in.is_empty())
 }
 
 #[cfg(test)]
@@ -529,6 +523,20 @@ mod tests {
 
     /// A cliff east of the Keep with one pass in it, too steep for a gate, and
     /// all the wood behind it.
+    #[test]
+    fn a_line_close_about_the_keep_leaves_the_way_round_it_open() {
+        let off = |t: Tile| (t.tx - KEEP.tx).abs().max((t.ty - KEEP.ty).abs());
+        let plot = |t: Tile| if off(t) < LANE { Plot::Shut } else { Plot::Free };
+        let draw = |front, ring| works(KEEP, &gated(KEEP, front, ring, plot), plot);
+        for front in 0..4 {
+            let w = draw(front, ring(KEEP, (5, 7, 10), &round_the_keep(), plot).unwrap());
+            assert_eq!(holds(KEEP, &w, plot, 14), (true, true), "front {front}");
+            assert!(w.bricks.iter().all(|&t| off(t) > LANE), "front {front}: a wall on the lane");
+        }
+        // Drawn round, it cuts the corners of the lane and shuts a side in.
+        assert_eq!(holds(KEEP, &draw(0, vec![5; RAYS]), plot, 14), (true, false));
+    }
+
     #[test]
     fn a_line_that_shuts_the_town_off_from_its_wood_is_told_apart() {
         let pass = |t: Tile| t.tx == KEEP.tx + 20 && (t.ty - KEEP.ty).abs() < 2;
