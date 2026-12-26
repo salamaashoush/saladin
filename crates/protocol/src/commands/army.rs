@@ -1,8 +1,8 @@
 use super::ward::{Ward, stretches};
 use super::*;
-use saladin_sim::battle_line::{self, Station, battle_line};
+use saladin_sim::battle_line::{self, Plot, Station, battle_line};
 use saladin_sim::companies::*;
-use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Goods, Order, Shape, Task, dist2, strength_of};
+use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Goods, Layer, Order, Shape, Task, dist2, strength_of};
 
 const MERGE_REACH: Fx = saladin_sim::fx!("12");
 pub(crate) const HONOURS_AT: [u16; 3] = [20, 60, 140];
@@ -195,7 +195,12 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
     let mut last = Why::NoWay;
     let line = battle_line(&muster, at, intent.facing, intent.width, intent.shape);
     let team = get::<Realm>(world, player).map_or(crate::works::NEUTRAL, |r| r.team);
+    let settles = intent.subject == 0 && matches!(intent.task, Task::March | Task::Advance);
+    let posted = if settles { posted(world, team, at, &muster) } else { Vec::new() };
     let mut ward = if intent.subject == 0 { Ward::round(world, team, at, &line) } else { None };
+    if let Some(ward) = &mut ward {
+        ward.settle(&posted);
+    }
     let climbs = intent.task == Task::Occupy;
     let mut walls = if climbs { stretches(world, player, intent.subject, &muster) } else { Vec::new() };
     for mut s in line {
@@ -228,7 +233,65 @@ pub fn stations(world: &World, player: u64, ids: Vec<u64>, intent: &Intent) -> R
         s.facing %= saladin_sim::formation::HEADINGS as u8;
         out.push((*m, s));
     }
+    if ward.is_none() {
+        make_room(world, &posted, intent.shape, &mut out);
+    }
     if out.is_empty() { Err(last) } else { Ok(out) }
+}
+
+/// Tiles from where a line goes within which others may stand in its way.
+const ABOUT: Fx = saladin_sim::fx!("40");
+
+/// Companies of the same side that stand about `at` or were sent there before,
+/// at their places.
+fn posted(world: &World, team: u8, at: V2, but: &[battle_line::Muster]) -> Vec<(battle_line::Muster, Station, Shape)> {
+    let Some(mut all) = world.try_query::<(&GameId, &Owner, &Company, &Orders, &Route)>() else { return Vec::new() };
+    let mut out: Vec<_> = all
+        .iter(world)
+        .filter(|(id, owner, _, _, route)| {
+            route.layer == Layer::Ground
+                && but.iter().all(|m| m.id != id.0)
+                && get::<Realm>(world, owner.0).is_some_and(|r| r.team == team)
+        })
+        .filter_map(|(id, _, company, orders, route)| {
+            let last = orders.queue.last().unwrap_or(&orders.now);
+            let stays = last.subject == 0 && matches!(last.task, Task::March | Task::Advance | Task::Hold);
+            if !stays || dist2(last.at, at) > ABOUT * ABOUT {
+                return None;
+            }
+            let men = men_of(world, id.0).len() as i32;
+            let files = if last.files == 0 { battle_line::default_files(men) } else { last.files };
+            let m = battle_line::Muster { id: id.0, kind: company.kind, men, pos: route.anchor };
+            Some((m, Station { id: id.0, at: last.at, facing: last.facing, files }, last.shape))
+        })
+        .collect();
+    out.sort_unstable_by_key(|p| p.0.id);
+    out
+}
+
+/// Companies already posted keep their ground: whoever is sent there stands
+/// beside them and not in their ranks.
+fn make_room(world: &World, posted: &[(battle_line::Muster, Station, Shape)], shape: Shape, line: &mut [(battle_line::Muster, Station)]) {
+    let map = world.resource::<Map>();
+    let works = world.resource::<Works>();
+    let domain = |m: &battle_line::Muster| company_def(m.kind).domain;
+    let plots: Vec<(Domain, Plot)> =
+        posted.iter().map(|(m, s, shape)| (domain(m), Plot::of(m.kind, m.men, *shape, s))).collect();
+    for i in 0..line.len() {
+        let (m, s) = line[i];
+        let sort = domain(&m);
+        let mut taken: Vec<Plot> = plots.iter().filter(|p| p.0 == sort).map(|p| p.1).collect();
+        let here = Plot::of(m.kind, m.men, shape, &s);
+        if !taken.iter().any(|t| t.meets(&here)) {
+            continue;
+        }
+        let ours = line.iter().filter(|(o, _)| o.id != m.id && domain(o) == sort);
+        taken.extend(ours.map(|(o, s)| Plot::of(o.kind, o.men, shape, s)));
+        let open = |p: V2| {
+            map.nearest_reachable(sort, m.pos, p, 0) == Some(p) && (sort == Domain::Sea || works.cell(Tile::under(p)).is_none())
+        };
+        line[i].1 = battle_line::beside(m.kind, m.men, shape, s, &taken, open);
+    }
 }
 
 fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: bool) -> Result<(), Why> {

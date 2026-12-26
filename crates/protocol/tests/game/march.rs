@@ -413,3 +413,32 @@ fn a_house_that_goes_up_among_the_men_does_not_keep_them() {
         assert_eq!(left, 0, "{left} men left behind, mill over {over}");
     }
 }
+
+#[test]
+fn companies_sent_one_after_another_to_one_place_do_not_stand_in_each_others_ranks() {
+    use CompanyKind::*;
+    for walls in [false, true] {
+        let mut app = meadow(70);
+        if walls {
+            for x in (26..56).filter(|x| *x != 40) {
+                build(&mut app, 1, BuildingKind::Wall, (x, 22), 0);
+            }
+        }
+        let kinds = [Knights, Knights, Sergeants, Ram, Knights, Crossbows];
+        let ids: Vec<u64> =
+            kinds.iter().enumerate().map(|(n, &k)| raise(&mut app, 1, k, (10 + 10 * n as i32, 58), 0)).collect();
+        for &id in &ids {
+            send(&mut app, 1, &[id], Task::March, (40, 32));
+            tick(&mut app, 20);
+        }
+        tick(&mut app, 60 * 20);
+        for (n, &a) in ids.iter().enumerate() {
+            assert!(part::<Route>(&app, a).arrived, "{:?} never got there", kinds[n]);
+            for (m, &b) in ids.iter().enumerate().skip(n + 1) {
+                let near = bodies(&app, a).iter().map(|p| bodies(&app, b).iter().map(|q| dist(p.pos, q.pos)).min().unwrap()).min().unwrap();
+                let room = (pitch(kinds[n]) + pitch(kinds[m])) / 2;
+                assert!(near > room * fx!("0.7"), "{:?} and {:?} stand {near} apart, walls: {walls}", kinds[n], kinds[m]);
+            }
+        }
+    }
+}

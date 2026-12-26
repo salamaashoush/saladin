@@ -4,14 +4,16 @@
 
 use super::*;
 use saladin_sim::battle_line::{Muster, Station, pitch, slot_at};
+use saladin_sim::companies::company_def;
 use saladin_sim::structures::joins_walls;
 use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Layer, Shape, Task, Tile, dist2, fx};
 
 /// Tiles looked round about beyond the outermost place asked for.
 const MARGIN: i32 = 4;
 const WIDEST: i32 = 30;
-/// Men closer than this have no room.
-const ELBOWS: Fx = fx!("0.5");
+/// Men of two companies stand no closer than this share of the room they have in
+/// their own ranks.
+const ELBOWS: Fx = fx!("0.8");
 /// Tiles between companies sent at one stretch of wall.
 const ABREAST: i32 = 5;
 
@@ -26,7 +28,8 @@ pub(super) struct Ward {
     steps: Vec<Option<u16>>,
     /// Tiles in the order they were come upon.
     tiles: Vec<Tile>,
-    taken: Vec<V2>,
+    /// Where men stand already, and the room each has to himself.
+    taken: Vec<(V2, Fx)>,
 }
 
 impl Ward {
@@ -94,10 +97,22 @@ impl Ward {
         (0..n).map(move |slot| slot_at(at, facing, shape, slot, n, files, wide))
     }
 
+    /// Those who are here already keep their places.
+    pub fn settle(&mut self, posted: &[(Muster, Station, Shape)]) {
+        for (m, s, shape) in posted.iter().filter(|p| company_def(p.0.kind).domain == Domain::Land) {
+            self.taken.extend(Ward::men(m, s, *shape).map(|p| (p, pitch(m.kind))));
+        }
+    }
+
     /// Men of this company who would find no room there.
     fn crowded(&self, m: &Muster, s: &Station, shape: Shape) -> usize {
+        let own = pitch(m.kind);
+        let near = |(o, room): (V2, Fx), p: V2| {
+            let apart = (own + room) / 2 * ELBOWS;
+            dist2(o, p) < apart * apart
+        };
         Ward::men(m, s, shape)
-            .filter(|&p| !self.holds(p) || self.taken.iter().any(|&o| dist2(o, p) < ELBOWS * ELBOWS))
+            .filter(|&p| !self.holds(p) || self.taken.iter().any(|&o| near(o, p)))
             .count()
     }
 
@@ -123,7 +138,7 @@ impl Ward {
                 }
             }
         }
-        self.taken.extend(Ward::men(m, &best.1, shape));
+        self.taken.extend(Ward::men(m, &best.1, shape).map(|p| (p, pitch(m.kind))));
         best.1
     }
 }

@@ -207,6 +207,63 @@ pub fn battle_line(companies: &[Muster], at: V2, facing: Option<u8>, width: Fx, 
     out
 }
 
+/// The ground a company covers when it stands at its station.
+#[derive(Clone, Copy, Debug)]
+pub struct Plot {
+    middle: V2,
+    facing: u8,
+    /// Half its front, and half its depth.
+    half: V2,
+}
+
+impl Plot {
+    pub fn of(kind: CompanyKind, men: i32, shape: Shape, s: &Station) -> Plot {
+        let pitch = pitch(kind);
+        let slots = (0..men.max(1)).map(|n| slot_offset(shape, n, men, s.files, pitch));
+        let (mut wide, mut deep) = (Fx::ZERO, Fx::ZERO);
+        for o in slots {
+            (wide, deep) = (wide.max(o.x.abs()), deep.max(-o.y));
+        }
+        let middle = s.at.add(rotate(V2::new(Fx::ZERO, -deep / 2), s.facing));
+        Plot { middle, facing: s.facing, half: V2::new(wide + pitch / 2, (deep + pitch) / 2) }
+    }
+
+    /// Two boxes are apart when a line along a side of one parts them.
+    pub fn meets(&self, other: &Plot) -> bool {
+        let off = other.middle.sub(self.middle);
+        let dot = |a: V2, b: V2| a.x * b.x + a.y * b.y;
+        let (ours, theirs) = (heading_axes(self.facing), heading_axes(other.facing));
+        let reach = |p: &Plot, axes: (V2, V2), n: V2| p.half.y * dot(axes.0, n).abs() + p.half.x * dot(axes.1, n).abs();
+        [ours.0, ours.1, theirs.0, theirs.1]
+            .into_iter()
+            .all(|n| dot(off, n).abs() < reach(self, ours, n) + reach(other, theirs, n))
+    }
+}
+
+/// Tiles a company moves over at most to leave others their ground.
+const ASIDE: i32 = 8;
+
+/// The place nearest to `s` where a company stands clear of all in `taken`, or
+/// `s` itself when they leave none. Beside them comes before behind them.
+pub fn beside(kind: CompanyKind, men: i32, shape: Shape, s: Station, taken: &[Plot], open: impl Fn(V2) -> bool) -> Station {
+    let here = Plot::of(kind, men, shape, &s);
+    let clear = |to: &Station| {
+        let plot = Plot { middle: here.middle.add(to.at.sub(s.at)), ..here };
+        !taken.iter().any(|t| t.meets(&plot))
+    };
+    if clear(&s) {
+        return s;
+    }
+    let mut spots: Vec<(i32, i32)> = (-ASIDE..=ASIDE).flat_map(|x| (-ASIDE..=ASIDE).map(move |y| (x, y))).collect();
+    spots.retain(|&(x, y)| x * x + y * y <= ASIDE * ASIDE);
+    spots.sort_by_key(|&(x, y)| (x * x + 2 * y * y, y > 0, y.abs(), x));
+    spots
+        .into_iter()
+        .map(|(x, y)| Station { at: s.at.add(rotate(V2::new(Fx::from_num(x), Fx::from_num(y)), s.facing)), ..s })
+        .find(|s| open(s.at) && clear(s))
+        .unwrap_or(s)
+}
+
 /// Pace for each company of a line, so that a group standing together arrives
 /// together: the last to come goes at the pace of the slowest or better, and
 /// nobody dawdles below four fifths of that.
@@ -368,5 +425,23 @@ mod tests {
         let mut few = vec![3, 9];
         close_up(&mut few, 6);
         assert_eq!(few, [1, 0]);
+    }
+
+    #[test]
+    fn companies_sent_one_by_one_to_a_place_stand_side_by_side() {
+        let at = V2::new(Fx::from_num(50), Fx::from_num(50));
+        let kinds = [CompanyKind::Knights, CompanyKind::Ram, CompanyKind::Knights, CompanyKind::Sergeants, CompanyKind::Crossbows];
+        for facing in 0..crate::formation::HEADINGS as u8 {
+            let mut taken: Vec<Plot> = Vec::new();
+            for (n, kind) in kinds.into_iter().enumerate() {
+                let men = i32::from(company_def(kind).men);
+                let s = Station { id: n as u64, at, facing: (facing + n as u8) % crate::formation::HEADINGS as u8, files: default_files(men) };
+                let s = beside(kind, men, Shape::Line, s, &taken, |_| true);
+                let plot = Plot::of(kind, men, Shape::Line, &s);
+                assert!(!taken.iter().any(|t| t.meets(&plot)), "{kind:?} stands in another's ranks");
+                assert!(n > 0 || s.at == at, "the first stands where he was sent");
+                taken.push(plot);
+            }
+        }
     }
 }
