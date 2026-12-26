@@ -1,14 +1,7 @@
 use crate::math::Fx;
 
-/// Deterministic PRNG + spatial hash. Ported from the TS game's `rng.ts`, but
-/// kept in clean u32 wrapping arithmetic (the TS version leaned on JS f64 quirks
-/// in `hash2`). Parity with the TS game is NOT required — only internal
-/// determinism across every Rust client, which pure integer ops guarantee.
-///
-/// Float outputs from the original are replaced by exact fixed-point in [0,1):
-/// a u32 `v` maps to `Fx::from_bits(v as i64)` == v / 2^32, with no division.
-
-/// mulberry32 — a 32-bit counter PRNG.
+/// mulberry32, a 32-bit counter PRNG. Pure integer steps, so every client draws the
+/// same numbers; fractions in [0, 1) take the word as the bits below the point.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rng {
     a: u32,

@@ -367,6 +367,42 @@ pub fn lost(keep: Tile, w: &Works, plot: impl Fn(Tile) -> Plot, deposits: &[Tile
     }
 }
 
+/// Rays a new gate keeps from those there are.
+const GATES_APART: usize = 6;
+
+/// One more gate for a wall that stands, where it opens the way to the most
+/// deposits this wall has shut off. `None` while the town can spare them.
+pub fn side_gate(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot + Copy, deposits: &[Tile], reach: i32) -> Option<(u8, Tile)> {
+    let now = lost(keep, &works(keep, line, plot), plot, deposits);
+    if !now.sorely() {
+        return None;
+    }
+    let near = |t: Tile| now.across.iter().any(|a| (a.tx - t.tx).abs().max((a.ty - t.ty).abs()) <= 2);
+    let apart = |i: usize| {
+        line.gates.iter().all(|g| {
+            let off = i.abs_diff(usize::from(g.0));
+            off.min(RAYS - off) >= GATES_APART
+        })
+    };
+    let with = |i: usize| {
+        let middle = on_ray(keep, i, i32::from(line.ring[i]));
+        let q = (i + QUARTER / 2) / QUARTER % 4;
+        let (d, n) = (STAIR_FOOT[q], STAIR_FOOT[(q + 1) % 4]);
+        let clear = (-GATE_HALF..=GATE_HALF).all(|k| plot(middle.step(n.0 * k, n.1 * k)) == Plot::Free)
+            && (-2..=2).all(|k| plot(middle.step(d.0 * k, d.1 * k)) == Plot::Free);
+        if !near(middle) || !clear {
+            return None;
+        }
+        let mut more = line.clone();
+        more.gates.push((i as u8, middle));
+        let w = works(keep, &more, plot);
+        let gone = lost(keep, &w, plot, deposits).gone;
+        (gone < now.gone && holds(keep, &w, plot, reach) == (true, true)).then_some((gone, i, middle))
+    };
+    let best = (0..RAYS).filter(|&i| apart(i)).filter_map(with).min()?;
+    Some((best.1 as u8, best.2))
+}
+
 /// Tiles between the wall and what is dug or driven in before it, which leaves
 /// room for the bow of a great tower.
 const BEFORE: i32 = 4;
@@ -594,5 +630,25 @@ mod tests {
         let w = works(KEEP, &line, plot);
         assert_eq!(holds(KEEP, &w, plot, 40), (true, true));
         assert!(!lost(KEEP, &w, plot, &wood).sorely(), "still shut off: {:?}", line.gates);
+    }
+
+    #[test]
+    fn a_wall_that_shuts_off_the_wood_gets_a_gate_on_that_side() {
+        // Woods in a dell that opens on nothing but the town.
+        let rock = |t: Tile| {
+            let (x, y) = (t.tx - KEEP.tx, t.ty - KEEP.ty);
+            x < 0 && y.abs() == 12 || x == -32 && y.abs() <= 12
+        };
+        let plot = |t: Tile| if rock(t) { Plot::Shut } else { Plot::Free };
+        let wood: Vec<Tile> = (-6..6).map(|k| KEEP.step(-26, k)).collect();
+        let mut line = gated(KEEP, 1, ring(KEEP, (13, 16, 20), &[0; RAYS], plot).unwrap(), plot);
+        line.gates.truncate(1);
+        let gone = |l: &Line| lost(KEEP, &works(KEEP, l, plot), plot, &wood).gone;
+        assert_eq!(gone(&line), wood.len());
+        let gate = side_gate(KEEP, &line, plot, &wood, 40).expect("a place for a gate");
+        assert!(gate.1.tx < KEEP.tx - 8, "{gate:?}");
+        line.gates.push(gate);
+        assert_eq!(gone(&line), 0);
+        assert_eq!(side_gate(KEEP, &line, plot, &wood, 40), None);
     }
 }

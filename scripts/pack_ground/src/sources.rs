@@ -15,11 +15,9 @@ pub fn list(layers: &std::path::Path) -> std::io::Result<String> {
 /// build waits for it.
 fn hash(bytes: &[u8]) -> u64 {
     let step = |state: u64, word: u64| (state ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
-    let chunks = bytes.chunks_exact(8);
-    let rest = chunks.remainder().iter().fold(0, |word, byte| word << 8 | u64::from(*byte));
-    let state = chunks.fold(0xcbf2_9ce4_8422_2325, |state, chunk| {
-        step(state, u64::from_le_bytes(chunk.try_into().expect("chunks of eight")))
-    });
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    let rest = rest.iter().fold(0, |word, byte| word << 8 | u64::from(*byte));
+    let state = chunks.iter().fold(0xcbf2_9ce4_8422_2325, |state, chunk| step(state, u64::from_le_bytes(*chunk)));
     step(step(state, rest), bytes.len() as u64)
 }
 

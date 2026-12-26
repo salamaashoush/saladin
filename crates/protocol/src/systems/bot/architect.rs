@@ -189,6 +189,9 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
         second_line(world, desk, h, mind, stone);
         return;
     }
+    if new_way_out(world, desk, h, mind) {
+        return;
+    }
     if !before_the_gate(desk, h, mind, free(Good::Wood))
         && !sally_port(world, desk, h, mind, &promised)
         && !second_line(world, desk, h, mind, stone)
@@ -196,6 +199,26 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
     {
         higher(world, desk, h, &plan, stone);
     }
+}
+
+/// Another gate where the wall has come between the town and what it lives on.
+fn new_way_out(world: &mut World, desk: &Desk, h: &Hand, mind: &mut Mind) -> bool {
+    let kind = BuildingKind::Gatehouse as u8;
+    if mind.wits.town.refused.iter().any(|&(k, at)| k == kind && h.tick < at + SULK) {
+        return false;
+    }
+    let deposits: Vec<Tile> = super::steward::deposits(world, h).into_iter().map(|d| Tile::under(d.1)).collect();
+    let ground = desk.study.ground();
+    let works = world.resource::<Works>();
+    let look = |t: Tile| plot(desk.map, &ground, Some(works), t);
+    let t = &mut mind.wits.town;
+    let Some(gate) = castle::side_gate(Tile::under(h.seat), &t.line, look, &deposits, OUTSIDE) else {
+        t.refused.retain(|r| r.0 != kind);
+        t.refused.push((kind, h.tick));
+        return false;
+    };
+    t.line.gates.push(gate);
+    true
 }
 
 /// A ditch before the main gate for those who trust in stone, and stakes for

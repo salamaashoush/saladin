@@ -3,6 +3,7 @@
 
 use super::work::{Hand, Town, WORK_DT};
 use crate::*;
+use saladin_sim::labour::Wait;
 use saladin_sim::formation::heading_of;
 use saladin_sim::labour::{LAST_HANDS, recruits_for};
 use saladin_sim::structures::BuildingKind;
@@ -44,8 +45,10 @@ fn muster(world: &mut World) {
         let def = company_def(m.kind);
         let men = i32::from(def.men);
         let need = recruits_for(m.kind, men) - recruits_for(m.kind, i32::from(m.out));
-        let enlisted: Vec<Hand> =
-            town.hands.iter().filter(|h| h.s.errand == Errand::Enlisting { at: id }).copied().collect();
+        // Whoever has no way here must not keep the hall waiting for him.
+        let (stranded, enlisted): (Vec<Hand>, Vec<Hand>) =
+            town.hands.iter().filter(|h| h.s.errand == Errand::Enlisting { at: id }).partition(|h| h.host == 0 && h.s.wait == Some(Wait::NoWay));
+        stranded.iter().for_each(|h| send_home(world, h));
         let short = need - enlisted.len() as i32;
         if short > 0 && !town.places[n].feared {
             call_up(world, &mut town, l, id, b.centre(), short);
@@ -92,6 +95,7 @@ fn call_up(world: &mut World, town: &mut Town, l: usize, hall: u64, at: V2, shor
             h.lord == l
                 && !h.s.pinned
                 && h.host == 0
+                && h.s.wait != Some(Wait::NoWay)
                 && !matches!(h.s.errand, Errand::Enlisting { .. } | Errand::Sheltering | Errand::Afloat(_))
         };
         let pick = town.hands.iter_mut().filter(|h| free(h)).min_by_key(|h| {

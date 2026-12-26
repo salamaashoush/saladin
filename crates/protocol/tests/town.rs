@@ -522,6 +522,23 @@ fn men_still_arming_find_no_room_in_a_company_joined_full_and_make_their_own() {
 }
 
 #[test]
+fn a_hall_does_not_wait_for_a_recruit_who_has_no_way_there() {
+    let water: Vec<_> = (0..60).map(|y| (46, y, '~')).collect();
+    let mut app = meadow(&water);
+    grant(&mut app, &EVERYTHING);
+    grant(&mut app, &EVERYTHING);
+    let hall = raise(&mut app, BuildingKind::Barracks, 6, 0);
+    grant(&mut app, &[(Good::Arms, 24)]);
+    // Those over the water are nearer to the hall than the rest.
+    for (n, s) in settlers(app.world_mut()).into_iter().enumerate() {
+        let at = if n < 3 { Tile::new(48, 28 + n as i32) } else { Tile::new(6, 20 + n as i32) };
+        get_mut::<Body>(app.world_mut(), s.0).unwrap().pos = at.centre();
+    }
+    ask(&mut app, C::Raise { at: hall, kind: CompanyKind::Sergeants, count: 1 }).unwrap();
+    until(&mut app, 120, "a company under arms", |w| get::<Yard>(w, hall).unwrap().queue.is_empty());
+}
+
+#[test]
 fn trees_over_the_water_do_not_hide_those_that_can_be_walked_to() {
     let water = (0..60).map(|y| (38, y, '~'));
     let beyond = (0..16).map(|k| (39 + k % 2, 23 + k, 'T'));

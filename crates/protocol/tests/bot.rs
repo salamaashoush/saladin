@@ -10,6 +10,7 @@ use saladin_protocol::systems::bot::{says, story};
 use saladin_protocol::*;
 use saladin_sim::sight::Memory;
 use saladin_sim::mind::{Goal, Method, Reason, Step};
+use saladin_sim::planner::castle::{self, Plot};
 use saladin_sim::*;
 use std::sync::Arc;
 
@@ -829,4 +830,42 @@ fn it_builds_and_musters_on_round_its_camp_when_its_keep_has_fallen() {
     let before = mine(&mut app);
     assert!(within(&mut app, 60, |a| mine(a) > before).is_some(), "nothing is built: {}", told(&app, 1));
     assert!(within(&mut app, 120, |a| !companies(a, 1).is_empty()).is_some(), "nobody is called up: {}", told(&app, 1));
+}
+
+/// A wall stands about the Keep of player 1 and shuts off the only wood, which
+/// lies in a dell that opens on nothing but the town.
+#[test]
+fn it_opens_its_wall_to_the_wood_the_wall_shut_off() {
+    let dell = [(18, 0, 31, 8, '#'), (18, 25, 31, 9, '#'), (48, 8, 1, 17, '#'), (42, 10, 2, 12, 'T')];
+    let map = meadow(&dell);
+    let keep = t(16, 16);
+    let plot = |t: Tile| match map.contains(t) && map.passable(Domain::Land, t) {
+        true if map.nodes().iter().any(|n| Tile::under(n.pos) == t) => Plot::Bad,
+        true => Plot::Free,
+        false => Plot::Shut,
+    };
+    let ring = castle::ring(keep, (9, 11, 12), &[0; castle::RAYS], plot).unwrap();
+    // One gate, on the far side from the wood.
+    let mut line = (0..4).map(|front| castle::gated(keep, front, ring.clone(), plot)).find(|l| l.gates[0].1.tx < keep.tx - 6).unwrap();
+    line.gates.truncate(1);
+    let works = castle::works(keep, &line, plot);
+    let mut app = field(map, &[(hard(Persona::Raider), 0), (Control::Human, 1)]);
+    let w = app.world_mut();
+    for p in works.gates.iter().chain(&works.towers) {
+        raise_piece(w, 1, p.kind, p.at, p.facing, 1);
+    }
+    for &at in &works.bricks {
+        raise_piece(w, 1, BuildingKind::Wall, at, 0, 1);
+    }
+    let town = &mut get_mut::<Mind>(w, 1).unwrap().wits.town;
+    (town.laid, town.keep, town.drawn, town.line) = (true, Some(keep), 1, line);
+    let wood = |app: &mut App| -> i32 { app.world_mut().query::<&Node>().iter(app.world()).filter(|n| n.kind == NodeKind::Timber).map(|n| n.left).sum() };
+    let before = wood(&mut app);
+    let felled = within(&mut app, 1200, |app| {
+        get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 = Goods::of(&[(Good::Wood, 150), (Good::Stone, 300), (Good::Gold, 200), (Good::Food, 200)]);
+        wood(app) < before
+    });
+    let gates = app.world_mut().query::<&Building>().iter(app.world()).filter(|b| b.kind == BuildingKind::Gatehouse).map(|b| b.at).collect::<Vec<_>>();
+    assert!(felled.is_some(), "nobody got to the wood, gates {gates:?}: {}", told(&app, 1));
+    assert_eq!(gates.len(), 2, "{gates:?}");
 }
