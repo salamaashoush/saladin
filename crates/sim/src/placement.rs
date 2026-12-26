@@ -121,6 +121,56 @@ pub fn border(kind: BuildingKind, at: Tile, facing: u8) -> Vec<Tile> {
     out
 }
 
+/// The way round a footprint, tile by tile and through its corners.
+#[derive(Clone, Copy, Debug)]
+pub struct Round {
+    first: Tile,
+    /// Steps along each of two sides.
+    sides: (i32, i32),
+}
+
+impl Round {
+    pub fn of(kind: BuildingKind, at: Tile, facing: u8) -> Round {
+        let (w, d) = turned(structure_def(kind).size, facing);
+        Round { first: at.step(-1, -1), sides: (w + 1, d + 1) }
+    }
+
+    pub fn steps(&self) -> i32 {
+        2 * (self.sides.0 + self.sides.1)
+    }
+
+    pub fn tile(&self, n: i32) -> Tile {
+        let (w, d) = self.sides;
+        let n = n.rem_euclid(self.steps());
+        let (x, y) = match n {
+            _ if n < w => (n, 0),
+            _ if n < w + d => (w, n - w),
+            _ if n < 2 * w + d => (2 * w + d - n, d),
+            _ => (0, self.steps() - n),
+        };
+        self.first.step(x, y)
+    }
+
+    pub fn is_corner(&self, n: i32) -> bool {
+        let (w, d) = self.sides;
+        [0, w, w + d, 2 * w + d].contains(&n.rem_euclid(self.steps()))
+    }
+
+    /// Which of its tiles this is.
+    pub fn find(&self, t: Tile) -> Option<i32> {
+        let (w, d) = self.sides;
+        let (x, y) = (t.tx - self.first.tx, t.ty - self.first.ty);
+        match (x, y) {
+            _ if !(0..=w).contains(&x) || !(0..=d).contains(&y) => None,
+            (x, 0) => Some(x),
+            (x, y) if x == w => Some(w + y),
+            (x, y) if y == d => Some(2 * w + d - x),
+            (0, y) => Some(self.steps() - y),
+            _ => None,
+        }
+    }
+}
+
 /// Dry ground that falls to the water: too steep for a house, and the only
 /// place for a jetty or a wheel, which stand on piles.
 pub fn is_bank(map: &GameMap, t: Tile) -> bool {
@@ -722,6 +772,23 @@ mod tests {
         for thick in 1..=LINE_THICK {
             let round = line_tiles(&ring, thick);
             assert!((1..30).all(|y| round.contains(&Tile::new(0, y))), "a ring {thick} thick does not close");
+        }
+    }
+
+    #[test]
+    fn the_way_round_a_house_goes_from_neighbour_to_neighbour() {
+        for kind in [BuildingKind::House, BuildingKind::Gatehouse, BuildingKind::Keep] {
+            for facing in 0..2 {
+                let (at, sides) = (Tile::new(20, 30), border(kind, Tile::new(20, 30), facing));
+                let round = Round::of(kind, at, facing);
+                for n in 0..round.steps() {
+                    let (t, next) = (round.tile(n), round.tile(n + 1));
+                    assert_eq!((t.tx - next.tx).abs() + (t.ty - next.ty).abs(), 1);
+                    assert_eq!(round.find(t), Some(n));
+                    assert_eq!(sides.contains(&t), !round.is_corner(n));
+                }
+                assert_eq!(round.find(at), None);
+            }
         }
     }
 }

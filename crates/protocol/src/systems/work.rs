@@ -1390,7 +1390,7 @@ impl Town {
         let here = self.dread[l].at(Tile::under(h.body.pos));
         let stride = SETTLER_SPEED * RUN * WORK_DT;
         let aim = Aim { team, place: id, service: false };
-        let next = match self.flow.walk(map, aim, |g| dest.goals(g), h.body.pos, lane(h.id), stride) {
+        let next = match self.flow.walk(map, aim, |g| dest.goals(g), h.body.pos, lane(h.id), stride * pace(h.id)) {
             Walk::There => return self.go_in(world, map, h, id),
             Walk::Step(p) => Some(p),
             Walk::Lost => None,
@@ -1426,7 +1426,7 @@ impl Town {
     fn walk(&mut self, map: &Map, h: &mut Hand, to: Dest) -> bool {
         let team = self.lords[h.lord].team;
         let aim = Aim { team, place: to.id(), service: false };
-        match self.flow.walk(map, aim, |g| to.goals(g), h.body.pos, lane(h.id), SETTLER_SPEED * WORK_DT) {
+        match self.flow.walk(map, aim, |g| to.goals(g), h.body.pos, lane(h.id), SETTLER_SPEED * WORK_DT * pace(h.id)) {
             Walk::There => {
                 h.s.wait = None;
                 true
@@ -1836,7 +1836,7 @@ impl Town {
         if place.raising.is_some() && h.s.calling == Calling::Building {
             self.at_site(map, h, p);
         } else if place.damaged() && h.s.calling == Calling::Building {
-            self.mend(h, p);
+            self.mend(map, h, p);
         } else if place.field.is_some() && h.s.calling == Calling::Farming {
             self.at_field(map, tick, h, p);
         } else if place.shop.is_some() && h.s.calling == calling_at(place.b.kind) {
@@ -1918,6 +1918,36 @@ impl Town {
         h.s.timer = if field.ripe { self.takes(l, REAP_SECS) } else { TEND_SECS * PER_SEC / 4 };
     }
 
+    /// Those who work on one building spread out over as much of the way round it
+    /// as is open: each has a place of his own there, and walks to it.
+    fn take_post(&self, map: &Map, h: &mut Hand, b: &Building) {
+        let round = placement::Round::of(b.kind, b.at, b.facing);
+        let team = self.lords[h.lord].team;
+        let open = |from: i32, to: i32| {
+            let t = round.tile(to);
+            self.flow.walkable(team, t) && map.segment_clear(Domain::Land, round.tile(from).centre(), t.centre())
+        };
+        let next = round.find(Tile::under(h.body.pos)).map(|now| {
+            let back = (1..round.steps()).take_while(|n| open(now - n + 1, now - n)).count() as i32;
+            let on = (1..round.steps() - back).take_while(|n| open(now + n - 1, now + n)).count() as i32;
+            let whole = back + on + 1 == round.steps();
+            let first = if whole { 0 } else { now - back };
+            let own = first + (hash2_u32(h.id as i32, b.at.tx * 1024 + b.at.ty, 11) % (back + on + 1) as u32) as i32;
+            let mut ahead = own - now;
+            if whole && ahead.abs() * 2 > round.steps() {
+                ahead -= ahead.signum() * round.steps();
+            }
+            now + ahead.signum()
+        });
+        let reach = SETTLER_SPEED * WORK_DT * pace(h.id);
+        let to = next.map(|n| round.tile(n).centre().add(lane(h.id)));
+        if let Some(to) = to.filter(|&to| to != h.body.pos && map.segment_clear(Domain::Land, h.body.pos, to)) {
+            Self::stride(h, saladin_sim::step_toward(h.body.pos, to, reach, fx!("0.01")).pos);
+        } else {
+            h.body.heading = saladin_sim::formation::heading_of(b.centre().sub(h.body.pos));
+        }
+    }
+
     fn at_site(&mut self, map: &Map, h: &mut Hand, p: usize) {
         if h.s.timer > 0 {
             h.s.timer -= 1;
@@ -1931,7 +1961,8 @@ impl Town {
         if place.labour_ready() > Fx::ZERO {
             place.crew += 1;
             h.s.wait = None;
-            h.body.heading = saladin_sim::formation::heading_of(place.b.centre().sub(h.body.pos));
+            let b = place.b;
+            self.take_post(map, h, &b);
             return;
         }
         if self.start_site(map, h, p) {
@@ -1951,7 +1982,7 @@ impl Town {
     }
 
     /// A tenth of the hurt at a time, for half the price of what is mended.
-    fn mend(&mut self, h: &mut Hand, p: usize) {
+    fn mend(&mut self, map: &Map, h: &mut Hand, p: usize) {
         if !self.places[p].calm || self.in_danger(&self.places[p]) {
             h.s.wait = Some(Wait::Enemy);
             if !h.s.pinned {
@@ -1963,6 +1994,8 @@ impl Town {
         if h.s.timer > 0 {
             h.s.timer -= 1;
             h.s.wait = None;
+            let b = self.places[p].b;
+            self.take_post(map, h, &b);
             return;
         }
         let place = &self.places[p];
@@ -2270,6 +2303,12 @@ fn lane(id: u64) -> V2 {
     let h = hash2_u32(id as i32, 0, 0x1a9e);
     let part = |v: u32| (Fx::from_num(v % 5) - Fx::from_num(2)) / 8;
     V2::new(part(h), part(h >> 8))
+}
+
+/// How fast he walks beside others, so that those who set out together do not
+/// stay in step.
+fn pace(id: u64) -> Fx {
+    Fx::ONE + (Fx::from_num(hash2_u32(id as i32, 1, 0x1a9e) % 9) - Fx::from_num(4)) / 40
 }
 
 /// The deposit a workshop without a recipe lives on.

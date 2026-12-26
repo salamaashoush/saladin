@@ -1421,3 +1421,23 @@ fn two_worlds_raise_the_same_four_towns_and_so_does_a_loaded_one() {
     assert!(built.iter().all(|&b| b >= 8), "the towns hardly rose: {built:?}");
     assert!(w.query::<&Tally>().iter(w).any(|t| t.raised > 12));
 }
+
+#[test]
+fn masons_stand_round_what_they_build() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &[(Good::Wood, 2_000), (Good::Stone, 2_000), (Good::Gold, 500)]);
+    let at = plot(&mut app, BuildingKind::Barracks, 9, 2);
+    ask(&mut app, C::Build { kind: BuildingKind::Barracks, at, facing: 0 }).unwrap();
+    let mut most = 0;
+    for _ in 0..240 {
+        run(&mut app, 10);
+        let at: Vec<V2> = settlers(app.world_mut())
+            .into_iter()
+            .filter(|(.., s, _)| s.errand == Errand::Working && s.calling == Calling::Building)
+            .map(|s| s.1)
+            .collect();
+        let alone = |n: usize| at[n + 1..].iter().all(|o| dist(at[n], *o) > Fx::ONE);
+        most = most.max(if (0..at.len()).all(alone) { at.len() } else { 0 });
+    }
+    assert!(most >= 3, "at best {most} masons had room to swing a hammer");
+}
