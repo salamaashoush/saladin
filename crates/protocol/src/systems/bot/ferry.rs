@@ -305,4 +305,21 @@ mod tests {
             get_mut::<Orders>(w, under_way).unwrap().now = Order::stand(h.seat, 0, 0);
         }
     }
+
+    #[test]
+    fn an_escort_stays_with_one_of_two_ships_side_by_side() {
+        let mut app = strait();
+        let w = app.world_mut();
+        let off = Tile::new(90, 44).centre();
+        let pair = [89, 91].map(|x| raise_company(w, 1, CompanyKind::Barge, 1, Tile::new(x, 44).centre(), 0));
+        for id in pair {
+            get_mut::<Orders>(w, id).unwrap().now = Order { task: Task::March, ..Order::stand(off, 0, 0) };
+        }
+        let galley = raise_company(w, 1, CompanyKind::Galley, 1, Tile::new(88, 45).centre(), 0);
+        for with in pair {
+            get_mut::<Orders>(w, galley).unwrap().now = Order { task: Task::Guard, subject: with, ..Order::stand(off, 0, 0) };
+            let h = Hand::read(w, 1);
+            assert_eq!(fleet::bound(&h, h.seat).map(|s| s.id), Some(with));
+        }
+    }
 }

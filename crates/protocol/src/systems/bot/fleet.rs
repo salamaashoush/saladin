@@ -61,9 +61,11 @@ pub fn open_sea(h: &Hand, mind: &Mind) -> bool {
 }
 
 /// A transport on her way to where men wait for her, as easy to sink as a full one.
-fn bound(h: &Hand, home: V2) -> Option<&Own> {
+pub fn bound(h: &Hand, home: V2) -> Option<&Own> {
     let away = |s: &&Own| s.order.task == Task::March && dist(s.order.at, home) > WATCH;
-    h.hulls.iter().filter(away).min_by_key(|s| (dist(s.at, home), s.id))
+    // Of two that lie side by side they stay with the one they came with.
+    let other = |s: &Own| !h.fleet.iter().any(|g| g.order.task == Task::Guard && g.order.subject == s.id);
+    h.hulls.iter().filter(away).min_by_key(|s| (other(s), dist(s.at, home), s.id))
 }
 
 /// Warships he has reason to build: a pair to cover the crossing, and never fewer
