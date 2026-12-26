@@ -75,6 +75,7 @@ pub fn march(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     guard(desk, h, mind);
     garrison(desk, h, mind);
     dig_to_meet(world, desk, h, mind);
+    sally(desk, h, mind);
     man_walls(world, desk, h, mind);
     rejoin(desk, h, mind);
     if mind.plan.is_none() {
@@ -1024,6 +1025,82 @@ fn dig_to_meet(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         let wins = pct(&near.iter().map(|b| b.band()).collect::<Vec<_>>(), &foes) >= SORTIE && way_out(world, h, inside, mine.mouth);
         let (task, at) = if wins { (Task::Advance, mine.mouth) } else { (Task::March, inside) };
         send(desk, h, mind, &ids, Bid { post: Post::Countermine, task, at: at.centre(), subject: id }, &[]);
+    }
+}
+
+/// Tiles from the mouth of a sally port within which something is worth going
+/// out for.
+const POUNCE: Fx = fx!("18");
+/// Tiles round the prey within which others would come to its help.
+const ESCORT: Fx = fx!("8");
+/// Courage below which a company that has gone out turns home.
+const SPENT: i32 = 45;
+
+/// What stands before the walls within reach of a sally port and does badly at
+/// arm's length: engines first, then bows. With the chance `with` has there.
+fn prey(h: &Hand, mind: &Mind, port: V2, with: &Own) -> Option<(u64, V2, u8)> {
+    mind.sightings
+        .iter()
+        .filter(|s| !s.lost && h.tick - s.tick <= FRESH * 2 && dist2(s.at, port) <= POUNCE * POUNCE && !h.walled(s.at, port))
+        .filter_map(|s| {
+            let Seen::Company { kind, .. } = s.what else { return None };
+            let order = match company_def(kind).role {
+                Role::Engine => 0,
+                Role::Missile => 1,
+                _ => return None,
+            };
+            let chance = pct(&[with.band()], &foes_near(h, mind, s.at, ESCORT, FRESH * 2));
+            Some(((order, dist2(s.at, port), s.id), (s.id, s.at, chance)))
+        })
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, prey)| prey)
+}
+
+/// A company goes under the ground from the Keep to the sally port, falls on the
+/// engines from behind, and is home again before the host has turned round.
+fn sally(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+    let ports: Vec<(u64, V2)> = h.standing(BuildingKind::Postern).map(|p| (p.id, p.b.centre())).collect();
+    mind.wits.duties.retain(|d| d.post != Post::Sally || h.keep.is_some() && ports.iter().any(|p| p.0 == d.subject));
+    let Some((keep, _)) = h.keep else { return };
+    let nerve = h.ch.nerve;
+    for &(port, mouth) in &ports {
+        let on = mind.wits.duties.iter().find(|d| d.post == Post::Sally && d.subject == port).copied();
+        let Some(d) = on else {
+            let fit = |b: &&Own| {
+                !b.broken && b.points() >= fx!("0.6") && b.nerve >= 60 && company_def(b.kind).role == Role::Foot
+                    && free_for_plan(mind, b.id)
+                    && (b.host == keep || b.host == 0 && dist(b.at, h.seat) < HOME && h.walled(b.at, mouth) && !fights(h, mind, b))
+            };
+            let goes = h.bands.iter().filter(fit).filter_map(|b| {
+                let (_, at, chance) = prey(h, mind, mouth, b)?;
+                (chance >= nerve).then_some((std::cmp::Reverse(chance), dist2(b.at, h.seat), b.id, at))
+            });
+            if let Some((.., id, at)) = goes.min_by_key(|g| (g.0, g.1, g.2)) {
+                assign(mind, id, Post::Sally, at, port, h.tick);
+            }
+            continue;
+        };
+        let Some(b) = h.band(d.company) else { continue };
+        let homeward = d.at == mouth;
+        let out = b.host == 0 && dist2(b.at, mouth) < dist2(b.at, h.seat);
+        let mark = prey(h, mind, mouth, b).filter(|p| p.2.saturating_add(20) >= nerve && b.nerve >= SPENT && b.points() >= fx!("0.3"));
+        let home = homeward || mark.is_none();
+        if home && !out && b.host != port {
+            mind.wits.duties.retain(|d| d.company != b.id);
+            continue;
+        }
+        let at = mark.filter(|_| !home).map_or(mouth, |m| m.1);
+        if let Some(d) = mind.wits.duties.iter_mut().find(|d| d.company == b.id) {
+            (d.at, d.stood) = (at, (b.at, 0));
+        }
+        let intent = match mark.filter(|_| !home && (out || b.host == port)) {
+            Some((foe, ..)) => Intent { subject: foe, ..Intent::to(Task::Attack, at) },
+            None if out || b.host == port || b.host == keep && b.inside => Intent { subject: port, ..Intent::to(Task::Occupy, mouth) },
+            None => Intent { subject: keep, ..Intent::to(Task::Occupy, h.seat) },
+        };
+        if !b.broken && (b.order.task, b.order.subject) != (intent.task, intent.subject) {
+            desk.orders.push(PlayerCommand::Order { companies: vec![b.id], intent, queued: false });
+        }
     }
 }
 

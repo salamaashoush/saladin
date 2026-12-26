@@ -303,6 +303,8 @@ u8_enum!(Post {
     Parapet = 9,
     /// Digs to meet whoever digs under the walls.
     Countermine = 10,
+    /// Goes out by the sally port at the engines before the walls, and home.
+    Sally = 11,
 } default Reserve);
 
 /// Where a company belongs in the present scheme.

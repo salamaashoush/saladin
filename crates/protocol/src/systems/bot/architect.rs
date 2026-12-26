@@ -12,7 +12,7 @@ use saladin_sim::planner::castle::{self, Plot, RAYS, Works as Plan};
 use saladin_sim::planner::odds::points;
 use saladin_sim::planner::town;
 use saladin_sim::structures::{Footing, Pen};
-use saladin_sim::{BuildState, BuildingKind, Domain, Good, Tile, dist2, structure_def};
+use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Good, Tile, V2, dist2, structure_def};
 
 /// Tiles from the Keep within which the line must hold.
 const OUTSIDE: i32 = 34;
@@ -154,6 +154,7 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
         return;
     }
     if !before_the_gate(desk, h, mind, free(Good::Wood))
+        && !sally_port(world, desk, h, mind, &promised)
         && !second_line(world, desk, h, mind, stone)
         && !great_tower(world, desk, h, mind, &plan, stone, free(Good::Iron))
     {
@@ -178,6 +179,51 @@ fn before_the_gate(desk: &mut Desk, h: &Hand, mind: &mut Mind, wood: i32) -> boo
     t.snags.push(line[0]);
     desk.orders.push(PlayerCommand::Draw { kind, corners: line, thick: 1, level: 1, towers: false });
     true
+}
+
+/// Tiles beyond the wall at which a sally port comes up: behind the engines of
+/// whoever lays siege.
+const BEHIND: i32 = 10;
+/// Tiles round the best place in which another will do.
+const NEAR: i32 = 5;
+
+/// A hidden door for those with a mind for it, off to one side of the way the
+/// nearest enemy comes. Whether there is work on it left.
+fn sally_port(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, promised: &saladin_sim::Goods) -> bool {
+    let kind = BuildingKind::Postern;
+    let price = structure_def(kind).price;
+    if !h.sly(35) || h.buildings.iter().any(|p| p.b.kind == kind) {
+        return false;
+    }
+    let rival = mind.wits.rivals.iter().min_by_key(|r| (dist2(r.seat.centre(), h.seat), r.player));
+    let Some(foe) = rival.map(|r| r.came_by.unwrap_or(r.seat).centre()) else { return false };
+    let t = &mut mind.wits.town;
+    let Some(wall) = t.line.ring.iter().copied().max() else { return false };
+    let way = foe.sub(h.seat);
+    let far = way.len();
+    if far < 1 {
+        return false;
+    }
+    let out = Fx::from_num(i32::from(wall) + BEHIND);
+    let (x, y) = (way.x / far * out, way.y / far * out);
+    let flank = |s: i64| Tile::under(h.seat.add(V2::new((x * 4 - y * 3 * s) / 5, (y * 4 + x * 3 * s) / 5)));
+    for want in [flank(1), flank(-1)] {
+        if t.snags.contains(&want) {
+            continue;
+        }
+        if [Good::Wood, Good::Stone, Good::Iron, Good::Gold].into_iter().any(|g| h.has(g) - promised.get(g) < price.get(g)) {
+            return true;
+        }
+        let round: Vec<Tile> = (-NEAR..=NEAR).flat_map(|x| (-NEAR..=NEAR).map(move |y| want.step(x, y))).collect();
+        let may = crate::commands::check_line(world, h.player, kind, &round);
+        let best = round.into_iter().zip(may).filter(|(t, may)| may.is_ok() && h.walled(t.centre(), h.seat)).map(|(t, _)| t);
+        if let Some(at) = best.min_by_key(|t| (dist2(t.centre(), want.centre()), *t)) {
+            desk.orders.push(PlayerCommand::Build { kind, at, facing: 0 });
+            return true;
+        }
+        t.snags.push(want);
+    }
+    false
 }
 
 /// The towers beside the main gate give way to great ones, which carry engines,

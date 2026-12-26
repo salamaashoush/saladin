@@ -185,7 +185,7 @@ pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
         BuildingKind::GreatWork => ("Raised in three stages, each of which wins Cause. Finished, it drains every enemy.", "Everybody sees it rise, whatever the fog. If it falls, the Cause it won is lost with it."),
         BuildingKind::Orchard => ("Fruit from ground too poor for wheat. Nobody need tend it.", "Young trees take their time. After that they bear every two and a half minutes, and want hands only at the picking."),
         BuildingKind::Noria => ("Waters every field and orchard within 11 tiles.", "They ripen two fifths sooner. It stands beside a river or a lake, and burns."),
-        BuildingKind::Postern => ("A hidden door in the field. A passage runs from it to your Keep.", "Send a company in the Keep to it and they come out behind the enemy. Send one from outside and it goes home unseen. An enemy finds it only by walking onto it."),
+        BuildingKind::Postern => ("A hidden door in the field with a lookout. A passage runs from it to your Keep.", "Send a company in the Keep to it and they come out behind the enemy. Send one from outside and it goes home unseen. An enemy finds it only by walking onto it."),
         BuildingKind::Stakes => ("Breaks a charge.", "Hidden in tall grass. Men on foot walk through slowly."),
     }
 }

@@ -456,7 +456,6 @@ const DEFS: [StructureDef; BuildingKind::ALL.len()] = [
         labour: crate::fx!("60"),
         footing: Footing::Open,
         garrison: 1,
-        sight: Fx::ZERO,
         ..PLAIN
     },
 ];

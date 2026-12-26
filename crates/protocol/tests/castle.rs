@@ -787,3 +787,24 @@ fn nobody_shoots_from_under_the_ground() {
     }
     until(&mut app, 400, "and once out they shoot", |x| health(x) < fresh);
 }
+
+#[test]
+fn a_company_called_back_with_half_of_it_through_the_door_keeps_its_ranks() {
+    let mut app = field();
+    let keep = keep_of(&mut app, 1);
+    let at = get::<Building>(app.world(), keep).unwrap().centre();
+    let guard = company(&mut app, 1, CompanyKind::Sergeants, t(14, 14));
+    for _ in 0..4 {
+        order(&mut app, 1, guard, Task::Occupy, keep, Tile::under(at));
+        until(&mut app, 600, "some are in", |x| bodies_in(x, guard) > 0);
+        assert!(bodies_in(&app, guard) < commands::men_of(app.world(), guard).len());
+        run(&mut app, 12);
+        order(&mut app, 1, guard, Task::March, 0, t(16, 14));
+        until(&mut app, 600, "all are out", |x| bodies_in(x, guard) == 0);
+        run(&mut app, 60);
+    }
+}
+
+fn bodies_in(app: &App, company: u64) -> usize {
+    commands::men_of(app.world(), company).iter().filter(|m| app.world().get::<Housed>(m.1).is_some()).count()
+}

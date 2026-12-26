@@ -661,3 +661,25 @@ fn a_bell_that_calls_people_in_does_not_ring_for_ever() {
     }
     assert!(shut < 90, "nobody worked for {shut} of 150 seconds: {}", told(&app, 1));
 }
+
+#[test]
+fn it_goes_out_by_the_sally_port_at_the_engines_and_comes_home() {
+    let mut app = against(hard(Persona::Steward));
+    for n in 0..=28 {
+        raise_piece(app.world_mut(), 1, BuildingKind::Wall, t(28, n), 0, 1);
+        if n < 28 {
+            raise_piece(app.world_mut(), 1, BuildingKind::Wall, t(n, 28), 0, 1);
+        }
+    }
+    let port = raise_piece(app.world_mut(), 1, BuildingKind::Postern, t(40, 26), 0, 1);
+    army(&mut app, 1, CompanyKind::Sergeants, 2, 14, 12);
+    army(&mut app, 2, CompanyKind::Mamluks, 6, 38, 8);
+    let engine = company(&mut app, 2, CompanyKind::Mangonel, 42, 22);
+    let out = |a: &mut App| companies(a, 1).iter().any(|&c| at(a, c).is_some_and(|p| dist(p, t(42, 22).centre()) < 8));
+    assert!(within(&mut app, 90, out).is_some(), "nobody went out: {:?}", mind(&app, 1).wits.duties);
+    let gone = |a: &mut App| at(a, engine).is_none();
+    assert!(within(&mut app, 60, gone).is_some(), "the engine still stands");
+    let home = |a: &mut App| companies(a, 1).iter().all(|&c| at(a, c).is_none_or(|p| p.x < 28));
+    assert!(within(&mut app, 90, home).is_some(), "they never came home: {:?}", mind(&app, 1).wits.duties);
+    assert!(get::<Building>(app.world(), port).is_some());
+}

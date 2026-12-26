@@ -31,6 +31,8 @@ pub struct Own {
     pub order: Order,
     /// The building or ship it is in.
     pub host: u64,
+    /// Every man of it is in there.
+    pub inside: bool,
     pub fresh: bool,
     pub honours: u8,
     pub trait_: Option<Trait>,
@@ -252,13 +254,15 @@ fn own(world: &World, id: u64, tick: u64) -> Option<Own> {
     let c = get::<Company>(world, id)?;
     let men = get::<Men>(world, id)?;
     let (mut sum, mut n, mut host) = (V2::ZERO, 0, 0);
-    let (mut hp, mut whole) = (0, 0);
+    let (mut hp, mut whole, mut housed) = (0, 0, 0);
     for e in men.iter() {
         if let Some(b) = world.get::<Body>(e) {
             sum = sum.add(b.pos);
             n += 1;
         }
-        host = world.get::<Housed>(e).map_or(host, |h| h.host);
+        if let Some(h) = world.get::<Housed>(e) {
+            (host, housed) = (h.host, housed + 1);
+        }
         if let Some(h) = world.get::<Health>(e) {
             (hp, whole) = (hp + h.hp.max(0), whole + h.max);
         }
@@ -282,6 +286,7 @@ fn own(world: &World, id: u64, tick: u64) -> Option<Own> {
         fed: supply.fed,
         order: get::<Orders>(world, id)?.now,
         host,
+        inside: housed == n,
         fresh: tick >= drill.ready_at && drill.drill == Drill::None,
         honours: c.honours,
         trait_: c.trait_,

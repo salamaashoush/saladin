@@ -30,8 +30,11 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if foes.is_empty() {
         return;
     }
+    // Whoever has slipped out by the sally port is there for one thing only.
+    let sallies: Vec<u64> = mind.wits.duties.iter().filter(|d| d.post == Post::Sally).map(|d| d.company).collect();
+    let led = |b: &Own| b.host == 0 && !sallies.contains(&b.id);
     let near = |b: &Own| foes.iter().any(|(f, _)| meets(h, b, f));
-    let mut left: Vec<u64> = h.bands.iter().filter(|b| b.host == 0 && near(b)).map(|b| b.id).collect();
+    let mut left: Vec<u64> = h.bands.iter().filter(|b| led(b) && near(b)).map(|b| b.id).collect();
     if left.is_empty() {
         return;
     }
@@ -43,7 +46,7 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         while let Some(&id) = group.get(i) {
             i += 1;
             let Some(at) = h.band(id).map(|b| b.at) else { continue };
-            for b in h.bands.iter().filter(|b| b.host == 0 && dist2(b.at, at) <= TOGETHER * TOGETHER) {
+            for b in h.bands.iter().filter(|b| led(b) && dist2(b.at, at) <= TOGETHER * TOGETHER) {
                 if !group.contains(&b.id) {
                     group.push(b.id);
                 }

@@ -659,12 +659,15 @@ fn under_ground(world: &mut World, field: &Field, band: &Band, men: &[Man], port
 fn step_out(world: &mut World, band: &Band, men: &[Man], host: u64) {
     let Some(b) = get::<Building>(world, host).copied() else { return };
     let Some(door) = door_of(world, &b, band) else { return };
-    if men.iter().all(|m| m.host == host) {
-        for (slot, m) in men.iter().enumerate() {
-            if let Some(mut s) = world.get_mut::<Soldier>(m.entity) {
-                s.slot = slot as u8;
-            }
+    // Those who stayed outside have closed ranks meanwhile, so whoever comes out
+    // falls in behind them.
+    let (outside, within): (Vec<&Man>, Vec<&Man>) = men.iter().partition(|m| m.host == 0);
+    for (slot, m) in outside.iter().chain(&within).enumerate() {
+        if let Some(mut s) = world.get_mut::<Soldier>(m.entity) {
+            s.slot = slot as u8;
         }
+    }
+    if outside.is_empty() {
         if let Some(mut r) = world.get_mut::<Route>(band.entity) {
             // Whatever way was laid before did not start at this door.
             *r = Route { anchor: door, heading: r.heading, ..Route::default() };
