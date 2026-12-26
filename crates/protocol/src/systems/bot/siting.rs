@@ -43,6 +43,7 @@ impl Siting {
             wall: &[],
             mine: &mine,
             deposits: &deposits,
+            outlying: false,
         };
         let Some(near) = near else { return town.lot(kind) };
         let far = |t: &Tile| (t.tx - near.tx).pow(2) + (t.ty - near.ty).pow(2);

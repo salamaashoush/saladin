@@ -267,6 +267,80 @@ pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
     out
 }
 
+/// Tiles a hand walks for a load, and the longest way round to the same place he
+/// still takes.
+const ERRAND: u16 = 45;
+const WAY_ROUND: u16 = 60;
+
+/// Steps to every tile within `reach` of the middle.
+pub struct Steps {
+    middle: Tile,
+    reach: i32,
+    far: Vec<u16>,
+}
+
+impl Steps {
+    pub fn from(starts: impl IntoIterator<Item = Tile>, middle: Tile, reach: i32, open: impl Fn(Tile) -> bool) -> Steps {
+        let side = (reach * 2 + 1) as usize;
+        let mut s = Steps { middle, reach, far: vec![u16::MAX; side * side] };
+        let mut line: std::collections::VecDeque<(Tile, u16)> = starts.into_iter().filter(|&t| open(t)).map(|t| (t, 0)).collect();
+        while let Some((t, n)) = line.pop_front() {
+            let Some(i) = s.index(t).filter(|&i| s.far[i] == u16::MAX) else { continue };
+            s.far[i] = n;
+            line.extend(STAIR_FOOT.iter().map(|d| t.step(d.0, d.1)).filter(|&t| open(t)).map(|t| (t, n + 1)));
+        }
+        s
+    }
+
+    fn index(&self, t: Tile) -> Option<usize> {
+        let (x, y) = (t.tx - self.middle.tx + self.reach, t.ty - self.middle.ty + self.reach);
+        let side = self.reach * 2 + 1;
+        ((0..side).contains(&x) && (0..side).contains(&y)).then_some((y * side + x) as usize)
+    }
+
+    /// `u16::MAX` where nobody can go.
+    pub fn to(&self, t: Tile) -> u16 {
+        self.index(t).map_or(u16::MAX, |i| self.far[i])
+    }
+}
+
+/// What a line would cost the town in deposits it lives on.
+pub struct Lost {
+    /// Deposits in reach of the Keep with no wall, and those of them a finished
+    /// wall puts out of reach.
+    pub had: usize,
+    pub gone: usize,
+    /// The wall that stands in the way to them.
+    pub across: Vec<Tile>,
+}
+
+impl Lost {
+    /// More than a town can spare.
+    pub fn sorely(&self) -> bool {
+        self.gone * 4 > self.had
+    }
+}
+
+pub fn lost(keep: Tile, w: &Works, plot: impl Fn(Tile) -> Plot, deposits: &[Tile]) -> Lost {
+    let mut wall = w.bricks.clone();
+    wall.extend(w.towers.iter().flat_map(|p| crate::placement::covered(p.kind, p.at, p.facing)));
+    wall.sort_unstable();
+    let open = |t: Tile| plot(t) != Plot::Shut;
+    let foot = || {
+        let half = crate::map::KEEP_FOOTPRINT / 2;
+        crate::placement::border(BuildingKind::Keep, keep.step(-half, -half), 0)
+    };
+    let before = Steps::from(foot(), keep, i32::from(ERRAND), open);
+    let after = Steps::from(foot(), keep, i32::from(WAY_ROUND), |t| open(t) && wall.binary_search(&t).is_err());
+    let gone = |t: Tile| before.to(t) <= ERRAND && after.to(t) > WAY_ROUND;
+    let across = wall.iter().copied().filter(|t| STAIR_FOOT.iter().map(|d| t.step(d.0, d.1)).any(|n| wall.binary_search(&n).is_err() && gone(n)));
+    Lost {
+        had: deposits.iter().filter(|&&t| before.to(t) <= ERRAND).count(),
+        gone: deposits.iter().filter(|&&t| gone(t)).count(),
+        across: across.collect(),
+    }
+}
+
 /// Tiles between the wall and what is dug or driven in before it, which leaves
 /// room for the bow of a great tower.
 const BEFORE: i32 = 4;
@@ -451,5 +525,28 @@ mod tests {
                 assert!(line_tiles(s, 1).len() <= crate::placement::LINE_TILES);
             }
         }
+    }
+
+    /// A cliff east of the Keep with one pass in it, too steep for a gate, and
+    /// all the wood behind it.
+    #[test]
+    fn a_line_that_shuts_the_town_off_from_its_wood_is_told_apart() {
+        let pass = |t: Tile| t.tx == KEEP.tx + 20 && (t.ty - KEEP.ty).abs() < 2;
+        let plot = |t: Tile| match t.tx == KEEP.tx + 20 {
+            true if pass(t) => Plot::Rough,
+            true => Plot::Shut,
+            false => Plot::Free,
+        };
+        let wood: Vec<Tile> = (-6..6).map(|k| KEEP.step(26, k)).collect();
+        let plugged = Works { bricks: (-1..=1).map(|k| KEEP.step(20, k)).collect(), ..Works::default() };
+        let cut = lost(KEEP, &plugged, plot, &wood);
+        assert_eq!((cut.had, cut.gone, cut.sorely()), (12, 12, true));
+        assert_eq!(cut.across, plugged.bricks);
+
+        let avoided = |t: Tile| if cut.across.contains(&t) { Plot::Bad } else { plot(t) };
+        let line = gated(KEEP, 1, ring(KEEP, (13, 20, 26), &[0; RAYS], avoided).unwrap(), plot);
+        let w = works(KEEP, &line, plot);
+        assert_eq!(holds(KEEP, &w, plot, 40), (true, true));
+        assert!(!lost(KEEP, &w, plot, &wood).sorely(), "still shut off: {:?}", line.gates);
     }
 }

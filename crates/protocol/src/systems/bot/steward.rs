@@ -12,9 +12,11 @@ use saladin_sim::planner::castle::{self, Piece as Lot};
 use saladin_sim::planner::odds::{Band, points, power};
 use saladin_sim::planner::town::{self, KINDS, Labour, State, Town};
 use saladin_sim::sight::Memory;
-use saladin_sim::structures::Pen;
+use saladin_sim::fortress::STAIR_FOOT;
+use saladin_sim::placement::border;
+use saladin_sim::structures::{Footing, Pen};
 use saladin_sim::{
-    BuildState, BuildingKind, CompanyKind, Fx, Good, Goods, Grant, NodeKind, Persona, Ration, SiteKind, Tax, Tile, V2, Wait,
+    BuildState, BuildingKind, CompanyKind, Domain, Fx, Good, Goods, Grant, NodeKind, Persona, Ration, SiteKind, Tax, Tile, V2, Wait,
     company_def, dist2, fx, structure_def,
 };
 
@@ -155,6 +157,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         honours(desk, h);
         return;
     }
+    let groves = groves(world, desk, h);
     let state = State {
         side: h.side,
         persona: h.persona,
@@ -173,6 +176,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         herds: near(NodeKind::Herd),
         fish: near(NodeKind::Fish),
         stream: water_near(world, keep.at),
+        felled: groves.is_some(),
         crammed: h.has(Good::Wood).max(h.has(Good::Stone)) * 10 > room * 8,
         idle: idle.iter().map(|i| i.0).sum(),
         secs: h.secs(),
@@ -233,7 +237,8 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
                 short[g as usize] += n;
                 continue;
             }
-            if let Some(at) = lot(world, desk, h, mind, kind, &deposits) {
+            let out = groves.as_deref().filter(|_| kind == BuildingKind::Store);
+            if let Some(at) = lot(world, desk, h, mind, kind, out.unwrap_or(&deposits), out.is_some()) {
                 desk.orders.push(PlayerCommand::Build { kind, at, facing: 0 });
             } else {
                 mind.wits.town.refused.retain(|r| r.0 != kind as u8);
@@ -344,13 +349,57 @@ pub fn deposits(world: &mut World, h: &Hand) -> Vec<(NodeKind, V2)> {
     out.into_iter().map(|(_, k, p)| (k, p)).collect()
 }
 
+/// The woods to go out to, once those the hands can walk to are nearly felled.
+fn groves(world: &mut World, desk: &Desk, h: &Hand) -> Option<Vec<(NodeKind, V2)>> {
+    /// Steps to a tree that still make a short trip, and to one a store can be
+    /// raised beside.
+    const HANDY: u16 = 24;
+    const OUT: i32 = 60;
+    /// Wood that keeps a town going for a few minutes, and what is worth a store.
+    const ENOUGH: i32 = 600;
+    const WORTH: i32 = 600;
+    let stores = || h.buildings.iter().filter(|p| p.b.def().store);
+    if h.has(Good::Wood) > 400 || h.heads < 20 || stores().any(|p| p.rising && !p.b.standing()) {
+        return None;
+    }
+    let works = world.resource::<Works>();
+    let open = |t: Tile| {
+        let lets_by = |c: &crate::works::Cell| match structure_def(c.kind).footing {
+            Footing::Open | Footing::Trench => true,
+            Footing::Gate(_) => c.owner == h.player,
+            _ => false,
+        };
+        desk.map.passable(Domain::Land, t) && works.cell(t).is_none_or(lets_by)
+    };
+    let doors = stores().flat_map(|p| border(p.b.kind, p.b.at, p.b.facing));
+    let steps = castle::Steps::from(doors, Tile::under(h.seat), OUT, open);
+    let far = |at: V2| STAIR_FOOT.iter().map(|d| steps.to(Tile::under(at).step(d.0, d.1))).min().unwrap_or(u16::MAX);
+    let mut handy = 0;
+    let mut out: Vec<(u64, V2, i32)> = Vec::new();
+    for (id, n) in world.query::<(&GameId, &Node)>().iter(world) {
+        if n.kind != NodeKind::Timber || n.left <= 0 || dist2(n.at, h.seat) > LAND * LAND {
+            continue;
+        }
+        match far(n.at) {
+            0..=HANDY => handy += n.left,
+            u16::MAX => {}
+            _ => out.push((id.0, n.at, n.left)),
+        }
+    }
+    if handy >= ENOUGH || out.iter().map(|n| n.2).sum::<i32>() < WORTH {
+        return None;
+    }
+    out.sort_unstable_by_key(|n| n.0);
+    Some(out.into_iter().map(|n| (NodeKind::Timber, n.1)).collect())
+}
+
 /// Its houses, yards and stores as the planners take them; walls are drawn
 /// elsewhere.
 pub fn lots(h: &Hand) -> Vec<Lot> {
     h.buildings.iter().filter(|p| p.b.def().pen == Pen::Single).map(|p| Lot { kind: p.b.kind, at: p.b.at, facing: p.b.facing }).collect()
 }
 
-fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, deposits: &[(NodeKind, V2)]) -> Option<Tile> {
+fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, deposits: &[(NodeKind, V2)], outlying: bool) -> Option<Tile> {
     let ground = desk.study.ground();
     let plot = Ours::new(world.resource::<Works>(), &ground, h);
     let mine = lots(h);
@@ -373,6 +422,7 @@ fn lot(world: &World, desk: &Desk, h: &Hand, mind: &Mind, kind: BuildingKind, de
         wall: &wall,
         mine: &mine,
         deposits,
+        outlying,
     };
     let choices = town.lots(kind, if h.skill.arts > 0 { CHOICES } else { 1 });
     if choices.len() < 2 {

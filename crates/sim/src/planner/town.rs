@@ -26,6 +26,8 @@ const LOOK: i32 = 27;
 /// The same for what needs open land and may lie before the walls.
 const AFIELD: i32 = 46;
 
+const MOST_STORES: i32 = 8;
+
 /// Tiles between two lots worth weighing against each other.
 const APART: i32 = 5;
 
@@ -77,6 +79,8 @@ pub struct State {
     pub fish: i32,
     /// A river or a lake runs by the town.
     pub stream: bool,
+    /// The woods by its stores are nearly felled, and others stand within a walk.
+    pub felled: bool,
     /// Stores are nearly full.
     pub crammed: bool,
     /// Hands with nothing to do.
@@ -147,7 +151,7 @@ pub fn wants(s: &State) -> Vec<BuildingKind> {
     if s.bread < 60 + s.heads * 4 && have(Farm) <= s.heads / 8 && have(Farm) > 0 {
         ask(Farm);
     }
-    if s.crammed && have(Store) < 5 {
+    if s.crammed && have(Store) < 5 || s.felled && have(Store) < MOST_STORES {
         ask(Store);
     }
     // Stone that cannot be cut has to be bought.
@@ -271,6 +275,8 @@ pub struct Town<'a, S: Site> {
     pub wall: &'a [Tile],
     pub mine: &'a [Piece],
     pub deposits: &'a [(NodeKind, V2)],
+    /// A store may go out to the deposits, before the walls.
+    pub outlying: bool,
 }
 
 /// Whether a tile is on the high street, which stays clear from gate to gate.
@@ -411,7 +417,7 @@ impl<S: Site> Town<'_, S> {
     /// tiles worse than the best it lies.
     pub fn lots(&self, kind: BuildingKind, most: usize) -> Vec<(Fx, Tile)> {
         let works = self.loose(kind);
-        let look = if matches!(kind, Farm | Orchard | Noria | GreatWork) { AFIELD } else { LOOK };
+        let look = if matches!(kind, Farm | Orchard | Noria | GreatWork) || kind == Store && self.outlying { AFIELD } else { LOOK };
         let mut spots: Vec<(Fx, Tile)> = Vec::with_capacity(((look + 1) * (look + 1)) as usize);
         // A quay has to touch the water, which leaves no tile to spare.
         let stride = if matches!(structure_def(kind).needs, Need::SeaBerth | Need::Stream) { 1 } else { 2 };
@@ -537,6 +543,7 @@ mod tests {
             herds: 0,
             fish: 0,
             stream: false,
+            felled: false,
             crammed: false,
             idle: 0,
             secs: 0,
@@ -577,6 +584,7 @@ mod tests {
                 wall: &works.bricks,
                 mine: &plot.pieces,
                 deposits: &deposits,
+                outlying: false,
             };
             let Some(&kind) = wants(&s).first() else { break };
             let at = town.lot(kind).unwrap_or_else(|| panic!("no lot for {kind:?}"));
@@ -619,6 +627,36 @@ mod tests {
         assert_eq!(wants(&s)[0], Stable);
         assert_ne!(wants(&State { arms: 40, ..s })[0], Stable);
         assert_ne!(wants(&State { side: Faction::Ayyubid, ..s })[0], Stable);
+    }
+
+    #[test]
+    fn a_store_goes_out_to_the_woods_when_those_at_hand_are_felled() {
+        let mut s = State { felled: true, ..state(Persona::Steward) };
+        s.have[Store as usize] = 3;
+        assert!(wants(&s).contains(&Store));
+        s.have[Store as usize] = MOST_STORES as u8;
+        assert!(!wants(&s).contains(&Store));
+
+        let map = GameMap::from_ascii(&format!("{}\n", ".".repeat(96)).repeat(96));
+        let ground = Ground::lay(&map);
+        let site = Plot { pieces: Vec::new(), anchors: vec![KEEP.centre(), KEEP.step(20, 0).centre()] };
+        let grove: Vec<(NodeKind, V2)> = (0..12).map(|k| (NodeKind::Timber, KEEP.step(38 + k % 3, k / 3).centre())).collect();
+        let town = |outlying| Town {
+            map: &map,
+            ground: &ground,
+            site: &site,
+            keep: KEEP,
+            front: 0,
+            door: 0,
+            ring: &[],
+            wall: &[],
+            mine: &[],
+            deposits: &grove,
+            outlying,
+        };
+        let walk = |t: Tile| dist(placement::centre(Store, t, 0), grove[0].1);
+        assert!(walk(town(true).lot(Store).unwrap()) < 6);
+        assert!(walk(town(false).lot(Store).unwrap()) > 8);
     }
 
     #[test]

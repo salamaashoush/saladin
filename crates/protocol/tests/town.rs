@@ -506,6 +506,19 @@ fn men_still_arming_find_no_room_in_a_company_joined_full_and_make_their_own() {
 }
 
 #[test]
+fn trees_over_the_water_do_not_hide_those_that_can_be_walked_to() {
+    let water = (0..60).map(|y| (38, y, '~'));
+    let beyond = (0..16).map(|k| (39 + k % 2, 23 + k, 'T'));
+    let ashore = (0..4).map(|k| (8, 26 + k * 2, 'T'));
+    let put: Vec<_> = water.chain(beyond).chain(ashore).collect();
+    let mut app = meadow(&put);
+    let trees = |w: &mut World| -> i32 { w.query::<&Node>().iter(w).filter(|n| n.kind == NodeKind::Timber).map(|n| n.left).sum() };
+    let before = trees(app.world_mut());
+    run(&mut app, 2 * MINUTE);
+    assert!(trees(app.world_mut()) < before, "nobody felled a tree");
+}
+
+#[test]
 fn a_company_called_off_sends_its_recruits_home_and_gives_back_the_price() {
     let mut app = meadow(&[]);
     grant(&mut app, &EVERYTHING);

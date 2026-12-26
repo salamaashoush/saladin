@@ -979,7 +979,7 @@ impl Town {
         (lord.goods.get(good) + digging * 4) * 100 / (want + lord.promised.get(good))
     }
 
-    fn look_round(&mut self, world: &mut World, l: usize, kind: NodeKind) -> usize {
+    fn look_round(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind) -> usize {
         if let Some(n) = self.near.iter().position(|n| (n.0, n.1) == (l, kind)) {
             return n;
         }
@@ -990,7 +990,12 @@ impl Town {
             .iter(world)
             .filter(|(_, n)| n.kind == kind && n.left > 0)
             .filter_map(|(id, n)| {
-                let (d, store) = stores.iter().map(|s| (dist2(s.0, n.at), s.1)).min()?;
+                // What lies over water is no nearer for being in sight.
+                let at = Tile::under(n.at);
+                let ashore = |s: &&(V2, usize)| {
+                    (-1..=1).any(|y| (-1..=1).any(|x| map.connected(Domain::Land, s.0, at.step(x, y).centre())))
+                };
+                let (d, store) = stores.iter().filter(ashore).map(|s| (dist2(s.0, n.at), s.1)).min()?;
                 (d <= GATHER_REACH * GATHER_REACH).then_some((d, id.0, Tile::under(n.at), store))
             })
             .collect();
@@ -1001,45 +1006,51 @@ impl Town {
 
     /// How many deposits can be worked now, by those who already do as well.
     fn diggings(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind) -> i32 {
-        let near = self.look_round(world, l, kind);
+        let near = self.look_round(world, map, l, kind);
         let calm = |n: &&Deposit| self.dread[l].at(n.2) >= WARY && get::<Node>(world, n.1).is_some_and(|n| n.left > 0);
         let all: Vec<Deposit> = self.near[near].2.iter().filter(calm).copied().collect();
         let team = self.lords[l].team;
-        let mut open = 0;
-        for &(_, id, t, store) in all.iter().take(LOOK_AT) {
-            open += i32::from(self.cost_of_side(map, team, store, Dest::Spot(id, t), WORTH_GOING).is_some());
+        let (mut open, mut looked) = (0, 0);
+        // The nearest may all stand behind a river: then the next are looked at.
+        for some in all.chunks(LOOK_AT) {
+            for &(_, id, t, store) in some {
+                open += i32::from(self.cost_of_side(map, team, store, Dest::Spot(id, t), WORTH_GOING).is_some());
+            }
+            looked += some.len();
+            if open > 0 {
+                break;
+            }
         }
         // Where there are many, those further off are taken on trust.
-        if open == 0 { 0 } else { open + (all.len().saturating_sub(LOOK_AT)) as i32 }
+        if open == 0 { 0 } else { open + (all.len() - looked) as i32 }
     }
 
     /// The deposit that gives most for the time.
     fn pick_node(&mut self, world: &mut World, map: &Map, l: usize, kind: NodeKind) -> Option<(u64, Tile)> {
-        let near = self.look_round(world, l, kind);
-        let mut best = [(0, Tile::new(0, 0), 0); LOOK_AT];
-        let mut seen = 0;
-        for &(_, id, t, store) in &self.near[near].2 {
-            // Somebody may have finished it since the list was made.
-            let free = self.at_node.get(&id).is_none_or(|&n| n < NODE_HANDS) && self.dread[l].at(t) >= WARY;
-            if free && get::<Node>(world, id).is_some_and(|n| n.left > 0) {
-                best[seen] = (id, t, store);
-                seen += 1;
-                if seen == LOOK_AT {
-                    break;
-                }
-            }
-        }
+        let near = self.look_round(world, map, l, kind);
+        // Somebody may have finished one since the list was made.
+        let free = |n: &&Deposit| {
+            self.at_node.get(&n.1).is_none_or(|&hands| hands < NODE_HANDS)
+                && self.dread[l].at(n.2) >= WARY
+                && get::<Node>(world, n.1).is_some_and(|n| n.left > 0)
+        };
+        let all: Vec<Deposit> = self.near[near].2.iter().filter(free).copied().collect();
         let team = self.lords[l].team;
         // Time for one trip there and back, by what comes home with it.
         let dig = (haul(kind).2 * SETTLER_SPEED * i64::from(TILE)).to_num::<u32>();
         let mut first: Option<(u32, u64, Tile)> = None;
-        for &(id, t, store) in &best[..seen] {
-            let richer = 100 + prospect::vein_pct(map, kind, t) as u32;
-            // No further than would still beat the best so far.
-            let most = first.map_or(WORTH_GOING, |f| ((f.0 + 1) * richer / 100).saturating_sub(dig) / 2 + 1);
-            let Some(d) = self.cost_of_side(map, team, store, Dest::Spot(id, t), most.min(WORTH_GOING)) else { continue };
-            let trip = ((2 * d + dig) * 100 / richer, id, t);
-            first = Some(first.map_or(trip, |f| f.min(trip)));
+        for some in all.chunks(LOOK_AT) {
+            for &(_, id, t, store) in some {
+                let richer = 100 + prospect::vein_pct(map, kind, t) as u32;
+                // No further than would still beat the best so far.
+                let most = first.map_or(WORTH_GOING, |f| ((f.0 + 1) * richer / 100).saturating_sub(dig) / 2 + 1);
+                let Some(d) = self.cost_of_side(map, team, store, Dest::Spot(id, t), most.min(WORTH_GOING)) else { continue };
+                let trip = ((2 * d + dig) * 100 / richer, id, t);
+                first = Some(first.map_or(trip, |f| f.min(trip)));
+            }
+            if first.is_some() {
+                break;
+            }
         }
         first.map(|(_, id, t)| (id, t))
     }
@@ -1369,7 +1380,7 @@ impl Town {
         if let Some(n) = self.pick_node(world, map, l, kind) {
             return Ok(n.0);
         }
-        let near = self.look_round(world, l, kind);
+        let near = self.look_round(world, map, l, kind);
         let held = self.near[near].2.iter().any(|n| self.dread[l].at(n.2) < WARY);
         Err(match held {
             true => Wait::Enemy,

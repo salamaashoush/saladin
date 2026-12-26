@@ -16,6 +16,8 @@ use saladin_sim::{BuildState, BuildingKind, Domain, Fx, Good, Tile, V2, dist2, s
 
 /// Tiles from the Keep within which the line must hold.
 const OUTSIDE: i32 = 34;
+/// How often a line that cuts the town off from what it lives on is drawn anew.
+const RELAID: usize = 3;
 
 /// The ground to a mason. With `works` given, houses count as part of the wall
 /// they stand in; without, only the land does.
@@ -47,17 +49,41 @@ fn lay(world: &World, desk: &Desk, h: &Hand, mind: &mut Mind) {
     let (near, want, far) = town::girth(h.ch);
     let t = &mut mind.wits.town;
     (t.laid, t.keep, t.front) = (true, Some(keep), first);
-    // The best side for the street is not always one a gate can stand on.
+    let near_by = |n: &&saladin_sim::map::NodeSeed| dist2(n.pos, h.seat) < 60 * 60 && ground.deposit(Tile::under(n.pos));
+    let deposits: Vec<Tile> = desk.map.nodes().iter().filter(near_by).map(|n| Tile::under(n.pos)).collect();
+    let mut best: Option<(usize, u8, castle::Line)> = None;
+    // Passes better left outside, since no gate can stand in them.
+    let mut left_out: Vec<Tile> = Vec::new();
     'found: for near in [near, near - 2] {
-        let Some(ring) = castle::ring(keep, (near, want, far), &[0; RAYS], look) else { continue };
-        for turn in [0, 1, 3, 2] {
-            let front = (first + turn) % 4;
-            let line = castle::gated(keep, front, ring.clone(), look);
-            if castle::holds(keep, &castle::works(keep, &line, look), look, OUTSIDE) == (true, true) {
-                (t.front, t.line) = (front, line);
-                break 'found;
+        for _ in 0..RELAID {
+            let priced = |t: Tile| if left_out.contains(&t) { Plot::Bad } else { look(t) };
+            let Some(ring) = castle::ring(keep, (near, want, far), &[0; RAYS], priced) else { break };
+            let mut across = Vec::new();
+            // The best side for the street is not always one a gate can stand on.
+            for turn in [0, 1, 3, 2] {
+                let front = (first + turn) % 4;
+                let line = castle::gated(keep, front, ring.clone(), look);
+                let works = castle::works(keep, &line, look);
+                if castle::holds(keep, &works, look, OUTSIDE) != (true, true) {
+                    continue;
+                }
+                let lost = castle::lost(keep, &works, look, &deposits);
+                if best.as_ref().is_none_or(|b| lost.gone < b.0) {
+                    best = Some((lost.gone, front, line));
+                }
+                if !lost.sorely() {
+                    break 'found;
+                }
+                across.extend(lost.across);
             }
+            if across.is_empty() {
+                break;
+            }
+            left_out.extend(across);
         }
+    }
+    if let Some((_, front, line)) = best {
+        (t.front, t.line) = (front, line);
     }
 }
 
