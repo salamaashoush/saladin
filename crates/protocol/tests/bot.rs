@@ -663,6 +663,23 @@ fn it_camps_out_of_bowshot_and_not_behind_an_open_gate() {
 }
 
 #[test]
+fn a_scout_who_thirsts_drinks_and_a_ram_is_never_one() {
+    // The pond lies behind a cliff, so he is near it long before he can drink.
+    let desert = || meadow(&[(34, 0, 60, 60, 'd'), (76, 8, 1, 26, '#'), (81, 20, 3, 3, '=')]);
+    let scouts = |a: &App, id: u64| mind(a, 1).wits.duties.iter().any(|d| d.company == id && d.post == mind::Post::Scout);
+    let mut app = field(desert(), &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
+    let ram = company(&mut app, 1, CompanyKind::Ram, 20, 24);
+    assert_eq!(within(&mut app, 30, |a| scouts(a, ram)), None, "a ram was sent to look round");
+
+    let mut app = field(desert(), &[(hard(Persona::Steward), 0), (Control::Human, 1)]);
+    let scout = raise_company(app.world_mut(), 1, CompanyKind::Sergeants, 3, t(70, 21).centre(), 0);
+    assert!(within(&mut app, 30, |a| scouts(a, scout)).is_some(), "{}", told(&app, 1));
+    get_mut::<Supply>(app.world_mut(), scout).unwrap().thirst = fx!("100");
+    let drank = within(&mut app, 60, |a| get::<Supply>(a.world(), scout).is_some_and(|s| s.thirst < 60));
+    assert!(drank.is_some(), "{:?} at {:?}", mind(&app, 1).wits.duties, at(&app, scout));
+}
+
+#[test]
 fn it_goes_past_the_yards_and_storms_the_keep() {
     let mut app = against(hard(Persona::Zealot));
     let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);

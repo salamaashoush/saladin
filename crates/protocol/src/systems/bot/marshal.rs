@@ -705,7 +705,8 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     let asked = mind.wits.question.map(Tile::centre);
     let on = mind.wits.duties.iter().find(|d| d.post == Post::Scout).copied();
     let Some(d) = on else {
-        let small = h.bands.iter().find(|b| b.men <= i32::from(PATROL) + 1 && !b.broken);
+        let rides = |b: &&Own| !matches!(company_def(b.kind).role, Role::Engine);
+        let small = h.bands.iter().filter(rides).find(|b| b.men <= i32::from(PATROL) + 1 && !b.broken);
         let light = h
             .bands
             .iter()
@@ -743,8 +744,11 @@ fn scout(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if tired {
         let field = desk.study.measure(b.at, None, false, |_| 0);
         // A spring he stands at and still thirsts by is dry, or out of his reach.
-        let dry = d.since > 0 && dist2(b.at, d.at) <= 36;
-        let spring = ground.spring(&field).filter(|_| !dry).map(|s| s.0);
+        // Then he goes home, and does not think of it again on the way.
+        let gap = dist2(b.at, d.at);
+        let dry = d.since > 0 && (gap <= 1 || gap <= 36 && h.tick - d.since > 40 * SECOND);
+        let homeward = d.since > 0 && dist2(d.at, h.seat) <= 9;
+        let spring = ground.spring(&field).filter(|_| !dry && !homeward).map(|s| s.0);
         let at = spring.unwrap_or(h.seat);
         send(desk, h, mind, &[b.id], Bid { post: Post::Scout, task: Task::March, at, subject: 0 }, &[]);
         return;
