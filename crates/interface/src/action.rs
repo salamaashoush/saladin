@@ -9,6 +9,15 @@ use saladin_bridge::{GraphicsQuality, Mode, Selection, Verb};
 use saladin_protocol::PlayerCommand;
 use saladin_sim::{Difficulty, Faction, Persona, Theatre, V2};
 
+/// What somebody waits to hear from the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Letter {
+    Council(saladin_sim::Moment),
+    Help,
+    /// Terms for the garrison of a place.
+    Terms(u64),
+}
+
 #[derive(Message, Clone, Debug, PartialEq)]
 pub enum UiAction {
     // To the match
@@ -32,8 +41,8 @@ pub enum UiAction {
     Lower,
     Drawer(Drawer),
     ShutDrawer,
-    /// Leave the council's question for later; it waits in its drawer.
-    PutBy(saladin_sim::Moment),
+    /// Open a letter that waits, or fold up the one that lies open.
+    Letter(Option<Letter>),
     BuildTab(Trade),
     ShowBuild(bool),
     ResultsTab(ResultsTab),

@@ -1,12 +1,13 @@
 //! What is read and answered: the council, a call for help, siege terms.
 
 use super::{Common, common_changed};
-use crate::action::{Drawer, UiAction};
+use crate::action::{Drawer, Letter, UiAction};
 use crate::art::{Icon, Surface};
 use crate::el::{El, Motion, Tip, col, el, icon, prose, row, spacer, text};
 use crate::facts::war::{SiegeFact, WarFacts};
 use crate::kit;
 use crate::mount::mount;
+use crate::state::Nav;
 use crate::theme::{self, Livery, Type, space};
 use crate::words;
 use bevy::prelude::*;
@@ -55,13 +56,73 @@ fn head(title: &str, device: Icon, after: Option<El>) -> El {
         .maybe(after)
 }
 
-/// Sits above the cards, so the field stays in view and in play.
-fn letter(c: Common, war: Res<WarFacts>) -> Option<El> {
+/// Letters that wait for an answer, each with the seconds left to give it.
+fn waiting(c: &Common, war: &WarFacts) -> Vec<(Letter, Option<(i32, i32)>)> {
+    // In its open drawer the question is asked there.
+    let asked = war.council.filter(|_| c.nav.drawer != Some(Drawer::Council)).map(|m| (Letter::Council(m), None));
+    let help = war.offer.as_ref().map(|(_, left)| (Letter::Help, Some((*left, 45))));
+    let terms = war.sieges.iter().filter(|s| s.mine && matches!(s.terms, Terms::Offered { .. }));
+    terms.map(|s| (Letter::Terms(s.place), Some((s.answer_in, 30)))).chain(help).chain(asked).collect()
+}
+
+fn device(letter: Letter) -> Icon {
+    match letter {
+        Letter::Council(_) => Icon::Council,
+        Letter::Help => Icon::Horn,
+        Letter::Terms(_) => Icon::WhiteFlag,
+    }
+}
+
+/// A letter still folded: who writes, and how long they will wait.
+fn sealed(war: &WarFacts, l: &Livery, letter: Letter, left: Option<(i32, i32)>) -> El {
+    let title = match letter {
+        Letter::Council(m) => words::moment(m).0.to_string(),
+        Letter::Help => "Help is offered".into(),
+        Letter::Terms(place) => {
+            let name = war.sieges.iter().find(|s| s.place == place).map_or("", |s| s.name.as_str());
+            format!("Terms for {name}")
+        }
+    };
+    row(space::SMALL)
+        .surface(Surface::vellum(l))
+        .solid()
+        .shadow(14.)
+        .pad(16., 9.)
+        .act(UiAction::Letter(Some(letter)))
+        .tip(Tip::new(&title, "Open the letter and answer it."))
+        .motion(Motion::Slide(Vec2::new(0., 30.)))
+        .kid(icon(device(letter), 24.).tint(theme::RUBRIC))
+        .kid(text(title, Type::Heading).px(18.).tint(theme::RUBRIC))
+        .maybe(left.map(|(seconds, of)| time_left(seconds, of)))
+}
+
+/// Sits above the cards, so the field stays in view and in play. Nothing opens
+/// by itself: whoever is in the middle of a battle reads it when they choose.
+fn letters(c: Common, war: Res<WarFacts>) -> Option<El> {
     if !c.clear() || c.me.watching || c.nav.atlas || war.over {
         return None;
     }
     let l = &c.me.livery;
-    let sheet = |key: u64| {
+    let waiting = waiting(&c, &war);
+    if waiting.is_empty() {
+        return None;
+    }
+    let open = waiting.iter().find(|w| Some(w.0) == c.nav.letter);
+    let seals = waiting.iter().filter(|w| Some(w.0) != c.nav.letter).enumerate();
+    let seals = seals.map(|(n, &(letter, left))| sealed(&war, l, letter, left).key(n as u64)).collect::<Vec<_>>();
+    let pile = col(space::SMALL)
+        .align(AlignItems::Center)
+        .maybe(open.and_then(|&(letter, left)| opened(&c, &war, letter, left)))
+        .when(!seals.is_empty(), |e| e.kid(row(space::SMALL).kids(seals)));
+    let low = 178.;
+    Some(row(0.).justify(JustifyContent::Center).pin(Some(0.), None, Some(0.), Some(low)).z(8).kid(pile))
+}
+
+fn opened(c: &Common, war: &WarFacts, letter: Letter, left: Option<(i32, i32)>) -> Option<El> {
+    let l = &c.me.livery;
+    let sheet = |key: u64, title: &str| {
+        let fold = kit::icon_button(l, Icon::Close, 30., UiAction::Letter(None), Tip::new("Fold it up", "It waits under its seal until it is answered."));
+        let after = row(space::SMALL).maybe(left.map(|(seconds, of)| time_left(seconds, of))).kid(fold);
         col(space::BASE)
             .key(key)
             .surface(Surface::vellum(l).illuminated())
@@ -70,46 +131,43 @@ fn letter(c: Common, war: Res<WarFacts>) -> Option<El> {
             .solid()
             .w(WIDE)
             .motion(Motion::Slide(Vec2::new(0., 50.)))
+            .kid(head(title, device(letter), Some(after)))
     };
-    // In its open drawer the question is asked there.
-    let asked = war.council.filter(|m| c.nav.put_by != Some(*m) && c.nav.drawer != Some(Drawer::Council));
-    let body = if let Some(m) = asked {
-        let (title, ask) = words::moment(m);
-        let later = kit::icon_button(l, Icon::Close, 30., UiAction::PutBy(m), Tip::new("Decide later", "The question waits under Council, above."));
-        sheet(1)
-            .kid(head(title, Icon::Council, Some(later)))
-            .kid(kit::ink(ask, Type::Voice))
-            .kid(row(space::BASE).align(AlignItems::Stretch).kids(choices(l, m, c.me.faction)))
-            .kid(kit::ink("It holds for the whole war. Take your time: nothing stops while you think.", Type::Small))
-    } else if let Some((offer, left)) = &war.offer {
-        let calls = offer.calls.map(|call| {
-            let (device, name, line) = words::call(call);
-            entry(l, device, name, line, UiAction::Command(PlayerCommand::Answer { call }), false)
-        });
-        sheet(2)
-            .kid(head("Help is offered", Icon::Horn, Some(time_left(*left, 45))))
-            .kid(kit::ink("Word of your need has travelled. One of these may come.", Type::Voice))
-            .kid(row(space::SMALL).align(AlignItems::Stretch).kids(calls))
-    } else {
-        let s = war.sieges.iter().find(|s| s.mine && matches!(s.terms, Terms::Offered { .. }))?;
-        let from = war.name_of(s.other).to_string();
-        let act = |accept| UiAction::Command(PlayerCommand::AnswerTerms { place: s.place, accept });
-        sheet(3 + s.place)
-            .kid(head("Terms", Icon::WhiteFlag, Some(time_left(s.answer_in, 30))))
-            .kid(kit::ink(format!("{from} writes: \"Open the gate of {} and go where you will. Your men keep their arms and their banners.\"", s.name), Type::Voice).px(20.))
-            .kid(kit::vellum_rule())
-            .kid(terms_line(Icon::Check, "Accept", "Every man inside marches home with his arms. The place is theirs, standing."))
-            .kid(terms_line(Icon::Close, "Refuse", "The siege goes on. They may not ask again for 90 seconds."))
-            .kid(
-                row(space::BASE)
-                    .justify(JustifyContent::FlexEnd)
-                    .kid(kit::quiet(l, "Look there", UiAction::Look(at(s))))
-                    .kid(kit::quiet(l, "Refuse", act(false)))
-                    .kid(kit::button(l, "March out with honour", act(true)).surface(Surface::button(l).chosen(true))),
-            )
-    };
-    let low = 178.;
-    Some(row(0.).justify(JustifyContent::Center).pin(Some(0.), None, Some(0.), Some(low)).z(8).kid(body))
+    Some(match letter {
+        Letter::Council(m) => {
+            let (title, ask) = words::moment(m);
+            sheet(100, title)
+                .kid(kit::ink(ask, Type::Voice))
+                .kid(row(space::BASE).align(AlignItems::Stretch).kids(choices(l, m, c.me.faction)))
+                .kid(kit::ink("It holds for the whole war. Take your time: nothing stops while you think.", Type::Small))
+        }
+        Letter::Help => {
+            let calls = war.offer.as_ref()?.0.calls.map(|call| {
+                let (device, name, line) = words::call(call);
+                entry(l, device, name, line, UiAction::Command(PlayerCommand::Answer { call }), false)
+            });
+            sheet(101, "Help is offered")
+                .kid(kit::ink("Word of your need has travelled. One of these may come.", Type::Voice))
+                .kid(row(space::SMALL).align(AlignItems::Stretch).kids(calls))
+        }
+        Letter::Terms(place) => {
+            let s = war.sieges.iter().find(|s| s.place == place)?;
+            let from = war.name_of(s.other).to_string();
+            let act = |accept| UiAction::Command(PlayerCommand::AnswerTerms { place, accept });
+            sheet(102 + place, "Terms")
+                .kid(kit::ink(format!("{from} writes: \"Open the gate of {} and go where you will. Your men keep their arms and their banners.\"", s.name), Type::Voice).px(20.))
+                .kid(kit::vellum_rule())
+                .kid(terms_line(Icon::Check, "Accept", "Every man inside marches home with his arms. The place is theirs, standing."))
+                .kid(terms_line(Icon::Close, "Refuse", "The siege goes on. They may not ask again for 90 seconds."))
+                .kid(
+                    row(space::BASE)
+                        .justify(JustifyContent::FlexEnd)
+                        .kid(kit::quiet(l, "Look there", UiAction::Look(at(s))))
+                        .kid(kit::quiet(l, "Refuse", act(false)))
+                        .kid(kit::button(l, "March out with honour", act(true)).surface(Surface::button(l).chosen(true))),
+                )
+        }
+    })
 }
 
 fn terms_line(device: Icon, name: &str, line: &str) -> El {
@@ -162,6 +220,19 @@ fn sieges(c: Common, war: Res<WarFacts>) -> Option<El> {
     Some(col(4.).align(AlignItems::Center).pin(Some(c.canvas.crown().0), Some(top), Some(c.canvas.crown().1), None).kids(rows))
 }
 
+/// An answered letter, or one whose writer gave up, is no longer open.
+fn put_away(war: Res<WarFacts>, mut nav: ResMut<Nav>) {
+    let still = match nav.letter {
+        None => return,
+        Some(Letter::Council(m)) => war.council == Some(m),
+        Some(Letter::Help) => war.offer.is_some(),
+        Some(Letter::Terms(place)) => war.sieges.iter().any(|s| s.place == place && s.mine && matches!(s.terms, Terms::Offered { .. })),
+    };
+    if !still {
+        nav.letter = None;
+    }
+}
+
 struct LetterSlot;
 struct SiegeSlot;
 
@@ -169,7 +240,8 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(
         Update,
         (
-            letter.pipe(mount::<LetterSlot>).run_if(common_changed.or_else(resource_changed::<WarFacts>)),
+            put_away.run_if(resource_changed::<WarFacts>),
+            letters.pipe(mount::<LetterSlot>).run_if(common_changed.or_else(resource_changed::<WarFacts>)),
             sieges.pipe(mount::<SiegeSlot>).run_if(common_changed.or_else(resource_changed::<WarFacts>)),
         )
             .in_set(crate::Draw),

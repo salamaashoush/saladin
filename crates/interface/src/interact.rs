@@ -242,6 +242,8 @@ fn read_keys(
         } else if *at.mode == Mode::Select && at.picked.is_empty() {
             out.write(if nav.atlas {
                 UiAction::Atlas
+            } else if nav.letter.is_some() {
+                UiAction::Letter(None)
             } else if nav.drawer.is_some() {
                 UiAction::ShutDrawer
             } else {
@@ -446,9 +448,9 @@ fn carry_out(
                 cues.write(Cue::Unroll);
                 None
             }
-            A::PutBy(question) => {
-                m.nav.put_by = Some(question);
-                cues.write(Cue::Fold);
+            A::Letter(which) => {
+                m.nav.letter = which;
+                cues.write(if which.is_some() { Cue::Unroll } else { Cue::Fold });
                 None
             }
             A::ShutDrawer => {

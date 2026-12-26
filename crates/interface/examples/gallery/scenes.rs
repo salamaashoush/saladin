@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use saladin_bridge::{
     BuildHint, CameraView, Groups, Hover, Link, Loading, LocalPlayer, Mode, Notice, Outcome, Plan, Room, Screen, Selection, Settings,
 };
-use saladin_interface::action::{Chart, Drawer, Overlay, Page, ResultsTab, SettingsTab, Trade, UiAction};
+use saladin_interface::action::{Chart, Drawer, Letter, Overlay, Page, ResultsTab, SettingsTab, Trade, UiAction};
 use saladin_interface::mount::Acts;
 use saladin_interface::facts::fights::{Fight, Fights};
 use saladin_interface::facts::past::{Deed, EVERY, Past, Remembered, Sample, What};
@@ -109,9 +109,10 @@ pub const ALL: &[Scene] = &[
     Scene { then: |w| { calm(w); w.resource_mut::<Nav>().drawer = Some(Drawer::Council); }, ..scene("council_record", play) },
     Scene { then: |w| { calm(w); w.resource_mut::<Nav>().drawer = Some(Drawer::Help); }, ..scene("help", play) },
     Scene { then: |w| { calm(w); w.resource_mut::<Nav>().atlas = true; }, ..scene("atlas", play) },
-    Scene { then: |w| { calm(w); council(w); }, ..scene("council", play) },
-    Scene { then: |w| { later(w); call(w); }, ..scene("call", play) },
-    Scene { then: |w| { later(w); terms(w); }, ..scene("terms", play) },
+    Scene { then: |w| { calm(w); council(w); open(w, Letter::Council(Moment::HolyCity)); }, ..scene("council", play) },
+    Scene { then: |w| { later(w); call(w); open(w, Letter::Help); }, ..scene("call", play) },
+    Scene { then: |w| { later(w); terms(w); let place = w.resource::<Troupe>().0.village; open(w, Letter::Terms(place)); }, ..scene("terms", play) },
+    Scene { then: |w| { later(w); terms(w); call(w); council(w); }, ..scene("letters", play) },
     Scene { then: |w| { later(w); besieging(w); }, ..scene("siege", play) },
     Scene { then: |w| { later(w); battle(w); }, ..scene("battle", play) },
     Scene { then: |w| { calm(w); lesson(w, "village"); }, ..scene("lesson", play) },
@@ -342,6 +343,10 @@ fn place_mill(world: &mut World) {
         ..Default::default()
     });
     point(world, Vec2::new(0.52, 0.45));
+}
+
+fn open(world: &mut World, letter: Letter) {
+    world.resource_mut::<Nav>().letter = Some(letter);
 }
 
 fn council(world: &mut World) {
