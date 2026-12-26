@@ -7,7 +7,7 @@
 //!
 //!     <tier>/<page>_basecolor_team.ktx2   sRGB colour, linear team mask in alpha
 //!     <tier>/<page>_normal.ktx2           linear, OpenGL convention
-//!     <tier>/<page>_orm.ktx2              linear: occlusion, roughness, metal
+//!     <tier>/<page>_orm.ktx2              linear: occlusion, roughness, metal, lamplit rooms
 //!     meshes/<asset>[_lod1|_lod2].glb     the meshes, moved onto their page
 //!     pages.json                          asset -> page, and what each tier weighs
 //!
@@ -49,7 +49,7 @@ const TIERS: [Tier; 4] = [
 ];
 const MAPS: [&str; 3] = ["basecolor_team", "normal", "orm"];
 /// Changes with anything that alters the output for the same input.
-const RECIPE: u32 = 2;
+const RECIPE: u32 = 5;
 
 struct Level {
     side: usize,
@@ -104,6 +104,53 @@ fn compose(source: &Path, page: &Page, map: &str, empty: Texel, decode: impl Fn(
     Ok(Level { side: page.side, texels })
 }
 
+/// The kit paints every opening with one brown so dark that nothing else comes
+/// near it, whatever weather and shade the bake lays over it.
+fn is_opening([r, g, b, _]: Texel) -> bool {
+    const VOID: f32 = 28.0 / 255.0;
+    encoded(r.max(g).max(b)) < VOID
+}
+
+/// Texels an opening covers at least: gaps between boards and roof tiles are less.
+const ROOM: usize = 90;
+/// One room in so many is dark, and the dimmest of the others burns at this.
+const DARK: usize = 4;
+const DIMMEST: f32 = 0.45;
+
+/// Writes how brightly the room behind each opening is lit into the fourth
+/// channel. A whole opening has one lamp.
+fn light_rooms(page: &Page, color: &Level, orm: &mut Level) {
+    // Nobody lives in what is going up or has burnt down.
+    if ["raising", "ruined"].iter().any(|empty| page.name.starts_with(empty)) {
+        return;
+    }
+    let mut seen = vec![false; color.texels.len()];
+    // A curtain is stone right through, and its slits are for show.
+    for cell in page.cells.iter().filter(|cell| !cell.asset.starts_with("wall")) {
+        let mut rooms = 0;
+        for start in (0..cell.side * cell.side).map(|i| (cell.x + i % cell.side, cell.y + i / cell.side)) {
+            let (mut room, mut line) = (Vec::new(), vec![start]);
+            while let Some((x, y)) = line.pop() {
+                let i = y * color.side + x;
+                let within = (cell.x..cell.x + cell.side).contains(&x) && (cell.y..cell.y + cell.side).contains(&y);
+                if !within || std::mem::replace(&mut seen[i], true) || !is_opening(color.texels[i]) {
+                    continue;
+                }
+                room.push(i);
+                line.extend([(x + 1, y), (x, y + 1), (x.wrapping_sub(1), y), (x, y.wrapping_sub(1))]);
+            }
+            if room.len() < ROOM {
+                continue;
+            }
+            rooms += 1;
+            let lamp = if rooms % DARK == 0 { 0.0 } else { DIMMEST + (1.0 - DIMMEST) * (rooms * 7 % 5) as f32 / 4.0 };
+            for i in room {
+                orm.texels[i][3] = lamp;
+            }
+        }
+    }
+}
+
 fn unit(v: u8) -> f32 {
     f32::from(v) / 255.0
 }
@@ -133,10 +180,10 @@ fn surface_mips(normal: Level, orm: Level) -> (Mips, Mips) {
         .iter()
         .zip(&normals)
         .map(|(surface, normal)| {
-            let packed = surface.texels.iter().zip(&normal.texels).map(|([ao, alpha, metal, _], [x, y, z, _])| {
+            let packed = surface.texels.iter().zip(&normal.texels).map(|([ao, alpha, metal, room], [x, y, z, _])| {
                 let length = (x * x + y * y + z * z).sqrt().clamp(1e-4, 1.0);
                 let spread = ((1.0 - length) / length).min(0.35);
-                [*ao, (alpha * alpha + spread).sqrt().sqrt(), *metal, 1.0]
+                [*ao, (alpha * alpha + spread).sqrt().sqrt(), *metal, *room]
             });
             (surface.side, bytes(packed))
         })
@@ -190,7 +237,8 @@ fn pack(source: &Path, target: &Path, page: &Page) -> Result<Value, Box<dyn Erro
     let color = compose(source, page, MAPS[0], [0.0; 4], |[r, g, b, a]| [linear(unit(r)), linear(unit(g)), linear(unit(b)), unit(a)])?;
     let normal = compose(source, page, MAPS[1], [0.0, 0.0, 1.0, 0.0], |[x, y, z, _]| [x, y, z, 0].map(|v| unit(v) * 2.0 - 1.0))?;
     // Roughness is averaged as the squared slope variance it stands for.
-    let orm = compose(source, page, MAPS[2], [1.0, 0.81, 0.0, 0.0], |[ao, rough, metal, _]| [unit(ao), unit(rough).powi(2), unit(metal), 0.0])?;
+    let mut orm = compose(source, page, MAPS[2], [1.0, 0.81, 0.0, 0.0], |[ao, rough, metal, _]| [unit(ao), unit(rough).powi(2), unit(metal), 0.0])?;
+    light_rooms(page, &color, &mut orm);
     let color = color_mips(color);
     let (normal, orm) = surface_mips(normal, orm);
     let mut weights = serde_json::Map::new();
@@ -269,6 +317,20 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_lit_and_a_gap_between_boards_is_not() {
+        let cells = vec![pages::Cell { asset: "house_crusader".into(), side: 64, x: 0, y: 0 }];
+        let page = Page { name: "town".into(), side: 64, cells };
+        let void = |x: usize, y: usize| (10..22).contains(&x) && (10..26).contains(&y) || x == 40;
+        let texels = (0..64 * 64).map(|i| if void(i % 64, i / 64) { [0.008, 0.006, 0.005, 0.0] } else { [0.2, 0.15, 0.1, 0.0] });
+        let color = Level { side: 64, texels: texels.collect() };
+        let mut orm = Level { side: 64, texels: vec![[1.0, 0.8, 0.0, 0.0]; 64 * 64] };
+        light_rooms(&page, &color, &mut orm);
+        let lamp = |x: usize, y: usize| orm.texels[y * 64 + x][3];
+        assert!(lamp(10, 10) >= DIMMEST && lamp(10, 10) == lamp(21, 25));
+        assert_eq!((lamp(40, 30), lamp(5, 5)), (0.0, 0.0));
+    }
 
     #[test]
     fn colour_and_mask_do_not_touch_each_other() {

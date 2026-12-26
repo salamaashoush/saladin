@@ -132,6 +132,11 @@ impl LightSetup {
         }
     }
 
+    /// How far the lamps are lit: none by day, all of them once dusk has come.
+    pub fn lamps(&self) -> f32 {
+        ramp(LightKey::Dawn.setup().key_value, LightKey::Dusk.setup().key_value, self.key_value)
+    }
+
     /// Unit vector toward the light. At the default heading it stands left of
     /// the view and slightly behind it, so shadows fall right and away and
     /// both visible walls of a building differ in tone.
@@ -338,6 +343,13 @@ mod tests {
         assert_eq!(seen.len(), 4);
         assert!((1800..2200).contains(&seen[&LightKey::Day]), "{seen:?}");
         assert!((900..1100).contains(&seen[&LightKey::Golden]), "{seen:?}");
+    }
+
+    #[test]
+    fn lamps_burn_from_dusk_till_dawn() {
+        use LightKey::*;
+        assert_eq!([Dawn, Day, Golden].map(|key| key.setup().lamps()), [0.0; 3]);
+        assert_eq!([Dusk, Night].map(|key| key.setup().lamps()), [1.0; 2]);
     }
 
     /// Sunlit over shadowed for level ground of any albedo.

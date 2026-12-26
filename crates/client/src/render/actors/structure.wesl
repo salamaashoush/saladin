@@ -5,6 +5,7 @@ import bevy_pbr::render::{
     mesh_bindings::mesh,
     mesh_functions,
     mesh_view_bindings::view,
+    pbr_bindings,
     pbr_fragment::pbr_input_from_standard_material,
     view_transformations::position_world_to_clip,
 };
@@ -51,6 +52,8 @@ const FLAG_PLAN: u32 = 1u;
 const FLAG_LAID: u32 = 2u;
 // How much of the walls a marked-out building shows.
 const COURSE: f32 = 0.16;
+// Exposed radiance of a well lit room seen from without.
+const LAMP: f32 = 1.5;
 
 const PART_LEAF_LEFT: f32 = 1.0;
 const PART_LEAF_RIGHT: f32 = 2.0;
@@ -266,6 +269,17 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         color = mix(vec3<f32>(0.70, 0.66, 0.57) * (0.80 + 0.25 * mid), team, dyed * 0.85);
         pbr.diffuse_occlusion = vec3<f32>(1.0);
         roughness = 0.95;
+    }
+
+    // Lamplight behind the openings of whoever lives here, a little apart in time
+    // from house to house. The eye that has got used to a red sky sees it as orange still.
+    let lamps = smoothstep(row.seed * 0.5, row.seed * 0.5 + 0.5, frame.air.w);
+    if lamps > 0.0 && row.built >= 1.0 && row.flags == 0u && row.turn.w == 0.0 && !inside {
+        let room = textureSampleBias(pbr_bindings::metallic_roughness_texture, pbr_bindings::metallic_roughness_sampler, in.uv, view.mip_bias).a;
+        let flicker = 0.93 + 0.07 * sin(frame.time.x * 5.3 + row.seed * 60.0 + broad * 9.0);
+        let upright = smoothstep(0.75, 0.45, abs(pbr.N.y));
+        plan += mix(vec3<f32>(1.0, 0.30, 0.05), vec3<f32>(1.0, 0.48, 0.13), room) * room * upright * lamps * flicker * LAMP * (1.0 - hurt)
+            / frame.balance.rgb;
     }
 
     let up = pbr.N.y;

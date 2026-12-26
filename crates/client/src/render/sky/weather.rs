@@ -170,7 +170,7 @@ fn publish(weather: Res<Weather>, rig: Res<LightRig>, maps: Res<WorldMaps>, mut 
         weather.snow.clamp(0.0, 1.0),
         (rig.setup.mist + weather.mist).clamp(0.0, 1.0),
     );
-    frame.air = Vec4::new(weather.rain, weather.dust, weather.cloud, 0.0);
+    frame.air = Vec4::new(weather.rain, weather.dust, weather.cloud, rig.setup.lamps());
 }
 
 #[cfg(test)]
