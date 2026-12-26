@@ -203,14 +203,16 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         // What is nearly reached is not let go for something half as good again
         // at the other end of the country.
         let near = if dist2(f.at, p.place.centre()) < 3600 { FIRM } else { Fx::ZERO };
-        // Nor is a host turned back that has set out against a castle: what makes that
-        // hopeless is among the doubts.
-        let out = p.goal == Goal::Besiege && !p.step().is_some_and(|s| matches!(s.step, Step::Muster { .. }));
-        let firm = near + if young || out { FIRM * 2 + gain } else { LOOSE + gain / 4 };
-        (p.goal, p.place.centre(), worth, firm, p.goal == Goal::Learn)
+        // Nor is a host turned back that has been called up against a castle: what makes
+        // that hopeless is among the doubts.
+        let sworn = p.goal == Goal::Besiege;
+        let firm = near + if young || sworn { FIRM * 2 + gain } else { LOOSE + gain / 4 };
+        let least = if sworn { -(FIRM * 2 + gain) } else { -FIRM };
+        (p.goal, p.place.centre(), worth, firm, least)
     });
     see_the_castle(desk, h, mind, &f, &table);
     let tied = city_is_eyed(h, mind);
+    let dogged = dogged(h, mind, &f);
     let mut best: Option<Plan> = None;
     let mut look: Option<Plan> = None;
     for l in &lines {
@@ -230,7 +232,7 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         }
         let mut worth = l.worth - stay;
         let goal = goal_at(a);
-        if goal == Goal::Besiege && tied {
+        if goal == Goal::Besiege && (tied || dogged && dist(a.at, f.at) > DOGGED) {
             continue;
         }
         let place = Tile::under(a.at);
@@ -270,15 +272,15 @@ pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
         best = best.or(Some(p));
     }
     match (best, current) {
-        (Some(p), Some((goal, at, worth, firm, learning))) => {
+        (Some(p), Some((goal, at, worth, firm, _))) => {
             let same = goal == p.goal && dist2(at, p.place.centre()) < 200;
-            let idle = matches!(goal, Goal::Settle | Goal::Fortify) || learning && p.goal != Goal::Learn;
+            let idle = matches!(goal, Goal::Settle | Goal::Fortify) || goal == Goal::Learn && p.goal != Goal::Learn;
             if !same && (idle || p.worth > worth + firm) {
                 take_up(h, mind, p);
             }
         }
         (Some(p), None) => take_up(h, mind, p),
-        (None, Some((goal, _, worth, ..))) if worth < -FIRM && !matches!(goal, Goal::Settle | Goal::Fortify | Goal::Recover) => {
+        (None, Some((goal, _, worth, _, least))) if worth < least && !matches!(goal, Goal::Settle | Goal::Fortify | Goal::Recover) => {
             let reason = stay_because(&table, h);
             drop_plan(h, mind, reason);
             take_up(h, mind, settle(h, reason));
@@ -504,12 +506,23 @@ pub const SAVED: Fx = fx!("30");
 /// How far from the City a host is still waiting for ours to leave it.
 const LURKING: Fx = fx!("75");
 
+/// How near a host is that has to be dealt with before ours goes anywhere.
+const DOGGED: Fx = fx!("40");
+
+/// An army that weighs as much as half of ours stands beside it. Whoever turns his
+/// back on that to march on a castle has it behind him all the way.
+fn dogged(h: &Hand, mind: &Mind, f: &Force) -> bool {
+    points(&foes_near(h, mind, f.at, DOGGED, FRESH * 2)) * 2 >= points(&f.bands)
+}
+
 /// The City is ours, and somebody is near who would take it from the garrison as
 /// soon as the host had turned its back.
 fn city_is_eyed(h: &Hand, mind: &Mind) -> bool {
     let Some(city) = mind.wits.holdings.iter().find(|s| s.kind == SiteKind::City && s.owner == h.player) else { return false };
     let foes = foes_near(h, mind, city.at.centre(), LURKING, FRESH * 6);
-    points(&foes) >= Fx::ONE && pct(&at_post(h, mind, Post::Wall), &foes) <= 70
+    // Of all who are in it now only one company would stay behind.
+    let stays = at_post(h, mind, Post::Wall).into_iter().min_by_key(|b| (points(&[*b]) - marshal::KEEPERS).abs());
+    points(&foes) >= Fx::ONE && pct(stays.as_slice(), &foes) <= 70
 }
 
 /// Our own men in the City cannot hold it alone, and the host can still help.
@@ -528,7 +541,9 @@ fn city_in_need(desk: &mut Desk, h: &Hand, mind: &Mind, f: &Force) -> Option<Pla
     }
     let foes = foes_near(h, mind, at, ALARM, FRESH * 3);
     let garrison = at_post(h, mind, Post::Wall);
-    if foes.is_empty() || f.bands.is_empty() || pct(&garrison, &foes) > 70 {
+    // A patrol may kill the garrison but cannot claim the City.
+    let few = points(&foes) * 2 < saladin_sim::cause::CLAIM_CITY;
+    if few || f.bands.is_empty() || pct(&garrison, &foes) > 70 {
         return None;
     }
     let mut all = f.bands.clone();
