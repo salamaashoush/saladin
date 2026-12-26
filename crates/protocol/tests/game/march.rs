@@ -394,3 +394,22 @@ fn set_spears_come_up_for_any_order_that_moves_them() {
     tick(&mut app, 400);
     assert!(dist2(part::<Route>(&app, id).anchor, there) < 1, "the order in line was never taken up");
 }
+
+#[test]
+fn a_house_that_goes_up_among_the_men_does_not_keep_them() {
+    for over in 0..3 {
+        let mut app = meadow(70);
+        let id = raise(&mut app, 1, CompanyKind::Sergeants, (30, 30), 0);
+        tick(&mut app, 40);
+        let men = men(&app, id);
+        // Over the foremost, over the last, and over the standard.
+        let on = [men[0].1, men[men.len() - 1].1, part::<Route>(&app, id).anchor][over];
+        let at = Tile::under(on);
+        build(&mut app, 1, BuildingKind::Mill, (at.tx, at.ty), 0);
+        send(&mut app, 1, &[id], Task::March, (50, 45));
+        tick(&mut app, 25 * TICKS_PER_SECOND);
+        let there = Tile::new(50, 45).centre();
+        let left = bodies(&app, id).iter().filter(|b| dist(b.pos, there) > 6).count();
+        assert_eq!(left, 0, "{left} men left behind, mill over {over}");
+    }
+}

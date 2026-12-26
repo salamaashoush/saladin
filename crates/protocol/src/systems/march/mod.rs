@@ -262,7 +262,8 @@ fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, paths: &mut Paths
     let men = &s.roster.men[band.men()];
     let front = way::vanguard(men, band.middle);
     let in_ranks = route.order.is_some() && dist2(route.anchor, band.middle) < fx!("9") && route.layer == front.layer;
-    let from = if order.subject != 0 && in_ranks && order.task == Task::Attack {
+    let free = lie.open(Tile::under(route.anchor), route.layer);
+    let from = if order.subject != 0 && in_ranks && free && order.task == Task::Attack {
         Spot { at: route.anchor, layer: route.layer }
     } else {
         way::foothold(&lie, band.middle, front)

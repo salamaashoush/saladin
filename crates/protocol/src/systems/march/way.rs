@@ -144,6 +144,8 @@ impl<'a> Lie<'a> {
         let home = Tile::under(from.at);
         // A wall may rise round a man, or a gate shut on him. He may still leave.
         let caught = !self.may_stand(home, from.layer);
+        // Out from under a house, whichever side he makes for.
+        let under = self.works.cell(home).map(|c| c.id).filter(|_| caught);
         let land = |p: V2| -> Option<Spot> {
             if p == from.at || !self.map.segment_clear(self.domain, from.at, p) {
                 return None;
@@ -154,6 +156,9 @@ impl<'a> Lie<'a> {
             }
             if wish != from.layer && self.climbs(home, from.layer, t) {
                 return Some(Spot { at: p, layer: wish });
+            }
+            if under.is_some() && self.works.cell(t).map(|c| c.id) == under && self.map.passable(self.domain, t) {
+                return Some(Spot { at: p, layer: from.layer });
             }
             let straight = t.tx == home.tx || t.ty == home.ty;
             let corners = straight
@@ -274,10 +279,16 @@ pub(super) fn vanguard(men: &[Man], middle: V2) -> Spot {
     Spot { at: him.body.pos, layer: him.body.layer }
 }
 
-/// Where the standard sets out from: amid the men, on ground they share.
+/// Where the standard sets out from: amid the men, on ground they share. A house
+/// may have gone up round the foremost of them, and no way leads out of that.
 pub(super) fn foothold(lie: &Lie, middle: V2, front: Spot) -> Spot {
     let amid = Spot { at: middle, layer: front.layer };
-    if lie.holds(amid) && lie.clear(front.at, middle, front.layer) { amid } else { front }
+    let caught = !lie.open(Tile::under(front.at), front.layer);
+    match lie.holds(amid) && (caught || lie.clear(front.at, middle, front.layer)) {
+        true => amid,
+        false if caught => beside(lie, front, front.at).unwrap_or(front),
+        false => front,
+    }
 }
 
 /// Where to stand for an order whose own point cannot be stood on: the nearest
