@@ -544,12 +544,12 @@ fn ally_in_need(h: &Hand, mind: &Mind) -> Option<(u64, V2, Reason)> {
     ask.map(|a| (a.player, a.at, Reason::AllyPressed { player: a.player }))
 }
 
-struct Foe {
-    at: V2,
-    owner: u64,
+pub struct Foe {
+    pub at: V2,
+    pub owner: u64,
 }
 
-fn nearest_foe(h: &Hand, mind: &Mind, at: V2, reach: Fx) -> Option<Foe> {
+pub fn nearest_foe(h: &Hand, mind: &Mind, at: V2, reach: Fx) -> Option<Foe> {
     mind.sightings
         .iter()
         .filter(|s| matches!(s.what, Seen::Company { .. }) && h.tick - s.tick <= FRESH * 3 && !s.lost)
@@ -1028,5 +1028,5 @@ pub fn chance_now(h: &Hand, mind: &Mind, f: &Force, at: V2) -> u8 {
 
 /// Whether anybody has a post that keeps him from the host.
 pub fn bound(post: Post) -> bool {
-    matches!(post, Post::Scout | Post::Site | Post::Raid | Post::Refit | Post::Wall | Post::Guard)
+    matches!(post, Post::Scout | Post::Site | Post::Raid | Post::Refit | Post::Wall | Post::Guard | Post::Parapet)
 }

@@ -6,7 +6,7 @@ use super::eyes::{HOME, foes_near};
 use super::hand::Hand;
 use super::steward::{at_war, promised};
 use crate::*;
-use saladin_sim::placement::{covered, line_tiles};
+use saladin_sim::placement::{self, centre, covered, line_tiles};
 use saladin_sim::planner::Ground;
 use saladin_sim::planner::castle::{self, Plot, RAYS, Works as Plan};
 use saladin_sim::planner::odds::points;
@@ -25,7 +25,7 @@ pub fn plot(map: &Map, ground: &Ground, works: Option<&Works>, t: Tile) -> Plot 
     }
     if let Some(c) = works.and_then(|w| w.cell(t)) {
         return match structure_def(c.kind).footing {
-            _ if structure_def(c.kind).pen == Pen::Line || matches!(c.kind, BuildingKind::Gatehouse | BuildingKind::Tower) => {
+            _ if structure_def(c.kind).pen == Pen::Line || matches!(c.kind, BuildingKind::Gatehouse | BuildingKind::Tower | BuildingKind::GreatTower) => {
                 if map.buildable(t) { Plot::Free } else { Plot::Rough }
             }
             Footing::Solid => Plot::Shut,
@@ -102,7 +102,8 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
     let stone = free(Good::Stone) - spare_stone(h);
     let standing = |p: &castle::Piece| {
         covered(p.kind, p.at, p.facing).any(|t| {
-            works.cell(t).is_some_and(|c| c.kind == p.kind && c.owner == h.player) || works.plan(h.player, t).is_some()
+            let same = |k| k == p.kind || (k, p.kind) == (BuildingKind::GreatTower, BuildingKind::Tower);
+            works.cell(t).is_some_and(|c| same(c.kind) && c.owner == h.player) || works.plan(h.player, t).is_some()
         })
     };
     let clear = |t: Tile| works.cell(t).is_none_or(|c| c.owner == h.player && is_wall(c.kind)) && works.plan(h.player, t).is_none();
@@ -148,9 +149,59 @@ pub fn raise_walls(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind
         }
         return;
     }
-    if !second_line(world, desk, h, mind, stone) && danger < 1 {
+    if danger > 0 {
+        second_line(world, desk, h, mind, stone);
+        return;
+    }
+    if !before_the_gate(desk, h, mind, free(Good::Wood))
+        && !second_line(world, desk, h, mind, stone)
+        && !great_tower(world, desk, h, mind, &plan, stone, free(Good::Iron))
+    {
         higher(world, desk, h, &plan, stone);
     }
+}
+
+/// A ditch before the main gate for those who trust in stone, and stakes for
+/// those who trust in men. Each line is asked for once. Whether one was.
+fn before_the_gate(desk: &mut Desk, h: &Hand, mind: &mut Mind, wood: i32) -> bool {
+    let t = &mut mind.wits.town;
+    let kind = if h.ch.stone >= 60 { BuildingKind::Ditch } else { BuildingKind::Stakes };
+    let size = desk.map.size();
+    let lines = castle::outworks(Tile::under(h.seat), &t.line);
+    let Some(line) = lines.iter().map(|l| inside(l, size)).find(|l| l.first().is_some_and(|c| !t.snags.contains(c))) else {
+        return false;
+    };
+    let price = structure_def(kind).price.get(Good::Wood) * line_tiles(&line, 1).len() as i32;
+    if price > 0 && wood < price + 100 {
+        return false;
+    }
+    t.snags.push(line[0]);
+    desk.orders.push(PlayerCommand::Draw { kind, corners: line, thick: 1, level: 1, towers: false });
+    true
+}
+
+/// The towers beside the main gate give way to great ones, which carry engines,
+/// one at a time and only while nobody is near.
+fn great_tower(world: &World, desk: &mut Desk, h: &Hand, mind: &Mind, plan: &Plan, stone: i32, iron: i32) -> bool {
+    let kind = BuildingKind::GreatTower;
+    let price = structure_def(kind).price;
+    let rising = h.buildings.iter().any(|p| p.rising && p.b.kind == kind);
+    if h.ch.stone < 60 || rising || stone < price.get(Good::Stone) + 60 || iron < price.get(Good::Iron) + 20 {
+        return false;
+    }
+    let Some(&(_, gate)) = mind.wits.town.line.gates.first() else { return false };
+    let works = world.resource::<Works>();
+    let old = |t: &&castle::Piece| {
+        dist2(centre(t.kind, t.at, 0), gate.centre()) < 36
+            && works.cell(t.at).is_some_and(|c| c.kind == BuildingKind::Tower && c.owner == h.player && c.state == BuildState::Standing)
+    };
+    let spot = plan.towers.iter().filter(old).find_map(|t| {
+        let at = placement::astride(kind, Tile::under(centre(t.kind, t.at, 0)), 0);
+        crate::commands::check_build(world, h.player, kind, at, 0).is_ok().then_some(at)
+    });
+    let Some(at) = spot else { return false };
+    desk.orders.push(PlayerCommand::Build { kind, at, facing: 0 });
+    true
 }
 
 /// Stone kept back for a taller Keep by those who care more for banners than

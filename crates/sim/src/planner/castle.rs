@@ -267,6 +267,29 @@ pub fn works(keep: Tile, line: &Line, plot: impl Fn(Tile) -> Plot) -> Works {
     out
 }
 
+/// Tiles between the wall and what is dug or driven in before it, which leaves
+/// room for the bow of a great tower.
+const BEFORE: i32 = 4;
+
+/// Ditch or stakes before the main gate, one line on each hand, with the road to
+/// the gate left open between them. Whoever comes for the gate comes by the road.
+pub fn outworks(keep: Tile, line: &Line) -> Vec<Vec<Tile>> {
+    let Some(&(ray, middle)) = line.gates.first().filter(|_| line.ring.len() == RAYS) else { return Vec::new() };
+    let i = i32::from(ray);
+    let q = ((i as usize + QUARTER / 2) / QUARTER) % 4;
+    let (d, n) = (STAIR_FOOT[q], STAIR_FOOT[(q + 1) % 4]);
+    let side = |s: i32| {
+        let level = |k: i32| middle.step(d.0 * BEFORE + n.0 * k * s, d.1 * BEFORE + n.1 * k * s);
+        let mut corners = vec![level(crate::scale::ground("gatehouse").0 / 2 + 1), level(GATE_HALF)];
+        corners.extend((2..=STRETCH as i32).map(|k| {
+            let r = (i + k * s).rem_euclid(RAYS as i32) as usize;
+            on_ray(keep, r, i32::from(line.ring[r]) + BEFORE)
+        }));
+        corners
+    };
+    vec![side(-1), side(1)]
+}
+
 /// A tower astride the wall at `on`.
 fn tower(out: &mut Vec<Piece>, taken: &mut Vec<Tile>, on: Tile, plot: &impl Fn(Tile) -> Plot) {
     let at = crate::placement::astride(BuildingKind::Tower, on, 0);
@@ -399,6 +422,24 @@ mod tests {
             let line = gated(KEEP, front, ring(KEEP, (13, 16, 24), &[0; RAYS], brook).unwrap(), brook);
             let crowded = |t: Tile| if (t.tx + t.ty) % 3 == 0 { Plot::Shut } else { brook(t) };
             assert_eq!(works(KEEP, &line, crowded).gates, w.gates, "houses moved the gate");
+        }
+    }
+
+    #[test]
+    fn what_lies_before_the_gate_leaves_the_road_open_and_the_wall_alone() {
+        for front in 0..4 {
+            let line = gated(KEEP, front, ring(KEEP, (13, 16, 24), &[0; RAYS], plain).unwrap(), plain);
+            let w = works(KEEP, &line, plain);
+            let dug: Vec<Tile> = outworks(KEEP, &line).iter().flat_map(|c| line_tiles(c, 1)).collect();
+            let apart = |a: Tile, b: Tile| (a.tx - b.tx).abs().max((a.ty - b.ty).abs());
+            assert!(dug.len() > 12, "front {front}: {} tiles", dug.len());
+            assert!(dug.iter().all(|t| w.bricks.iter().all(|b| apart(*t, *b) >= 2)), "front {front}: dug under the wall");
+            let (_, gate) = line.gates[0];
+            let way = STAIR_FOOT[usize::from(front)];
+            for k in 0..8 {
+                let road = gate.step(way.0 * k, way.1 * k);
+                assert!(dug.iter().all(|t| apart(*t, road) >= 2), "front {front}: the road is cut at {road:?}");
+            }
         }
     }
 

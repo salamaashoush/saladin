@@ -265,6 +265,39 @@ fn the_watch_stands_before_the_keep_against_too_many() {
 }
 
 #[test]
+fn it_puts_its_bows_on_the_wall_against_a_host_and_calls_them_down_after() {
+    let mut app = against(hard(Persona::Steward));
+    for y in 8..=26 {
+        let kind = if y == 17 { BuildingKind::Stair } else { BuildingKind::Wall };
+        let x = if y == 17 { 27 } else { 28 };
+        raise_piece(app.world_mut(), 1, kind, t(x, y), if y == 17 { 3 } else { 0 }, 1);
+    }
+    raise_piece(app.world_mut(), 1, BuildingKind::Wall, t(28, 17), 0, 1);
+    let bows = company(&mut app, 1, CompanyKind::Crossbows, 22, 18);
+    let host = army(&mut app, 2, CompanyKind::Mamluks, 8, 50, 17);
+    push(&mut app, 2, C::Order { companies: host.clone(), intent: Intent::to(Task::Hold, t(42, 17).centre()), queued: false });
+    let aloft = |a: &mut App| {
+        let w = a.world_mut();
+        w.query::<(&Member, &Body)>().iter(w).filter(|(m, b)| m.0 == bows && b.layer != Layer::Ground).count()
+    };
+    assert!(within(&mut app, 60, |a| aloft(a) > 5).is_some(), "nobody went up: {:?}", mind(&app, 1).wits.duties);
+    for id in host {
+        let men: Vec<_> = {
+            let w = app.world_mut();
+            w.query::<(bevy_ecs::prelude::Entity, &Member)>().iter(w).filter(|(_, m)| m.0 == id).map(|m| m.0).collect()
+        };
+        for m in men {
+            app.world_mut().despawn(m);
+        }
+        if let Some(e) = entity(app.world(), id) {
+            app.world_mut().despawn(e);
+        }
+    }
+    let posted = |a: &App| mind(a, 1).wits.duties.iter().any(|d| d.post == saladin_sim::mind::Post::Parapet);
+    assert!(within(&mut app, 90, |a| !posted(a)).is_some(), "they are still up there");
+}
+
+#[test]
 fn a_thirsty_army_goes_to_water_before_anything_else() {
     let mut app = field(meadow(&[(60, 20, 5, 5, '=')]), &[(hard(Persona::Zealot), 0), (Control::Human, 1)]);
     let host = army(&mut app, 1, CompanyKind::Sergeants, 5, 62, 56);
@@ -397,9 +430,14 @@ fn its_castle_never_shuts_its_own_people_in() {
                     let short = 900 - t.0.get(g);
                     t.0.add(g, short.max(0));
                 }
+                // A lord with an army ends the match before his castle is done.
+                for id in companies(&mut app, 1) {
+                    push(&mut app, 1, C::Disband { company: id });
+                }
                 run(&mut app, 2 * SECOND);
                 finish(&mut app);
             }
+            assert!(app.world().resource::<Tick>().0 >= (minute + 1) * 60 * SECOND, "the match is over");
             let w = app.world();
             let to = t(80, 80);
             for from in [t(16, 21), t(21, 20), t(24, 18)] {
@@ -415,7 +453,8 @@ fn its_castle_never_shuts_its_own_people_in() {
         let of = |w: &mut bevy_ecs::prelude::World, k| w.query::<(&Owner, &Building)>().iter(w).filter(|(o, b)| o.0 == 1 && b.kind == k).count();
         assert!(of(w, BuildingKind::Wall) > 25, "ground {n}: no wall worth the name");
         assert!(of(w, BuildingKind::Gatehouse) >= 1, "ground {n}: no gate");
-        assert!(of(w, BuildingKind::Tower) >= 2, "ground {n}: no tower");
+        assert!(of(w, BuildingKind::Tower) + of(w, BuildingKind::GreatTower) >= 2, "ground {n}: no tower");
+        assert!(of(w, BuildingKind::Ditch) + of(w, BuildingKind::Stakes) > 8, "ground {n}: nothing before the gate");
     }
 }
 

@@ -12,6 +12,7 @@ use saladin_sim::mind::{
     Doubt, Duty, Goal, Lesson, Method, PLAN_STEPS, Plan, Post, Reason, Seen, Spot, Step, Test, Turn,
 };
 use saladin_sim::planner::odds::points;
+use saladin_sim::structures::Footing;
 use saladin_sim::{
     BuildState, BuildingKind, Fx, Intent, SiteKind, Task, Tile, V2, company_def, dist, dist2, fx,
 };
@@ -73,6 +74,7 @@ pub fn march(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     raid(world, desk, h, mind);
     guard(desk, h, mind);
     garrison(desk, h, mind);
+    man_walls(world, desk, h, mind);
     rejoin(desk, h, mind);
     if mind.plan.is_none() {
         take_up(h, mind, strategist::settle(h, Reason::Growing));
@@ -957,6 +959,57 @@ fn guard(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if let Some(at) = mark {
         let ids: Vec<u64> = party.iter().map(|b| b.id).collect();
         send(desk, h, mind, &ids, Bid { post: Post::Guard, task: Task::Advance, at, subject: 0 }, &[]);
+    }
+}
+
+/// Bows sent up the wall together stand this far apart along it.
+const APART: i32 = 7;
+
+/// A lord who will not meet his enemy in the open puts his bows on the wall on
+/// the side the enemy stands, and calls them down when he is gone.
+fn man_walls(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+    let stands = mind.plan.as_ref().is_some_and(|p| p.method == Method::Stand && matches!(p.reason, Reason::HomeThreatened { .. }));
+    let foe = stands.then(|| strategist::nearest_foe(h, mind, h.seat, HOME)).flatten();
+    let Some(foe) = foe else {
+        mind.wits.duties.retain(|d| d.post != Post::Parapet);
+        return;
+    };
+    let works = world.resource::<Works>();
+    let mut walk: Vec<Tile> = works
+        .taken()
+        .filter(|(t, c)| {
+            c.owner == h.player && c.kind == BuildingKind::Wall && c.state == BuildState::Standing && dist(t.centre(), h.seat) < HOME
+        })
+        .map(|(t, _)| t)
+        .collect();
+    // A wall that nobody has a way up to is only a wall.
+    let ways: Vec<Tile> = works
+        .taken()
+        .filter(|(_, c)| {
+            c.owner == h.player && c.state == BuildState::Standing && matches!(c.footing(), Footing::Climb(_) | Footing::Gate(_))
+        })
+        .map(|(t, _)| t)
+        .collect();
+    let apart = |a: Tile, b: Tile| (a.tx - b.tx).abs().max((a.ty - b.ty).abs());
+    walk.retain(|t| ways.iter().any(|w| apart(*t, *w) <= APART));
+    let bows: Vec<u64> = h
+        .bands
+        .iter()
+        .filter(|b| !b.broken && b.host == 0 && company_def(b.kind).role == Role::Missile && dist(b.at, h.seat) < HOME)
+        .filter(|b| free_for_plan(mind, b.id) || duty(mind, b.id).is_some_and(|d| d.post == Post::Parapet))
+        .map(|b| b.id)
+        .collect();
+    let mut manned: Vec<Tile> = Vec::new();
+    for id in bows {
+        let post = duty(mind, id).filter(|d| d.post == Post::Parapet).map(|d| Tile::under(d.at));
+        // Whoever stands up there stays while the enemy is before his stretch.
+        let near = |t: &Tile| dist(t.centre(), foe.at);
+        let free = walk.iter().filter(|t| manned.iter().all(|m| apart(**t, *m) >= APART));
+        let best = free.min_by_key(|t| (near(t), **t)).copied();
+        let kept = post.filter(|p| walk.contains(p) && best.is_none_or(|b| near(p) < near(&b) + fx!("10")));
+        let Some(at) = kept.or(best) else { break };
+        manned.push(at);
+        send(desk, h, mind, &[id], Bid { post: Post::Parapet, task: Task::March, at: at.centre(), subject: 0 }, &[]);
     }
 }
 

@@ -295,10 +295,12 @@ u8_enum!(Post {
     Screen = 5,
     /// Mends and refills at a store.
     Refit = 6,
-    /// Mans a wall or a tower.
+    /// Holds the City.
     Wall = 7,
     /// Sent against a few of them near home while the host goes on.
     Guard = 8,
+    /// Shoots down from the walls at home.
+    Parapet = 9,
 } default Reserve);
 
 /// Where a company belongs in the present scheme.
