@@ -8,7 +8,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use saladin_bridge::Selection;
 use saladin_protocol::{
-    Body, Building, Burning, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map, Mine,
+    Body, Building, Burning, Caravan, Commander, Company, DrillState, Errand, Event, Fate, Field, GameId, Gate, Health, Housed, Ladder, Map, Mine,
     Member, Nerve, Node, Orders, Owner, Raising, Realm, Route, Settler, Site, Soldier, TICKS_PER_SECOND, Tick, Works, Workshop,
     Yard, systems::LADDER_SECS,
 };
@@ -192,6 +192,7 @@ pub struct SimRows<'w, 's> {
         (&'static GameId, &'static Owner, &'static Body, &'static Health, &'static Commander),
         Without<Housed>,
     >,
+    caravans: Query<'w, 's, (&'static GameId, &'static Owner, &'static Body, &'static Caravan)>,
     settlers: Query<
         'w,
         's,
@@ -567,6 +568,39 @@ fn amble(id: ActorId, home: Vec2, clock: f32, clear: impl Fn(Vec2) -> bool) -> (
     (at, facing, walking)
 }
 
+/// Camels in a caravan.
+const STRING: u64 = 3;
+
+/// How far behind the driver a camel walks.
+fn strung(n: u64) -> f32 {
+    let tiles = |name: &str| saladin_sim::scale::cm(name) as f32 / saladin_sim::scale::cm("tile") as f32;
+    tiles("driver") + n as f32 * tiles("string")
+}
+
+/// From the driver of a caravan to the last of his camels.
+pub fn train() -> f32 {
+    strung(STRING - 1)
+}
+
+/// The place this far back along a way walked, newest point first, and which way
+/// it was walked there. Before its beginning the way runs on straight.
+fn back_along(way: &[Vec2], straight: Vec2, mut behind: f32) -> (Vec2, Vec2) {
+    let mut ahead = straight;
+    for leg in way.windows(2) {
+        let walked = leg[0] - leg[1];
+        let long = walked.length();
+        if long < 1e-3 {
+            continue;
+        }
+        ahead = walked / long;
+        if behind <= long {
+            return (leg[0] - ahead * behind, ahead);
+        }
+        behind -= long;
+    }
+    (way[way.len() - 1] - ahead * behind, ahead)
+}
+
 /// One pass over the simulation's rows.
 struct Describer<'a> {
     tick: u64,
@@ -906,6 +940,31 @@ impl Describer<'_> {
         }
     }
 
+    /// A driver, and his camels strung out behind him along the way they came.
+    fn caravans(&mut self, rows: &SimRows) {
+        for (id, owner, body, caravan) in &rows.caravans {
+            if !(self.own(owner.0) || self.eyes.spots(id.0) && self.eyes.sees(body.pos)) {
+                continue;
+            }
+            let livery = self.livery(owner.0).0;
+            let head = flat(body.pos);
+            let come = caravan.route[..usize::from(caravan.next).min(caravan.route.len())].iter().rev().map(|&p| flat(p));
+            let way: Vec<Vec2> = std::iter::once(head).chain(come).collect();
+            let straight = (Quat::from_rotation_y(heading_yaw(body.heading)) * Vec3::Z).xz();
+            let mut walks = |n: u64, look: FigureLook, behind: f32| {
+                let (at, ahead) = back_along(&way, straight, behind);
+                let mut draw = FigureDraw::new(id.0 | n << EXTRA, look, livery, self.ground(at), yaw_toward(ahead));
+                draw.up = normal_at(self.field, at.x, at.y);
+                draw.selected = self.selection.other == Some(id.0);
+                self.scene.figures.push(draw);
+            };
+            walks(0, FigureLook::Settler, 0.0);
+            for n in 0..STRING {
+                walks(n + 1, FigureLook::Camel, strung(n));
+            }
+        }
+    }
+
     fn settlers(&mut self, rows: &SimRows) {
         let mut strides = HashMap::with_capacity(self.memory.strides.len());
         for (id, owner, body, health, settler) in &rows.settlers {
@@ -1017,7 +1076,9 @@ impl Describer<'_> {
             }
             let Some(look) = structure_look(k.kind, k.level) else {
                 if matches!(k.state, BuildState::Standing | BuildState::Rising) {
-                    self.scene.grounds.push(GroundDraw { look: ground_look(k.kind), at });
+                    let done = if k.state == BuildState::Standing { 1.0 } else { k.risen.clamp(0.0, 1.0) };
+                    let wet = self.works.cell(k.at).is_some_and(|c| c.flooded);
+                    self.scene.grounds.push(GroundDraw { look: ground_look(k.kind), at, done, wet });
                 }
                 continue;
             };
@@ -1449,6 +1510,7 @@ pub fn describe(
     scene.again = again;
     let men = rows.men.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let folk = rows.settlers.iter().map(|row| (row.0.0, flat(row.2.pos)));
+    let trains = rows.caravans.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let leaders = rows.leaders.iter().map(|row| (row.0.0, flat(row.2.pos)));
     let buildings = rows.buildings.iter().map(|row| (row.0.0, flat(row.2.centre())));
     let mut describer = Describer {
@@ -1459,7 +1521,7 @@ pub fn describe(
         eyes: &eyes,
         selection: &selection,
         realms: rows.realms.iter().map(|(id, r)| (id.0, (livery_of(r), r.team))).collect(),
-        places: men.chain(folk).chain(leaders).chain(buildings).collect(),
+        places: men.chain(folk).chain(leaders).chain(trains).chain(buildings).collect(),
         built: Default::default(),
         memory: &mut memory,
         scene: &mut scene,
@@ -1468,6 +1530,7 @@ pub fn describe(
     describer.galleries(&rows);
     describer.men(&rows, &happened);
     describer.leaders(&rows);
+    describer.caravans(&rows);
     describer.settlers(&rows);
     describer.structures(&rows);
     describer.sites(&rows);
@@ -1524,6 +1587,15 @@ mod tests {
         assert_eq!(links(Tile::new(5, 5), true, joined), 1 | 1 << 2 | 1 << 5);
         assert_eq!(links(Tile::new(5, 5), false, joined), 0b111 | 1 << 5);
         assert_eq!(links(Tile::new(50, 50), false, joined), 0);
+    }
+
+    #[test]
+    fn camels_follow_the_bends_their_driver_took() {
+        let way = [Vec2::new(3.0, 2.0), Vec2::new(3.0, 0.0), Vec2::ZERO];
+        assert_eq!(back_along(&way, Vec2::Y, 1.0), (Vec2::new(3.0, 1.0), Vec2::Y));
+        assert_eq!(back_along(&way, Vec2::Y, 3.0), (Vec2::new(2.0, 0.0), Vec2::X));
+        assert_eq!(back_along(&way, Vec2::Y, 6.0), (Vec2::new(-1.0, 0.0), Vec2::X));
+        assert_eq!(back_along(&way[..1], Vec2::Y, 1.0), (Vec2::new(3.0, 1.0), Vec2::Y));
     }
 
     #[test]

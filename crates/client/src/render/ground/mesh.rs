@@ -3,23 +3,19 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use crate::render::core::sim_source::{LATTICE, TILES, WorldFields, lattice_at};
+use crate::terrain::HeightField;
 
 /// Tiles along a chunk's edge.
 pub const CHUNK: usize = 32;
 pub const CHUNKS: usize = TILES / CHUNK;
 
-/// Normals of the full lattice, so every level of detail shades alike.
-pub fn normals(ground: &[f32]) -> Vec<Vec3> {
+/// Normal at a point of the full lattice, so every level of detail shades alike.
+fn normal(ground: &[f32], x: usize, z: usize) -> Vec3 {
     let last = LATTICE - 1;
-    (0..LATTICE * LATTICE)
-        .map(|i| {
-            let (x, z) = (i % LATTICE, i / LATTICE);
-            let (x0, x1, z0, z1) = (x.saturating_sub(1), (x + 1).min(last), z.saturating_sub(1), (z + 1).min(last));
-            let dx = (ground[z * LATTICE + x1] - ground[z * LATTICE + x0]) / ((x1 - x0) as f32 * 0.5);
-            let dz = (ground[z1 * LATTICE + x] - ground[z0 * LATTICE + x]) / ((z1 - z0) as f32 * 0.5);
-            Vec3::new(-dx, 1.0, -dz).normalize()
-        })
-        .collect()
+    let (x0, x1, z0, z1) = (x.saturating_sub(1), (x + 1).min(last), z.saturating_sub(1), (z + 1).min(last));
+    let dx = (ground[z * LATTICE + x1] - ground[z * LATTICE + x0]) / ((x1 - x0) as f32 * 0.5);
+    let dz = (ground[z1 * LATTICE + x] - ground[z0 * LATTICE + x]) / ((z1 - z0) as f32 * 0.5);
+    Vec3::new(-dx, 1.0, -dz).normalize()
 }
 
 /// Two triangles facing up, split from the low to the high corner or across.
@@ -28,7 +24,8 @@ pub fn cell(a: u32, b: u32, c: u32, d: u32, split: bool) -> [u32; 6] {
 }
 
 /// One chunk drawn with every `step`-th lattice sample.
-pub fn chunk(fields: &WorldFields, normals: &[Vec3], cx: usize, cz: usize, step: usize) -> Mesh {
+pub fn chunk(field: &HeightField, cx: usize, cz: usize, step: usize) -> Mesh {
+    let (fields, ground) = (field.fields(), field.ground());
     let side = CHUNK * 2 / step + 1;
     let start = (cx * CHUNK * 2, cz * CHUNK * 2);
     let mut positions = Vec::with_capacity(side * side);
@@ -37,8 +34,8 @@ pub fn chunk(fields: &WorldFields, normals: &[Vec3], cx: usize, cz: usize, step:
         for x in 0..side {
             let (gx, gz) = (start.0 + x * step, start.1 + z * step);
             let i = gz * LATTICE + gx;
-            positions.push([lattice_at(gx), fields.ground[i], lattice_at(gz)]);
-            directions.push(normals[i]);
+            positions.push([lattice_at(gx), ground[i], lattice_at(gz)]);
+            directions.push(normal(ground, gx, gz));
         }
     }
     let split = |x: usize, z: usize| {
@@ -63,10 +60,11 @@ pub fn chunk(fields: &WorldFields, normals: &[Vec3], cx: usize, cz: usize, step:
 
 /// A whole-tile stand-in that throws a chunk's shadow. It never rises above
 /// the drawn ground, so the ground cannot shade itself through it.
-pub fn shadow_proxy(fields: &WorldFields, cx: usize, cz: usize) -> Mesh {
+pub fn shadow_proxy(field: &HeightField, cx: usize, cz: usize) -> Mesh {
     let side = CHUNK + 1;
     let start = (cx * CHUNK * 2, cz * CHUNK * 2);
-    let at = |x: usize, z: usize| fields.ground[z.min(LATTICE - 1) * LATTICE + x.min(LATTICE - 1)];
+    let ground = field.ground();
+    let at = |x: usize, z: usize| ground[z.min(LATTICE - 1) * LATTICE + x.min(LATTICE - 1)];
     let mut positions = Vec::with_capacity(side * side);
     for z in 0..side {
         for x in 0..side {
@@ -117,12 +115,10 @@ mod tests {
 
     #[test]
     fn the_drawn_ground_faces_up_and_is_the_ground_things_stand_on() {
-        let field = crate::terrain::HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(8, 2))));
-        let fields = field.fields();
-        let normals = normals(&fields.ground);
+        let field = HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(8, 2))));
         for (cx, cz) in [(0, 0), (3, 5), (6, 6), (13, 13)] {
             for step in [1, 2] {
-                let faces = faces(&chunk(fields, &normals, cx, cz, step));
+                let faces = faces(&chunk(&field, cx, cz, step));
                 assert_eq!(faces.len(), (CHUNK * 2 / step).pow(2) * 2);
                 for [a, b, c] in faces {
                     assert!((b - a).cross(c - a).y > 0.0, "a face points down at {a}");
@@ -138,8 +134,9 @@ mod tests {
 
     #[test]
     fn neighbouring_chunks_share_their_edge() {
-        let fields = read_world(&crate::render::core::sim_source::laid(4, 0));
-        let normals = normals(&fields.ground);
+        let mut field = HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(4, 0))));
+        let border_tile = (5 * CHUNK) as i32 - crate::render::core::sim_source::APRON as i32;
+        field.dig(&(-2..2).map(|x| ((border_tile + x, border_tile + 9), 0.7)).collect());
         let edge = |mesh: &Mesh, x: f32| {
             let mut points: Vec<_> = mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap()
@@ -149,18 +146,18 @@ mod tests {
         };
         let border = lattice_at(5 * CHUNK * 2);
         for step in [1, 2] {
-            let (left, right) = (chunk(&fields, &normals, 4, 5, step), chunk(&fields, &normals, 5, 5, step));
+            let (left, right) = (chunk(&field, 4, 5, step), chunk(&field, 5, 5, step));
             assert_eq!(edge(&left, border), edge(&right, border));
         }
     }
 
     #[test]
     fn a_shadow_proxy_hides_under_the_ground_it_stands_in_for() {
-        let field = crate::terrain::HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(11, 2))));
+        let field = HeightField::new(std::sync::Arc::new(read_world(&crate::render::core::sim_source::laid(11, 2))));
         let mut proud = 0;
         let mut total = 0;
         for (cx, cz) in [(4, 4), (7, 6), (9, 9)] {
-            for [a, b, c] in faces(&shadow_proxy(field.fields(), cx, cz)) {
+            for [a, b, c] in faces(&shadow_proxy(&field, cx, cz)) {
                 for p in [a, b, c, (a + b) * 0.5, (b + c) * 0.5, (c + a) * 0.5] {
                     total += 1;
                     proud += usize::from(p.y > crate::terrain::bed_height_at(&field, p.x, p.z) + 1e-3);

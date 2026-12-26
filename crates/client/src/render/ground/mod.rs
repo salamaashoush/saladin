@@ -2,6 +2,7 @@
 
 pub mod beyond;
 pub mod blocks;
+mod dig;
 pub mod layers;
 pub mod material;
 pub mod mesh;
@@ -24,6 +25,9 @@ const COARSE_VIEW: f32 = 52.0;
 #[derive(Component)]
 pub struct GroundChunk {
     levels: [Handle<Mesh>; 2],
+    /// What throws its shadow, where it has any land.
+    shade: Option<Handle<Mesh>>,
+    at: (usize, usize),
 }
 
 pub struct GroundPlugin;
@@ -31,6 +35,7 @@ pub struct GroundPlugin;
 impl Plugin for GroundPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((layers::GroundLayersPlugin, material::GroundMaterialPlugin))
+            .add_plugins(dig::plugin)
             .add_systems(Update, choose_level);
     }
 }
@@ -43,25 +48,25 @@ pub fn spawn(
     field: &HeightField,
 ) {
     let fields = field.fields();
-    let normals = mesh::normals(&fields.ground);
     let ground = grounds.add(ground_material());
     let shade = plain.add(StandardMaterial::default());
-    beyond::spawn_land(commands, meshes, &ground, fields, &normals);
+    beyond::spawn_land(commands, meshes, &ground, field);
     blocks::spawn(commands, meshes, &ground, field);
     for cz in 0..CHUNKS {
         for cx in 0..CHUNKS {
-            let levels = [1, 2].map(|step| meshes.add(mesh::chunk(fields, &normals, cx, cz, step)));
+            let levels = [1, 2].map(|step| meshes.add(mesh::chunk(field, cx, cz, step)));
+            let shade_mesh = mesh::has_land(fields, cx, cz).then(|| meshes.add(mesh::shadow_proxy(field, cx, cz)));
             commands.spawn((
                 Mesh3d(levels[0].clone()),
-                GroundChunk { levels },
+                GroundChunk { levels, shade: shade_mesh.clone(), at: (cx, cz) },
                 MeshMaterial3d(ground.clone()),
                 Transform::IDENTITY,
                 NotShadowCaster,
                 MatchScoped,
             ));
-            if mesh::has_land(fields, cx, cz) {
+            if let Some(shade_mesh) = shade_mesh {
                 commands.spawn((
-                    Mesh3d(meshes.add(mesh::shadow_proxy(fields, cx, cz))),
+                    Mesh3d(shade_mesh),
                     MeshMaterial3d(shade.clone()),
                     Transform::IDENTITY,
                     RenderLayers::layer(SHADOW_STAND_INS),

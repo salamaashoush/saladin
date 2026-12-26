@@ -140,11 +140,26 @@ pub struct WorldFacts {
 pub struct WorldMaps {
     current: Option<WorldFacts>,
     baking: Option<(u64, Task<BakedWorld>)>,
+    /// The bytes of `HEIGHT_MAP`, kept because the ground may be dug.
+    height: Vec<u8>,
 }
 
 impl WorldMaps {
     pub fn facts(&self) -> Option<&WorldFacts> {
         self.current.as_ref()
+    }
+
+    /// Writes the ground as it is now into `HEIGHT_MAP`.
+    pub fn show_ground(&mut self, ground: &[f32], images: &mut Assets<Image>) {
+        if self.current.is_none() {
+            return;
+        }
+        for (texel, height) in self.height.as_chunks_mut::<8>().0.iter_mut().zip(ground) {
+            texel[..4].copy_from_slice(&height.to_le_bytes());
+        }
+        images
+            .insert(&HEIGHT_MAP, map_image(LATTICE, TextureFormat::Rg32Float, self.height.clone()))
+            .expect("a uuid handle always has a slot");
     }
 
     pub fn ready(&self, digest: u64) -> bool {
@@ -223,6 +238,7 @@ fn bake(field: Option<Res<HeightField>>, mut maps: ResMut<WorldMaps>, mut images
         let digest = *digest;
         let Some(baked) = block_on(poll_once(task)) else { return };
         maps.baking = None;
+        maps.height.clone_from(&baked.height);
         for (handle, size, format, data) in [
             (&HEIGHT_MAP, LATTICE, TextureFormat::Rg32Float, baked.height),
             (&COVER_A, LATTICE, TextureFormat::Rgba8Unorm, baked.cover_a),

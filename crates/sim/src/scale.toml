@@ -29,6 +29,10 @@ ship = 300
 sword = 220
 sabre = 240
 spear = 300
+# Nose to nose of laden camels roped in file, and their driver at the first one's
+# head.
+string = 390
+driver = 260
 
 # What a man touches, wherever it is found.
 [touch]
@@ -71,3 +75,7 @@ piece = [300, 300]
 # Tower to tower along a curtain: near enough for bows to cover the wall between.
 [castle]
 tower_every = 3000
+# Straight down from the lip of a ditch to its bottom, over a man's head, and to
+# the water in one that a river has found.
+ditch_deep = 210
+ditch_water = 60

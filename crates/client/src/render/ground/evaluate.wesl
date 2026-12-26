@@ -179,8 +179,12 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
 
     let steep = sqrt(max(1.0 - uphill.y * uphill.y, 0.0)) / max(uphill.y, 0.05);
     let grit = value_noise(p * 0.55 + 9.0) * 0.6 + value_noise(p * 2.3) * 0.4 - 0.5;
-    let crag = smoothstep(0.42, 0.60, steep + grit * 0.22);
-    let slipping = smoothstep(0.26, 0.42, steep + grit * 0.18) * (1.0 - crag);
+    // Worked ground that falls away where the land as it was made does not has
+    // been dug: a steep side of a ditch is cut earth, never living rock.
+    let lie = relief.normal.xz / max(relief.normal.y, 0.05) - uphill.xz / max(uphill.y, 0.05);
+    let dug = smoothstep(0.10, 0.30, length(lie)) * smoothstep(0.12, 0.34, marks.apron);
+    let crag = smoothstep(0.42, 0.60, steep + grit * 0.22) * (1.0 - dug);
+    let slipping = smoothstep(0.26, 0.42, steep + grit * 0.18) * (1.0 - crag) * (1.0 - dug);
 
     // Snow thins on steep and sunward ground and gathers in the hollows.
     let sunward = dot(normalize(uphill.xz + vec2<f32>(0.0001)), frame.sun_direction.xz) * min(steep, 1.0);
@@ -257,7 +261,8 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     let bare = min(marks.apron * 2.0, 1.0);
     let laid_road = smoothstep(0.62, 0.86, marks.apron);
     let tread = max(max(road, trail * 0.62), max(smoothstep(0.10, 0.55, marks.wear), smoothstep(0.15, 0.6, bare)));
-    for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - tread; }
+    let earth = max(tread, dug);
+    for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - earth; }
     let paved = max(
         road * smoothstep(0.15, 0.55, verge + grit * 0.6),
         smoothstep(0.35, 0.8, bare * 0.6 + marks.wear * 0.7 + grit * 0.3),
@@ -266,9 +271,9 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
     // clean gravel lies across the bed and up both banks.
     let washed = smoothstep(-1.7, -0.6, land.road + grit * 0.5) * (1.0 - smoothstep(0.7, 2.3, water.shore + grit * 0.9)) * wades(p, water.flow);
     let ford = max(washed, smoothstep(0.30, 0.70, land.ford + grit * 0.5)) * smoothstep(0.35, 0.65, land.fresh) * (1.0 - crag);
-    let stones = max(paved * 0.5, laid_road * (0.90 - 0.25 * smoothstep(0.62, 0.80, value_noise(p * 0.9 + 21.0))));
-    weight[SOIL] += tread * (1.0 - stones);
-    weight[COBBLES] += tread * stones;
+    let stones = max(paved * 0.5, laid_road * (0.90 - 0.25 * smoothstep(0.62, 0.80, value_noise(p * 0.9 + 21.0)))) * (1.0 - dug);
+    weight[SOIL] += earth * (1.0 - stones);
+    weight[COBBLES] += earth * stones;
     for (var i = 0; i < LAYERS; i += 1) { weight[i] *= 1.0 - ford; }
     weight[GRAVEL] += ford * 0.65;
     weight[COBBLES] += ford * 0.35;
@@ -334,7 +339,7 @@ fn evaluate_ground(world: vec3<f32>, uphill: vec3<f32>, ddx: vec3<f32>, ddy: vec
 
     // Close by the art keeps its own hues; from afar the country's colours lead.
     let distance = smoothstep(16.0, 70.0, frame.time.w);
-    var goal = mix(tone.color, vec3<f32>(0.40, 0.29, 0.175) * (1.0 + grit * 0.25), tread * 0.8);
+    var goal = mix(tone.color, vec3<f32>(0.40, 0.29, 0.175) * (1.0 + grit * 0.25), earth * 0.8);
     goal = mix(goal, mix(vec3<f32>(0.23, 0.17, 0.105), vec3<f32>(0.36, 0.32, 0.25), stony), margin * 0.85);
     goal = mix(goal, vec3<f32>(0.43, 0.365, 0.27) * (1.0 + grit * 0.4), ford * 0.85);
     let talus = mix(rock(frame), tone.color, 0.50) * (1.12 + grit * 0.25);

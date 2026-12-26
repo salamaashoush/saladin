@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::render::core::sim_source::{APRON, LATTICE, WorldFields};
@@ -7,6 +8,8 @@ use crate::render::core::sim_source::{APRON, LATTICE, WorldFields};
 #[derive(Resource, Clone)]
 pub struct HeightField {
     fields: Arc<WorldFields>,
+    /// The ground of `fields` with what has been dug taken out of it.
+    ground: Arc<Vec<f32>>,
 }
 
 /// A lattice cell and the weights of its corners under the triangle a point
@@ -24,7 +27,35 @@ impl Foot {
 
 impl HeightField {
     pub fn new(fields: Arc<WorldFields>) -> Self {
-        Self { fields }
+        let ground = Arc::new(fields.ground.clone());
+        Self { fields, ground }
+    }
+
+    /// Lattice heights of the ground as it is now.
+    pub fn ground(&self) -> &[f32] {
+        &self.ground
+    }
+
+    /// Takes earth out along these tiles, each so far down, and puts back what
+    /// was out before. A tile falls away from its edges to its middle, and runs
+    /// on level into the next one that is dug.
+    pub fn dig(&mut self, tiles: &BTreeMap<(i32, i32), f32>) {
+        let mut ground = self.fields.ground.clone();
+        let deep = |x: i32, z: i32| tiles.get(&(x, z)).copied().unwrap_or(0.0);
+        for &(x, z) in tiles.keys() {
+            let (gx, gz) = ((x + APRON as i32) * 2, (z + APRON as i32) * 2);
+            for (dx, dz) in (0..=2).flat_map(|dz| (0..=2).map(move |dx| (dx, dz))) {
+                // The tiles that meet in this point: one, two or four.
+                let (xs, zs) = ([x - i32::from(dx == 0), x + i32::from(dx == 2)], [z - i32::from(dz == 0), z + i32::from(dz == 2)]);
+                let least = xs.iter().flat_map(|&x| zs.map(|z| deep(x, z))).fold(f32::MAX, f32::min);
+                let (i, j) = (gx + dx, gz + dz);
+                if (0..LATTICE as i32).contains(&i) && (0..LATTICE as i32).contains(&j) {
+                    let at = j as usize * LATTICE + i as usize;
+                    ground[at] = self.fields.ground[at] - least;
+                }
+            }
+        }
+        self.ground = Arc::new(ground);
     }
 
     pub fn fields(&self) -> &Arc<WorldFields> {
@@ -54,7 +85,7 @@ impl HeightField {
 /// water, the ground elsewhere.
 pub fn height_at(field: &HeightField, x: f32, z: f32) -> f32 {
     let foot = field.foot(x, z);
-    let ground = foot.blend(&field.fields.ground);
+    let ground = foot.blend(&field.ground);
     if foot.blend(&field.fields.shore) >= 0.0 {
         return ground;
     }
@@ -63,7 +94,7 @@ pub fn height_at(field: &HeightField, x: f32, z: f32) -> f32 {
 
 /// Height of the ground itself, under water where there is water.
 pub fn bed_height_at(field: &HeightField, x: f32, z: f32) -> f32 {
-    field.foot(x, z).blend(&field.fields.ground)
+    field.foot(x, z).blend(&field.ground)
 }
 
 /// Level of the water at (x, z), also where a beach rises out of it.
@@ -104,6 +135,22 @@ mod tests {
             wet += usize::from(surface > bed + 0.1);
         }
         assert!(wet > 1000);
+    }
+
+    #[test]
+    fn a_ditch_runs_on_between_its_tiles_and_leaves_its_banks_alone() {
+        let mut field = HeightField::new(Arc::new(read_world(&laid(1, 1))));
+        let was = field.clone();
+        field.dig(&[((100, 90), 0.7), ((101, 90), 0.7), ((101, 91), 0.7)].into());
+        let down = |x: f32, z: f32| bed_height_at(&was, x, z) - bed_height_at(&field, x, z);
+        for (x, z) in [(100.5, 90.5), (101.0, 90.5), (101.5, 90.5), (101.5, 91.0), (101.5, 91.5)] {
+            assert!((down(x, z) - 0.7).abs() < 1e-3, "{x} {z}: {}", down(x, z));
+        }
+        for (x, z) in [(100.5, 90.0), (100.0, 90.5), (101.0, 91.0), (102.0, 90.5), (101.5, 92.0), (99.0, 90.5)] {
+            assert!(down(x, z).abs() < 1e-3, "{x} {z}: {}", down(x, z));
+        }
+        field.dig(&BTreeMap::new());
+        assert_eq!(field.ground(), was.ground(), "filled in again");
     }
 
     #[test]

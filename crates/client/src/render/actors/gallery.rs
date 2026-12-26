@@ -398,7 +398,7 @@ fn describe(
     }
     if show.bare {
         let tiles = (-8..=8).flat_map(|z| (-8..=8).map(move |x| Vec2::new(x as f32, z as f32)));
-        scene.grounds.extend(tiles.map(|at| GroundDraw { look: GroundLook::Road, at: origin + at }));
+        scene.grounds.extend(tiles.map(|at| GroundDraw { look: GroundLook::Road, at: origin + at, done: 1.0, wet: false }));
     }
     for one in show.bursts.iter().filter(|b| comes(b.every)) {
         scene.bursts.push(BurstDraw { look: one.look, at: lift(one.at), toward: Vec3::Y, force: one.force });

@@ -120,10 +120,9 @@ pub fn spawn_land(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     ground: &Handle<GroundMaterial>,
-    fields: &WorldFields,
-    normals: &[Vec3],
+    field: &crate::terrain::HeightField,
 ) {
-    spawn(commands, meshes, ground, Some(fields), |cx, cz| Some(mesh::chunk(fields, normals, cx, cz, 4)));
+    spawn(commands, meshes, ground, Some(field.fields()), |cx, cz| Some(mesh::chunk(field, cx, cz, 4)));
 }
 
 #[cfg(test)]
@@ -150,9 +149,8 @@ mod tests {
     fn far_ground_faces_up_and_starts_at_the_height_of_the_near() {
         let field = crate::terrain::HeightField::new(std::sync::Arc::new(crate::render::core::sim_source::read_world(&crate::render::core::sim_source::laid(11, 2))));
         let fields = field.fields();
-        let normals = mesh::normals(&fields.ground);
         for (from, over) in chunks().step_by(17) {
-            let mesh = turned(&mesh::chunk(fields, &normals, from[0], from[1], 4), over, Some(fields)).unwrap();
+            let mesh = turned(&mesh::chunk(&field, from[0], from[1], 4), over, Some(fields)).unwrap();
             let positions: Vec<Vec3> =
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().iter().map(|p| Vec3::from(*p)).collect();
             for t in mesh.indices().unwrap().iter().collect::<Vec<_>>().as_chunks::<3>().0 {

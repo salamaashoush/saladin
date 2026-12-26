@@ -178,6 +178,8 @@ pub fn burn_secs(kind: BuildingKind) -> Option<i32> {
     match kind {
         B::Palisade | B::Stakes => Some(16),
         B::Gatehouse => Some(170),
+        // Its roof goes; the masons' years in the walls do not go in a minute.
+        B::GreatWork => Some(240),
         B::Wall | B::Stair | B::Tower | B::GreatTower | B::Keep | B::Ditch | B::Road | B::PitchTrench | B::Well | B::Postern => None,
         B::Farm | B::Orchard | B::House | B::Store | B::Camp => Some(35),
         _ => Some(50),

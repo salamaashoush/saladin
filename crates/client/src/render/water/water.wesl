@@ -135,7 +135,7 @@ fn ford(p: vec2<f32>, flow: vec2<f32>, crossing: f32) -> f32 {
     // The band of the crossing fades out at both of its edges; the white lies
     // on the fading part.
     let sill = crossing * (1.0 - crossing) * 4.0;
-    return smoothstep(0.42, 0.66, chatter + sill * 0.16) * (sill * 0.50 + crossing * 0.12) * step(0.001, dot(along, along));
+    return smoothstep(0.42, 0.66, chatter + sill * 0.16) * (sill * 0.26 + crossing * 0.10) * step(0.001, dot(along, along));
 }
 
 fn rings(p: vec2<f32>) -> vec3<f32> {
@@ -194,7 +194,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     else if struck.w > 0.0 { thickness = max(world.y - struck.y, 0.0); }
 
     // A stream too shallow to colour itself still has to read as water.
-    let crossing = max(smoothstep(-1.9, -0.7, land.road + nibble) * wades(p, here.flow), smoothstep(0.25, 0.75, land.ford + nibble)) * fresh;
+    let crossing = max(smoothstep(-1.9, -0.7, land.road + nibble) * wades(p, here.flow), smoothstep(0.05, 0.95, land.ford + nibble * 1.6)) * fresh;
     let channel = 0.34 * smoothstep(0.0, 0.5, off) * (1.0 - crossing * 0.85);
     let depth = mix(thickness, max(thickness * (1.0 - crossing * 0.6), channel), fresh);
     let fade_in = smoothstep(0.0, 0.10, thickness);
@@ -225,9 +225,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     pbr.N = facing;
     pbr.clearcoat_N = facing;
     let glancing = pow(1.0 - clamp(dot(normal, pbr.V), 0.0, 1.0), 5.0);
-    let mirrored = 0.02 + 0.98 * glancing;
+    // Water chattering over stones throws the sky about and shows its bed.
+    let mirrored = (0.02 + 0.98 * glancing) * (1.0 - crossing * 0.65);
     // From above a stream shows mostly the bright sky lying on it.
-    let sheen = fresh * (0.02 + smoothstep(0.5, 0.8, running.crest) * 0.10 * smoothstep(0.1, 0.4, length(here.flow))) * smoothstep(0.0, 0.25, off);
+    let sheen = fresh * (0.02 + smoothstep(0.5, 0.8, running.crest) * 0.10 * smoothstep(0.1, 0.4, length(here.flow))) * smoothstep(0.0, 0.25, off) * (1.0 - crossing);
     pbr.material.base_color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     pbr.material.specular_transmission = 0.0;
     pbr.material.reflectance = vec3<f32>(0.35);

@@ -304,6 +304,8 @@ struct Placed {
     at: Vec2,
     afloat: bool,
     aboard: bool,
+    /// How long a file follows it.
+    train: f32,
     /// Whether this side should be looking at it.
     shown: bool,
 }
@@ -322,18 +324,19 @@ pub fn inventory(world: &mut World) -> Value {
     };
     let mut teams = world.query::<(&GameId, &Realm)>();
     let teams: std::collections::HashMap<u64, u8> = teams.iter(world).map(|(id, realm)| (id.0, realm.team)).collect();
-    let mut rows = world.query::<(&GameId, &Owner, &Body, Has<Housed>, Option<&Soldier>)>();
+    let mut rows = world.query::<(&GameId, &Owner, &Body, Has<Housed>, Option<&Soldier>, Has<saladin_protocol::Caravan>)>();
     let mut buildings = world.query::<(&GameId, &Owner, &Building)>();
     let mut nodes = world.query::<(&GameId, &Node)>();
     let mut eyes: SystemState<crate::game::sight::Eyes> = SystemState::new(world);
     let eyes = eyes.get(world).expect("the match has eyes while its map is here");
     let own = |owner: &Owner| eyes.all() || teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
     let planned = |owner: &Owner| teams.get(&owner.0).is_some_and(|team| eyes.mine(*team));
-    for (id, owner, body, aboard, soldier) in rows.iter(world) {
+    for (id, owner, body, aboard, soldier, leads) in rows.iter(world) {
         placed.insert(id.0, Placed {
             at: flat(body.pos),
             afloat: soldier.is_some_and(|s| saladin_sim::company_def(s.kind).domain == saladin_sim::Domain::Sea),
             aboard,
+            train: if leads { crate::render::sync::train() } else { 0.0 },
             shown: own(owner),
         });
     }
@@ -348,11 +351,12 @@ pub fn inventory(world: &mut World) -> Value {
             at: crate::render::sync::drawn_centre(building.kind, building.at, building.facing),
             afloat: false,
             aboard: false,
+            train: 0.0,
             shown: drawn && own(owner) && (building.state != saladin_sim::BuildState::Blueprint || planned(owner)),
         });
     }
     for (id, node) in nodes.iter(world) {
-        placed.insert(id.0, Placed { at: flat(node.at), afloat: false, aboard: false, shown: false });
+        placed.insert(id.0, Placed { at: flat(node.at), afloat: false, aboard: false, train: 0.0, shown: false });
     }
 
     let field = world.get_resource::<crate::terrain::HeightField>();
@@ -370,7 +374,7 @@ pub fn inventory(world: &mut World) -> Value {
         let at = place.translation;
         if let Some(row) = placed.get(&row_of(*id)) {
             let drift = at.xz().distance(row.at);
-            if drift > DRIFT_MAX {
+            if drift > DRIFT_MAX + row.train {
                 note(*id, "drawn away from the row it draws", format!("{drift:.1} tiles from {:.1}", row.at));
             }
             if row.aboard {

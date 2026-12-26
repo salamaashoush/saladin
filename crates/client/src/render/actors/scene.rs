@@ -336,6 +336,10 @@ pub enum GroundLook {
 pub struct GroundDraw {
     pub look: GroundLook,
     pub at: Vec2,
+    /// How much of the work is done, from zero to one.
+    pub done: f32,
+    /// The water has found it.
+    pub wet: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
