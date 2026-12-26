@@ -5,8 +5,9 @@
 use bevy::prelude::*;
 use saladin_bridge::Screen;
 use saladin_protocol::{Tick, Vision};
+use saladin_sim::placement::covered;
 use saladin_sim::sight::{SIGHT_CELL, SIGHT_SIDE};
-use saladin_sim::{Fx, V2};
+use saladin_sim::{Fx, Tile, V2};
 
 use super::core::sim_source::PLAY;
 use super::core::world_maps::write_vision;
@@ -89,7 +90,10 @@ fn lift(
             return;
         }
     }
-    write_vision(&mut images, soften(&veil.squares));
+    let mut texels = soften(&veil.squares);
+    let memory = eyes.memory().iter();
+    stand_whole(&mut texels, memory.flat_map(|m| covered(m.kind, m.at, m.facing)));
+    write_vision(&mut images, texels);
 }
 
 fn ease(now: f32, wanted: f32) -> f32 {
@@ -121,6 +125,28 @@ fn soften(squares: &[Square]) -> Vec<u8> {
     out
 }
 
+/// A building somebody remembers he knows whole, with the ground about its foot.
+/// Without this the edge of a square cuts it from top to bottom.
+fn stand_whole(texels: &mut [u8], built: impl Iterator<Item = Tile>) {
+    /// Tiles past the walls that are known, then those over which it fades.
+    const FOOT: i32 = 1;
+    const FADE: i32 = 2;
+    const REACH: i32 = FOOT + FADE;
+    for tile in built {
+        for (dx, dy) in (-REACH..=REACH).flat_map(|dy| (-REACH..=REACH).map(move |dx| (dx, dy))) {
+            let (x, y) = (tile.tx + dx, tile.ty + dy);
+            let on_map = 0..PLAY as i32;
+            if !on_map.contains(&x) || !on_map.contains(&y) {
+                continue;
+            }
+            let past = (dx.abs().max(dy.abs()) - FOOT).max(0);
+            let known = (255 * (FADE + 1 - past) / (FADE + 1)) as u8;
+            let texel = &mut texels[(y as usize * PLAY + x as usize) * 2 + 1];
+            *texel = known.max(*texel);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +162,17 @@ mod tests {
         assert!((1..200).contains(&at(84, 41)), "its edge fades");
         assert_eq!(at(90, 41), 0);
         assert_eq!(at(41, 81), 0, "rows and columns are not swapped");
+    }
+
+    #[test]
+    fn a_remembered_building_is_known_whole_and_no_more_seen_for_it() {
+        let mut texels = vec![0; PLAY * PLAY * 2];
+        stand_whole(&mut texels, [Tile::new(50, 60), Tile::new(51, 60), Tile::new(0, 0)].into_iter());
+        let at = |x: usize, y: usize| texels[(y * PLAY + x) * 2 + 1];
+        assert_eq!([at(50, 60), at(51, 60), at(52, 61), at(0, 0)], [255; 4]);
+        assert!(at(53, 60) < 255 && at(53, 60) > at(54, 60) && at(54, 60) > 0);
+        assert_eq!(at(55, 60), 0);
+        assert!(texels.iter().step_by(2).all(|seen| *seen == 0));
     }
 
     #[test]
