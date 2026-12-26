@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bevy::math::Rect;
+use bevy::math::{Rect, Vec2};
 use saladin_protocol::{PROTOCOL_VERSION, Replay};
 use serde_json::{Value, json};
 
@@ -26,6 +26,10 @@ pub struct Pick {
     /// What it is, in words of the program and with no name a person chose.
     pub words: String,
     pub frame: Rect,
+    /// The pixel it was touched at, if it is still in sight.
+    pub touched: Option<Vec2>,
+    /// It is in the world and not of the interface.
+    pub land: bool,
 }
 
 /// Everything a report says, gathered in one frame.
@@ -47,8 +51,29 @@ pub struct Draft {
     pub save: Option<Vec<u8>>,
     pub replay: Option<Replay>,
     pub shots: Vec<(Look, Frame)>,
-    pub before: Vec<Frame>,
+    /// What was picked or marked, by its number or letter, drawn again so that
+    /// it fills the picture.
+    pub close: Vec<(String, Frame)>,
+    pub before: Vec<Packed>,
     pub reel: Vec<Packed>,
+}
+
+impl Draft {
+    /// All that was pointed at, by number or letter: where in the picture, and
+    /// whether the camera can go nearer to it.
+    pub fn spots(&self) -> Vec<(String, Rect, bool)> {
+        // Water and the like reach all over the picture: what is meant is where
+        // they were touched.
+        const VAST: f32 = 500.0;
+        let round = |pick: &Pick| match pick.touched {
+            Some(at) if pick.frame.is_empty() || pick.frame.size().max_element() > VAST => Rect::from_center_size(at, Vec2::splat(VAST / 4.0)),
+            _ => pick.frame,
+        };
+        let picks = self.picks.iter().enumerate().map(|(i, pick)| ((i + 1).to_string(), round(pick), pick.land));
+        let picks = picks.filter(|pick| !pick.1.is_empty());
+        let marks = self.marks.iter().enumerate().map(|(i, mark)| (ink::letter(i), mark.bounds(), true));
+        picks.chain(marks).collect()
+    }
 }
 
 pub fn root() -> PathBuf {
@@ -169,9 +194,13 @@ fn write_folder(root: &Path, mut draft: Draft) -> Result<PathBuf, String> {
             let marked = ink::mark(clean, &frames, &draft.marks);
             folder.add("marked.png", "the picture with the picks numbered and the marks lettered; look here first", |p| png(p, &marked))?;
         }
-        for (i, pick) in draft.picks.iter().enumerate() {
-            if let Some(part) = ink::crop(clean, pick.frame) {
-                folder.add(&format!("crop-{}.png", i + 1), &format!("the pixels round pick {}, as they are", i + 1), |p| png(p, &part))?;
+        for (name, frame) in &draft.close {
+            let about = format!("{name} from the same eye, drawn again to fill a whole picture: every detail is real");
+            folder.add(&format!("close-{name}.png"), &about, |p| png_of(p, frame.size, &frame.pixels))?;
+        }
+        for (name, round, _) in draft.spots() {
+            if let Some(part) = ink::crop(clean, round) {
+                folder.add(&format!("crop-{name}.png"), &format!("the player's own pixels round {name}, each made larger"), |p| png(p, &part))?;
             }
         }
     }
@@ -185,22 +214,22 @@ fn write_folder(root: &Path, mut draft: Draft) -> Result<PathBuf, String> {
         };
         folder.add(look.file(), about, |path| png_of(path, frame.size, &frame.pixels))?;
     }
-    let pick: Vec<Frame> = ink::spread(draft.before.len(), ink::SHEET_CELLS).into_iter().map(|i| draft.before[i].clone()).collect();
+    let pick: Vec<Frame> = ink::spread(draft.before.len(), ink::SHEET_CELLS).into_iter().filter_map(|i| draft.before[i].unpack()).collect();
     if let Some(sheet) = ink::contact(&pick) {
         folder.add("frames.png", "the last seconds before it, left to right, each with its tick and seconds to go", |p| png(p, &sheet))?;
-        folder.add("frames", "every one of those pictures", |path| {
-            std::fs::create_dir_all(path).map_err(|error| told(path, &error))?;
-            draft.before.iter().enumerate().try_for_each(|(i, frame)| png_of(&path.join(format!("{i:03}.png")), frame.size, &frame.pixels))
-        })?;
+        folder.add("frames", "every one of those pictures", |path| strip(path, &draft.before))?;
+        if let Some(clean) = &clean {
+            film_of_spots(&mut folder, "frames", &pick, &draft, clean)?;
+        }
     }
     let pick: Vec<Frame> =
         ink::spread(draft.reel.len(), ink::SHEET_CELLS).into_iter().filter_map(|i| draft.reel[i].unpack()).collect();
     if let Some(sheet) = ink::contact(&pick) {
         folder.add("reel.png", "what the player recorded on purpose, laid out the same way", |p| png(p, &sheet))?;
-        folder.add("reel", "every picture of it, 30 a second", |path| {
-            std::fs::create_dir_all(path).map_err(|error| told(path, &error))?;
-            draft.reel.iter().enumerate().try_for_each(|(i, frame)| put(&path.join(format!("{i:03}.jpg")), &frame.jpeg))
-        })?;
+        folder.add("reel", "every picture of it, 30 a second", |path| strip(path, &draft.reel))?;
+        if let Some(clean) = &clean {
+            film_of_spots(&mut folder, "reel", &pick, &draft, clean)?;
+        }
     }
     folder.add("target.json", "per pick: what else lay there, its rows, how it is drawn and from which files", |p| put(p, &pretty(&draft.target)))?;
     folder.add("state.json", "rows near by, players, broken invariants, camera, clock, settings, render problems", |p| put(p, &pretty(&draft.state)))?;
@@ -224,6 +253,29 @@ fn write_folder(root: &Path, mut draft: Draft) -> Result<PathBuf, String> {
     let text = page(&draft, &folder.list(), &folder.root.join(&folder.id));
     folder.add("report.md", "this page", |p| put(p, text.as_bytes()))?;
     folder.finish()
+}
+
+fn strip(path: &Path, film: &[Packed]) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|error| told(path, &error))?;
+    film.iter().enumerate().try_for_each(|(i, frame)| put(&path.join(format!("{i:03}.jpg")), &frame.jpeg))
+}
+
+/// The film again, cut down to each thing that was pointed at.
+fn film_of_spots(folder: &mut Folder, film: &str, pictures: &[Frame], draft: &Draft, clean: &Frame) -> Result<(), String> {
+    for (name, round, _) in draft.spots() {
+        let cut = |frame: &Frame| {
+            let scale = frame.size.as_vec2() / clean.size.as_vec2();
+            let part = Rect { min: round.min * scale, max: round.max * scale };
+            let sheet = ink::part(frame, part)?;
+            Some(Frame { size: sheet.size, pixels: std::sync::Arc::new(sheet.pixels), ..*frame })
+        };
+        let parts: Vec<Frame> = pictures.iter().filter_map(cut).collect();
+        if let Some(sheet) = ink::contact(&parts) {
+            let about = format!("only what lay in the place of {name}, if the camera stood still");
+            folder.add(&format!("{film}-{name}.png"), &about, |p| png(p, &sheet))?;
+        }
+    }
+    Ok(())
 }
 
 fn lines(entries: &[Value]) -> Vec<u8> {
@@ -434,7 +486,7 @@ pub fn last_crash() -> Option<String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use bevy::math::{UVec2, Vec2};
+    use bevy::math::UVec2;
     use std::sync::Arc;
 
     fn temporary(name: &str) -> PathBuf {
@@ -449,13 +501,20 @@ pub mod tests {
         Frame { size, pixels: Arc::new(pixels), seconds: tick as f64 / 20.0, tick }
     }
 
+    fn packed(tick: u64) -> Packed {
+        let Frame { size, pixels, seconds, tick } = picture(tick);
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 90).encode(&pixels, 640, 360, jpeg_encoder::ColorType::Rgba).unwrap();
+        Packed { size, jpeg: Arc::new(jpeg), seconds, tick }
+    }
+
     pub fn draft(id: &str) -> Draft {
         Draft {
             id: id.into(),
             title: "Spearman".into(),
             wish: Wish::Fix,
             note: "He stands in the wall.\n# not a heading".into(),
-            picks: vec![Pick { words: "Figure 41, a Spearman".into(), frame: Rect::new(100.0, 100.0, 140.0, 180.0) }],
+            picks: vec![Pick { words: "Figure 41, a Spearman".into(), frame: Rect::new(100.0, 100.0, 140.0, 180.0), touched: None, land: true }],
             marks: vec![Mark::Point(Vec2::new(300.0, 200.0))],
             setting: vec!["Tick 200".into()],
             findings: Vec::new(),
@@ -467,7 +526,8 @@ pub mod tests {
             save: Some(b"war".to_vec()),
             replay: None,
             shots: Look::ALL.map(|look| (look, picture(200))).to_vec(),
-            before: (0..60).map(|i| picture(80 + i * 2)).collect(),
+            close: vec![("1".into(), picture(200))],
+            before: (0..60).map(|i| packed(80 + i * 2)).collect(),
             reel: Vec::new(),
         }
     }
@@ -478,7 +538,7 @@ pub mod tests {
         let folder = write(&root, draft("20260101-000000-1")).unwrap();
         assert_eq!(folder, root.join("20260101-000000-1"));
         for name in ["report.md", "target.json", "state.json", "clean.png", "marked.png", "crop-1.png", "bare.png", "depth.png",
-            "normals.png", "unlit.png", "frames.png", "frames/059.png", "history.jsonl", "game.log", "match.war", "build.json"]
+            "normals.png", "unlit.png", "frames.png", "frames/059.jpg", "close-1.png", "crop-A.png", "frames-1.png", "frames-A.png", "history.jsonl", "game.log", "match.war", "build.json"]
         {
             assert!(folder.join(name).is_file(), "{name} is missing");
         }

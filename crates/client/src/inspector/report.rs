@@ -17,10 +17,10 @@ use saladin_interface::words;
 use saladin_protocol::{Body, Building, GameId, Map, Match, Member, Node, Realm, StateHash, Tick};
 use serde_json::{Value, json};
 
-use super::film::{self, Film, Look};
+use super::film::{self, Film, Look, near};
 use super::trail::{self, Trail};
 use super::{Found, Inspector, Subject};
-use crate::camera::CameraState;
+use crate::camera::{CameraState, GameCamera};
 use crate::game::{reel::Reel, session::Session, shelf};
 use crate::render::core::quality::ActiveQuality;
 use crate::render::core::sim_source::flat;
@@ -36,6 +36,8 @@ const LISTEN: f64 = 1.0;
 const NEIGHBOURS: usize = 200;
 /// Lines of one kind in the first findings.
 const SHOWN: usize = 8;
+/// Parts drawn again in full, each of which holds the camera for a moment.
+const MOST_CLOSE: usize = 8;
 const LONGEST_REPLY: usize = 4000;
 
 /// How far a report has come, as the reader of it says.
@@ -88,7 +90,23 @@ pub fn send(world: &mut World) {
     } else {
         info!("{prompt}");
     }
-    film::shoot(world, &Look::ALL, move |world, shots| hand_in(world, Draft { shots, ..draft }, write::root()));
+    let pose = world.query_filtered::<&Transform, With<GameCamera>>().iter(world).next().copied();
+    film::shoot(world, &Look::ALL, None, move |world, shots| {
+        let draft = Draft { shots, ..draft };
+        let whole = draft.shots.iter().find(|(look, _)| *look == Look::Clean).map(|(_, frame)| frame.clone());
+        let (Some(whole), Some(pose)) = (whole, pose) else { return hand_in(world, draft, write::root()) };
+        let parts: Vec<(String, Rect)> = draft
+            .spots()
+            .into_iter()
+            .filter_map(|(name, round, land)| Some((name, near::window(round, whole.size.as_vec2()).filter(|_| land)?)))
+            .take(MOST_CLOSE)
+            .collect();
+        let (names, parts): (Vec<String>, Vec<Rect>) = parts.into_iter().unzip();
+        near::close_ups(world, whole, pose, parts, move |world, got| {
+            let close = names.into_iter().zip(got).filter_map(|(name, frame)| Some((name, frame?))).collect();
+            hand_in(world, Draft { close, ..draft }, write::root());
+        });
+    });
 }
 
 /// One line to give to whoever is to look into it.
@@ -157,12 +175,13 @@ fn gather(world: &mut World) -> Draft {
     let people: Vec<(u64, String)> =
         world.query::<(&GameId, &Realm)>().iter(world).map(|(id, realm)| (id.0, realm.name.clone())).collect();
     let told: Vec<Value> = held.picked.iter().map(|found| super::tell::tell(world, &found.subject)).collect();
+    let eye = super::pick::View::of(world);
     let picks = held
         .picked
         .iter()
         .map(|found| {
             let place = found.at.map_or(String::new(), |at| format!(", at {:.1}, {:.1}, height {:.2}", at.x, at.z, at.y));
-            Pick { words: format!("{}{place}", plainly(found, &people)), frame: found.frame }
+            Pick { words: format!("{}{place}", plainly(found, &people)), frame: found.frame, touched: found.at.and_then(|at| eye.as_ref()?.pixel(at)), land: !matches!(found.subject, Subject::Ui(_)) }
         })
         .collect();
     let shown = |found: &Found| {
@@ -217,6 +236,7 @@ fn gather(world: &mut World) -> Draft {
         save: running.then(|| shelf::sealed_save(world)),
         replay,
         shots: Vec::new(),
+        close: Vec::new(),
         before,
         reel,
     };

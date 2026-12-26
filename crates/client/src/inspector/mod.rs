@@ -58,6 +58,20 @@ pub enum Mark {
     Line(Vec<Vec2>),
 }
 
+impl Mark {
+    /// The part of the picture it takes up, which for a point is nothing.
+    pub fn bounds(&self) -> Rect {
+        match self {
+            Mark::Point(at) => Rect { min: *at, max: *at },
+            Mark::Box(rect) => *rect,
+            Mark::Line(points) => {
+                let first = points.first().copied().unwrap_or_default();
+                points.iter().fold(Rect { min: first, max: first }, |all, at| all.union_point(*at))
+            }
+        }
+    }
+}
+
 /// What the player wants done about it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Wish {

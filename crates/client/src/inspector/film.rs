@@ -1,11 +1,12 @@
-//! The last seconds of the picture, small, and full pictures on demand.
+//! The last seconds of the picture, and full pictures or parts of it on demand.
 
 mod lens;
+pub mod near;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use bevy::camera::visibility::VisibilitySystems;
+use bevy::camera::{CameraUpdateSystems, visibility::VisibilitySystems};
 use bevy::prelude::*;
 use bevy::time::Real;
 use saladin_bridge::Settings;
@@ -15,10 +16,10 @@ use lens::{Darkroom, Developed, Order, Purpose, Shot};
 
 const BEFORE_SECONDS: f64 = 6.0;
 const BEFORE_RATE: f64 = 10.0;
-const BEFORE_WIDTH: u32 = 640;
 pub const REEL_SECONDS: f64 = 12.0;
 const REEL_RATE: f64 = 30.0;
-const REEL_WIDTH: u32 = 960;
+/// Wide enough for a man in the distance to be more than a smudge.
+const WIDTH: u32 = 1600;
 
 /// A full picture that has not come back in this time is asked for again.
 const ASK_AGAIN: f64 = 2.0;
@@ -35,8 +36,8 @@ pub struct Frame {
     pub tick: u64,
 }
 
-/// A picture of the reel, packed the moment it was taken: twelve seconds of
-/// them would fill most of a gigabyte otherwise.
+/// A picture of the film, packed the moment it was taken: twelve seconds of
+/// them would fill gigabytes otherwise.
 #[derive(Clone)]
 pub struct Packed {
     pub size: UVec2,
@@ -50,7 +51,7 @@ impl Packed {
         use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
         let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
         let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(self.jpeg.as_slice()), options);
-        let pixels = decoder.decode().inspect_err(|problem| warn!("a picture of the reel is damaged: {problem}")).ok()?;
+        let pixels = decoder.decode().inspect_err(|problem| warn!("a picture of the film is damaged: {problem}")).ok()?;
         Some(Frame { size: self.size, pixels: Arc::new(pixels), seconds: self.seconds, tick: self.tick })
     }
 }
@@ -94,7 +95,7 @@ pub struct NotFilmed;
 pub struct Film {
     /// Oldest first. Stands still while the inspector is open, so it ends where
     /// the player pressed the key.
-    pub before: Vec<Frame>,
+    pub before: Vec<Packed>,
     /// What was recorded on purpose, at full pace, while the player watched.
     /// Setting `recording` starts it afresh; it ends by itself when it is full.
     pub reel: Vec<Packed>,
@@ -110,6 +111,7 @@ struct Sitting {
     got: Vec<(Look, Frame)>,
     since: f64,
     asked: Option<f64>,
+    closer: Option<near::Closer>,
     then: Then,
 }
 
@@ -122,7 +124,13 @@ struct Sittings {
 
 /// Takes full pictures over the next frames and hands them over once. What
 /// could not be taken is missing from the list. All of them show one moment.
-pub fn shoot(world: &mut World, looks: &[Look], then: impl FnOnce(&mut World, Vec<(Look, Frame)>) + Send + Sync + 'static) {
+/// A sitting that is `closer` shows a part instead of the whole.
+pub fn shoot(
+    world: &mut World,
+    looks: &[Look],
+    closer: Option<near::Closer>,
+    then: impl FnOnce(&mut World, Vec<(Look, Frame)>) + Send + Sync + 'static,
+) {
     if !world.contains_resource::<Darkroom>() {
         return then(world, Vec::new());
     }
@@ -132,7 +140,7 @@ pub fn shoot(world: &mut World, looks: &[Look], then: impl FnOnce(&mut World, Ve
     let mut sittings = world.resource_mut::<Sittings>();
     sittings.count += 1;
     let number = sittings.count;
-    sittings.waiting.push_back(Sitting { number, looks: unique, got: Vec::new(), since, asked: None, then: Box::new(then) });
+    sittings.waiting.push_back(Sitting { number, looks: unique, got: Vec::new(), since, asked: None, closer, then: Box::new(then) });
 }
 
 /// Hands over what there is, for no more frames will be drawn.
@@ -153,7 +161,16 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Sittings>()
         .init_resource::<Pace>()
         .add_systems(First, (collect, uncover, hand_over).chain().after(bevy::time::TimeSystems))
-        .add_systems(PostUpdate, (order, cover).chain().before(VisibilitySystems::VisibilityPropagate));
+        .add_systems(
+            PostUpdate,
+            (near::go, near::narrow.run_if(resource_exists::<near::Near>), order, cover)
+                .chain()
+                .before(CameraUpdateSystems)
+                .before(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate),
+        )
+        // After the last view was kept for the next frame to compare with.
+        .add_systems(RunFixedMainLoop, near::widen.run_if(resource_exists::<near::Near>).before(RunFixedMainLoopSystems::BeforeFixedMainLoop));
 }
 
 #[derive(Resource, Default)]
@@ -177,7 +194,7 @@ fn due(next: &mut f64, now: f64, rate: f64) -> bool {
 fn order(
     darkroom: Option<Res<Darkroom>>,
     settings: Option<Res<Settings>>,
-    inspector: Option<Res<Inspector>>,
+    (inspector, near): (Option<Res<Inspector>>, Option<Res<near::Near>>),
     time: Res<Time<Real>>,
     tick: Option<Res<saladin_protocol::Tick>>,
     mut pace: ResMut<Pace>,
@@ -190,9 +207,9 @@ fn order(
     let on = settings.is_some_and(|settings| settings.inspector) && darkroom.is_some_and(|darkroom| darkroom.ready());
     let now = time.elapsed_secs_f64();
     let shot = |purpose, width| Shot { purpose, width, seconds: now, tick: tick.as_ref().map_or(0, |tick| tick.0) };
-    let still = inspector.is_some_and(|inspector| inspector.open);
+    let still = near.is_some() || inspector.is_some_and(|inspector| inspector.open);
     if on && !still && due(&mut pace.before, now, BEFORE_RATE) {
-        order.0.push(shot(Purpose::Before, BEFORE_WIDTH));
+        order.0.push(shot(Purpose::Before, WIDTH));
     }
     if !film.recording {
         pace.reel_began = None;
@@ -205,7 +222,7 @@ fn order(
     if now - began >= REEL_SECONDS {
         film.recording = false;
     } else if on && due(&mut pace.reel, now, REEL_RATE) {
-        order.0.push(shot(Purpose::Reel, REEL_WIDTH));
+        order.0.push(shot(Purpose::Reel, WIDTH));
     }
 }
 
@@ -216,12 +233,13 @@ fn cover(
     tick: Option<Res<saladin_protocol::Tick>>,
     mut sittings: ResMut<Sittings>,
     mut order: ResMut<Order>,
-    mut roots: Query<(Entity, &mut Visibility), With<NotFilmed>>,
+    near: Option<Res<near::Near>>,
+    mut roots: Query<(Entity, &mut Visibility, Has<Node>), With<NotFilmed>>,
 ) {
     let now = time.elapsed_secs_f64();
     let Sittings { waiting, hidden, .. } = &mut *sittings;
     let Some(sitting) = waiting.front_mut() else { return };
-    if !darkroom.is_some_and(|darkroom| darkroom.ready()) || sitting.asked.is_some_and(|asked| now - asked < ASK_AGAIN) {
+    if !near::settled(near.as_deref(), sitting) || !darkroom.is_some_and(|darkroom| darkroom.ready()) || sitting.asked.is_some_and(|asked| now - asked < ASK_AGAIN) {
         return;
     }
     sitting.asked = Some(now);
@@ -232,7 +250,8 @@ fn cover(
         seconds: now,
         tick: tick.as_ref().map_or(0, |tick| tick.0),
     }));
-    for (root, mut visibility) in &mut roots {
+    // The land is taken before the interface is drawn over it.
+    for (root, mut visibility, _) in roots.iter_mut().filter(|root| sitting.closer.is_none() || !root.2) {
         hidden.push((root, *visibility));
         *visibility = Visibility::Hidden;
     }
@@ -259,12 +278,12 @@ fn collect(
     darkroom.collect(&mut fresh);
     for developed in fresh.drain(..) {
         match developed {
-            Developed::Before(frame) => {
+            Developed::Before(packed) => {
                 // Tasks end in any order.
-                let at = film.before.partition_point(|kept| kept.seconds <= frame.seconds);
-                film.before.insert(at, frame);
+                let at = film.before.partition_point(|kept| kept.seconds <= packed.seconds);
+                film.before.insert(at, packed);
                 if film.before.len() > (BEFORE_SECONDS * BEFORE_RATE) as usize {
-                    darkroom.give_back(film.before.remove(0).pixels);
+                    film.before.remove(0);
                 }
             }
             Developed::Reel(packed) => {
@@ -307,7 +326,7 @@ pub fn answer(world: &mut World, ask: saladin_protocol::devctl::ClientAsk) {
     }
     let film = world.resource::<Film>();
     let span = |first: Option<f64>, last: Option<f64>| first.zip(last).map_or(0.0, |(a, b)| b - a);
-    let held: usize = film.before.iter().map(|frame| frame.pixels.len()).sum();
+    let held: usize = film.before.iter().map(|frame| frame.jpeg.len()).sum();
     ask.ok(serde_json::json!({
         "before": film.before.len(),
         "before_seconds": span(film.before.first().map(|f| f.seconds), film.before.last().map(|f| f.seconds)),
@@ -355,7 +374,7 @@ mod tests {
         #[derive(Resource)]
         struct Called(usize);
         let mut world = World::new();
-        shoot(&mut world, &Look::ALL, |world, got| world.insert_resource(Called(got.len())));
+        shoot(&mut world, &Look::ALL, None, |world, got| world.insert_resource(Called(got.len())));
         assert_eq!(world.resource::<Called>().0, 0);
     }
 }

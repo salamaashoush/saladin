@@ -235,17 +235,30 @@ pub fn letter(mark: usize) -> String {
     if mark < 26 { last.to_string() } else { format!("{last}{}", mark / 26) }
 }
 
-/// The pixels round a pick, as they are.
-pub fn crop(clean: &Frame, round: Rect) -> Option<Sheet> {
-    const LEAST: f32 = 256.0;
-    let whole = Rect::from_corners(Vec2::ZERO, clean.size.as_vec2());
-    if round.intersect(whole).is_empty() {
-        return None;
-    }
+/// The pixels round a place, and none but those.
+pub fn part(picture: &Frame, round: Rect) -> Option<Sheet> {
+    const LEAST: f32 = 96.0;
+    let whole = Rect::from_corners(Vec2::ZERO, picture.size.as_vec2());
     let half = (round.half_size() * 1.5).max(Vec2::splat(LEAST / 2.0));
     let part = Rect::from_center_half_size(round.center(), half).intersect(whole);
-    let (low, high) = (part.min.floor().as_uvec2(), part.max.ceil().as_uvec2().min(clean.size));
-    Some(Sheet::of(clean).cut(low, high - low))
+    if part.is_empty() {
+        return None;
+    }
+    let (low, high) = (part.min.floor().as_uvec2(), part.max.ceil().as_uvec2().min(picture.size));
+    Some(Sheet::of(picture).cut(low, high - low))
+}
+
+/// The same with every pixel made a square large enough to be looked at.
+pub fn crop(clean: &Frame, round: Rect) -> Option<Sheet> {
+    const WANTED: u32 = 900;
+    let small = part(clean, round)?;
+    let times = (WANTED / small.size.max_element()).clamp(1, 8);
+    let size = small.size * times;
+    let row = |y: u32| {
+        let from = ((y / times * small.size.x) * 4) as usize;
+        small.pixels[from..from + (small.size.x * 4) as usize].chunks_exact(4).flat_map(move |pixel| pixel.repeat(times as usize))
+    };
+    Some(Sheet { size, pixels: (0..size.y).flat_map(row).collect() })
 }
 
 /// Which of so many pictures stand on a sheet with room for fewer: evenly
@@ -358,7 +371,7 @@ mod tests {
     fn a_crop_stays_inside_the_picture() {
         let clean = plain(UVec2::new(800, 600), [10, 20, 30], 1);
         let sheet = crop(&clean, Rect::new(780.0, 580.0, 820.0, 620.0)).unwrap();
-        assert_eq!(sheet.size, UVec2::splat(128));
+        assert_eq!(sheet.size, UVec2::splat(48 * 8), "every pixel is eight wide");
         assert!(crop(&clean, Rect::new(900.0, 0.0, 950.0, 50.0)).is_none());
     }
 

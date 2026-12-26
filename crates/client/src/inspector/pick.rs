@@ -116,6 +116,14 @@ impl View {
         Some(Probe { from: ray.origin, way: *ray.direction, slack: SLACK / self.focal })
     }
 
+    /// Where a place lies in the picture, if it is before the eye.
+    pub fn pixel(&self, at: Vec3) -> Option<Vec2> {
+        let seen = self.clip * at.extend(1.0);
+        let ndc = seen.truncate() / seen.w;
+        let pixel = Vec2::new(ndc.x + 1.0, 1.0 - ndc.y) * 0.5 * self.size;
+        (seen.w > 0.0 && Rect::from_corners(Vec2::ZERO, self.size).contains(pixel)).then_some(pixel)
+    }
+
     fn away(&self, at: Vec3) -> f32 {
         self.eye.translation().distance(at)
     }

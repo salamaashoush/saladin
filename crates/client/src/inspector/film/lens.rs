@@ -23,7 +23,7 @@ use crate::render::post::WorldView;
 
 /// Copies of each size that may be under way at once. With all of them out a
 /// picture is left out, for nothing here is worth waiting for.
-const POOL: usize = 4;
+const POOL: usize = 6;
 /// Rows of a copied texture begin at multiples of this.
 const ALIGN: u32 = wgpu_types::COPY_BYTES_PER_ROW_ALIGNMENT;
 const PIXEL: u32 = 4;
@@ -51,7 +51,7 @@ pub struct Shot {
 pub struct Order(pub Vec<Shot>);
 
 pub enum Developed {
-    Before(Frame),
+    Before(Packed),
     Reel(Packed),
     Full(u64, Look, Frame),
 }
@@ -496,7 +496,7 @@ fn print(load: Load, mut pixels: Arc<Vec<u8>>, darkroom: &Darkroom) -> Option<De
         return None;
     }
     let Shot { purpose, seconds, tick, .. } = shot;
-    if purpose == Purpose::Reel {
+    if !matches!(purpose, Purpose::Full(..)) {
         let mut jpeg = Vec::new();
         let packed = jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY).encode(
             &pixels,
@@ -506,22 +506,21 @@ fn print(load: Load, mut pixels: Arc<Vec<u8>>, darkroom: &Darkroom) -> Option<De
         );
         darkroom.give_back(pixels);
         if let Err(problem) = packed {
-            warn!("a picture of the reel was lost: {problem}");
+            warn!("a picture of the film was lost: {problem}");
             return None;
         }
-        return Some(Developed::Reel(Packed { size, jpeg: Arc::new(jpeg), seconds, tick }));
+        let packed = Packed { size, jpeg: Arc::new(jpeg), seconds, tick };
+        return Some(if purpose == Purpose::Reel { Developed::Reel(packed) } else { Developed::Before(packed) });
     }
-    if let Purpose::Full(_, Look::Depth) = purpose {
+    let Purpose::Full(sitting, look) = purpose else { return None };
+    if look == Look::Depth {
         super::super::report::ink::shade_depth(Arc::make_mut(&mut pixels), size, |stored| {
             let [a, b, c, d] = unproject.to_array();
             (stored > 0.0).then(|| -(a * stored + b) / (c * stored + d))
         });
     }
     let frame = Frame { size, pixels, seconds, tick };
-    Some(match purpose {
-        Purpose::Full(sitting, look) => Developed::Full(sitting, look, frame),
-        Purpose::Before | Purpose::Reel => Developed::Before(frame),
-    })
+    Some(Developed::Full(sitting, look, frame))
 }
 
 #[cfg(test)]
