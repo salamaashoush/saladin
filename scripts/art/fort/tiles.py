@@ -32,9 +32,9 @@ def wall_side(faction, height, low, cut="a"):
     kit = Kit(f"wall_side_{height}_{cut}_{faction}", STYLES[faction], low, seed=41 + 100 * (ord(cut) - 97))
     a, b = (-0.5, -FACE), (0.5, -FACE)
     deep = 0.013 if faction == "ayyubid" else 0.010
-    kit.masonry(Plane(a, b, 0, TALUS, FACE - 0.5, 0, mitre=0), course=0.17, brick=0.33, relief=0.007, shade=0.94)
+    kit.masonry(Plane(a, b, 0, TALUS, FACE - 0.5, 0, mitre=0), course=0.17, brick=0.33, relief=0.007, shade=0.94, runs=True)
     face = Plane(a, b, TALUS, top, mitre=0)
-    kit.masonry(face, course=0.15, brick=0.27, relief=deep)
+    kit.masonry(face, course=0.15, brick=0.27, relief=deep, runs=True)
     kit.string_course(face, TALUS - 0.01, count=4, reach=0.035, height=0.045)
     if cut == "a":
         kit.loop(face, 0.5, TALUS + (top - TALUS) * 0.55, tall=0.24)
@@ -59,11 +59,25 @@ def wall_side(faction, height, low, cut="a"):
                 kit.add([face.at(u, z, 0.0165) for u, z in ((0.27 + 0.004 * i, z1 - 0.12), (0.335 - 0.006 * i, z1 - 0.12), (0.335, z1), (0.27, z1))], [(0, 1, 2, 3)], scaled(kit.mortar, 0.62 + 0.05 * i))
     kit.string_course(face, top - 0.05, count=4, reach=0.045, height=0.06)
     y = -FACE + RAIL_DEPTH / 2 - 0.045
-    kit.block((0, y, top + RAIL / 2), (1.0, RAIL_DEPTH, RAIL))
-    kit.block((0, -FACE + RAIL_DEPTH, top + 0.02), (1.0, 0.11, 0.05))
+    _run(kit, y, top, RAIL_DEPTH, RAIL)
+    _run(kit, -FACE + RAIL_DEPTH, top - 0.005, 0.11, 0.05)
     for x in (-0.25, 0.25):
         kit.merlon((x, y, top + RAIL), 0, scale.MERLON_WIDTH, RAIL_DEPTH, MERLON)
     return kit
+
+
+def _run(kit, y, z, deep, tall, chamfer=0.010):
+    """A length of coping that goes on in the next tile: square ends, and one
+    colour in all of them."""
+    near, far = y - deep / 2, y + deep / 2
+    profile = [(near, z), (near, z + tall), (far, z + tall), (far, z)]
+    if not kit.low:
+        profile[1:3] = [(near, z + tall - chamfer), (near + chamfer, z + tall), (far - chamfer, z + tall), (far, z + tall - chamfer)]
+    n = len(profile)
+    points = [(x, *p) for x in (-0.5, 0.5) for p in profile]
+    faces = [(i, n + i, n + i + 1, i + 1) for i in range(n - 1)]
+    faces += [tuple(range(n)), tuple(range(2 * n - 1, n - 1, -1))]
+    kit.add(points, faces, scaled(mixed(kit.stone, kit.warm, 0.3), 1.03))
 
 
 def wall_end(faction, height, low):

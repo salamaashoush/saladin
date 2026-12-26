@@ -244,8 +244,10 @@ class Kit:
 
     # -- masonry ----------------------------------------------------------
 
-    def masonry(self, wall, course=0.15, brick=0.28, relief=0.010, spread=0.05, shade=1.0, arch=None, dark=None):
-        """Coursed stone. `dark` alternates whole courses in that colour (ablaq)."""
+    def masonry(self, wall, course=0.15, brick=0.28, relief=0.010, spread=0.05, shade=1.0, arch=None, dark=None, runs=False):
+        """Coursed stone. `dark` alternates whole courses in that colour (ablaq).
+        `runs`: the wall goes on past both ends in a piece like this one, and
+        every course has one stone that lies across the join."""
         course, brick = course * self.man, brick * self.man
         if self.crown:
             self._standing(wall, course, brick, relief, spread, shade, arch, dark)
@@ -258,11 +260,24 @@ class Kit:
         steps = 3 if isinstance(wall, Drum) else 1
         for row in range(rows):
             lo, hi = wall.z0 + row / rows * height + gap, wall.z0 + (row + 1) / rows * height - gap
-            x = -self.random.uniform(0.1, 0.9) * brick
-            while x < wall.length:
+            x, end = -self.random.uniform(0.1, 0.9) * brick, wall.length
+            if runs:
+                # Drawn from the course alone, so that both halves agree.
+                shared = random.Random(f"{row}/{rows}/{wall.z0:.3f}")
+                half = [brick * shared.uniform(0.22, 0.68) for _ in range(2)]
+                tint = scaled(mixed(self.stone, self.warm, shared.uniform(0.25, 0.85)), shade * shared.uniform(0.95, 1.05))
+                tint = mixed(tint, linear(0x6A5F45), 0.38 * math.exp(-max(0, (lo + hi) / 2) / 0.20))
+                across = (tint, relief * shared.uniform(0.55, 1.25))
+                self._stone(wall, 0, half[0] - gap, lo, hi, relief, spread, shade, steps, None, (*across, -1))
+                self._stone(wall, end - half[1] + gap, end, lo, hi, relief, spread, shade, steps, None, (*across, 1))
+                x, end = half[0], end - half[1]
+            while x < end:
                 width = brick * self.random.uniform(0.72, 1.35)
+                # The last one takes up a remainder too short for a stone of its own.
+                if runs and end - x - width < 0.45 * brick:
+                    width = end - x
                 left = max(0, x) + (gap if x > 0 else 0)
-                right = min(wall.length, x + width) - (gap if x + width < wall.length else 0)
+                right = min(end, x + width) - (gap if x + width < wall.length else 0)
                 x += width
                 spans = [(left, right)]
                 if arch and arch.half((lo + hi) / 2) > 0:
@@ -403,14 +418,19 @@ class Kit:
         n = columns + 1
         self.add(points, [(i, i + 1, n + i + 1, n + i) for i in range(columns)], color, smooth=columns > 1)
 
-    def _stone(self, wall, u, v, lo, hi, relief, spread, shade, steps, dark):
+    def _stone(self, wall, u, v, lo, hi, relief, spread, shade, steps, dark, across=None):
+        """`across`: colour, relief and which end of it another piece carries on."""
         proud, edge = relief * self.random.uniform(0.55, 1.25), 0.008
         middle = wall.at((u + v) / 2, (lo + hi) / 2)
         base = scaled(self.tone(middle, spread), shade)
+        first, last = u + edge, v - edge
+        if across:
+            base, proud, side = across
+            first, last = (u, last) if side < 0 else (first, v)
         if dark:
             base = scaled(mixed(linear(dark), base, 0.12), self.random.uniform(0.93, 1.07))
         us = [u + (v - u) * i / steps for i in range(steps + 1)]
-        inner = [min(max(t, u + edge), v - edge) for t in us]
+        inner = [min(max(t, first), last) for t in us]
         points = [wall.at(t, z) for z in (lo, hi) for t in us]
         points += [wall.at(t, z, proud) for z in (lo + edge, hi - edge) for t in inner]
         n = steps + 1
