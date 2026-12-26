@@ -776,3 +776,28 @@ fn it_goes_out_by_the_sally_port_at_the_engines_and_comes_home() {
     assert!(within(&mut app, 90, home).is_some(), "they never came home: {:?}", mind(&app, 1).wits.duties);
     assert!(get::<Building>(app.world(), port).is_some());
 }
+
+#[test]
+fn it_builds_and_musters_on_round_its_camp_when_its_keep_has_fallen() {
+    let mut app = against(hard(Persona::Steward));
+    raise_piece(app.world_mut(), 1, BuildingKind::Camp, t(30, 14), 0, 1);
+    raise_piece(app.world_mut(), 1, BuildingKind::Store, t(30, 22), 0, 1);
+    raise_piece(app.world_mut(), 1, BuildingKind::Barracks, t(38, 14), 0, 1);
+    raise_piece(app.world_mut(), 1, BuildingKind::House, t(38, 22), 0, 1);
+    let keep = commands::home_keep(app.world(), 1).unwrap().0;
+    commands::raze(app.world_mut(), keep);
+    for id in companies(&mut app, 1) {
+        commands::men_of(app.world(), id).into_iter().for_each(|(man, _)| despawn(app.world_mut(), man));
+        despawn(app.world_mut(), id);
+    }
+    run(&mut app, SECOND);
+    get_mut::<Treasury>(app.world_mut(), 1).unwrap().0 =
+        Goods::of(&[(Good::Wood, 400), (Good::Stone, 300), (Good::Food, 400), (Good::Gold, 300), (Good::Arms, 100)]);
+    let mine = |a: &mut App| {
+        let w = a.world_mut();
+        w.query::<(&Owner, &Building)>().iter(w).filter(|(o, _)| o.0 == 1).count()
+    };
+    let before = mine(&mut app);
+    assert!(within(&mut app, 60, |a| mine(a) > before).is_some(), "nothing is built: {}", told(&app, 1));
+    assert!(within(&mut app, 120, |a| !companies(a, 1).is_empty()).is_some(), "nobody is called up: {}", told(&app, 1));
+}

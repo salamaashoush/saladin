@@ -118,12 +118,13 @@ fn less(a: &Goods, b: &Goods) -> Goods {
 
 /// `whole` when nobody else rules the realm; `given` is what he looks after.
 pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind, whole: bool, given: Deputies) {
-    let Some((keep_id, keep)) = h.keep else {
+    // Without a Keep the town lives on round his City or his camps.
+    if h.keep.is_none() && !h.buildings.iter().any(|p| p.b.def().store) {
         if given.town {
             shift(world, desk, h);
         }
         return;
-    };
+    }
     let promised = promised(world, h);
     let free = less(&h.stock, &promised);
     let plain = |p: &&Piece| p.b.def().pen == Pen::Single;
@@ -166,7 +167,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         heads: h.heads,
         led: h.bands.len() as i32,
         beds,
-        keep_level: keep.level,
+        keep_level: h.keep.map_or(1, |k| k.1.level),
         stone: near(NodeKind::Stone) > 0,
         iron: near(NodeKind::Iron) > 0,
         arms: h.has(Good::Arms) + if standing[BuildingKind::Smithy as usize] > 0 { h.has(Good::Iron) } else { 0 },
@@ -175,7 +176,7 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         pitch: near(NodeKind::Pitch) > 0,
         herds: near(NodeKind::Herd),
         fish: near(NodeKind::Fish),
-        stream: water_near(world, keep.at),
+        stream: water_near(world, h.keep.map_or(Tile::under(h.seat), |k| k.1.at)),
         felled: groves.is_some(),
         crammed: h.has(Good::Wood).max(h.has(Good::Stone)) * 10 > room * 8,
         idle: idle.iter().map(|i| i.0).sum(),
@@ -191,15 +192,16 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
 
     // The Keep itself comes first once the town can carry it: it is what lets
     // him lead a larger host.
-    let taller = keep.level < keep.def().levels && !h.buildings.iter().any(|p| p.id == keep_id && p.rising);
+    let taller = h.keep.filter(|(id, k)| k.level < k.def().levels && !h.buildings.iter().any(|p| p.id == *id && p.rising));
     let guard: Fx = h.bands.iter().filter(|b| !b.broken).map(Own::points).sum();
     // Banners he cannot fill yet are no use to a lord who stands there alone.
-    let grown = h.heads >= 12 + 8 * i32::from(keep.level - 1) && standing[BuildingKind::Barracks as usize] > 0 && guard >= fx!("2.5");
-    let price = saladin_sim::labour::work_to_raise(BuildingKind::Keep, keep.level + 1).0;
+    let grown = |level: u8| h.heads >= 12 + 8 * i32::from(level - 1) && standing[BuildingKind::Barracks as usize] > 0 && guard >= fx!("2.5");
+    let taller = taller.filter(|(_, k)| grown(k.level));
+    let price = taller.map_or(Goods::NONE, |(_, k)| saladin_sim::labour::work_to_raise(BuildingKind::Keep, k.level + 1).0);
     let mut free = free;
-    if taller && grown && !pressed {
+    if let Some((building, _)) = taller.filter(|_| !pressed) {
         if free.covers(&price) {
-            desk.orders.push(PlayerCommand::Upgrade { building: keep_id });
+            desk.orders.push(PlayerCommand::Upgrade { building });
             free = less(&free, &price);
         } else {
             for &g in Good::ALL {
@@ -215,14 +217,14 @@ pub fn keep_house(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind,
         }
         free = less(&free, &price);
     }
-    if !pressed && !(taller && grown) {
+    if !pressed && taller.is_none() {
         improve(desk, h, &mut free, &mut short);
     }
     let most = 2 + h.heads / 12;
     if sites < most && !pressed {
         // Whatever the first wish lacks is saved for it.
         let mut saving = [false; saladin_sim::goods::GOODS];
-        if taller && grown {
+        if taller.is_some() {
             saving[Good::Stone as usize] = free.get(Good::Stone) < price.get(Good::Stone) + 60;
             saving[Good::Wood as usize] = free.get(Good::Stone) * 4 >= price.get(Good::Stone) * 3 && beds > h.heads + 2;
         }

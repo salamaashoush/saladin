@@ -154,6 +154,8 @@ impl Hand {
             .map(|k| k.1.centre())
             .or(buildings.iter().find(|p| p.b.def().store && p.b.standing()).map(|p| p.b.centre()))
             .or(buildings.first().map(|p| p.b.centre()))
+            // He may hold nothing but the City.
+            .or_else(|| crate::systems::Lay::read(world).side(player)?.seat.map(|s| s.at))
             .unwrap_or_default();
         let realm = get::<Realm>(world, player).expect("a minded realm");
         let (side, team) = (realm.faction, realm.team);

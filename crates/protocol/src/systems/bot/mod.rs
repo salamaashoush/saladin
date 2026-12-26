@@ -105,7 +105,7 @@ fn turn(world: &mut World, desk: &mut Desk, player: u64, mind: &mut Mind, now: u
         return;
     }
     let h = Hand::read(world, player);
-    if h.keep.is_none() && h.bands.is_empty() {
+    if h.keep.is_none() && h.bands.is_empty() && h.buildings.is_empty() {
         return;
     }
     // Nobody plans a crossing while the sea is another's, unless to fetch his men home.

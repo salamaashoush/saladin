@@ -137,7 +137,7 @@ fn whole(bands: &[Band]) -> u8 {
 }
 
 pub fn think(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
-    if h.tick < 5 * SECOND || h.keep.is_none() && h.bands.is_empty() {
+    if h.tick < 5 * SECOND || h.keep.is_none() && h.bands.is_empty() && h.buildings.is_empty() {
         return;
     }
     let f = force(h, mind);
