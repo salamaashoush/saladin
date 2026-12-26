@@ -234,6 +234,7 @@ fn play(map: Arc<GameMap>, players: usize, n: usize, f: &Flags) -> Played {
                 | Event::CommanderDown { .. }
                 | Event::RealmFell { .. }
                 | Event::CityHailed { .. }
+                | Event::KeepHailed { .. }
                 | Event::Shattered { .. } => true,
                 _ => false,
             };

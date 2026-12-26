@@ -50,6 +50,10 @@ pub const TOLL_COMPANY: i32 = 150;
 pub const TOLL_TERMS: i32 = 100;
 pub const TOLL_COMMANDER: i32 = 800;
 pub const TOLL_KEEP: i32 = 4_000;
+/// What taking a Keep, by storm or on terms, wins for the taker, and the share of
+/// its lord's stores he finds in it. A heap of stones wins nobody anything.
+pub const HAIL_KEEP: i32 = TOLL_KEEP / 2;
+pub const SPOILS: (i32, i32) = (1, 3);
 
 u8_enum!(
     /// What Cause was lost to.

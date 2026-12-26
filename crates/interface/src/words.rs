@@ -156,7 +156,7 @@ pub fn company_line(k: CompanyKind) -> (&'static str, &'static str) {
 
 pub fn building_line(k: BuildingKind) -> (&'static str, &'static str) {
     match k {
-        BuildingKind::Keep => ("Your seat. If it falls, 400 Cause falls with it.", "Raise it twice for a higher company cap and a council each time."),
+        BuildingKind::Keep => ("Your seat. If it falls, 400 Cause falls with it, and whoever takes it wins 200.", "Raise it twice for a higher company cap and a council each time."),
         BuildingKind::House => ("Room for six settlers.", "A house served by a well, a bakery, a shrine and a market is content. Roads carry service further."),
         BuildingKind::Store => ("Goods are banked here. Supply starts here.", "Put it beside the work. Holds 300 more of each good, and burns with its share."),
         BuildingKind::Market => ("Trade one good for another.", "Caravans from your khans unload here. Lifts the mood of houses it reaches."),

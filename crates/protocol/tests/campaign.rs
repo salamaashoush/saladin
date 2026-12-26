@@ -610,6 +610,31 @@ fn engines_that_raze_the_last_keep_end_that_players_war() {
 }
 
 #[test]
+fn whoever_takes_a_keep_whole_is_praised_for_it_and_finds_its_stores() {
+    let mut app = war(levant(), &[0, 1]);
+    build(&mut app, 1, BuildingKind::Camp, 60, 40);
+    let old = keep(&mut app, 1);
+    let stock = |app: &App, p: u64| get::<Treasury>(app.world(), p).unwrap().0.get(Good::Iron);
+    get_mut::<Treasury>(app.world_mut(), 1).unwrap().0.0[Good::Iron as usize] = 900;
+    let men = host(&mut app, 2, CompanyKind::Sergeants, 2, 26, 100);
+    let intent = Intent { subject: old, ..Intent::to(Task::Attack, at(20, 100)) };
+    order(&mut app, 2, PlayerCommand::Order { companies: men, intent, queued: false });
+    let had = stock(&app, 2);
+    let mut told = Vec::new();
+    for _ in 0..300 {
+        told.extend(secs(&mut app, 1));
+        if get::<Owner>(app.world(), old) == Some(&Owner(2)) {
+            break;
+        }
+    }
+    let praise = told.iter().filter(|e| matches!(e, Event::KeepHailed { player: 2, from: 1 })).count();
+    assert_eq!(praise, 1, "the Keep was not taken, or it was not told once");
+    let gained: i32 = CAUSE_START + HAIL_KEEP - get::<Cause>(app.world(), 2).unwrap().tolls.iter().sum::<i32>();
+    assert_eq!(cause(&app, 2), gained);
+    assert_eq!((stock(&app, 1), stock(&app, 2) - had), (600, 300));
+}
+
+#[test]
 fn the_city_shelters_a_king_without_a_keep() {
     let (mut app, city) = crowned(2);
     let old = keep(&mut app, 1);

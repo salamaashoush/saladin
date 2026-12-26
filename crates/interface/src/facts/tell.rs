@@ -367,6 +367,14 @@ fn word(e: Event, me: &Me, war: &WarFacts, army: &ArmyFacts, rows: &Rows) -> Opt
             Side::Ally => (Icon::City, format!("{} is hailed as lord of the City.", name(player)), Fair, None),
             _ => (Icon::City, format!("{} is hailed as lord of the City. Their Cause gains 60.", name(player)), Warning, None),
         },
+        Event::KeepHailed { player, from } => {
+            let gain = saladin_sim::cause::HAIL_KEEP / 10;
+            match side(player) {
+                Side::Mine => (Icon::City, format!("The Cause gains {gain}, and a third of {}'s stores are yours.", name(from)), Fair, None),
+                Side::Ally => (Icon::City, format!("{} is praised for {}'s Keep.", name(player), name(from)), Fair, None),
+                _ => (Icon::City, format!("The Cause of {} gains {gain} for {}'s Keep.", name(player), name(from)), Warning, None),
+            }
+        }
         Event::SeatMoved { player, at } => match side(player) {
             Side::Mine => (Icon::Seat, "You rule from here now.".into(), Grave, Some(v2(at))),
             _ => (Icon::Seat, format!("{} has lost the Keep and rules from elsewhere.", name(player)), Word, None),

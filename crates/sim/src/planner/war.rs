@@ -4,7 +4,7 @@
 //! are in whole companies, so one is a company and a score can be read.
 
 use super::odds::{aftermath, chance};
-use crate::cause::BESET_LEAST;
+use crate::cause::{BESET_LEAST, CAUSE_START, HAIL_KEEP};
 use crate::map::SiteKind;
 use crate::math::Fx;
 
@@ -318,6 +318,7 @@ impl Mind<'_> {
                     // A town without its Keep raises nobody to win it back.
                     p.hold = (p.hold + taken * 2).min(Fx::ONE);
                     w.grow[1] *= Fx::ONE - taken;
+                    w.cause[0] += taken * i64::from(HAIL_KEEP) / i64::from(CAUSE_START);
                 } else {
                     p.hold = p.hold * (Fx::ONE - taken) + taken;
                 }

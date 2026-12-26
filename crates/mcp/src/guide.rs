@@ -32,7 +32,8 @@ const START: &str = "\
 A realm of the Crusades: a keep, a town that works by itself, and an army led by companies.
 
 You lose when your Cause runs out or your keep falls. You win when no enemy is left. Cause starts at 1000 and falls
-when enemies hold the City, when your men die, and when a rival finishes a great work.
+when enemies hold the City, when your men die, and when a rival finishes a great work. Whoever takes a Keep, by storm or on
+terms, wins 200 Cause and a third of its lord's stores; knocking it down wins nothing.
 
 Each turn: read the state, send a few orders, let 10 to 40 seconds pass. Orders are answered one by one, and a refusal
 says what to do instead. Settlers find their own work; you choose what is built and how many work at what.

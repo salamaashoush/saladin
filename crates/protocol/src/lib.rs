@@ -185,6 +185,8 @@ pub enum Event {
     /// The Fida'is have been sent for this player's commander.
     CommanderMarked { player: u64, by: u64 },
     CityHailed { player: u64 },
+    /// A Keep has been taken whole, and its taker is praised for it at home.
+    KeepHailed { player: u64, from: u64 },
     /// The Keep is lost and the realm is ruled from here now.
     SeatMoved { player: u64, at: V2 },
     /// A captive commander is back at his seat, for this much gold.

@@ -53,6 +53,7 @@ pub(super) fn judge(world: &mut World) {
     let campaign = world.resource::<Match>().rules.has(Rules::CAMPAIGN);
     let roll = world.remove_resource::<Roll>().unwrap_or_default();
     let lost = lost_keeps(world, &roll);
+    let taken = taken_keeps(world, &roll);
     let bloody = world.resource::<Chronicle>().0.iter().any(|e| matches!(e, Event::Fell { .. }));
     let look = bloody || !lost.is_empty() || tick.is_multiple_of(20);
     let lay = look.then(|| Lay::read(world));
@@ -70,6 +71,7 @@ pub(super) fn judge(world: &mut World) {
             }
         }
         charge(world, &bill);
+        praise(world, &taken);
     }
     world.insert_resource(roll);
     if let Some(lay) = &lay {
@@ -96,6 +98,33 @@ fn lost_keeps(world: &World, roll: &Roll) -> Vec<u64> {
     lost.dedup();
     lost.retain(|&p| !roll.keeps.iter().any(|k| k.1 == p && stands(k.0, p)));
     lost
+}
+
+/// Who has taken a Keep this tick, and from whom.
+fn taken_keeps(world: &World, roll: &Roll) -> Vec<(u64, u64)> {
+    let team = |p: u64| get::<Realm>(world, p).map(|r| r.team);
+    let now = |id: u64| get::<Owner>(world, id).map(|o| o.0).filter(|_| get::<Building>(world, id).is_some_and(|b| b.standing()));
+    let taken = |&(id, from): &(u64, u64)| {
+        let by = now(id).filter(|&by| by != from)?;
+        team(by).zip(team(from)).filter(|&(a, b)| hostile(a, b)).map(|_| (by, from))
+    };
+    roll.keeps.iter().filter_map(taken).collect()
+}
+
+fn praise(world: &mut World, taken: &[(u64, u64)]) {
+    for &(player, from) in taken {
+        if let Some(mut c) = get_mut::<Cause>(world, player) {
+            c.left += HAIL_KEEP;
+        }
+        let spoils = get::<Treasury>(world, from).map(|t| t.0.share(SPOILS.0, SPOILS.1)).unwrap_or_default();
+        if let Some(mut t) = get_mut::<Treasury>(world, from) {
+            t.0.pay(&spoils);
+        }
+        if let Some(mut t) = get_mut::<Treasury>(world, player) {
+            t.0.add_all(&spoils);
+        }
+        world.resource_mut::<Chronicle>().0.push(Event::KeepHailed { player, from });
+    }
 }
 
 fn losses(world: &World, roll: &Roll, lay: Option<&Lay>) -> Bill {
