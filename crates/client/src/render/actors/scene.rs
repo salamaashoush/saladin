@@ -171,6 +171,8 @@ pub struct FigureDraw {
     pub selected: bool,
     /// Carries the company's banner.
     pub standard: bool,
+    /// Tiles between here and where its row already is.
+    pub late: f32,
 }
 
 impl FigureDraw {
@@ -188,6 +190,7 @@ impl FigureDraw {
             health: 1.0,
             selected: false,
             standard: false,
+            late: 0.0,
         }
     }
 }

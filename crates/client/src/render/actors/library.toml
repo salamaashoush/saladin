@@ -331,6 +331,7 @@ tiles = "low"
 ground = "piece"
 metres = 7.5
 deck = 5.6
+walk = 0.8
 
 [structures.high_wall]
 file = "wall"
@@ -339,6 +340,7 @@ tiles = "high"
 ground = "piece"
 metres = 11
 deck = 9.1
+walk = 0.8
 
 [structures.stair]
 file = "stair_low"
@@ -358,6 +360,7 @@ ground = "tower"
 authored = 2.0
 metres = 18
 deck = 12
+walk = 2.9
 
 [structures.great_tower]
 file = "great_tower"
@@ -365,6 +368,7 @@ ground = "great_tower"
 authored = 3.0
 metres = 20.5
 deck = 15
+walk = 4.6
 
 [structures.gatehouse]
 file = "gatehouse_wide"

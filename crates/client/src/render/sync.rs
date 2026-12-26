@@ -30,6 +30,7 @@ use super::actors::clips::{THROWN_FLIGHT, THROWN_SECS};
 use super::actors::figures::seed;
 use super::actors::scene::*;
 use super::flora::plants::BuiltOver;
+use super::footsteps::{LEVEL, Step, Walker, Way};
 use super::landmarks;
 use super::town_life;
 use crate::environment::{self, Flock};
@@ -47,19 +48,18 @@ const ROUTE: u32 = 0xE8C46A;
 /// How long a ruin lies before the ground is clear again.
 const RUIN_TICKS: u64 = 600;
 const STAGGER_TICKS: u64 = 7;
-/// How fast a man climbs a ladder, in tiles a tick, and how fast he takes the
-/// stairs inside a wall or a tower.
-const CLIMB: f32 = 0.07;
-const STAIRS: f32 = 0.24;
-/// Lift a man has yet to make at which he is on a ladder rather than a stair.
-const HANGING: f32 = 0.3;
-/// How far below another on the same ladder a man keeps.
-const APART: f32 = 0.35;
 /// How far out from the middle of a wall a ladder touches it, and how far out
 /// it stands.
 const LADDER_HEAD: f32 = 0.46;
 const LADDER_FOOT: f32 = 0.95;
+/// How far along a wall a man goes to a ladder, and how much farther he goes
+/// rather than wait behind one more man.
+const LADDER_REACH: f32 = 2.5;
+const LADDER_TURN: f32 = 0.3;
+/// Ticks it takes to let a ladder down over the wall.
+const LET_DOWN: f32 = 12.0;
 
+const STRAIGHT: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 /// Ids the renderer needs for things the simulation keeps in one row, held
 /// clear of the simulation's own small, sequential ones.
 const EXTRA: u32 = 56;
@@ -74,17 +74,32 @@ pub fn row_of(id: ActorId) -> u64 {
     if id >= environment::FIRST { 0 } else { id & ((1 << EXTRA) - 1) }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Man {
     hp: i32,
     cooldown: u8,
     reels_until: u64,
     down: u8,
     at: Vec2,
-    lift: f32,
-    /// Where he left the ground, until he is up.
-    from: Option<Vec2>,
-    ladder: Option<u64>,
+    walker: Walker,
+}
+
+/// A ladder let down on another side of the wall by those who came up one.
+#[derive(Clone, Copy)]
+struct Hung {
+    draw: LadderDraw,
+    /// The ladder they came up by.
+    of: ActorId,
+    since: u64,
+}
+
+impl Hung {
+    /// It slides down from the walk until its foot is on the ground.
+    fn now(&self, tick: u64) -> LadderDraw {
+        let left = 1.0 - ((tick - self.since) as f32 / LET_DOWN).min(1.0);
+        let over = Vec3::Y * (self.draw.head.y - self.draw.foot.y) * left;
+        LadderDraw { foot: self.draw.foot + over, head: self.draw.head + over, ..self.draw }
+    }
 }
 
 /// Where somebody who moves in long steps is drawn between two of them.
@@ -138,6 +153,7 @@ struct Survey {
 pub struct SyncMemory {
     tick: Option<u64>,
     men: HashMap<u64, Man>,
+    hung: HashMap<ActorId, Hung>,
     strides: HashMap<u64, Stride>,
     standing: HashMap<u64, StructureDraw>,
     ruins: Vec<Ruin>,
@@ -391,7 +407,6 @@ pub fn links(at: Tile, posts: bool, joined: impl Fn(Tile) -> bool) -> u8 {
 /// than any wall and stands north, east, south and west of it. Of several walls
 /// that meet in one tile of a tower the first alone goes on in there.
 pub fn roots(at: Tile, tower: impl Fn(Tile) -> bool, wall: impl Fn(Tile) -> bool) -> [u8; 4] {
-    const STRAIGHT: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
     let beside = |t: Tile| STRAIGHT.map(|(x, z)| t.step(x, z)).into_iter().filter(|&n| wall(n)).min();
     STRAIGHT.map(|(x, z)| {
         let t = at.step(x, z);
@@ -693,20 +708,115 @@ impl Describer<'_> {
         self.scene.bursts.push(BurstDraw { look, at, toward, force });
     }
 
-    /// How high the ground, a wall walk or a deck holds a body here.
-    fn lift(&self, body: &Body) -> f32 {
-        if body.layer == Layer::Ground {
-            return 0.0;
-        }
+    /// Where the ground, a wall walk or a deck holds a body, and how high.
+    fn stand(&self, body: &Body) -> Step {
         let at = flat(body.pos);
-        self.works.cell(tile(at)).map_or(0.0, |cell| deck(cell.kind, cell.level, cell.facing, tile(at), at))
+        let t = tile(at);
+        let Some(cell) = self.works.cell(t).filter(|_| body.layer != Layer::Ground) else { return Step { at, lift: 0.0 } };
+        let height = |c: &saladin_protocol::works::Cell, t: Tile| deck(c.kind, c.level, c.facing, t, at);
+        let lift = height(cell, t);
+        let walk = structure_look(cell.kind, cell.level).and_then(|look| CATALOGUE.structure(look).walk());
+        let Some(walk) = walk else { return Step { at, lift } };
+        if saladin_sim::structure_def(cell.kind).size != (1, 1) {
+            let middle = self.places.get(&cell.id).copied().unwrap_or(at);
+            return Step { at: middle + (at - middle).clamp_length_max(walk), lift };
+        }
+        // Along the walk he may go, and not over its sides.
+        let mut stands = at - flat(t.centre());
+        for (x, z) in STRAIGHT {
+            let next = t.step(x, z);
+            if self.works.cell(next).is_some_and(|c| c.kind == BuildingKind::Stair || height(c, next) > lift - LEVEL) {
+                continue;
+            }
+            let out = Vec2::new(x as f32, z as f32);
+            stands -= out * (stands.dot(out) - walk).max(0.0);
+        }
+        Step { at: flat(t.centre()) + stands, lift }
     }
 
-    /// The ladder a man going from here up to there would take.
-    fn ladder_near(&self, from: Vec2, to: Vec2) -> Option<LadderDraw> {
-        let way = |l: &LadderDraw| l.foot.xz().distance(from) + l.head.xz().distance(to);
-        let standing = self.scene.ladders.iter().filter(|l| l.up >= 1.0 && l.head.xz().distance(to) < 2.5);
-        standing.min_by(|a, b| way(a).total_cmp(&way(b))).copied()
+    /// Where the steps are inside what stands here.
+    fn stairs(&self, at: Vec2) -> Vec2 {
+        let t = tile(at);
+        let inside = self.works.cell(t).filter(|c| saladin_sim::structure_def(c.kind).size != (1, 1));
+        inside.and_then(|c| self.places.get(&c.id).copied()).unwrap_or(flat(t.centre()))
+    }
+
+    /// How little a man likes to go to this ladder: how far off it is, and how many
+    /// are on it.
+    fn burden(&self, ladder: ActorId, off: f32) -> f32 {
+        let on = self.memory.men.values().filter(|m| m.walker.ladder().is_some_and(|l| l.id == ladder));
+        off + on.count() as f32 * LADDER_TURN
+    }
+
+    /// The ladder by which a man gets from one level to another.
+    fn ladder(&mut self, from: Step, to: Step) -> Option<LadderDraw> {
+        const GROUND: f32 = 0.05;
+        if from.lift < GROUND {
+            let near = self.scene.ladders.iter().filter(|l| l.up >= 1.0 && l.head.xz().distance(to.at) < LADDER_REACH);
+            let burden = |l: &LadderDraw| self.burden(l.id, l.foot.xz().distance(from.at) + l.head.xz().distance(to.at));
+            return near.map(|l| (burden(l), *l)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, l)| l);
+        }
+        if to.lift > GROUND {
+            return None;
+        }
+        // One stands on that side already, or they let one down there.
+        let edge = to.at - from.at.floor() - Vec2::splat(0.5);
+        let sides = STRAIGHT.map(|(x, z)| Vec2::new(x as f32, z as f32));
+        let (side, out) = sides.into_iter().enumerate().max_by(|a, b| a.1.dot(edge).total_cmp(&b.1.dot(edge)))?;
+        let mut best: Option<(f32, LadderDraw, ActorId)> = None;
+        for l in self.scene.ladders.iter().filter(|l| l.up >= 1.0 && row_of(l.id) == l.id) {
+            let there = (l.foot - l.head).xz().normalize_or_zero();
+            let wall = l.head.xz() - there * LADDER_HEAD;
+            let walk = l.head.y - self.ground(l.head.xz()).y;
+            let foot = wall + out;
+            let clear = self.works.cell(Tile::new(foot.x as i32, foot.y as i32)).is_none();
+            if wall.distance(from.at) > LADDER_REACH || (walk - from.lift).abs() > LEVEL || !clear {
+                continue;
+            }
+            let draw = if out.dot(there) > 0.5 {
+                *l
+            } else {
+                LadderDraw {
+                    id: l.id | (side as u64 + 1) << EXTRA,
+                    foot: self.ground(wall + out * LADDER_FOOT),
+                    head: self.ground(wall + out * LADDER_HEAD) + Vec3::Y * walk,
+                    up: 1.0,
+                }
+            };
+            let burden = self.burden(draw.id, draw.head.xz().distance(from.at) + draw.foot.xz().distance(to.at));
+            if best.is_none_or(|b| burden < b.0) {
+                best = Some((burden, draw, l.id));
+            }
+        }
+        let (_, draw, of) = best?;
+        if draw.id != of && !self.memory.hung.contains_key(&draw.id) {
+            let hung = Hung { draw, of, since: self.tick };
+            self.memory.hung.insert(draw.id, hung);
+            self.scene.ladders.push(hung.now(self.tick));
+        }
+        Some(draw)
+    }
+
+    /// Takes a man on after his row, which stands here now.
+    fn follow(&mut self, id: u64, before: Option<&Man>, now: Step) -> Walker {
+        let Some(mut walker) = before.map(|b| b.walker.clone()) else { return Walker::new(now.at, now.lift) };
+        if self.scene.again {
+            return walker;
+        }
+        if walker.ladder().is_some_and(|l| !self.scene.ladders.iter().any(|s| s.id == l.id)) {
+            walker.fall();
+        }
+        walker.hear(now);
+        for _ in 0..(self.scene.step / TICK).round() as usize {
+            let waits = walker.ladder().is_some()
+                && self.memory.men.iter().any(|(other, man)| walker.waits_for(id, *other, &man.walker));
+            if let Some((from, to)) = walker.go(waits) {
+                let above = if to.lift > from.lift { to.at } else { from.at };
+                let way = self.ladder(from, to).map_or_else(|| Way::Stairs(self.stairs(above)), Way::Ladder);
+                walker.pass(from, to, way);
+            }
+        }
+        walker
     }
 
     fn men(&mut self, rows: &SimRows, happened: &Happenings) {
@@ -720,38 +830,15 @@ impl Describer<'_> {
             }
             let def = company_def(soldier.kind);
             let at = flat(body.pos);
-            let before = self.memory.men.get(&id.0).copied();
-            let still = before.is_none_or(|b| b.at.distance_squared(at) < 1e-5);
-            let wanted = self.lift(body);
-            let rungs = before.and_then(|b| b.from.or((b.lift < 0.05).then_some(b.at)));
-            let rungs = rungs.filter(|_| before.is_some_and(|b| wanted - b.lift > HANGING));
-            let pace = if rungs.is_some() { CLIMB } else { STAIRS };
-            let ladder = rungs.and_then(|from| self.ladder_near(from, at));
-            let mut lift = before.map_or(wanted, |b| b.lift + (wanted - b.lift).clamp(-pace, pace));
-            if let Some((ladder, from)) = ladder.zip(before) {
-                let mut others = self.memory.men.iter().filter(|(other, b)| **other != id.0 && b.ladder == Some(ladder.id));
-                if others.any(|(other, b)| {
-                    (b.lift - from.lift).abs() < 0.01 && *other < id.0 || b.lift > from.lift && b.lift < from.lift + APART
-                }) {
-                    lift = from.lift;
-                }
-            }
-            let mut foot = self.ground(at);
+            let before = self.memory.men.get(&id.0).cloned();
+            let still = before.as_ref().is_none_or(|b| b.at.distance_squared(at) < 1e-5);
+            let walker = self.follow(id.0, before.as_ref(), self.stand(body));
+            let (stands, lift) = (walker.on.at, walker.on.lift);
+            let mut foot = self.ground(stands);
             if def.domain == Domain::Sea {
                 foot.y = water_height_at(self.field, at.x, at.y);
             }
             foot.y += lift;
-            // He hangs on the rungs until he is up, whatever tile he counts as on.
-            if let Some(from) = rungs {
-                let risen = lift / wanted;
-                let on = ladder.map_or(from.lerp(at, 0.45 * risen), |l| {
-                    // He steps over to it, and off it at the top.
-                    let rung = l.foot.xz().lerp(l.head.xz(), risen);
-                    let on = from.lerp(rung, (risen / 0.15).min(1.0));
-                    on.lerp(at, ((risen - 0.9) / 0.1).max(0.0))
-                });
-                (foot.x, foot.z) = (on.x, on.y);
-            }
             let bearer = soldier.slot == 0 && matches!(def.role, Role::Foot | Role::Missile);
             let look = match soldier.kind {
                 _ if bearer => FigureLook::Bearer,
@@ -785,23 +872,24 @@ impl Describer<'_> {
             if draw.activity == Activity::Down {
                 draw.beat = Some(Beat { phase: 1.0 - f32::from(soldier.down) / f32::from(THROWN), seconds: THROWN_SECS });
             }
-            if let Some(from) = rungs.filter(|_| lift > 0.02) {
+            draw.late = stands.distance(at);
+            if let Some(l) = walker.rungs() {
                 draw.activity = Activity::Climb;
                 draw.selected = false;
-                let up = ladder.map_or(at - from, |l| (l.head - l.foot).xz());
-                if up.length_squared() > 0.01 {
-                    draw.facing = yaw_toward(up);
+                draw.facing = yaw_toward((l.head - l.foot).xz());
+            } else if walker.late() {
+                let way = before.as_ref().map_or(Vec2::ZERO, |b| stands - b.walker.on.at);
+                if way.length_squared() > 1e-4 {
+                    draw.facing = yaw_toward(way);
                 }
             }
             let mut man = Man {
                 hp: health.hp,
                 cooldown: soldier.cooldown,
-                reels_until: before.map_or(0, |b| b.reels_until),
+                reels_until: before.as_ref().map_or(0, |b| b.reels_until),
                 down: soldier.down,
                 at,
-                lift,
-                from: rungs,
-                ladder: ladder.map(|l| l.id),
+                walker,
             };
             if let Some(before) = before {
                 if health.hp < before.hp {
@@ -886,6 +974,9 @@ impl Describer<'_> {
                 up: (ladder.done / LADDER_SECS).to_num(),
             });
         }
+        let raised = &self.scene.ladders;
+        self.memory.hung.retain(|_, hung| raised.iter().any(|l| l.id == hung.of));
+        self.scene.ladders.extend(self.memory.hung.values().map(|hung| hung.now(self.tick)));
     }
 
     /// The men nearest the mouth of each gallery, who take their turn in it, and
@@ -949,10 +1040,10 @@ impl Describer<'_> {
                 continue;
             }
             let (livery, _) = self.livery(owner.0);
-            let at = flat(body.pos);
+            let stands = self.stand(body);
             let mut draw =
-                FigureDraw::new(id.0, FigureLook::Commander, livery, self.ground(at) + Vec3::Y * self.lift(body), heading_yaw(body.heading));
-            draw.up = normal_at(self.field, at.x, at.y);
+                FigureDraw::new(id.0, FigureLook::Commander, livery, self.ground(stands.at) + Vec3::Y * stands.lift, heading_yaw(body.heading));
+            draw.up = normal_at(self.field, stands.at.x, stands.at.y);
             draw.health = (health.hp as f32 / health.max.max(1) as f32).clamp(0.0, 1.0);
             draw.standard = true;
             draw.selected = self.selection.commander && self.own(owner.0) || self.selection.other == Some(id.0);
@@ -1456,7 +1547,7 @@ impl Describer<'_> {
             let way = (ends[1] - ends[0]).normalize_or_zero();
             let reach = |out: f32, up: f32| Vec3::new(way.x * out, up, way.y * out);
             let kind = rows.men.iter().find(|row| row.0.0 == by).map(|row| row.4.kind);
-            let lift = self.memory.men.get(&by).map_or(0.0, |man| man.lift);
+            let lift = self.memory.men.get(&by).map_or(0.0, |man| man.walker.on.lift);
             let from = self.ground(ends[0])
                 + match (kind, self.memory.standing.get(&by)) {
                     (Some(CompanyKind::Turcopoles | CompanyKind::Turkmens), _) => reach(0.3, 1.15),

@@ -4,6 +4,7 @@
 pub mod actors;
 pub mod effects;
 pub mod fog;
+mod footsteps;
 pub mod core;
 pub mod flora;
 pub mod ground;

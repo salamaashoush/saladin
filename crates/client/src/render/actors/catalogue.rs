@@ -93,6 +93,9 @@ pub struct StructureSpec {
     /// Real height of the floor men stand on when they are on top.
     #[serde(default, rename = "deck")]
     deck_metres: f32,
+    /// How far from the middle a man goes up there before the parapet stops him.
+    #[serde(rename = "walk")]
+    walk_metres: Option<f32>,
     /// Chimney output while it works.
     #[serde(default)]
     pub smoke: f32,
@@ -205,6 +208,11 @@ impl StructureSpec {
     /// Tiles from the ground to the floor men stand on when they are on top.
     pub fn deck(&self) -> f32 {
         drawn(self.deck_metres)
+    }
+
+    /// Tiles from the middle to where a man's feet stop at the parapet.
+    pub fn walk(&self) -> Option<f32> {
+        self.walk_metres.map(drawn)
     }
 
     pub fn stretch(&self) -> f32 {

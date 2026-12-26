@@ -374,7 +374,7 @@ pub fn inventory(world: &mut World) -> Value {
         let at = place.translation;
         if let Some(row) = placed.get(&row_of(*id)) {
             let drift = at.xz().distance(row.at);
-            if drift > DRIFT_MAX + row.train {
+            if drift > DRIFT_MAX + row.train + figure.draw.late {
                 note(*id, "drawn away from the row it draws", format!("{drift:.1} tiles from {:.1}", row.at));
             }
             if row.aboard {
