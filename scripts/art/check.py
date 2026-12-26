@@ -80,6 +80,8 @@ GATES = ("gatehouse_wide",)
 TEAM_FREE = SMALL
 # Lances reach higher, but the client lowers them at a gate.
 RIDER = scale.GATE * 0.8
+# Seconds. One building takes under a minute to bake, and a folder a few to copy.
+SAME_BAKE = 120
 BELOW_GROUND = {"wall_rise": scale.deck("wall") + 0.01, "gallery": 0.12, "bridge_span": 0.65, "bridge_end": 0.65, "harbour": 0.31, "fishing_hut": 0.26, "noria": 0.46, "wall_top_damaged": 0.80}
 BELOW_GROUND |= {f"{kind}_{state}": BELOW_GROUND[kind] for kind in ("harbour", "fishing_hut", "noria") for state in ("frame", "burnt")}
 LEAVES = {"GateLeafL": 1, "GateLeafR": -1}
@@ -234,6 +236,10 @@ def check(name, folder):
     if len(found) < sites:
         problems.append(f"{len(found)} launch sites, need {sites}")
 
+    # A mesh laid over the textures of an older bake wears them in the wrong places.
+    made = [(folder / f"{name}{part}").stat().st_mtime for part in (".glb", "_basecolor_team.png", "_normal.png", "_orm.png")]
+    if max(made) - min(made) > SAME_BAKE:
+        problems.append("its mesh and its textures are not of one bake")
     share, brightness = team_share(folder / f"{name}_basecolor_team.png")
     if faction == "neutral":
         # A site's banner takes its holder's colour; one without a banner is fine too.

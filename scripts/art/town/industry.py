@@ -46,7 +46,7 @@ def blacksmith(faction, low, large=False):
         p.window(kit, walls[0], 0.62, 0.556, shutters=False)
         kit.dome(-0.43, 0.39, 0.24, head + 0.02, 0xD9C8A2, ribs=8)
     p.door(kit, walls[0], 0.26, pointed=not crusader, dark=kit.style["dark"])
-    p.shell(kit, 0.0, 0.70, 0.84, 0.80, 0, 1.06, finish)
+    p.shell(kit, -0.06, 0.70, 0.84, 0.80, 0, 1.06, finish)
     _posts(kit, ((0.82, -0.12), (0.06, -0.12)), 0.96)
     kit.beam((0.02, -0.12, 0.96), (0.86, -0.12, 0.96), 0.06)
     if crusader:

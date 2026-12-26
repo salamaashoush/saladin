@@ -778,7 +778,7 @@ class Kit:
         if self.state:
             return
         top, along, out = Vector(top), Vector(along).normalized(), Vector(out).normalized()
-        nx, ny = (4, 6) if self.low else (36, 60)
+        nx, ny = (4, 6) if self.low else (84, 140)
 
         def at(i, j):
             u, v = i / nx - 0.5, j / ny

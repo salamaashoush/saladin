@@ -310,11 +310,13 @@ def _canvas_roll(kit, a, b, r):
 
 def _rag(kit, points):
     """Singed canvas left hanging, seen from both sides."""
+    points = [Vector(q) for q in points]
     n = len(points)
     colors = [scaled(CREAM, 0.34 + 0.10 * (i % 3)) for i in range(n)]
-    lift = Vector((0.004, 0.004, 0.004))
-    kit.add(points, [tuple(range(n))], colors, WOOD)
-    kit.add([Vector(q) - lift for q in points], [tuple(reversed(range(n)))], colors, WOOD)
+    half = (points[1] - points[0]).cross(points[2] - points[0]).normalized() * 0.003
+    sheet = [(0, i, i + 1) for i in range(1, n - 1)]
+    kit.add([q + half for q in points], sheet, colors, WOOD)
+    kit.add([q - half for q in points], [f[::-1] for f in sheet], colors, WOOD)
 
 
 def _ash(kit, at, r):

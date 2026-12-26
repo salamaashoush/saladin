@@ -306,7 +306,7 @@ def bridge_span(low=False):
     curve = [(-0.72, -drop)] + [(u - SPAN / 2, z) for u, z, _, _ in Arch(SPAN / 2, 1.44, -drop, 0.42).curve(8)] + [(0.72, -drop)]
     points = [(x, y, z) for y in (-ROAD - 0.10, ROAD + 0.10) for x, z in curve]
     n = len(curve)
-    k.add(points, [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)], scaled(k.mortar, 0.9))
+    k.add(points, [(n + i, n + i + 1, i + 1, i) for i in range(n - 1)], scaled(k.mortar, 0.9))
     _paving(k, -SPAN / 2, SPAN / 2, DECK, DECK)
     _parapets(k, (-SPAN / 2, DECK), (SPAN / 2, DECK))
     return k
@@ -388,7 +388,7 @@ def ruin_aqueduct(low=False):
             k.arch_ring(wall, arch, width=0.09, proud=0.02, count=6)
         curve = [(x + u - pitch / 2, z) for u, z, _, _ in Arch(pitch / 2, 0.68, 1.36, 1.72, pointed=False).curve(6)]
         n = len(curve)
-        k.add([(px, y, z) for y in (-d, d) for px, z in curve], [(i, i + 1, n + i + 1, n + i) for i in range(n - 1)], scaled(k.mortar, 0.9))
+        k.add([(px, y, z) for y in (-d, d) for px, z in curve], [(n + i, n + i + 1, i + 1, i) for i in range(n - 1)], scaled(k.mortar, 0.9))
     k.floor(-1.62, -d, 0.54, d, 2.13)
     for x0, x1 in ((-1.64, -1.62), (0.52, 0.55)):
         k.block(((x0 + x1) / 2, 0, 1.74), (0.05, d * 2 - 0.02, 0.76))

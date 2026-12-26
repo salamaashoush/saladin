@@ -390,7 +390,9 @@ def _boat(kit, x, y, length=0.62, yaw=0.0, z=0.0):
     for t, w, h in stations:
         for side, up in ((-w, h), (-w * 0.55, 0.0), (w * 0.55, 0.0), (w, h)):
             points.append((x + (t * length) * -s + side * c, y + (t * length) * c + side * s, z + up))
-    faces = [f for j in range(4) for i in range(3) for f in ((4 * j + i, 4 * j + i + 1, 4 * j + i + 5, 4 * j + i + 4),)]
+    # In triangles, for hull and lining to bend along the same line at the bows.
+    quads = [(4 * j + i, 4 * j + i + 1, 4 * j + i + 5, 4 * j + i + 4) for j in range(4) for i in range(3)]
+    faces = [f for a, b, c, d in quads for f in ((a, b, c), (a, c, d))]
     kit.add(points, [tuple(reversed(f)) for f in faces], hull, WOOD)
     kit.add([(a, b, d + 0.012) for a, b, d in points], faces, inner, WOOD)
     kit.add(points, [(0, 3, 2, 1), (16, 17, 18, 19)], hull, WOOD)

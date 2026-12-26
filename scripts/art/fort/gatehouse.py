@@ -10,13 +10,13 @@ from kit import IRON, METAL, TIMBER, WOOD, Plane, linear, scaled
 def passage(kit, depth, half, ceiling):
     """Lining behind the front and rear arches, wide enough to swallow an open leaf."""
     if kit.crown:
-        for a, b in (((-half, depth - 0.04), (-half, 0.04 - depth)), ((half, 0.04 - depth), (half, depth - 0.04))):
+        for a, b in (((-half, 0.04 - depth), (-half, depth - 0.04)), ((half, depth - 0.04), (half, 0.04 - depth))):
             kit.masonry(Plane(a, b, 0, ceiling, mitre=0), course=0.16, brick=0.26, shade=0.8)
         return
     shade = scaled(kit.stone, 0.72)
     y0, y1 = -depth + 0.10, depth - 0.10
     for x, order in ((-half, (0, 1, 2, 3)), (half, (3, 2, 1, 0))):
-        kit.add([(x, y0, 0), (x, y1, 0), (x, y1, ceiling), (x, y0, ceiling)], [order[::-1]], shade)
+        kit.add([(x, y0, 0), (x, y1, 0), (x, y1, ceiling), (x, y0, ceiling)], [order], shade)
     kit.add([(-half, y0, ceiling), (half, y0, ceiling), (half, y1, ceiling), (-half, y1, ceiling)], [(3, 2, 1, 0)], scaled(kit.mortar, 0.6))
 
 

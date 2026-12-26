@@ -93,6 +93,10 @@ def gable(kit, x0, y0, x1, y1, eave, rise, axis="x", over=0.08, color=TILE, fini
         left, right = foot - across * sign * width / 2, foot + across * sign * width / 2
         # Left and right are as seen from outside the end wall.
         kit.add([left + UP * eave, right + UP * eave, foot + UP * (eave + rise)], [(0, 1, 2)], kit.stone if finish == "stone" else WHITEWASH)
+        if kit.state:
+            # With the roof off it is seen from within as well.
+            thick = along * sign * 0.035
+            kit.add([right + UP * eave - thick, left + UP * eave - thick, foot + UP * (eave + rise) - thick], [(0, 1, 2)], scaled(kit.stone, 0.8) if finish == "stone" else scaled(WHITEWASH, 0.8))
         if not kit.low:
             rows = max(2, round(rise / 0.12))
             for k in range(rows):

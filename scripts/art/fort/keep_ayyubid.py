@@ -134,30 +134,16 @@ def _hall(kit, top):
         kit.loop(drum, (i + 0.5) / 8 * drum.length, top + 0.14, width=0.06, tall=0.14)
     kit.dome(x, y, 0.45, top + 0.33, PLASTER, rise=1.12, finial=True)
     kit.cloth((x, y - half, sill - 0.08), (1, 0, 0), (0, -1, 0), 0.40, 0.60, roundel)
-    _windcatcher(kit, x + 0.45, y + 0.45, top)
 
 
 def _window(kit, wall, u, z, dark):
-    """Paired arched light with striped head, surface detail only."""
-    if kit.low:
-        return
-    arch = Arch(u, 0.15, z, z + 0.33)
-    ring = [(u - 0.075, z)] + [(p, h) for p, h, _, _ in arch.curve(5)] + [(u + 0.075, z)]
-    kit.add([wall.at(p, h, 0.017) for p, h in ring], [tuple(range(len(ring)))[::-1]], linear(0x1D1611))
-    curve = arch.curve(5)
+    """Arched light with a striped head, its stones wide enough to hold several texels."""
+    arch, head, rim = Arch(u, 0.16, z, z + 0.33), 3, 0.05
+    curve = arch.curve(head)
+    pane = [(u - 0.08, z)] + [(p, h) for p, h, _, _ in curve] + [(u + 0.08, z)]
+    kit.add([wall.at(p, h, 0.017) for p, h in pane], [tuple(range(len(pane)))[::-1]], linear(0x1D1611))
     for i, (p, q) in enumerate(zip(curve, curve[1:])):
-        w = 0.035
-        points = [wall.at(p[0], p[1], 0.020), wall.at(p[0] + p[2] * w, p[1] + p[3] * w, 0.020), wall.at(q[0] + q[2] * w, q[1] + q[3] * w, 0.020), wall.at(q[0], q[1], 0.020)]
-        kit.add(points, [(0, 1, 2, 3)], linear(dark) if i % 2 else scaled(kit.warm, 1.05))
-    kit.add([wall.at(u - 0.10, z - 0.03, 0.022), wall.at(u + 0.10, z - 0.03, 0.022), wall.at(u + 0.10, z, 0.022), wall.at(u - 0.10, z, 0.022)], [(0, 1, 2, 3)], scaled(kit.warm, 1.08))
-
-
-def _windcatcher(kit, x, y, z):
-    """Malqaf: a scoop with a raking roof, open to the prevailing wind."""
-    w, back, front = 0.12, 0.42, 0.24
-    plaster = scaled(linear(PLASTER), 0.92)
-    a, b, c, d = loop_corners(x, y, w, w)
-    points = [(*a, z), (*b, z), (*c, z), (*d, z), (*a, z + front), (*b, z + front), (*c, z + back), (*d, z + back)]
-    kit.add(points, [(0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7), (4, 5, 6, 7)], [scaled(plaster, 0.9)] * 4 + [plaster] * 4)
-    if not kit.low:
-        kit.add([(x - 0.08, y - w - 0.004, z + 0.10), (x + 0.08, y - w - 0.004, z + 0.10), (x + 0.08, y - w - 0.004, z + 0.21), (x - 0.08, y - w - 0.004, z + 0.21)], [(0, 1, 2, 3)], linear(0x1D1611))
+        ring = [(p[0], p[1]), (p[0] + p[2] * rim, p[1] + p[3] * rim), (q[0] + q[2] * rim, q[1] + q[3] * rim), (q[0], q[1])]
+        kit.add([wall.at(a, h, 0.026) for a, h in ring], [(3, 2, 1, 0)], linear(dark) if i % 2 else scaled(kit.warm, 1.05))
+    sill = [(u - 0.11, z - 0.04), (u + 0.11, z - 0.04), (u + 0.11, z), (u - 0.11, z)]
+    kit.add([wall.at(a, h, 0.028) for a, h in sill], [(0, 1, 2, 3)], scaled(kit.warm, 1.08))
