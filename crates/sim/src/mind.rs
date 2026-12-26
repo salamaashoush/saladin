@@ -301,6 +301,8 @@ u8_enum!(Post {
     Guard = 8,
     /// Shoots down from the walls at home.
     Parapet = 9,
+    /// Digs to meet whoever digs under the walls.
+    Countermine = 10,
 } default Reserve);
 
 /// Where a company belongs in the present scheme.

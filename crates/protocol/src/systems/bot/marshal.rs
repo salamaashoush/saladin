@@ -14,7 +14,7 @@ use saladin_sim::mind::{
 use saladin_sim::planner::odds::points;
 use saladin_sim::structures::Footing;
 use saladin_sim::{
-    BuildState, BuildingKind, Fx, Intent, SiteKind, Task, Tile, V2, company_def, dist, dist2, fx,
+    BuildState, BuildingKind, Domain, Fx, Intent, SiteKind, Task, Tile, V2, company_def, dist, dist2, fx,
 };
 
 const SECOND: u64 = TICKS_PER_SECOND;
@@ -57,7 +57,7 @@ pub fn unsettle(mind: &mut Mind, id: u64) {
 pub fn engaged(h: &Hand, mind: &Mind, at: V2, mounted: bool) -> bool {
     mind.sightings.iter().any(|s| {
         let Seen::Company { men, .. } = s.what else { return false };
-        h.tick - s.tick <= FRESH && !s.lost && eyes::faces(s.at, i32::from(men), s.going, at, mounted) && !h.overseas(s.at, at)
+        h.tick - s.tick <= FRESH && !s.lost && eyes::faces(s.at, i32::from(men), s.going, at, mounted) && !h.overseas(s.at, at) && !h.walled(s.at, at)
     })
 }
 
@@ -74,6 +74,7 @@ pub fn march(world: &mut World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     raid(world, desk, h, mind);
     guard(desk, h, mind);
     garrison(desk, h, mind);
+    dig_to_meet(world, desk, h, mind);
     man_walls(world, desk, h, mind);
     rejoin(desk, h, mind);
     if mind.plan.is_none() {
@@ -959,6 +960,70 @@ fn guard(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     if let Some(at) = mark {
         let ids: Vec<u64> = party.iter().map(|b| b.id).collect();
         send(desk, h, mind, &ids, Bid { post: Post::Guard, task: Task::Advance, at, subject: 0 }, &[]);
+    }
+}
+
+/// Odds, in hundredths, at which a company goes out to the mouth of a gallery
+/// instead of digging toward it from within.
+const SORTIE: u8 = 70;
+
+/// Whether his own men can walk from one place near home to another.
+fn way_out(world: &World, h: &Hand, from: Tile, to: Tile) -> bool {
+    let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
+    let open = |t: Tile| {
+        map.passable(Domain::Land, t)
+            && works.met_by(h.team, t).is_none_or(|w| w.footing != Footing::Solid && !matches!(w.footing, Footing::Walkway(_) | Footing::Climb(_)))
+    };
+    let mut seen = std::collections::HashSet::from([from]);
+    let mut edge = std::collections::VecDeque::from([from]);
+    while let Some(t) = edge.pop_front() {
+        if t == to {
+            return true;
+        }
+        for next in [t.step(1, 0), t.step(-1, 0), t.step(0, 1), t.step(0, -1)] {
+            if dist2(next.centre(), h.seat) < HOME * HOME && open(next) && seen.insert(next) {
+                edge.push_back(next);
+            }
+        }
+    }
+    false
+}
+
+/// Whoever is heard digging under a wall is met there: by companies that go out
+/// to the mouth when they can win it, and else from behind the wall, where each
+/// man undoes a part of the work.
+fn dig_to_meet(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
+    let mut ours: Vec<u64> = world.resource::<Works>().taken().filter(|(_, c)| c.owner == h.player).map(|(_, c)| c.id).collect();
+    ours.sort_unstable();
+    ours.dedup();
+    let heard = |id: &u64| get::<Mine>(world, *id).copied().filter(|m| m.told && h.hostile(m.by));
+    let mut mines: Vec<(u64, Building, Mine)> = ours
+        .into_iter()
+        .filter_map(|id| Some((id, *get::<Building>(world, id)?, heard(&id)?)))
+        .filter(|(_, b, _)| b.kind != BuildingKind::Keep)
+        .collect();
+    mines.sort_unstable_by_key(|(id, _, m)| (std::cmp::Reverse(m.done), *id));
+    mines.truncate(2);
+    mind.wits.duties.retain(|d| d.post != Post::Countermine || mines.iter().any(|m| m.0 == d.subject));
+    let (map, works) = (world.resource::<Map>().clone(), world.resource::<Works>());
+    for (id, b, mine) in mines {
+        let open = |t: &Tile| map.passable(Domain::Land, *t) && works.cell(*t).is_none_or(|c| c.footing() == Footing::Open);
+        let border = saladin_sim::placement::border(b.kind, b.at, b.facing).into_iter().filter(open);
+        let Some(inside) = border.min_by_key(|t| (dist2(t.centre(), h.seat), *t)).filter(|t| *t != mine.mouth) else { continue };
+        let on = |b: &&Own| duty(mind, b.id).is_some_and(|d| d.post == Post::Countermine && d.subject == id);
+        let mut near: Vec<&Own> = h
+            .bands
+            .iter()
+            .filter(|b| !b.broken && b.host == 0 && b.points() >= fx!("0.4") && company_def(b.kind).role == Role::Foot)
+            .filter(|b| dist(b.at, h.seat) < HOME && (on(b) || free_for_plan(mind, b.id)))
+            .collect();
+        near.sort_by_key(|b| (!on(b), dist2(b.at, inside.centre()), b.id));
+        near.truncate(2);
+        let ids: Vec<u64> = near.iter().map(|b| b.id).collect();
+        let foes = foes_near(h, mind, mine.mouth.centre(), fx!("14"), FRESH * 2);
+        let wins = pct(&near.iter().map(|b| b.band()).collect::<Vec<_>>(), &foes) >= SORTIE && way_out(world, h, inside, mine.mouth);
+        let (task, at) = if wins { (Task::Advance, mine.mouth) } else { (Task::March, inside) };
+        send(desk, h, mind, &ids, Bid { post: Post::Countermine, task, at: at.centre(), subject: id }, &[]);
     }
 }
 

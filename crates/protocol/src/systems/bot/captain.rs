@@ -55,7 +55,7 @@ pub fn lead(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind) {
 }
 
 fn meets(h: &Hand, b: &Own, f: &Foe) -> bool {
-    faces(f.at, f.men, f.going, b.at, company_def(b.kind).role == Role::Horse) && !h.overseas(f.at, b.at)
+    faces(f.at, f.men, f.going, b.at, company_def(b.kind).role == Role::Horse) && !h.overseas(f.at, b.at) && !h.walled(f.at, b.at)
 }
 
 fn fight(world: &World, desk: &mut Desk, h: &Hand, mind: &mut Mind, group: &[u64], all: &[(Foe, Band)]) {

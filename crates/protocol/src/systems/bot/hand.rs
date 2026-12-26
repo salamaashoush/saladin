@@ -4,12 +4,15 @@
 use crate::*;
 use saladin_sim::companies::Role;
 use saladin_sim::map::{Domain, RegionId};
+use saladin_sim::pathfinding::clear_straight_line;
 use saladin_sim::planner::odds::Band;
 use saladin_sim::planner::{Character, Skill, character, skill};
+use saladin_sim::structures::Footing;
 use saladin_sim::{
     BuildingKind, CompanyKind, Difficulty, Drill, Faction, Fx, Good, Order, Persona, Standard, Tile, Trait, V2, company_def, strength_of,
     fx,
 };
+use std::collections::HashSet;
 
 /// One of its own companies.
 #[derive(Clone, Debug)]
@@ -74,6 +77,9 @@ pub struct Hand {
     /// Home, wherever that is now.
     pub seat: V2,
     pub buildings: Vec<Piece>,
+    /// Tiles nobody of his walks through: every standing wall and tower, and the
+    /// gates of others.
+    walls: HashSet<Tile>,
     pub bands: Vec<Own>,
     /// His ships that carry people, which are no part of the host.
     pub hulls: Vec<Own>,
@@ -147,6 +153,17 @@ impl Hand {
             .unwrap_or_default();
         let realm = get::<Realm>(world, player).expect("a minded realm");
         let (side, team) = (realm.faction, realm.team);
+        let bars = |owner: u64, b: &Building| match b.def().footing {
+            Footing::Walkway(_) | Footing::Climb(_) => b.standing(),
+            Footing::Gate(_) => b.standing() && lords.iter().any(|l| l.player == owner && l.team != team),
+            _ => false,
+        };
+        let walls = world
+            .query::<(&Owner, &Building)>()
+            .iter(world)
+            .filter(|(o, b)| bars(o.0, b))
+            .flat_map(|(_, b)| saladin_sim::placement::covered(b.kind, b.at, b.facing))
+            .collect();
         Hand {
             tick,
             player,
@@ -163,6 +180,7 @@ impl Hand {
             keep,
             seat,
             buildings,
+            walls,
             bands,
             hulls,
             fleet,
@@ -188,6 +206,12 @@ impl Hand {
     /// Whether water lies between two places.
     pub fn overseas(&self, a: V2, b: V2) -> bool {
         self.land(a).zip(self.land(b)).is_some_and(|(a, b)| a != b)
+    }
+
+    /// Whether a wall lies between two places, so that nobody at one has to do
+    /// with anybody at the other until it is down or gone round.
+    pub fn walled(&self, a: V2, b: V2) -> bool {
+        !self.walls.is_empty() && !clear_straight_line(&|x, y| !self.walls.contains(&Tile::new(x, y)), a, b)
     }
 
     pub fn secs(&self) -> u64 {

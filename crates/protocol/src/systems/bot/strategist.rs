@@ -1028,5 +1028,5 @@ pub fn chance_now(h: &Hand, mind: &Mind, f: &Force, at: V2) -> u8 {
 
 /// Whether anybody has a post that keeps him from the host.
 pub fn bound(post: Post) -> bool {
-    matches!(post, Post::Scout | Post::Site | Post::Raid | Post::Refit | Post::Wall | Post::Guard | Post::Parapet)
+    matches!(post, Post::Scout | Post::Site | Post::Raid | Post::Refit | Post::Wall | Post::Guard | Post::Parapet | Post::Countermine)
 }

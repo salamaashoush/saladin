@@ -298,6 +298,26 @@ fn it_puts_its_bows_on_the_wall_against_a_host_and_calls_them_down_after() {
 }
 
 #[test]
+fn it_digs_toward_whoever_digs_under_its_wall() {
+    let mut app = against(hard(Persona::Steward));
+    for n in 0..=28 {
+        raise_piece(app.world_mut(), 1, BuildingKind::Wall, t(28, n), 0, 1);
+        if n < 28 {
+            raise_piece(app.world_mut(), 1, BuildingKind::Wall, t(n, 28), 0, 1);
+        }
+    }
+    let mined = app.world().resource::<Works>().cell(t(28, 17)).unwrap().id;
+    let ours = army(&mut app, 1, CompanyKind::Sergeants, 2, 14, 12);
+    army(&mut app, 2, CompanyKind::Mamluks, 6, 38, 17);
+    let sappers = company(&mut app, 2, CompanyKind::SpearGuard, 31, 17);
+    let dig = Intent { subject: mined, ..Intent::to(Task::Attack, t(28, 17).centre()) };
+    push(&mut app, 2, C::Order { companies: vec![sappers], intent: dig, queued: false });
+    assert!(within(&mut app, 40, |a| get::<Mine>(a.world(), mined).is_some_and(|m| m.told)).is_some(), "nobody dug");
+    let behind = |a: &mut App| ours.iter().any(|&c| at(a, c).is_some_and(|p| p.x < 28 && dist(p, t(27, 17).centre()) < 4));
+    assert!(within(&mut app, 30, behind).is_some(), "nobody dug to meet them: {:?}", mind(&app, 1).wits.duties);
+}
+
+#[test]
 fn a_thirsty_army_goes_to_water_before_anything_else() {
     let mut app = field(meadow(&[(60, 20, 5, 5, '=')]), &[(hard(Persona::Zealot), 0), (Control::Human, 1)]);
     let host = army(&mut app, 1, CompanyKind::Sergeants, 5, 62, 56);
