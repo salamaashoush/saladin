@@ -173,8 +173,12 @@ pub fn sail(desk: &mut Desk, h: &Hand, mind: &mut Mind) {
     mind.wits.passages = used;
     while let Some(&(p, ..)) = waiting.first() {
         // An empty ship does not run past those who would sink her.
-        let near = idle.iter().enumerate().filter(|(_, s)| open || dist(s.at, p.berth.centre()) <= CLOSE_BEHIND).min_by_key(|(_, s)| (dist(s.at, p.berth.centre()), s.id)).map(|(i, _)| i);
-        let Some(i) = near else { break };
+        let berth = p.berth.centre();
+        let may = idle.iter().enumerate().filter(|(_, s)| open || dist(s.at, berth) <= CLOSE_BEHIND);
+        // One that is under way keeps at it, though the way out of a harbour may
+        // lead her further off at first than those who still lie there.
+        let bound = |s: &Own| s.order.task == Task::March && dist(s.order.at, berth) <= MOORED;
+        let Some((i, _)) = may.min_by_key(|(_, s)| (!bound(s), dist(s.at, berth), s.id)) else { break };
         let ship = idle.remove(i);
         load(desk, h, ship, p, usize::from(company_def(ship.kind).cargo), &mut waiting);
     }
@@ -221,11 +225,13 @@ fn look_out(desk: &mut Desk, h: &Hand, mind: &Mind, idle: &[&Own]) {
 mod tests {
     use super::*;
     use crate::setup::raise_company;
-    use saladin_sim::{CompanyKind, GameMap, Rules, Tile};
+    use crate::systems::bot::marshal::assign;
+    use saladin_sim::mind::Post;
+    use saladin_sim::{CompanyKind, GameMap, Order, Rules, Tile};
     use std::sync::Arc;
 
-    #[test]
-    fn nobody_who_stands_before_the_castle_goes_back_to_the_beach() {
+    /// Player 1 on the north shore of a strait, player 2 on the south.
+    fn strait() -> bevy_app::App {
         let mut rows = vec![".".repeat(96); 96];
         rows[40..50].fill("~".repeat(96));
         rows[16].replace_range(16..17, "1");
@@ -244,19 +250,59 @@ mod tests {
         app.insert_resource(Map(Arc::new(map)));
         app.world_mut().resource_mut::<CommandQueue>().0.push((0, PlayerCommand::Begin(setup)));
         step(app.world_mut());
+        app
+    }
+
+    fn over(h: &Hand, to: V2) -> Passage {
+        let [quay, berth, off, beach] = [39, 41, 48, 51].map(|y| Tile::new(30, y));
+        Passage { from: h.land(h.seat).unwrap(), to: h.land(to).unwrap(), quay, berth, off, beach }
+    }
+
+    #[test]
+    fn nobody_who_stands_before_the_castle_goes_back_to_the_beach() {
+        let mut app = strait();
         let mut raise = |x, y| raise_company(app.world_mut(), 1, CompanyKind::Sergeants, 12, Tile::new(x, y).centre(), 0);
         let behind = raise(20, 24);
         let ashore = [raise(30, 54), raise(36, 54)];
         let before = [raise(60, 72), raise(60, 78)];
         let h = Hand::read(app.world_mut(), 1);
         let to = Tile::new(66, 76).centre();
-        let (from, land) = (h.land(h.seat).unwrap(), h.land(to).unwrap());
-        assert_ne!(from, land);
-        let [quay, berth, off, beach_at] = [38, 41, 48, 51].map(|y| Tile::new(30, y));
+        let way = over(&h, to);
+        assert_ne!(way.from, way.to);
         let mut mind = Mind::default();
-        mind.wits.passages = vec![Passage { from, to: land, quay, berth, off, beach: beach_at }];
-        assert_eq!(beach(&h, &mind, &[behind, ashore[0], ashore[1]], to), Some(beach_at.centre()));
+        mind.wits.passages = vec![way];
+        assert_eq!(beach(&h, &mind, &[behind, ashore[0], ashore[1]], to), Some(way.beach.centre()));
         assert_eq!(beach(&h, &mind, &[behind, before[0], before[1]], to), None);
         assert_eq!(beach(&h, &mind, &before, to), None);
+    }
+
+    #[test]
+    fn a_ship_on_her_way_to_fetch_men_is_not_called_off_for_a_nearer_one() {
+        let mut app = strait();
+        let w = app.world_mut();
+        let to = Tile::new(66, 76).centre();
+        let party = raise_company(w, 1, CompanyKind::Sergeants, 12, Tile::new(30, 38).centre(), 0);
+        let far = raise_company(w, 1, CompanyKind::Barge, 1, Tile::new(70, 44).centre(), 0);
+        let near = raise_company(w, 1, CompanyKind::Barge, 1, Tile::new(60, 44).centre(), 0);
+        let map = w.resource::<Map>().clone();
+        let mut study = super::super::Study::default();
+        study.keep_up(&map);
+        for under_way in [near, far] {
+            let h = Hand::read(w, 1);
+            let way = over(&h, to);
+            get_mut::<Orders>(w, under_way).unwrap().now = Order { task: Task::March, ..Order::stand(way.berth.centre(), 0, 0) };
+            let h = Hand::read(w, 1);
+            let mut mind = Mind::default();
+            mind.wits.passages = vec![way];
+            assign(&mut mind, party, Post::Host, to, 0, 0);
+            let mut desk = Desk { map: &map, study: &mut study, orders: Vec::new(), sails: true };
+            sail(&mut desk, &h, &mut mind);
+            let other = if under_way == near { far } else { near };
+            let sent = |id: u64| {
+                desk.orders.iter().any(|c| matches!(c, PlayerCommand::Order { companies, intent, .. } if companies.contains(&id) && dist(intent.at, way.berth.centre()) < 3))
+            };
+            assert!(!sent(under_way) && !sent(other), "{under_way} of {near} and {far} is on her way: {:?}", desk.orders);
+            get_mut::<Orders>(w, under_way).unwrap().now = Order::stand(h.seat, 0, 0);
+        }
     }
 }

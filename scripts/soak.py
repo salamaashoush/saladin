@@ -28,7 +28,7 @@ BINARY = ROOT / "target/release/saladin-headless"
 CHUNK = 400
 # Chunks a thing has to stay wrong for: a minute of game time.
 PATIENCE = 3
-ROWS = ["Raising", "Settler", "Realm", "Route", "Orders", "Company", "Contact", "Owner", "Mind"]
+ROWS = ["Housed", "Member", "Raising", "Settler", "Realm", "Route", "Orders", "Company", "Contact", "Owner", "Mind"]
 
 
 def broken(line: Line) -> dict[tuple, str]:
@@ -56,9 +56,13 @@ def standstills(rows: dict, last: dict) -> dict[tuple, str]:
         if len(town) >= 4 and len(idle) * 2 > len(town):
             out["a town stands about", player] = f"{len(idle)} of {len(town)} idle"
     routes = last.get("Route", {})
+    hosts: dict[str, set] = {}
+    for man, inside in rows["Housed"].items():
+        hosts.setdefault(str(rows["Member"].get(man)), set()).add(inside["host"])
     for company, row in rows["Company"].items():
         route, was = rows["Route"][company], routes.get(company)
-        marching = not route["arrived"] and not rows["Contact"][company]["locked"]
+        indoors = rows["Orders"][company]["now"]["subject"] in hosts.get(company, ())
+        marching = not route["arrived"] and not rows["Contact"][company]["locked"] and not indoors
         if marching and was and not was["arrived"] and route["anchor"] == was["anchor"]:
             task = rows["Orders"][company]["now"]["task"]
             out["a company marches without moving", company] = f"{row['kind']}, {task}, at {route['anchor']}"
