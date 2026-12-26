@@ -713,12 +713,33 @@ impl Town {
         best
     }
 
-    fn nearest_store(&self, lord: usize, a: V2, b: V2) -> Option<usize> {
+    /// A lord's stores, those with the least to walk between the two places first,
+    /// as the crow flies.
+    fn stores_about(&self, lord: usize, a: V2, b: V2) -> Vec<usize> {
         let far = |s: usize| {
             let c = self.places[s].b.centre();
             saladin_sim::dist(c, a) + saladin_sim::dist(c, b)
         };
-        self.stores.iter().filter(|s| s.0 == lord).map(|s| s.1).min_by_key(|&s| (far(s), s))
+        let mut all: Vec<usize> = self.stores.iter().filter(|s| s.0 == lord).map(|s| s.1).collect();
+        all.sort_by_cached_key(|&s| (far(s), s));
+        all
+    }
+
+    /// The store a man standing here fetches from for a place over there. The
+    /// nearest may lie behind a wall; then it is the next one he can walk to.
+    fn store_for(&mut self, map: &Map, lord: usize, here: V2, there: V2) -> Result<usize, Wait> {
+        let team = self.lords[lord].team;
+        let mut why = Wait::NoStore;
+        for store in self.stores_about(lord, here, there) {
+            if self.places[store].feared {
+                why = Wait::Enemy;
+            } else if self.cost(map, team, self.places[store].dest(), Tile::under(here)).is_some() {
+                return Ok(store);
+            } else if why == Wait::NoStore {
+                why = Wait::NoWay;
+            }
+        }
+        Err(why)
     }
 
     /// Decide which works may go on now. Earlier drawings have first call on the
@@ -735,16 +756,15 @@ impl Town {
                 .collect();
             line.sort_unstable();
             let mut stock = self.lords[l].goods;
+            let team = self.lords[l].team;
             for (_, _, n) in line {
                 let p = &self.places[n];
                 let (at, dest) = (p.b.centre(), p.dest());
-                let Some(store) = self.nearest_store(l, at, at) else {
-                    self.places[n].lacks = Some(Wait::NoStore);
-                    continue;
-                };
+                let stores = self.stores_about(l, at, at);
                 // Asked of the store's own field, which one look serves for every site.
-                if self.cost_of_side(map, self.lords[l].team, store, dest, u32::MAX).is_none() {
-                    self.places[n].lacks = Some(Wait::NoWay);
+                let served = |s: &usize| self.cost_of_side(map, team, *s, dest, u32::MAX).is_some();
+                if !stores.iter().any(served) {
+                    self.places[n].lacks = Some(if stores.is_empty() { Wait::NoStore } else { Wait::NoWay });
                     continue;
                 }
                 let p = &mut self.places[n];
@@ -1131,7 +1151,7 @@ impl Town {
             p.lord == l && p.b.kind == BuildingKind::Keep && p.b.standing()
         });
         let keep = keeps.min_by_key(|&n| (dist2(self.places[n].b.centre(), h.body.pos), self.places[n].id));
-        let Some(shelter) = keep.or_else(|| self.nearest_store(l, h.body.pos, h.body.pos)) else {
+        let Some(shelter) = keep.or_else(|| self.stores_about(l, h.body.pos, h.body.pos).first().copied()) else {
             h.s.wait = Some(Wait::NoStore);
             return;
         };
@@ -1319,7 +1339,7 @@ impl Town {
         let Some((good, n)) = h.s.load else { return };
         // A builder with something left over looks first for a site that wants it.
         if h.s.calling == Calling::Building
-            && let Some(site) = self.site_for(h, Some(good))
+            && let Ok(site) = self.site_for(map, h, Some(good))
         {
             self.set_work(h, self.places[site].id);
             self.send(h, site, good, n);
@@ -1355,7 +1375,7 @@ impl Town {
             Calling::Wood => self.find_node(world, map, l, NodeKind::Timber),
             Calling::Rock => self.find_rock(world, map, l),
             Calling::Craft => self.find_shop(h),
-            Calling::Building => self.site_for(h, None).map(|n| self.places[n].id).ok_or_else(|| self.why_no_site(l)),
+            Calling::Building => self.site_for(map, h, None).map(|n| self.places[n].id),
         };
         match found {
             Ok(work) => {
@@ -1478,9 +1498,9 @@ impl Town {
     }
 
     /// The next site for a builder: in drawing order, and along one drawn line
-    /// from where he stands.
-    fn site_for(&self, h: &Hand, with: Option<Good>) -> Option<usize> {
-        (0..self.places.len())
+    /// from where he stands. One he cannot walk to is left for somebody who can.
+    fn site_for(&mut self, map: &Map, h: &Hand, with: Option<Good>) -> Result<usize, Wait> {
+        let mut calling: Vec<usize> = (0..self.places.len())
             .filter(|&n| {
                 let p = &self.places[n];
                 p.lord == h.lord
@@ -1489,11 +1509,17 @@ impl Town {
                         None => self.site_calls(n),
                     }
             })
-            .min_by_key(|&n| {
-                let p = &self.places[n];
-                let (turn, batch) = p.raising.as_ref().map_or((1, 0), |r| (r.turn, r.batch));
-                (turn, batch, dist2(p.b.centre(), h.body.pos), p.id)
-            })
+            .collect();
+        if calling.is_empty() {
+            return Err(self.why_no_site(h.lord));
+        }
+        calling.sort_by_cached_key(|&n| {
+            let p = &self.places[n];
+            let (turn, batch) = p.raising.as_ref().map_or((1, 0), |r| (r.turn, r.batch));
+            (turn, batch, dist2(p.b.centre(), h.body.pos), p.id)
+        });
+        let (team, here) = (self.lords[h.lord].team, Tile::under(h.body.pos));
+        calling.into_iter().find(|&n| self.cost(map, team, self.places[n].dest(), here).is_some()).ok_or(Wait::NoWay)
     }
 
     /// Send a builder for material if the site can use some, or straight to the
@@ -1508,10 +1534,7 @@ impl Town {
             return false;
         };
         let to = place.b.centre();
-        let Some(store) = self.nearest_store(h.lord, h.body.pos, to).filter(|&s| !self.places[s].feared) else { return false };
-        if self.cost(map, self.lords[h.lord].team, self.places[store].dest(), Tile::under(h.body.pos)).is_none() {
-            return false;
-        }
+        let Ok(store) = self.store_for(map, h.lord, h.body.pos, to) else { return false };
         self.places[p].coming.add(good, CART);
         (h.s.errand, h.s.wait) = (Errand::Fetching { from: self.places[store].id, good }, None);
         true
@@ -1687,7 +1710,7 @@ impl Town {
             let coming = place.coming.0.iter().zip(Good::ALL).find(|(n, _)| **n > 0).map(|(n, g)| Wait::Needs(*g, *n));
             h.s.wait = why.or(coming);
             // Somebody else is bringing it; another site may use him meanwhile.
-            if h.s.pinned || self.site_for(h, None).is_none() {
+            if h.s.pinned || self.site_for(map, h, None).is_err() {
                 return;
             }
         }
@@ -1774,15 +1797,13 @@ impl Town {
             None => {
                 let good = self.surplus(l).expect("or it would wait").1;
                 let at = place.b.centre();
-                match self.nearest_store(l, at, at) {
-                    Some(store) if self.places[store].feared => Wait::Enemy,
-                    Some(store) if self.cost(map, self.lords[l].team, self.places[store].dest(), Tile::under(h.body.pos)).is_some() => {
+                match self.store_for(map, l, h.body.pos, at) {
+                    Ok(store) => {
                         self.places[p].coming.add(good, CART);
                         (h.s.errand, h.s.wait, h.s.timer) = (Errand::Fetching { from: self.places[store].id, good }, None, 0);
                         return;
                     }
-                    Some(_) => Wait::NoWay,
-                    None => Wait::NoStore,
+                    Err(why) => why,
                 }
             }
         };

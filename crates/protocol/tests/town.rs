@@ -12,6 +12,7 @@ use saladin_protocol::rows::digests;
 use saladin_protocol::save::{Loaded, save};
 use saladin_protocol::systems::ledger;
 use saladin_protocol::*;
+use saladin_sim::dist2;
 use saladin_sim::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -596,6 +597,22 @@ fn a_walled_in_town_says_there_is_no_way_out() {
         }
     }
     assert!(watch.worst <= 30, "{}: {}", watch.worst, watch.who);
+}
+
+#[test]
+fn a_site_beside_a_walled_in_store_is_served_from_another() {
+    let mut app = meadow(&[]);
+    grant(&mut app, &EVERYTHING);
+    let keep = find(app.world_mut(), BuildingKind::Keep).unwrap().1.at;
+    let id = raise(&mut app, BuildingKind::Store, 14, 0);
+    let shut = get::<Building>(app.world(), id).unwrap().at;
+    let ring = vec![shut.step(-2, -2), shut.step(5, -2), shut.step(5, 5), shut.step(-2, 5), shut.step(-2, -2)];
+    ask(&mut app, C::Draw { kind: BuildingKind::Palisade, corners: ring, thick: 1, level: 1, towers: false }).unwrap();
+    until(&mut app, 420, "the ring is closed", |w| w.query::<&Raising>().iter(w).count() == 0);
+    let at = shut.step(8, 1);
+    assert!(dist2(at.centre(), shut.centre()) < dist2(at.centre(), keep.centre()));
+    ask(&mut app, C::Build { kind: BuildingKind::House, at, facing: 0 }).unwrap();
+    until(&mut app, 240, "the house stands", standing(BuildingKind::House));
 }
 
 #[test]
