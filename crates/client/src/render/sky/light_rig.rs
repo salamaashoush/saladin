@@ -316,6 +316,9 @@ pub fn publish(rig: Res<LightRig>, mut frame: ResMut<Frame>) {
     let scale = setup.fill / relative_luminance(setup.zenith);
     frame.sky_zenith = (linear(setup.zenith).truncate() * scale).extend(0.0);
     frame.sky_horizon = (linear(setup.horizon).truncate() * scale).extend(0.0);
+    if rig.is_changed() {
+        frame.fill = super::environment::fill(setup, rig.direction).map(|light| light.extend(0.0));
+    }
 }
 
 #[cfg(test)]

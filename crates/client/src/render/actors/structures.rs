@@ -19,7 +19,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bytemuck::{Pod, Zeroable};
 use saladin_bridge::GraphicsQuality;
 
-use super::catalogue::CATALOGUE;
+use super::catalogue::{CATALOGUE, long};
 use super::figures::seed;
 use super::material::{Rows, SHOT_MATERIAL, pack_colour};
 use super::models::{Geometry, Node, load_geometry};
@@ -250,7 +250,7 @@ impl Plugin for StructuresPlugin {
             .init_resource::<Town>()
             .add_systems(Update, (start_loads, bake_loaded, collect_baked, follow_tier).chain())
             .add_systems(OnExit(saladin_bridge::Screen::Playing), let_go)
-            .add_systems(Update, (match_structures, animate_structures).chain().in_set(super::ActorSystems::Draw))
+            .add_systems(Update, (match_structures, come_down, animate_structures).chain().in_set(super::ActorSystems::Draw))
             .add_systems(PostUpdate, upload.before(bevy::asset::AssetEventSystems));
         let left = app.world_mut().resource_mut::<Assets<Mesh>>().add(splinters().to_mesh());
         app.insert_resource(Splinters(left));
@@ -783,11 +783,12 @@ fn foot(draw: &StructureDraw) -> Transform {
 
 fn match_structures(
     mut commands: Commands,
-    scene: Res<ActorScene>,
+    (scene, frame): (Res<ActorScene>, Res<Frame>),
     mut town: ResMut<Town>,
     mut models: ResMut<StructureModels>,
     splinters: Res<Splinters>,
     mut structures: Query<(&mut Structure, &mut Transform)>,
+    mut skins: Query<&mut MeshMaterial3d<StructureMaterial>, With<PieceOf>>,
 ) {
     let fresh = town.seen != scene.revision || town.plans != scene.plans;
     town.seen = scene.revision;
@@ -795,6 +796,7 @@ fn match_structures(
         town.plans = scene.plans.clone();
     }
     for draw in scene.structures.iter().chain(&scene.plans) {
+        let mut fall = None;
         let current = town.structures.get(&draw.id).copied();
         if let Some((mut structure, mut place)) = current.and_then(|e| structures.get_mut(e).ok()) {
             let old = structure.draw;
@@ -815,10 +817,22 @@ fn match_structures(
             if pieces.iter().any(|p| models.get(&p.file, draw.livery.side).is_none()) {
                 continue;
             }
-            town.rows.give_back(structure.row);
-            structure.works.into_iter().for_each(|row| town.rows.give_back(row));
-            commands.entity(current.expect("just looked up")).despawn();
+            let current = current.expect("just looked up");
             town.structures.remove(&draw.id);
+            if draw.stage == Stage::Rubble && matches!(old.stage, Stage::Standing | Stage::Rising(_)) {
+                for (piece, file) in structure.pieces.iter().zip(&structure.files) {
+                    if let (Ok(mut skin), Some(model)) = (skins.get_mut(*piece), models.get(file, old.livery.side)) {
+                        skin.0 = model.cut.clone();
+                    }
+                }
+                let begun = Falling::new(&old, frame.time.x);
+                commands.entity(current).insert(begun);
+                fall = Some(begun);
+            } else {
+                town.rows.give_back(structure.row);
+                structure.works.into_iter().for_each(|row| town.rows.give_back(row));
+                commands.entity(current).despawn();
+            }
         } else if current.is_some() {
             continue;
         }
@@ -867,6 +881,9 @@ fn match_structures(
         if draw.stage == Stage::Rubble && of_timber(draw.look) {
             commands.entity(entity).with_child((Mesh3d(splinters.0.clone()), MeshMaterial3d(SHOT_MATERIAL), MeshTag::new(0)));
         }
+        if let Some(fall) = fall.filter(|_| falls_flat(draw.look)) {
+            commands.entity(entity).insert(Heaping(fall));
+        }
         town.structures.insert(draw.id, entity);
     }
     if !fresh {
@@ -886,18 +903,97 @@ fn match_structures(
     });
 }
 
+/// Seconds stone groans before it gives.
+const GROAN: f32 = 0.35;
+/// How far a heap lies under the ground before the wall above it comes down.
+const UNDER: f32 = 0.9;
+
+/// A building on its way down. It is drawn until its heap has taken its place.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Falling {
+    since: f32,
+    /// How long a stone takes from its head to the ground.
+    seconds: f32,
+    head: f32,
+    lean: Quat,
+}
+
+impl Falling {
+    fn new(draw: &StructureDraw, clock: f32) -> Self {
+        let head = CATALOGUE.structure(draw.look).height();
+        let way = if draw.links & (EAST | WEST) != 0 {
+            Vec3::X
+        } else if draw.links & (NORTH | SOUTH) != 0 {
+            Vec3::Z
+        } else {
+            Quat::from_rotation_y(seed(draw.id, 31) * std::f32::consts::TAU) * Vec3::X
+        };
+        let lean = Quat::from_axis_angle(way, (seed(draw.id, 32) - 0.5) * 0.5);
+        Self { since: clock, seconds: (2.0 * head / long("gravity")).sqrt(), head, lean }
+    }
+
+    fn age(&self, clock: f32) -> f32 {
+        let gone = clock - self.since;
+        if gone < -1800.0 { gone + 3600.0 } else { gone }
+    }
+
+    /// Share of its height gone, as anything falls: slowly, then all at once.
+    pub fn down(&self, clock: f32) -> f32 {
+        ((self.age(clock) - GROAN) / self.seconds).clamp(0.0, 1.0).powi(2)
+    }
+
+    /// What still stands above the ground.
+    pub fn standing(&self, clock: f32) -> f32 {
+        self.head * (1.0 - self.down(clock))
+    }
+}
+
+/// The stones that gather under a falling wall.
+#[derive(Component)]
+struct Heaping(Falling);
+
+fn come_down(
+    mut commands: Commands,
+    frame: Res<Frame>,
+    mut town: ResMut<Town>,
+    mut falling: Query<(Entity, &Structure, &Falling, &mut Transform)>,
+    mut heaps: Query<(Entity, &Structure, &Heaping, &mut Transform), Without<Falling>>,
+) {
+    let clock = frame.time.x;
+    for (entity, structure, fall, mut place) in &mut falling {
+        let down = fall.down(clock);
+        if down >= 1.0 {
+            town.rows.give_back(structure.row);
+            structure.works.into_iter().for_each(|row| town.rows.give_back(row));
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let foot = foot(&structure.draw);
+        let shake = Vec3::new((clock * 71.0).sin(), 0.0, (clock * 83.0).cos()) * 0.012 * (1.0 - down);
+        place.translation = foot.translation + shake - Vec3::Y * fall.head * down;
+        place.rotation = Quat::IDENTITY.slerp(fall.lean, down) * foot.rotation;
+    }
+    for (entity, structure, Heaping(fall), mut place) in &mut heaps {
+        let down = fall.down(clock);
+        place.translation = structure.draw.at - Vec3::Y * UNDER * (1.0 - down);
+        if down >= 1.0 {
+            commands.entity(entity).remove::<Heaping>();
+        }
+    }
+}
+
 fn animate_structures(
     frame: Res<Frame>,
     lens: Lens,
     mut models: ResMut<StructureModels>,
     mut town: ResMut<Town>,
-    mut structures: Query<&mut Structure>,
+    mut structures: Query<(&mut Structure, Option<&Falling>)>,
     mut pieces: Query<(&mut Mesh3d, &mut Transform), (With<PieceOf>, Without<Structure>)>,
 ) {
     let clock = frame.time.x;
     let eye = lens.eye();
     let since = |start: f32| if clock - start < -1800.0 { clock - start + 3600.0 } else { clock - start };
-    for mut structure in &mut structures {
+    for (mut structure, falling) in &mut structures {
         let structure = &mut *structure;
         let draw = structure.draw;
         let spec = CATALOGUE.structure(draw.look);
@@ -937,7 +1033,7 @@ fn animate_structures(
             head: spec.height() / spec.stretch(),
             reach: spec.size * 0.5 / spec.stretch(),
             gate: structure.gate,
-            turn: structure.turn,
+            turn: structure.turn.truncate().extend(falling.map_or(0.0, |fall| fall.down(clock).max(1e-3))),
         };
         town.rows.set(structure.row, row);
         if let (Some(works), Stage::Rising(done)) = (structure.works, draw.stage) {
@@ -979,10 +1075,24 @@ fn animate_structures(
 
 #[cfg(test)]
 mod tests {
+    use super::super::scene::Livery;
     use super::*;
 
     fn heading(piece: &Piece, authored: Vec3) -> Vec3 {
         (piece.at.rotation * authored).round()
+    }
+
+    #[test]
+    fn a_tower_takes_longer_to_come_down_than_a_house_and_both_gather_speed() {
+        let begun = |look| Falling::new(&StructureDraw::new(7, look, Livery::default(), Vec3::ZERO, 0.0), 3599.0);
+        let (house, tower) = (begun(StructureLook::House), begun(StructureLook::GreatTower));
+        assert!(tower.seconds > house.seconds);
+        for fall in [house, tower] {
+            let after = |share: f32| fall.down((3599.0 + GROAN + fall.seconds * share).rem_euclid(3600.0));
+            assert_eq!(fall.down(3599.0), 0.0);
+            assert!(after(0.5) < 0.3, "it dropped at an even pace");
+            assert!((after(1.0) - 1.0).abs() < 1e-3 && fall.standing((3599.0 + 60.0) % 3600.0) == 0.0);
+        }
     }
 
     #[test]

@@ -11,6 +11,8 @@
 
 [world]
 tile = 300
+# What a stone gains in every second of its fall, a second.
+gravity = 981
 
 [man]
 height = 172

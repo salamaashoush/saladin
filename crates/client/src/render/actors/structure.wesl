@@ -40,7 +40,7 @@ struct Structure {
     reach: f32,
     // open share before, now, when it changed, how long it takes
     gate: vec4<f32>,
-    // cycles gone at start, start, cycles per second
+    // cycles gone at start, start, cycles per second; how far it has fallen in
     turn: vec4<f32>,
 }
 
@@ -142,14 +142,29 @@ fn vertex(packed: Vertex) -> VertexOutput {
     return out;
 }
 
+// Where a point lies on its own mesh, however the building leans.
+fn on_mesh(instance: u32, world: vec3<f32>) -> vec3<f32> {
+    let m = mesh_functions::get_world_from_local(instance);
+    let d = world - m[3].xyz;
+    return vec3<f32>(dot(d, m[0].xyz), dot(d, m[1].xyz), dot(d, m[2].xyz)) / dot(m[0].xyz, m[0].xyz);
+}
+
 // True where this instance has no wall: not built yet, or knocked out.
-fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
+fn missing(row: Structure, instance: u32, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> bool {
     if (row.flags & FLAG_PLAN) != 0u { return false; }
     if (row.flags & FLAG_LAID) != 0u {
         // The rest stands over its first course as a thin veil, so that a wall
         // yet to be built is still seen among trees.
         let cell = vec2<u32>(pixel) % 2u;
         return height > COURSE && cell.x == 0u && cell.y == 0u;
+    }
+    if row.turn.w > 0.0 {
+        // Its head breaks off in ragged blocks; what is under them goes down whole.
+        let p = on_mesh(instance, world) + (noise3(world * 5.0) - 0.5) * 0.05;
+        let course = floor(p.y / 0.15);
+        let block = floor(vec3<f32>(p.x / 0.28 + course * 0.5, course, p.z / 0.28 + course * 0.5));
+        let ragged = hash31(block + row.seed * 97.0) * 0.30 + noise3(vec3<f32>(p.xz * 1.7, row.seed * 31.0)) * 0.9;
+        if height > row.head * 1.05 - ragged * smoothstep(0.0, 0.12, row.turn.w) - row.head * 0.4 * row.turn.w { return true; }
     }
     if row.built < 1.0 {
         // Courses go up a few stones at a time, never as a level cut.
@@ -169,7 +184,7 @@ fn missing(row: Structure, world: vec3<f32>, height: f32, pixel: vec2<f32>) -> b
 @if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput) {
-    if missing(structures[mesh[in.instance_index].tag], in.world_position.xyz, in.uv_b.x, in.position.xy) { discard; }
+    if missing(structures[mesh[in.instance_index].tag], in.instance_index, in.world_position.xyz, in.uv_b.x, in.position.xy) { discard; }
 }
 
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
@@ -179,7 +194,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let world = in.world_position.xyz;
     let height = in.uv_b.x;
 @if(MAY_DISCARD) {
-    if missing(row, world, height, in.position.xy) { discard; }
+    if missing(row, in.instance_index, world, height, in.position.xy) { discard; }
 }
     var pbr = pbr_input_from_standard_material(in, is_front);
     let mask = pbr.material.base_color.a;

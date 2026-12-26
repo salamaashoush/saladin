@@ -6,13 +6,13 @@ use bevy::prelude::*;
 
 use super::particles::{Kind, Particle, Particles};
 use crate::render::actors::ActorSystems;
-use crate::render::actors::catalogue::CATALOGUE;
+use crate::render::actors::catalogue::{CATALOGUE, long};
 use crate::render::actors::clips::Clip;
 use crate::render::actors::figures::Figure;
 use crate::render::actors::props::Prop;
 use crate::render::actors::rig::Skeleton;
 use crate::render::actors::scene::{ActorId, ActorScene, BurstDraw, BurstLook, Stage, StructureLook};
-use crate::render::actors::structures::Structure;
+use crate::render::actors::structures::{Falling, Structure};
 use crate::render::actors::view::{Eye, Lens};
 use crate::render::core::frame::Frame;
 use crate::terrain::{HeightField, bed_height_at};
@@ -38,7 +38,7 @@ impl Plugin for EmitPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Hearths>()
             .init_resource::<Owed>()
-            .add_systems(Update, (burst, keep_burning, work, travel).after(ActorSystems::Draw));
+            .add_systems(Update, (burst, crumble, keep_burning, work, travel).after(ActorSystems::Draw));
     }
 }
 
@@ -50,6 +50,8 @@ fn in_view(eye: &Eye, at: Vec3, reach: f32) -> bool {
 
 const SOOT: Vec3 = Vec3::new(0.030, 0.027, 0.025);
 const HEARTH: Vec3 = Vec3::new(0.52, 0.50, 0.48);
+/// Lime and earth off a wall coming down, warm beside the smoke of a hearth.
+const FALLEN_DUST: Vec3 = Vec3::new(0.50, 0.38, 0.25);
 const STONE_DUST: Vec3 = Vec3::new(0.46, 0.41, 0.34);
 const TIMBER: Vec3 = Vec3::new(0.48, 0.31, 0.15);
 const MASONRY: Vec3 = Vec3::new(0.40, 0.36, 0.29);
@@ -265,6 +267,60 @@ fn small_fire(particles: &mut Particles, at: Vec3, near: f32, dt: f32) {
             ..puff(from, Vec3::ONE)
         };
         particles.add(one);
+    }
+}
+
+/// Stones and dust off whatever is coming down, for as long as it does.
+fn crumble(frame: Res<Frame>, lens: Lens, mut particles: ResMut<Particles>, falling: Query<(&Structure, &Falling)>) {
+    let (clock, dt) = (frame.time.x, frame.time.z.min(0.1));
+    let Some(eye) = lens.eye() else { return };
+    let particles = &mut *particles;
+    for (structure, fall) in &falling {
+        let draw = &structure.draw;
+        let spec = CATALOGUE.structure(draw.look);
+        if !in_view(&eye, draw.at, spec.size + 3.0) {
+            continue;
+        }
+        let turn = Quat::from_rotation_y(draw.facing);
+        let half = Vec3::new(spec.size, 0.0, spec.depth.unwrap_or(spec.size)) * 0.5;
+        let tiles = (half.x * half.z * 4.0).clamp(1.0, 9.0);
+        let (down, top) = (fall.down(clock), fall.standing(clock));
+        let stone = !matches!(draw.look, StructureLook::Palisade | StructureLook::Stakes);
+        let (solid, dust) = if stone { (MASONRY, FALLEN_DUST) } else { (TIMBER, FALLEN_DUST * 0.8) };
+        for _ in 0..arrivals(particles, 150.0 * tiles.sqrt() * (0.25 + down.sqrt()), dt) {
+            let within = particles.scatter();
+            let from = draw.at + turn * (within * half) + Vec3::Y * top * (0.45 + 0.6 * particles.roll());
+            let size = long("stone") * (0.12 + 0.38 * particles.roll().powi(2));
+            let velocity = turn * within * Vec3::new(1.5, 0.0, 1.5) + Vec3::Y * (0.4 + particles.roll());
+            let tone = 0.75 + 0.5 * particles.roll();
+            let one = Particle {
+                kind: Kind::Chunk,
+                velocity,
+                seconds: 1.8 + 1.4 * particles.roll(),
+                size: Vec2::splat(size),
+                drag: 0.3,
+                lift: -long("gravity"),
+                floor: draw.at.y + size * 0.4,
+                ..puff(from, solid * tone)
+            };
+            particles.add(one);
+        }
+        for _ in 0..arrivals(particles, 110.0 * tiles.sqrt() * (0.3 + down), dt) {
+            let within = particles.scatter() * Vec3::new(1.0, 0.0, 1.0);
+            let away = within.normalize_or(Vec3::X);
+            let high = particles.roll() * top;
+            let velocity = turn * away * (0.5 + 1.6 * down) * (0.6 + particles.roll()) + Vec3::Y * 0.35;
+            let tone = 0.85 + 0.3 * particles.roll();
+            let one = Particle {
+                velocity,
+                seconds: 2.2 + 2.2 * particles.roll(),
+                size: Vec2::new(0.16, 0.55 + 0.45 * particles.roll()),
+                drag: 1.5,
+                lift: 0.12,
+                ..puff(draw.at + turn * (within * half) + Vec3::Y * high, dust * tone)
+            };
+            particles.add(one);
+        }
     }
 }
 

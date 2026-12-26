@@ -11,6 +11,8 @@ struct FrameParams {
     sky_zenith: vec4<f32>,
     // sky radiance in cd/m2 at the horizon
     sky_horizon: vec4<f32>,
+    // what a matt surface gets from sky and ground facing up, sideways and down
+    fill: array<vec4<f32>, 3>,
     // wetness, snow line (world height), snow amount, valley mist amount
     weather: vec4<f32>,
     // rain, blown dust, sheet cloud

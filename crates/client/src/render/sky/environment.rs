@@ -102,6 +102,15 @@ impl SkyGradient {
     }
 }
 
+/// What a matt surface that faces up, sideways or down gets from the sky and
+/// the ground, in cd/m2: the light the maps below give everything else.
+pub(super) fn fill(setup: &LightSetup, direction: Vec3) -> [Vec3; 3] {
+    let sky = SkyGradient::new(setup, direction);
+    let up = sky.gather(Vec3::Y, 1.0);
+    let across = Vec3::new(-direction.z, 0.0, direction.x).normalize_or(Vec3::X);
+    [up, sky.gather(across, 1.0), sky.gather(Vec3::NEG_Y, 1.0)].map(|light| light * setup.fill / up.dot(LUMA))
+}
+
 /// World direction of a cube-map texel. Bevy flips z when it samples.
 fn texel_direction(face: usize, x: usize, y: usize, size: usize) -> Vec3 {
     let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;

@@ -130,7 +130,7 @@ fn vertex(@location(0) input: vec3<f32>) -> Out {
 fn lit(albedo: vec3<f32>, n: vec3<f32>, soft: f32, sun: f32) -> vec3<f32> {
     let facing = clamp((dot(n, frame.sun_direction.xyz) + soft) / (1.0 + soft), 0.0, 1.0);
     let direct = frame.sun_color.rgb * frame.sun_color.w * facing * sun / 3.14159265;
-    let sky = mix(frame.sky_horizon.rgb * 0.7, frame.sky_zenith.rgb, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+    let sky = mix(frame.fill[1].rgb, select(frame.fill[2].rgb, frame.fill[0].rgb, n.y > 0.0), abs(n.y));
     return albedo * (direct + sky) * view.exposure;
 }
 

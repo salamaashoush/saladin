@@ -28,6 +28,9 @@ pub struct FrameParams {
     pub sky_zenith: Vec4,
     /// Sky radiance in cd/m2 at the horizon.
     pub sky_horizon: Vec4,
+    /// Light in cd/m2 that a matt surface gets from the sky and the ground around
+    /// it when it faces up, sideways and down.
+    pub fill: [Vec4; 3],
     /// Wetness, snow line (world height), snow amount, valley mist amount.
     pub weather: Vec4,
     /// Rain, blown dust and sheet cloud, each 0 to 1.
@@ -63,6 +66,7 @@ impl Default for FrameParams {
             sun_color: Vec4::new(1.0, 1.0, 1.0, 10_000.0),
             sky_zenith: Vec4::splat(400.0),
             sky_horizon: Vec4::splat(400.0),
+            fill: [Vec4::splat(400.0); 3],
             weather: Vec4::new(0.0, f32::MAX, 0.0, 0.0),
             air: Vec4::ZERO,
             cloud_u: Vec4::ZERO,
@@ -171,7 +175,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "weather", "air",
+                "time", "wind", "sun_direction", "sun_color", "sky_zenith", "sky_horizon", "fill", "weather", "air",
                 "cloud_u", "cloud_v", "haze", "focus", "crowd", "overlay", "grade", "balance", "palette", "flags",
             ]
         );
@@ -179,6 +183,7 @@ mod tests {
             .iter()
             .map(|(_, kind)| match *kind {
                 "vec4<f32>" | "vec4<u32>" => 1,
+                "array<vec4<f32>, 3>" => 3,
                 "array<vec4<f32>, 8>" => 8,
                 other => panic!("{other} has no Rust counterpart"),
             })

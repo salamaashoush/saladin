@@ -9,12 +9,12 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use saladin_bridge::{MatchScoped, Screen};
-use saladin_sim::scale;
 
 use super::GroundChunk;
 use super::mesh::{self, CHUNK};
 use crate::render::actors::ActorSystems;
 use crate::render::actors::scene::{ActorScene, GroundDraw, GroundLook};
+use crate::render::actors::catalogue::long;
 use crate::render::core::sim_source::{APRON, LATTICE};
 use crate::render::core::world_maps::WorldMaps;
 use crate::terrain::HeightField;
@@ -23,10 +23,6 @@ use crate::terrain::HeightField;
 const PAUSE: f32 = 0.4;
 /// Steps a ditch is dug in.
 const SPITS: f32 = 6.0;
-
-fn tiles(name: &str) -> f32 {
-    scale::cm(name) as f32 / scale::cm("tile") as f32
-}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Cut {
@@ -43,7 +39,7 @@ enum Fill {
 impl Fill {
     /// From the lip down to it.
     fn under(self) -> f32 {
-        tiles(match self {
+        long(match self {
             Self::Water => "ditch_water",
             Self::Pitch => "pitch_fill",
         })
@@ -64,7 +60,7 @@ fn cut(ground: &GroundDraw) -> Option<Cut> {
         GroundLook::Ditch => ("ditch_deep", ground.wet.then_some(Fill::Water)),
         GroundLook::Pitch => ("pitch_deep", (ground.done >= 1.0).then_some(Fill::Pitch)),
     };
-    Some(Cut { deep: (ground.done * SPITS).ceil() / SPITS * tiles(deep), fill })
+    Some(Cut { deep: (ground.done * SPITS).ceil() / SPITS * long(deep), fill })
 }
 
 #[derive(Default)]

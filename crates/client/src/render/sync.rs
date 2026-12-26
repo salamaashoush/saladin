@@ -25,7 +25,7 @@ use saladin_sim::{
     Tile, V2, company_def, hash2_u32,
 };
 
-use super::actors::catalogue::CATALOGUE;
+use super::actors::catalogue::{CATALOGUE, long};
 use super::actors::clips::{THROWN_FLIGHT, THROWN_SECS};
 use super::actors::figures::seed;
 use super::actors::scene::*;
@@ -573,8 +573,7 @@ const STRING: u64 = 3;
 
 /// How far behind the driver a camel walks.
 fn strung(n: u64) -> f32 {
-    let tiles = |name: &str| saladin_sim::scale::cm(name) as f32 / saladin_sim::scale::cm("tile") as f32;
-    tiles("driver") + n as f32 * tiles("string")
+    long("driver") + n as f32 * long("string")
 }
 
 /// From the driver of a caravan to the last of his camels.

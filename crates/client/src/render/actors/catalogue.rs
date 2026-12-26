@@ -21,6 +21,11 @@ pub enum Kit {
     Standard,
 }
 
+/// Tiles of a length the scale table names.
+pub fn long(name: &str) -> f32 {
+    scale::cm(name) as f32 / scale::cm("tile") as f32
+}
+
 /// Tiles that something of this real size is drawn at.
 pub fn drawn(metres: f32) -> f32 {
     metres * 100.0 / scale::cm("tile") as f32
