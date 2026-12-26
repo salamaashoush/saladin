@@ -149,12 +149,17 @@ fn lead_band(world: &mut World, map: &Map, band: &Band, s: &mut Scratch) {
     let gait = Gait::of(band.kind, &now, route.layer, tick);
     let will = will_of(world, map, band, &now, &route);
     let new_way = route.order.is_none_or(|o| !same_business(&o, &will));
+    // Something was built where the standard stands: they draw up beside it.
+    let ousted = route.arrived && (tick + band.id).is_multiple_of(LOOK_AGAIN) && {
+        let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
+        !lie.open(Tile::under(route.anchor), route.layer)
+    };
     if gait.halted && !gait.rooted {
         // A line locked in a fight wheels slowly, so a blow from the side stays one.
         if tick.is_multiple_of(4) {
             route.heading = turn(route.heading, will.facing, 1);
         }
-    } else if !gait.rooted && (new_way || route.short && looks_again(world, band, &will, tick)) {
+    } else if !gait.rooted && (new_way || ousted || route.short && looks_again(world, band, &will, tick)) {
         let mut paths = std::mem::take(&mut *world.resource_mut::<Paths>());
         lay(world, map, band, s, &mut paths, &mut route, &will);
         world.insert_resource(paths);

@@ -205,6 +205,24 @@ fn a_levy_takes_settlers_and_gives_them_back() {
 }
 
 #[test]
+fn a_levy_called_out_of_the_keep_marches_off() {
+    let mut app = field();
+    ask(&mut app, 1, C::Alarm { on: true }).unwrap();
+    tick(&mut app, 40 * 20);
+    let inside = |app: &mut bevy_app::App| app.world_mut().query::<(&Settler, &Housed)>().iter(app.world()).count();
+    assert!(inside(&mut app) >= 6, "the bell brought {} in", inside(&mut app));
+    ask(&mut app, 1, C::Levy { count: 6 }).unwrap();
+    let levy = *companies(&mut app, 1).last().unwrap();
+    let was = men(&app, levy)[0].1;
+    let to = Tile::under(was.add(V2::new(fx!("9"), fx!("9"))));
+    send(&mut app, 1, &[levy], Task::March, (to.tx, to.ty));
+    tick(&mut app, 15 * 20);
+    for (id, at, ..) in men(&app, levy) {
+        assert!(dist(at, to.centre()) < 5, "{id} is still at {at:?}, bound for {to:?}");
+    }
+}
+
+#[test]
 fn gifts_go_to_allies_and_shrink_on_the_road() {
     let map = GameMap::from_ascii(&format!("1.......2.......3{}", "\n.................".repeat(16)));
     let mut app = begun(map, vec![seat(1, 0), seat(2, 0), seat(3, 1)]);

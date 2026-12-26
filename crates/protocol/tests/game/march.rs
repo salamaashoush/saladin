@@ -415,6 +415,72 @@ fn a_house_that_goes_up_among_the_men_does_not_keep_them() {
 }
 
 #[test]
+fn nobody_is_left_below_when_companies_cross_a_tower() {
+    let mut app = meadow(60);
+    for tx in (0..29).chain(32..60) {
+        build(&mut app, 1, BuildingKind::Wall, (tx, 30), 0);
+    }
+    build(&mut app, 1, BuildingKind::Tower, (29, 29), 0);
+    let ids = [(24, 38), (30, 38), (36, 38), (30, 43)].map(|at| raise(&mut app, 1, CompanyKind::SpearGuard, at, 0));
+    tick(&mut app, 40);
+    send(&mut app, 1, &ids, Task::March, (44, 8));
+    tick(&mut app, 90 * 20);
+    let below: Vec<V2> = ids.iter().flat_map(|&id| bodies(&app, id)).map(|b| b.pos).filter(|p| p.y > 20).collect();
+    assert!(below.is_empty(), "left behind: {below:?}");
+}
+
+#[test]
+fn two_companies_in_one_alley_do_not_melt_together() {
+    let mut app = meadow(50);
+    // A lane one tile wide between two rows of houses.
+    for ty in (12..36).step_by(2) {
+        build(&mut app, 1, BuildingKind::House, (18, ty), 0);
+        build(&mut app, 1, BuildingKind::House, (21, ty), 0);
+    }
+    let ids = [(20, 5), (20, 42)].map(|at| raise(&mut app, 1, CompanyKind::SpearGuard, at, 0));
+    tick(&mut app, 40);
+    for (id, at) in ids.into_iter().zip([(20, 22), (20, 25)]) {
+        send(&mut app, 1, &[id], Task::March, at);
+    }
+    tick(&mut app, 45 * 20);
+    let at: Vec<V2> = ids.iter().flat_map(|&id| bodies(&app, id)).map(|b| b.pos).collect();
+    let on_one = |n: usize| at[n + 1..].iter().filter(|b| dist(at[n], **b) < fx!("0.17")).count();
+    assert!((0..at.len()).map(on_one).sum::<usize>() <= 2, "{at:?}");
+}
+
+#[test]
+fn halted_men_step_out_of_what_is_built_over_them() {
+    let mut app = meadow(70);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (30, 30), 0);
+    tick(&mut app, 40);
+    build(&mut app, 1, BuildingKind::Tower, (29, 29), 0);
+    tick(&mut app, 12 * 20);
+    let within = |b: &Body| (29..32).contains(&Tile::under(b.pos).tx) && (29..32).contains(&Tile::under(b.pos).ty);
+    assert_eq!(bodies(&app, id).iter().filter(|b| within(b)).count(), 0, "men stand in the stone of the tower");
+}
+
+#[test]
+fn a_company_halted_against_a_house_finds_room_for_every_man() {
+    let mut app = meadow(40);
+    let id = raise(&mut app, 1, CompanyKind::Sergeants, (8, 20), 0);
+    build(&mut app, 1, BuildingKind::Shrine, (15, 18), 0);
+    app.world_mut().resource_mut::<CommandQueue>().0.push((
+        1,
+        PlayerCommand::Order {
+            companies: vec![id],
+            intent: Intent { facing: Some(formation::heading_of(V2::new(fx!("1"), fx!("0")))), ..Intent::to(Task::March, Tile::new(19, 20).centre()) },
+            queued: false,
+        },
+    ));
+    tick(&mut app, 25 * 20);
+    assert!(part::<Route>(&app, id).arrived);
+    let at = bodies(&app, id);
+    for (n, a) in at.iter().enumerate() {
+        assert!(at[n + 1..].iter().all(|b| dist(a.pos, b.pos) > fx!("0.4")), "{:?}", at.iter().map(|b| b.pos).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn companies_sent_one_after_another_to_one_place_do_not_stand_in_each_others_ranks() {
     use CompanyKind::*;
     for walls in [false, true] {

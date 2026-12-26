@@ -13,7 +13,9 @@ const RUN: Fx = fx!("1.5");
 /// How far ahead the standard looks for a narrow place.
 const FORESIGHT: Fx = fx!("3");
 /// Places tried behind a halted line for a man who has no room in it.
-const SPARE: usize = 12;
+const SPARE: i32 = 12;
+/// How far from the standard a man may stay who finds no place in the ranks.
+const CLOSE_BY: Fx = fx!("6");
 /// Men look this far back along the way before they ask for one of their own.
 const LOST: Fx = fx!("30");
 /// Further than this from his place a man makes sure he can walk to it.
@@ -276,20 +278,28 @@ pub(super) fn form(world: &World, lie: &Lie, band: &Band, route: &mut Route, (or
             let fits = |lie: &Lie, anchor: Spot, at: V2| {
                 fits(lie, anchor, at) && (held.is_empty() || held.iter().all(|&h| dist2(h, at) >= room * room) && reaches(at))
             };
-            let beside = if held.is_empty() { 0 } else { 6 * ((men + files - 1) / files) };
-            let tries = if held.is_empty() { SPARE } else { 4 * SPARE };
             if fits(lie, anchor, at) {
                 Spot { at, ..anchor }
             } else {
-                let mut behind = || {
-                    spare += 1;
-                    if spare <= beside {
-                        return beside_at(route.anchor, route.heading, spare - 1, men, files, spread);
-                    }
-                    spare_at(route.anchor, route.heading, spare - 1 - beside, men, route.files, spread)
-                };
-                let at = std::iter::repeat_with(&mut behind).take(tries).find(|&at| fits(lie, anchor, at));
-                Spot { at: at.unwrap_or(anchor.at), ..anchor }
+                let sides = 6 * ((men + files - 1) / files);
+                // Among others they close up beside them. With room to choose they
+                // stand deeper first, and wider where a house is at their backs.
+                let (first, most) = if held.is_empty() { (SPARE, SPARE + sides) } else { (0, sides + 4 * SPARE) };
+                let free = (spare..most).find_map(|n| {
+                    spare = n + 1;
+                    let at = if (first..first + sides).contains(&n) {
+                        beside_at(route.anchor, route.heading, n - first, men, files, spread)
+                    } else {
+                        let deep = if n < first { n } else { n - sides };
+                        spare_at(route.anchor, route.heading, deep, men, route.files, spread)
+                    };
+                    fits(lie, anchor, at).then_some(at)
+                });
+                // Where all is taken he stays put, and the press spreads them.
+                let near = dist2(m.body.pos, anchor.at) < CLOSE_BY * CLOSE_BY;
+                let here = Spot { at: m.body.pos, layer: m.body.layer };
+                let stays = near && here.layer == anchor.layer && lie.holds(here) && lie.clear(anchor.at, here.at, here.layer);
+                Spot { at: free.unwrap_or(if stays { m.body.pos } else { anchor.at }), ..anchor }
             }
         } else {
             let (file, back) = if order.shape == Shape::Wedge {
@@ -424,6 +434,9 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
             let footing = lie.pace(Tile::under(here.at), here.layer);
             let (shove, block) = crowd(roster, i, goal);
             let go = |to: Spot| -> Spot {
+                // He climbs for the next point of his way: his place may lie beyond
+                // the wall, on the level he is on already.
+                let wish = to.layer;
                 let way = to.at.sub(here.at);
                 let gap = way.len();
                 let hurry = if goal.squared || gap < places(1, 3) {
@@ -445,7 +458,7 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                     }
                 }
                 let to = here.at.add(stride).add(shove);
-                if dist2(to, here.at) < fx!("0.000001") { here } else { lie.stride(here, to, goal.place.layer) }
+                if dist2(to, here.at) < fx!("0.000001") { here } else { lie.stride(here, to, wish) }
             };
             let far = dist2(goal.place.at, here.at);
             let mut there = here;
@@ -459,8 +472,11 @@ pub(super) fn step(world: &mut World, map: &Map, s: &mut Scratch) {
                     && (!lie.in_sight(here.at, to.at, here.layer) || stuck && !lie.clear(here.at, to.at, here.layer))
             };
             // A man shut in by the land itself has nothing to look for.
+            // Nor has one caught under a house: every way out is as good.
+            let caught = !lie.may_stand(Tile::under(here.at), here.layer);
             let cut_off = far > ASTRAY * ASTRAY && !map.connected(lie.domain, here.at, goal.place.at);
             if !cut_off
+                && !caught
                 && (goal.place.layer != here.layer || (stuck || far > astray * astray) && barred(goal.place))
                 && let Some(route) = route
             {

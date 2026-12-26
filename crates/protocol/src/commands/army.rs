@@ -652,11 +652,11 @@ fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
         return Err(Why::TooFew);
     }
     let keep = super::home_keep(world, player).map(|k| k.1.centre()).ok_or(Why::NotNow)?;
-    let mut all = world.query::<(&GameId, &Owner, &Body, &Settler)>();
-    let mut near: Vec<(Fx, u64, V2)> = all
+    let mut all = world.query::<(&GameId, &Owner, &Body, &Settler, Option<&Housed>)>();
+    let mut near: Vec<(Fx, u64, V2, u64)> = all
         .iter(world)
-        .filter(|(_, o, _, s)| o.0 == player && !matches!(s.errand, Errand::Afloat(_)))
-        .map(|(id, _, b, _)| (dist2(b.pos, keep), id.0, b.pos))
+        .filter(|(_, o, _, s, _)| o.0 == player && !matches!(s.errand, Errand::Afloat(_)))
+        .map(|(id, _, b, _, inside)| (dist2(b.pos, keep), id.0, b.pos, inside.map_or(0, |h| h.host)))
         .collect();
     if near.len() < men {
         return Err(Why::TooFew);
@@ -668,13 +668,35 @@ fn levy(world: &mut World, player: u64, count: u8) -> Result<(), Why> {
     pay(world, player, &company_def(kind).price.share(men as i32, full as i32))?;
     near.sort_unstable_by_key(|n| (n.0, n.1));
     near.truncate(men);
+    // Whoever was indoors steps out before the door.
+    for (n, man) in near.iter_mut().enumerate().filter(|(_, man)| man.3 != 0) {
+        let steps = doorsteps(world, player, man.3);
+        if let Some(step) = steps.get(n % steps.len().clamp(1, DOORSTEPS)) {
+            man.2 = step.centre();
+        }
+    }
     let id = setup::new_company(world, player, kind, men, near[0].2, 0);
-    for (slot, (_, settler, pos)) in near.into_iter().enumerate() {
+    for (slot, (_, settler, pos, _)) in near.into_iter().enumerate() {
         despawn(world, settler);
         let soldier = Soldier::new(kind, slot as u8);
         spawn(world, (Owner(player), Member(id), soldier, Body::at(pos, 0), Health::full(company_def(kind).hp)));
     }
     Ok(())
+}
+
+/// Tiles beside a building that a crowd coming out of it fills.
+const DOORSTEPS: usize = 6;
+
+/// Open tiles beside a building, those toward the middle of the country first.
+fn doorsteps(world: &World, player: u64, host: u64) -> Vec<Tile> {
+    let (map, works) = (world.resource::<Map>(), world.resource::<Works>());
+    let team = get::<Realm>(world, player).map_or(crate::works::NEUTRAL, |r| r.team);
+    let Some(b) = get::<Building>(world, host) else { return Vec::new() };
+    let middle = Tile::new(map.size() / 2, map.size() / 2).centre();
+    let mut out = saladin_sim::placement::border(b.kind, b.at, b.facing);
+    out.retain(|&t| map.point_clear(Domain::Land, t.centre()) && works.may_stand(team, t, Layer::Ground, false));
+    out.sort_unstable_by_key(|t| (dist2(t.centre(), middle), *t));
+    out
 }
 
 fn dismiss(world: &mut World, player: u64, company: u64) -> Result<(), Why> {
