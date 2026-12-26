@@ -52,7 +52,8 @@ def standstills(rows: dict, last: dict) -> dict[tuple, str]:
             out["masons get nothing done", site] = f"{len(crew)} at work, {row['done']:.2f} done"
     for player in rows["Mind"]:
         town = [s for k, s in rows["Settler"].items() if rows["Owner"][k] == int(player)]
-        idle = [s for s in town if s["errand"] == "Idle"]
+        # Whoever hides from an enemy at the gate does so by order.
+        idle = [s for s in town if s["errand"] == "Idle" and s.get("wait") != "Enemy"]
         if len(town) >= 4 and len(idle) * 2 > len(town):
             out["a town stands about", player] = f"{len(idle)} of {len(town)} idle"
     routes = last.get("Route", {})
