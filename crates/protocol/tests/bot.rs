@@ -728,6 +728,27 @@ fn a_scout_driven_home_stays_there_while_the_enemy_is_at_the_door() {
 }
 
 #[test]
+fn a_company_near_a_fight_has_one_master() {
+    let mut app = against(hard(Persona::Steward));
+    // The nearer sees the enemy off, the other stands behind and out of his reach.
+    let near = company(&mut app, 1, CompanyKind::SpearGuard, 30, 30);
+    let behind = company(&mut app, 1, CompanyKind::SpearGuard, 26, 17);
+    army(&mut app, 2, CompanyKind::Mamluks, 2, 41, 40);
+    run(&mut app, 5 * SECOND);
+    let mut last = [near, behind].map(|c| order(&app, c).issued);
+    let mut told = [0, 0];
+    for _ in 0..30 * SECOND {
+        run(&mut app, 1);
+        for (n, c) in [near, behind].into_iter().enumerate().filter(|(_, c)| at(&app, *c).is_some()).collect::<Vec<_>>() {
+            let issued = order(&app, c).issued;
+            told[n] += u32::from(issued != last[n]);
+            last[n] = issued;
+        }
+    }
+    assert!(told.iter().all(|&n| n <= 8), "{told:?} orders in half a minute: {:?}", mind(&app, 1).wits.duties);
+}
+
+#[test]
 fn it_goes_past_the_yards_and_storms_the_keep() {
     let mut app = against(hard(Persona::Zealot));
     let yard = raise_piece(app.world_mut(), 2, BuildingKind::Barracks, t(82, 100), 0, 1);

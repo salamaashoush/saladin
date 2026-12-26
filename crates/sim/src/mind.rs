@@ -315,6 +315,8 @@ pub struct Duty {
     pub at: V2,
     pub subject: u64,
     pub since: u64,
+    /// When the captain last had a word for it.
+    pub led: u64,
     /// Where it was found standing, and for how many looks in a row.
     pub stood: (V2, u8),
 }

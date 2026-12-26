@@ -39,10 +39,17 @@ pub fn duty(mind: &Mind, id: u64) -> Option<&Duty> {
 }
 
 pub fn assign(mind: &mut Mind, id: u64, post: Post, at: V2, subject: u64, tick: u64) {
-    let d = Duty { company: id, post, at, subject, since: tick, stood: (V2::ZERO, 0) };
+    let d = Duty { company: id, post, at, subject, since: tick, led: 0, stood: (V2::ZERO, 0) };
     match mind.wits.duties.iter_mut().find(|d| d.company == id) {
         Some(old) => *old = d,
         None => mind.wits.duties.push(d),
+    }
+}
+
+/// The captain leads this company in a fight, its own or one near by.
+pub fn led(mind: &mut Mind, id: u64, tick: u64) {
+    if let Some(d) = mind.wits.duties.iter_mut().find(|d| d.company == id) {
+        d.led = tick;
     }
 }
 
@@ -141,10 +148,12 @@ fn unsent(h: &Hand, mind: &Mind, ids: &[u64], bid: Bid) -> Vec<u64> {
     for &id in ids {
         let Some(b) = h.band(id) else { continue };
         let slips_by = matches!(bid.task, Task::Withdraw | Task::Occupy) || bid.post == Post::Scout;
-        if b.broken || (fights(h, mind, b) && !slips_by) {
+        let known = duty(mind, id).copied();
+        // Two masters would have it march to and fro.
+        let led = known.is_some_and(|d| d.led > 0 && h.tick - d.led <= FRESH);
+        if b.broken || ((led || fights(h, mind, b)) && !slips_by) {
             continue;
         }
-        let known = duty(mind, id).copied();
         let same = known.is_some_and(|d| {
             d.since > 0 && d.post == bid.post && d.subject == bid.subject && dist2(d.at, bid.at) <= 9
         });

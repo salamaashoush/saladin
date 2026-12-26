@@ -2,7 +2,7 @@
 
 use super::eyes::{CONTACT, FRESH, HOME, faces, foes_near, weigh};
 use super::hand::{Hand, Own};
-use super::marshal::{duty, unsettle};
+use super::marshal::{duty, led, unsettle};
 use super::strategist::pct;
 use super::Desk;
 use crate::*;
@@ -207,6 +207,9 @@ fn refuge(desk: &Desk, h: &Hand, mind: &Mind, at: V2) -> V2 {
 }
 
 fn tell(desk: &mut Desk, h: &Hand, mind: &mut Mind, b: &Own, m: Move) {
+    if m != Move::Keep {
+        led(mind, b.id, h.tick);
+    }
     let one = vec![b.id];
     let now = b.order;
     let at_place = |task: Task, at: V2| now.task == task && now.subject == 0 && dist2(now.at, at) <= SAME * SAME;
