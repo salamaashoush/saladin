@@ -74,6 +74,22 @@ fn men_go_aboard_a_ship_that_lies_nearer_a_rock_than_the_shore() {
 }
 
 #[test]
+fn men_go_aboard_past_their_own_sea_wall() {
+    let mut app = coast();
+    for ty in 32..48 {
+        if ty != 36 {
+            build(&mut app, 1, BuildingKind::Wall, (39, ty), 0);
+        }
+    }
+    let barge = raise(&mut app, 1, CompanyKind::Barge, (41, 40), 0);
+    let foot = raise(&mut app, 1, CompanyKind::Sergeants, (32, 40), 0);
+    let aboard = Intent { subject: barge, ..Intent::to(Task::Occupy, at(41, 40)) };
+    assert_eq!(ask(&mut app, 1, PlayerCommand::Order { companies: vec![foot], intent: aboard, queued: false }), Ok(()));
+    let men = commands::men_of(app.world(), foot);
+    until(&mut app, 600, |a| men.iter().all(|m| a.world().get::<Housed>(m.1).is_some_and(|h| h.host == barge))).expect("nobody went aboard");
+}
+
+#[test]
 fn soldiers_on_deck_decide_who_takes_whom() {
     let mut taken = Vec::new();
     for laden in [false, true] {

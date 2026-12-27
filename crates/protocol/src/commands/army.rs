@@ -302,7 +302,8 @@ fn order(world: &mut World, player: u64, ids: Vec<u64>, intent: Intent, queued: 
     let mut given = false;
     for (s, pace) in line.into_iter().zip(paces) {
         // Several companies sent at one wall each have a stretch of their own.
-        let piece = (intent.task == Task::Occupy)
+        let at_wall = get::<Building>(world, intent.subject).is_some_and(|b| b.kind == BuildingKind::Wall);
+        let piece = (intent.task == Task::Occupy && at_wall)
             .then(|| world.resource::<Works>().cell(Tile::under(s.at)))
             .flatten()
             .filter(|c| c.kind == BuildingKind::Wall);
