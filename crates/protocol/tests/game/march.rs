@@ -448,6 +448,40 @@ fn two_companies_in_one_alley_do_not_melt_together() {
     assert!((0..at.len()).map(on_one).sum::<usize>() <= 2, "{at:?}");
 }
 
+/// How many of these men stand inside a comrade of another company, summed over
+/// the seconds of a march.
+fn pressed(app: &mut App, ids: &[u64], seconds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..seconds {
+        tick(app, 20);
+        let at: Vec<Vec<V2>> = ids.iter().map(|&id| bodies(app, id).iter().map(|b| b.pos).collect()).collect();
+        for (n, mine) in at.iter().enumerate() {
+            let others = || at.iter().enumerate().filter(|(m, _)| *m != n).flat_map(|(_, a)| a);
+            sum += mine.iter().filter(|p| others().any(|q| dist(**p, *q) < fx!("0.45"))).count();
+        }
+    }
+    sum
+}
+
+#[test]
+fn companies_on_one_road_march_abreast() {
+    let mut app = meadow(120);
+    // Two rows of houses with a gap, so that all bend round the same corners.
+    for (tx, gap) in [(40, 60), (70, 20)] {
+        for ty in (0..90).step_by(2).filter(|ty| !(gap..gap + 8).contains(ty)) {
+            build(&mut app, 1, BuildingKind::House, (tx, ty), 0);
+        }
+    }
+    let ids = [30, 31, 32].map(|y| raise(&mut app, 1, CompanyKind::Knights, (12, y), 0));
+    tick(&mut app, 40);
+    for id in ids {
+        send(&mut app, 1, &[id], Task::March, (106, 34));
+    }
+    let men: usize = ids.iter().map(|&id| bodies(&app, id).len()).sum();
+    let sum = pressed(&mut app, &ids, 60);
+    assert!(sum * 20 < men * 60, "{sum} of {} looks at a man", men * 60);
+}
+
 #[test]
 fn men_cut_off_by_a_wall_go_round_it() {
     let mut app = meadow(60);

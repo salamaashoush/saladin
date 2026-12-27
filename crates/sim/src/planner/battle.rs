@@ -104,6 +104,14 @@ fn suits(kind: CompanyKind, foe: CompanyKind) -> Fx {
     power(&a, &b) / power(&b, &a).max(crate::fx!("0.1"))
 }
 
+/// The middle of the line, the way it faces and the way it runs.
+#[derive(Clone, Copy)]
+struct Front {
+    line: V2,
+    ahead: V2,
+    across: V2,
+}
+
 pub fn lead(f: &Field, out: &mut Vec<(u64, Move)>) {
     out.clear();
     let Some(them) = middle(f.foes.iter().map(|e| (e.at, e.men))) else {
@@ -118,17 +126,19 @@ pub fn lead(f: &Field, out: &mut Vec<(u64, Move)>) {
     let line = if f.stance == Stance::Stand { f.post } else { us };
     let ahead = toward(line, them);
     let across = V2::new(ahead.y, -ahead.x);
+    let front = Front { line, ahead, across };
     let facing = heading_of(ahead);
     let clashed = f.foes.iter().any(|e| foot().any(|c| near(c.at, e.at, CLASH)));
     let strained = clashed && foot().any(|c| !c.second && c.nerve < 55);
     let mut taken: Vec<(u64, u8)> = Vec::new();
-    let mut place = 0i32;
-    let mut slot = |spread: i32| {
+    let beside = |place: &mut i32, spread: i32| {
         // Middle first, then right and left in turn.
-        let k = (place + 1) / 2 * if place % 2 == 1 { 1 } else { -1 };
-        place += 1;
+        let k = (*place + 1) / 2 * if *place % 2 == 1 { 1 } else { -1 };
+        *place += 1;
         across.scale(Fx::from_num(k * spread))
     };
+    let (mut in_line, mut in_reserve, mut wings) = (0, 0, [0; 2]);
+    let mut slot = |spread: i32| beside(&mut in_line, spread);
     for c in f.ours {
         let def = company_def(c.kind);
         let closest = f.foes.iter().min_by_key(|e| (dist2(e.at, c.at), e.id)).expect("somebody is there");
@@ -177,7 +187,7 @@ pub fn lead(f: &Field, out: &mut Vec<(u64, Move)>) {
                     }
                 }
                 Role::Foot if c.second && !strained && f.craft >= 40 => {
-                    Move::Hold { at: line.sub(ahead.scale(Fx::from_num(RESERVE))), facing }
+                    Move::Hold { at: line.sub(ahead.scale(Fx::from_num(RESERVE))).add(beside(&mut in_reserve, 6)), facing }
                 }
                 Role::Foot => {
                     let coming = rider.is_some_and(|e| {
@@ -192,7 +202,7 @@ pub fn lead(f: &Field, out: &mut Vec<(u64, Move)>) {
                         Move::Strike { foe: pick(c, f.foes, &mut taken) }
                     }
                 }
-                Role::Horse => ride(c, f, line, ahead, across, clashed, closest),
+                Role::Horse => ride(c, f, front, clashed, closest, &mut wings),
             }
         };
         out.push((c.id, act));
@@ -220,7 +230,9 @@ fn pick(c: &Friend, foes: &[Foe], taken: &mut Vec<(u64, u8)>) -> u64 {
     id
 }
 
-fn ride(c: &Friend, f: &Field, line: V2, ahead: V2, across: V2, clashed: bool, closest: &Foe) -> Move {
+/// `wings` counts the riders already posted right and left of the line.
+fn ride(c: &Friend, f: &Field, front: Front, clashed: bool, closest: &Foe, wings: &mut [i32; 2]) -> Move {
+    let Front { line, ahead, across } = front;
     let def = company_def(c.kind);
     let shoots = def.range > Fx::from_num(2);
     let faces = |e: &Foe| toward(e.at, line);
@@ -282,8 +294,11 @@ fn ride(c: &Friend, f: &Field, line: V2, ahead: V2, across: V2, clashed: bool, c
         }
         _ => {
             let side = across.x * (c.at.x - line.x) + across.y * (c.at.y - line.y);
-            let hand = if side >= Fx::ZERO { Fx::ONE } else { -Fx::ONE };
-            let wing = line.add(across.scale(hand * 11)).sub(ahead.scale(Fx::from_num(3)));
+            let (hand, wing) = if side >= Fx::ZERO { (Fx::ONE, &mut wings[0]) } else { (-Fx::ONE, &mut wings[1]) };
+            // Each a place further out than the last.
+            let out = Fx::from_num(11 + *wing * 5);
+            *wing += 1;
+            let wing = line.add(across.scale(hand * out)).sub(ahead.scale(Fx::from_num(3)));
             Move::Hold { at: wing, facing: heading_of(ahead) }
         }
     }
@@ -328,6 +343,24 @@ mod tests {
         assert!(matches!(m[1], Move::Hold { .. }), "{m:?}");
         let m = led(Stance::Press, &[friend(1, Sergeants, 9, 0), knights], &foes);
         assert_eq!(m[1], Move::Charge { foe: 9 });
+    }
+
+    #[test]
+    fn no_two_companies_wait_on_one_spot() {
+        let held = |kind| Friend { second: true, ..friend(3, kind, -8, 0) };
+        let ours = [
+            friend(1, Sergeants, 0, 0),
+            friend(2, Knights, 6, 10),
+            friend(4, Knights, 6, 11),
+            friend(5, Knights, 6, 12),
+            held(Sergeants),
+            Friend { id: 6, ..held(Sergeants) },
+        ];
+        let m = led(Stance::Stand, &ours, &[foe(8, SpearGuard, 40, 0)]);
+        let posts: Vec<V2> = m.iter().filter_map(|m| if let Move::Hold { at, .. } = m { Some(*at) } else { None }).collect();
+        assert_eq!(posts.len(), ours.len(), "{m:?}");
+        let near = |n: usize| posts[n + 1..].iter().any(|p| near(*p, posts[n], 4));
+        assert!(!(0..posts.len()).any(near), "{posts:?}");
     }
 
     #[test]

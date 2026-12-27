@@ -1,6 +1,7 @@
 //! One way per company. Its standard walks it and every man keeps his place in
 //! ranks that follow, so a click is answered on the tick that applies it.
 
+mod lanes;
 mod leaders;
 mod ranks;
 mod way;
@@ -169,6 +170,11 @@ fn lead_band(world: &mut World, map: &Map, band: &Band, s: &mut Scratch) {
     }
     let lie = Lie::new(world, map, world.resource::<Joints>(), band.team, band.kind);
     if !gait.rooted && !gait.halted {
+        let gait = if !gait.runs && now.contact.foe == 0 && lanes::gives_way(world, band, &route, gait.speed, &s.roster) {
+            Gait { speed: gait.speed / 4, ..gait }
+        } else {
+            gait
+        };
         advance(world, &lie, band, &mut route, &will, gait, &s.roster.men[band.men()]);
     }
     let halt = route.arrived && !before.2;
@@ -321,6 +327,9 @@ fn lay(world: &World, map: &Map, band: &Band, s: &mut Scratch, paths: &mut Paths
             short = true;
         }
     }
+    if order.subject == 0 {
+        found = lanes::keep_apart(world, &lie, band, &s.roster, route.files, found);
+    }
     // They stay where they stand until there is somewhere better to go.
     if again && (short || !in_time) {
         return;
@@ -395,7 +404,9 @@ fn with_the_others(world: &World, lie: &Lie, band: &Band, s: &Scratch, from: Spo
 /// The layer an order would have a company stand on: walls, gatehouses and stairs
 /// are held from above, every other building is gone up to and entered.
 fn layer_wanted(world: &World, kind: CompanyKind, order: &Order) -> Layer {
+    // A ship is boarded from the quay, though a wall may run along it.
     let up = order.task == Task::Occupy
+        && get::<Company>(world, order.subject).is_none()
         && company_def(kind).role != Role::Horse
         && world.resource::<Works>().cell(Tile::under(order.at)).is_some_and(|c| {
             c.state == BuildState::Standing

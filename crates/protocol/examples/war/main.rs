@@ -938,6 +938,13 @@ fn field(w: &mut World, p: u64) {
                 println!("      {row}");
             }
         }
+        let what = |id: u64| match (get::<Building>(w, id), get::<Company>(w, id), get::<Site>(w, id)) {
+            _ if id == 0 => String::from("nothing"),
+            (Some(b), ..) => format!("{:?} {id}", b.kind),
+            (_, Some(c), _) => format!("{:?} {id}", c.kind),
+            (.., Some(s)) => format!("{:?} {id}", s.kind),
+            _ => format!("what is gone {id}"),
+        };
         let last = men.iter().filter_map(|m| Some(dist(w.get::<Body>(m.1)?.pos, anchor))).max().unwrap_or_default();
         println!(
             "      {id} {:?} {} men (last {last:.0} off) at {} {:?}->{} on {} q{} nerve {} {}thirst {} fed {:.1} {post:?}",
@@ -946,7 +953,7 @@ fn field(w: &mut World, p: u64) {
             t(r.anchor),
             o.now.task,
             t(o.now.at),
-            o.now.subject,
+            what(o.now.subject),
             o.queue.len(),
             n.now.to_num::<i32>(),
             if n.broken { "BROKEN " } else { "" },
