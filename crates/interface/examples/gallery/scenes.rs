@@ -58,7 +58,7 @@ pub const ALL: &[Scene] = &[
     scene("lobby", lobby),
     scene("chronicles", |w| {
         menu(w, Page::Replays);
-        let shelf = |title: &str, detail: &str, recorded| Shelf { path: title.into(), title: title.into(), detail: detail.into(), recorded };
+        let shelf = |title: &str, detail: &str, recorded| Shelf { path: title.into(), title: title.into(), detail: detail.into(), recorded, opens: !title.starts_with("Isles") };
         w.resource_mut::<Library>().kept = vec![
             shelf("Outremer, map 1187", "Yesterday. Minute 14, with Al-Adil against Conrad and Gerard", false),
             shelf("The siege of Kafr Lawz", "Tuesday. Won in 38 minutes against Conrad", true),

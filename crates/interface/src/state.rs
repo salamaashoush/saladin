@@ -227,6 +227,8 @@ pub struct Shelf {
     pub title: String,
     pub detail: String,
     pub recorded: bool,
+    /// This version of the game reads it.
+    pub opens: bool,
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq)]

@@ -96,6 +96,11 @@ impl Replay {
         out
     }
 
+    /// Whether this build plays what begins like this.
+    pub fn opens(head: &[u8]) -> bool {
+        head.strip_prefix(MAGIC).is_some_and(|rest| rest.starts_with(&crate::PROTOCOL_VERSION.to_le_bytes()))
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Replay, ReplayError> {
         let rest = bytes.strip_prefix(MAGIC).ok_or(ReplayError::NotAReplay)?;
         let (version, body) = rest.split_first_chunk().ok_or(ReplayError::Damaged)?;

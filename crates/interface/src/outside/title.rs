@@ -183,10 +183,14 @@ fn replays(o: &Outside) -> El {
             .rigid()
             .pad(20., 0.)
             .surface(Surface::quiet(&l))
-            .act(UiAction::Open(s.path.clone()))
+            .when(s.opens, |e| e.act(UiAction::Open(s.path.clone())))
             .kid(icon(if s.recorded { Icon::Eye } else { Icon::Pin }, 28.).tint(theme::BRASS_LIGHT))
             .kid(col(0.).grow().kid(text(s.title.clone(), Type::Strong).px(18.)).kid(text(s.detail.clone(), Type::Small)))
-            .kid(text(if s.recorded { "Watch" } else { "Take up again" }, Type::Strong).tint(theme::BRASS_LIGHT))
+            .kid(match (s.opens, s.recorded) {
+                (false, _) => text("From another version of the game", Type::Small).tint(theme::PEARL_DIM),
+                (_, true) => text("Watch", Type::Strong).tint(theme::BRASS_LIGHT),
+                (_, false) => text("Take up again", Type::Strong).tint(theme::BRASS_LIGHT),
+            })
     });
     let body = if o.library.kept.is_empty() {
         col(0.).centred().kid(text("No war of yours has been written down yet.", Type::Voice))

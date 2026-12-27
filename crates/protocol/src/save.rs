@@ -61,6 +61,11 @@ pub fn save(world: &mut World) -> Vec<u8> {
 pub struct Loaded(Body);
 
 impl Loaded {
+    /// Whether this build reads what begins like this.
+    pub fn opens(head: &[u8]) -> bool {
+        head.strip_prefix(MAGIC).is_some_and(|rest| rest.starts_with(&SAVE_VERSION.to_le_bytes()))
+    }
+
     pub fn read(bytes: &[u8]) -> Result<Loaded, SaveError> {
         let rest = bytes.strip_prefix(MAGIC).ok_or(SaveError::NotASave)?;
         let (version, body) = rest.split_first_chunk().ok_or(SaveError::Damaged)?;

@@ -8,6 +8,8 @@ use bevy::prelude::*;
 use saladin_bridge::{LocalPlayer, Notice};
 use saladin_interface::state::{Forms, Library, Shelf};
 use saladin_interface::words;
+use saladin_protocol::replay::Replay;
+use saladin_protocol::save::Loaded;
 use saladin_protocol::{GameId, Map, Phase, Realm, TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 
@@ -68,12 +70,13 @@ fn unbind(bytes: &[u8]) -> Option<(Cover, &[u8])> {
     Some((serde_json::from_slice(cover).ok()?, body))
 }
 
-/// The cover alone, without reading the rest of the file.
-fn cover(path: &Path) -> Option<Cover> {
+/// The cover, and whether this build opens what lies under it, without reading
+/// the rest of the file.
+fn cover(path: &Path) -> Option<(Cover, bool)> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
-    unbind(&head).map(|(cover, _)| cover)
+    unbind(&head).map(|(cover, body)| (cover, Loaded::opens(body) || Replay::opens(body)))
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -151,7 +154,7 @@ fn files(folder: &Path) -> Vec<(PathBuf, SystemTime)> {
 }
 
 pub fn latest_save() -> Option<PathBuf> {
-    files(&folder().join(SAVES)).into_iter().next().map(|(path, _)| path)
+    files(&folder().join(SAVES)).into_iter().map(|(path, _)| path).find(|path| cover(path).is_some_and(|(_, opens)| opens))
 }
 
 fn ago(gone: Duration) -> String {
@@ -170,9 +173,9 @@ fn list(folder: &Path, now: SystemTime) -> Vec<Shelf> {
     let mut found: Vec<(SystemTime, Shelf)> = Vec::new();
     for (name, recorded) in [(SAVES, false), (RECORDINGS, true)] {
         found.extend(files(&folder.join(name)).into_iter().filter_map(|(path, when)| {
-            let cover = cover(&path)?;
+            let (cover, opens) = cover(&path)?;
             let detail = format!("{}, {}", cover.detail, ago(now.duration_since(when).unwrap_or_default()));
-            Some((when, Shelf { path: path.to_string_lossy().into_owned(), title: cover.title, detail, recorded }))
+            Some((when, Shelf { path: path.to_string_lossy().into_owned(), title: cover.title, detail, recorded, opens }))
         }));
     }
     found.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
@@ -271,6 +274,10 @@ mod tests {
         let shown = list(&root, SystemTime::now() + Duration::from_secs(3 * 86_400));
         assert_eq!(shown.len(), 1, "rubbish was listed, or a draft was left behind");
         assert_eq!((shown[0].title.as_str(), shown[0].recorded), ("Second", false));
+        assert!(!shown[0].opens, "a war no build can read is offered");
+        write(&path, &bind(&cover_("Third"), &[&b"SLDN"[..], &saladin_protocol::save::SAVE_VERSION.to_le_bytes(), &[0; 9000]].concat())).unwrap();
+        assert!(list(&root, SystemTime::now())[0].opens);
+        write(&path, &bind(&cover_("Second"), &[8; 9000])).unwrap();
         assert_eq!(shown[0].detail, "Outremer, 1:00 played, 3 days ago");
         std::fs::remove_dir_all(root).unwrap();
     }
