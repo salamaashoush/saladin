@@ -7,6 +7,7 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
@@ -18,7 +19,7 @@ use bytemuck::{Pod, Zeroable};
 use super::catalogue::CATALOGUE;
 use super::figures::Figure;
 use super::material::{Rows, pack_colour};
-use super::scene::{ActorScene, LineDraw, Stage, colour};
+use super::scene::{ActorId, ActorScene, LineDraw, Stage, colour};
 use super::structures::Structure;
 use crate::render::core::frame::FRAME_PARAMS;
 use crate::render::core::world_maps::HEIGHT_MAP;
@@ -206,6 +207,24 @@ fn health_colour(health: f32) -> Vec3 {
     if health > 0.5 { HURT.lerp(HEALTHY, (health - 0.5) * 2.0) } else { DYING.lerp(HURT, health * 2.0) }
 }
 
+/// A length of wall is one job of many pieces. Of pieces that touch, only the
+/// one furthest along carries a bar, so that no two bars lie over each other.
+#[derive(Default)]
+struct Masonry(HashMap<IVec2, (f32, ActorId)>);
+
+impl Masonry {
+    fn tile(at: Vec3) -> IVec2 {
+        at.xz().floor().as_ivec2()
+    }
+
+    fn leads(&self, at: Vec3) -> bool {
+        let tile = Self::tile(at);
+        let Some(own) = self.0.get(&tile) else { return true };
+        let round = (-1..=1).flat_map(|y| (-1..=1).map(move |x| IVec2::new(x, y)));
+        round.filter_map(|by| self.0.get(&(tile + by))).all(|other| other <= own)
+    }
+}
+
 fn lay_marks(
     mut commands: Commands,
     scene: Res<ActorScene>,
@@ -230,6 +249,15 @@ fn lay_marks(
             wanted.push(bar(at, figure.radius() * 1.5, health_colour(figure.draw.health), figure.draw.health));
         }
     }
+    let mut masonry = Masonry::default();
+    for (structure, _) in &structures {
+        let draw = &structure.draw;
+        if let Stage::Rising(done) = draw.stage
+            && CATALOGUE.structure(draw.look).size <= 1.0
+        {
+            masonry.0.insert(Masonry::tile(draw.at), (done, draw.id));
+        }
+    }
     for (structure, transform) in &structures {
         let draw = &structure.draw;
         let spec = CATALOGUE.structure(draw.look);
@@ -239,7 +267,9 @@ fn lay_marks(
         let over = transform.translation + Vec3::Y * (structure.stands() + 0.3);
         let width = 0.5 + spec.size * 0.35;
         match draw.stage {
-            Stage::Rising(done) => wanted.push(bar(over, width, BUILDING, done)),
+            Stage::Rising(done) if draw.selected || masonry.leads(draw.at) => {
+                wanted.push(bar(over, width, BUILDING, done));
+            }
             Stage::Standing if draw.selected || draw.health < 0.995 => {
                 wanted.push(bar(over, width, health_colour(draw.health), draw.health));
             }
@@ -288,6 +318,17 @@ mod tests {
         for (x, end) in [(-0.5, draw.from), (0.5, draw.to)] {
             assert!(at.transform_point(Vec3::X * x).xz().distance(end) < 1e-4);
         }
+    }
+
+    #[test]
+    fn a_length_of_wall_carries_one_bar_where_the_work_is_furthest() {
+        let at = |x: i32| Vec3::new(x as f32 + 0.5, 2.0, 7.5);
+        let mut masonry = Masonry::default();
+        for (x, done) in [(1, 0.2), (2, 0.2), (3, 0.6), (4, 0.1), (9, 0.0)] {
+            masonry.0.insert(Masonry::tile(at(x)), (done, x as ActorId));
+        }
+        let leading: Vec<i32> = (0..12).filter(|&x| masonry.0.contains_key(&Masonry::tile(at(x))) && masonry.leads(at(x))).collect();
+        assert_eq!(leading, [3, 9]);
     }
 
     #[test]
