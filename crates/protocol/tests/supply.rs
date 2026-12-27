@@ -186,6 +186,21 @@ fn thirsty_men_march_slower_and_a_water_train_spares_them() {
 }
 
 #[test]
+fn men_aboard_a_ship_drink_from_its_casks() {
+    let map = Country::of('d', 120).put(&[('1', 20, 20), ('2', 20, 100)]).fill('~', 86..104, 50..70).map();
+    let mut app = begin(map, &[0, 1]);
+    let [ashore, aboard] = [70, 80].map(|x| host(&mut app, 1, CompanyKind::Sergeants, 1, x, 60)[0]);
+    let barge = setup::raise_company(app.world_mut(), 1, CompanyKind::Barge, 1, at(92, 60), 0);
+    for (_, man) in commands::men_of(app.world(), aboard) {
+        app.world_mut().entity_mut(man).insert(Housed { host: barge });
+    }
+    let was = [ashore, aboard].map(|id| supply(&app, id).thirst);
+    secs(&mut app, 10);
+    let now = [ashore, aboard].map(|id| supply(&app, id).thirst);
+    assert!(now[0] > was[0] && now[1] == was[1], "{was:?} then {now:?}");
+}
+
+#[test]
 fn men_shut_in_starve_and_only_a_cistern_keeps_them_from_thirst() {
     let map = Country::of('.', 100).put(&[('1', 20, 20), ('2', 80, 80)]).map();
     let mut app = begin(map, &[0, 1]);

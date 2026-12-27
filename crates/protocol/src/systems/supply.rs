@@ -62,6 +62,9 @@ fn provision(world: &mut World) {
         let pull = gap.map_or(supply::MAX_STRAIN, |d| strain(d, supply::radius(side.faction)));
         let thirst = if !watered || cause.under(Call::WaterTrain, lay.tick) {
             Fx::ZERO
+        } else if afloat(world, b.id) {
+            // There are casks aboard.
+            old.thirst
         } else {
             let cover = map.tile(Tile::under(b.at)).cover;
             let drinks = match besieged {
@@ -150,6 +153,12 @@ fn shut_in(world: &World, company: u64) -> Option<bool> {
     get::<Siege>(world, host)?;
     let kind = get::<Building>(world, host).map(|b| b.kind);
     Some(matches!(kind, None | Some(BuildingKind::Keep | BuildingKind::GreatTower)))
+}
+
+fn afloat(world: &World, company: u64) -> bool {
+    let front = commands::men_of(world, company).into_iter().next();
+    let host = front.and_then(|(_, e)| world.get::<Housed>(e)).map(|h| h.host);
+    host.is_some_and(|h| get::<Company>(world, h).is_some())
 }
 
 /// The own store or linked well that feeds a company best, and how far off it

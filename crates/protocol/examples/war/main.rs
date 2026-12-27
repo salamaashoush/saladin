@@ -844,10 +844,11 @@ impl Stuck {
             let sent: Vec<u64> = get::<Mind>(w, p)
                 .map(|m| m.wits.duties.iter().filter(|d| d.post == saladin_sim::mind::Post::Host).map(|d| d.company).collect())
                 .unwrap_or_default();
+            let aboard: Vec<u64> = w.query::<(&Member, &Housed)>().iter(w).map(|(m, _)| m.0).collect();
             let at: Vec<(i32, V2)> = w
                 .query::<(&GameId, &Route, &Men)>()
                 .iter(w)
-                .filter(|(id, ..)| sent.contains(&id.0))
+                .filter(|(id, ..)| sent.contains(&id.0) && !aboard.contains(&id.0))
                 .map(|(_, r, m)| (m.iter().count() as i32, r.anchor))
                 .collect();
             let men: i32 = at.iter().map(|a| a.0).sum();
